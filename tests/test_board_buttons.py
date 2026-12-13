@@ -47,6 +47,15 @@ class TestBoardButtons(unittest.TestCase):
         self.page.goto('http://board.test/')
         expect(self.page.locator('#title')).to_have_text('demo')
 
+    def test_dispatched_qwen_input_shows_starting_reply_before_output(self):
+        self.page.evaluate("""
+          const a = snapshot.agents.critic;
+          Object.assign(a, {status: 'idle', holds: [], retry: null, switch: null,
+            stopped_by_user: false, buffered_at: snapshot.now});
+          window.events.dispatchEvent(new Event('state'));
+        """)
+        expect(self.page.locator('.agent-state').filter(has_text='Starting reply').first).to_be_visible()
+
     def test_night_waits_for_confirmation(self):
         night = self.page.locator('#nightbtn')
         night.click()
@@ -105,6 +114,37 @@ class TestBoardButtons(unittest.TestCase):
         self.assertLessEqual(height(), self.page.viewport_size["height"] * 0.48 + 1)
         box.fill("x")
         self.assertEqual(height(), small)
+
+    def test_live_tool_lists_open_at_latest_and_follow_independently(self):
+        self.page.evaluate("""() => {
+            snapshot.agents.manager.status = 'writing';
+            snapshot.turns.manager = {id: 'current', status: 'running', started: snapshot.now};
+            events.dispatchEvent(new Event('state'));
+            window.emitTool = n => events.dispatchEvent(new MessageEvent('live', {data: JSON.stringify({
+                agent: 'manager', turn: 'current', k: 'tool', n, s: 'call ' + n
+            })}));
+        }""")
+        messages = self.page.locator('#messages .writing-tools')
+        expect(messages).to_have_count(1)
+        self.page.evaluate("Array.from({length: 40}, (_, n) => emitTool(n))")
+        at_bottom = "el => el.scrollTop > 0 && el.scrollHeight - el.clientHeight - el.scrollTop < 2"
+        self.assertTrue(messages.evaluate(at_bottom))
+        self.page.locator('#msearch').fill('no match')
+        expect(messages).to_have_count(0)
+        self.page.locator('#msearch').fill('')
+        expect(messages).to_be_visible()
+        self.assertTrue(messages.evaluate(at_bottom))
+        self.page.locator('#talkbtn').click()
+        talk = self.page.locator('#talklog .writing-tools')
+        expect(talk).to_be_visible()
+        self.assertTrue(talk.evaluate(at_bottom))
+        talk.evaluate('el => el.scrollTop = 0')
+        self.page.evaluate('emitTool(40)')
+        self.assertEqual(talk.evaluate('el => el.scrollTop'), 0)
+        self.assertTrue(messages.evaluate(at_bottom))
+        self.page.locator('#talkclose').click()
+        self.page.locator('#talkbtn').click()
+        self.assertTrue(talk.evaluate(at_bottom))
 
     def test_messages_share_a_page_with_milestones_and_scroll_for_content(self):
         self.page.locator("#msearch").fill("unmatched-search-value")

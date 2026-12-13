@@ -1074,6 +1074,10 @@ class Store:
         a = s.agents.get(m.recipient)
         if a is None or not a.is_open or not m.sendable or set(a.holds) - set(m.bypass):
             return False
+        # Without echoed IDs, only one input may be waiting inside the CLI. The next
+        # TurnStarted consumes exactly that input, even after a controller reconnect.
+        if a.caps.queues_next_turn and a.proc and s.buffered_input(a.id):
+            return False
         t = s.turns.get(a.id)
         return not (m.when_idle and ((t and t.status == TurnStatus.RUNNING) or any(
             x.recipient == a.id and x.open and x.sent_at for x in s.messages.values())))

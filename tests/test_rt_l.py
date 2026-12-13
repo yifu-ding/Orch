@@ -322,6 +322,42 @@ class EngineTest(unittest.TestCase):
                 self.assertEqual(len(cli.sent), 2)
                 engine.close()
 
+    def test_qwen_buffers_one_followup_and_matches_each_anonymous_turn_after_reconnect(self):
+        from orch.runtime.adapters.claude import QwenAdapter
+
+        class NoEcho(MockAdapter):
+            def events(self):
+                for ev in super().events():
+                    yield replace(ev, message_ids=()) if isinstance(ev, C.TurnStarted) else ev
+
+        cli, worker = self.cli(backend="qwen", caps=QwenAdapter.caps, adapter=NoEcho)
+        cli.script(Reply("one", start_after=2, after=4, takes=False),
+                   Reply("two", after=2, takes=False), Reply("three"))
+        engine = self.engine([worker])
+        self.chat(engine, "first")
+        self.chat(engine, "second")
+        self.assertEqual(len(cli.sent), 1)
+        self.assertTrue(engine.dashboard_state()["agents"][worker.id]["buffered_at"])
+
+        self.clock.advance(2)
+        engine.step()
+        self.chat(engine, "third")
+        self.assertEqual(len(cli.sent), 2)
+        first, second = [mid for mid, _ in cli.sent]
+        self.assertEqual(engine.message(second).status, C.MessageStatus.DELIVERED)
+        self.assertFalse(engine.message(second).taken_at)
+        self.assertEqual(engine.store.snapshot().turns[worker.id].started_by, [first])
+        engine.close()
+        engine = self.engine()
+        for _ in range(4):
+            self.clock.advance(4)
+            engine.step()
+        self.assertEqual(len(cli.sent), 3)
+        replies = [engine.message(mid).reply_turn for mid, _ in cli.sent]
+        self.assertTrue(all(replies))
+        self.assertEqual(len(set(replies)), 3)
+        self.assertFalse(engine.dashboard_state()["agents"][worker.id]["buffered_at"])
+
     def test_board_confirms_saved_chat_before_delivery_and_retries_only_once(self):
         cli, worker = self.cli()
         engine = self.engine([worker])

@@ -522,6 +522,7 @@
     if (a.status === "writing") return "Writing";
     if (a.retry?.cli_resume && !a.proc)
       return a.jobs?.length ? "Resuming saved CLI session · job running" : "Resuming saved CLI session";
+    if (a.buffered_at && !a.holds?.length && !a.retry) return "Starting reply";
     if (a.status === "waiting_job") return "Waiting for job";
     if (a.retry?.cli_resume && a.proc && a.waiting) return "Waiting for saved session reply";
     if (a.retry && !a.retry.cli_resume) return a.retry.awaiting_reply ? "Waiting for reply" : "Waiting to retry";
@@ -530,7 +531,7 @@
   }
   function activityTime(a) {
     if (a.holds?.includes("turn") && a.status === "idle") return 0;
-    return Math.max(a.compacted_at || 0, a.last_output || a.writing_since || 0);
+    return Math.max(a.compacted_at || 0, a.buffered_at || 0, a.last_output || a.writing_since || 0);
   }
   function activityAge(at, now) {
     return now - at < 60 ? L.duration(now - at) + " ago" : L.ago(at, now);
@@ -556,7 +557,8 @@
   function agentStatusDot(a, jobs) {
     const running = a.status === "waiting_job" ||
       ((a.status === "writing" || a.status === "idle") && jobs.some(j => j.state === "running"));
-    return h("span", { class: "dot status-" + a.status + (running ? " job-running" : ""), "aria-hidden": "true" });
+    const status = a.buffered_at && a.status === "idle" && !a.retry && !a.holds?.length ? "writing" : a.status;
+    return h("span", { class: "dot status-" + status + (running ? " job-running" : ""), "aria-hidden": "true" });
   }
   function selectedModel(a) {
     const c = a.choice || {};
@@ -627,6 +629,8 @@
     if (assignment) body.append(h("div", { class: "agent-line assignment" },
       assignmentTag(), md(assignment)));
     if (a.status === "failed" && a.failed_why) body.append(h("div", { class: "agent-line danger-text" }, a.failed_why));
+    if (a.status === "writing" && a.buffered_at)
+      body.append(h("div", { class: "agent-line" }, "Next message delivered to Qwen"));
     if (a.waiting) {
       const why = (a.holds || []).map(x => ({ terminal: "a terminal is open", "switch": "model is being switched", turn: "it is writing", send_failed: "sending failed", stopped: "stopped by you" }[x])).filter(Boolean);
       body.append(h("div", { class: "agent-line" }, a.waiting + " message(s) waiting", why.length ? " · " + why.join(", ") : ""));
@@ -1083,7 +1087,13 @@
         rendered = reply.body;
       }
     };
-    row.addEventListener("toggle", () => { view.open = row.open; view.paint(); });
+    view.showLatestTool = () => { if (row.open) tools.scrollTop = tools.scrollHeight; };
+    // Initial paint builds the row off-screen. Its open event runs after insertion, when tools have a height.
+    row.addEventListener("toggle", () => {
+      view.open = row.open;
+      view.paint();
+      view.showLatestTool();
+    });
     view.paint();
     return row;
   }
@@ -1542,6 +1552,7 @@
     if (force && live && !changed) {
       live.talkView.paintInput();
       live.talkView.paint();
+      live.talkView.showLatestTool();
     }
     const fresh = force || box._who !== who;   // just opened, or another agent: start at the newest
     box._who = who;

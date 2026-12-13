@@ -253,6 +253,17 @@ class TestClaudeStream(Feed):
         self.assertEqual(kinds(ev), ["SessionChanged", "ProcessExited"])
         self.assertEqual(ev[0].change, SessionChange.COMPACTED)
 
+    def test_missing_compact_result_does_not_hide_next_assignment(self):
+        ad = self.feed([echo(X.COMPACT_ID, "/compact"), queued(A1), queued(A1, "started"),
+                        init(), echo(A1), tool("tu1", "ls"), tool_done("tu1"), result("done")])
+        ad._compacting = True
+        ev = list(ad.events())
+        self.assertEqual([r.message_id for r in of(ev, Received)], [A1])
+        self.assertEqual([t.message_ids for t in of(ev, TurnStarted)], [(A1,)])
+        self.assertEqual(len(of(ev, ToolStart)), 1)
+        self.assertEqual([t.text for t in of(ev, TurnEnded)], ["done"])
+        self.assertFalse(of(ev, SessionChanged))
+
     def test_REC_7_a_restart_in_the_middle_of_a_turn_goes_on_without_repeats(self):
         """The saved position of any event: a new adapter reads the rest, with the same keys, no second start."""
         lines = [queued(A1), init(), echo(A1), tool("tu1", "ls"), tool_done("tu1"), say("done"), result("done")]
@@ -396,7 +407,8 @@ class TestQwenStream(Feed):
 
     def test_JOB_4_qwen_never_wakes_itself_and_a_turn_starts_with_its_first_output(self):
         self.assertFalse(X.QwenAdapter.caps.wakes_itself)
-        self.assertFalse(X.QwenAdapter.caps.sends_while_writing)
+        self.assertTrue(X.QwenAdapter.caps.sends_while_writing)
+        self.assertTrue(X.QwenAdapter.caps.queues_next_turn)
         ad = self.adapter([
             j(type="system", subtype="init", session_id=SID, model="qwen3.8-flash"),
             j(type="stream_event", event={"type": "message_start"}),
@@ -635,6 +647,14 @@ class TestProcess(unittest.TestCase):
         self.assertEqual(qoder[qoder.index("--permission-mode") + 1], "accept_edits")
         self.assertIn("Bash(nohup:*)", qoder)
         self.assertNotIn("BASH_MAX", " ".join(X.QoderAdapter(FakeClock())._env(spec)))
+
+    def test_qwen_defaults_to_yolo_and_respects_explicit_approval(self):
+        adapter = X.QwenAdapter(FakeClock())
+        for options, mode in (({}, "yolo"), ({"permission_mode": "plan"}, "plan"),
+                              ({"approval_mode": "default"}, "default")):
+            for resume, terminal in ((False, False), (True, False), (True, True)):
+                args = adapter._args(self.spec(options=options), SID, resume, terminal)
+                self.assertEqual(args[args.index("--approval-mode") + 1], mode)
 
     def test_MOD_1_qoder_always_gets_a_model_never_its_global_default(self):
         """Qoder's global default changes with any `/model` elsewhere: Orch names the model every time."""

@@ -222,6 +222,7 @@ class ClaudeAdapter(BaseAdapter):
         self._parts: List[str] = []
         self._synth: Optional[str] = None  # the error field of a synthetic (API error) message of this turn
         self._compacting = False
+        self._compact_done = False
         self._lost = False  # session loss was reported
         self._asked_sid = ""
         self._sid = ""
@@ -466,8 +467,9 @@ class ClaudeAdapter(BaseAdapter):
     def compact(self) -> bool:
         if not self._joined or not self._alive():
             return False
-        self._compacting = True
         self._write(self._line(COMPACT_ID, self.compact_text))
+        self._compacting = True
+        self._compact_done = False
         return True
 
     # ---------------------------------------------------------------------------------------------- journal
@@ -600,10 +602,17 @@ class ClaudeAdapter(BaseAdapter):
         kind, sub = e.get("type"), e.get("subtype")
         if kind == "system":
             return self._system(e, sub)
-        if self._compacting and kind != "result":
-            return []
         if kind == "command_lifecycle":
             return self._lifecycle(e)
+        if self._compacting and kind != "result":
+            # Claude can echo /compact without ever emitting its result. A replay
+            # of an actual assignment proves the CLI has moved on to that turn.
+            if kind != "user" or not e.get("isReplay"):
+                return []
+            mid = self._match(e, _text_of(_blocks((e.get("message") or {}).get("content"))))
+            if not mid or mid == COMPACT_ID:
+                return []
+            self._compacting = self._compact_done = False
         if kind == "user":
             return self._user(e)
         if kind == "assistant":
@@ -643,7 +652,6 @@ class ClaudeAdapter(BaseAdapter):
         return out
 
     reports_init_model = True  # Qoder's init carries the name asked for, not the one that answers
-    _compact_done = False
 
     def _task_started(self, e: Dict[str, Any]) -> List[AgentEvent]:
         tid, flag = str(e.get("task_id", "")), e.get("is_backgrounded")
@@ -957,8 +965,8 @@ class QwenAdapter(ClaudeAdapter):
 
     backend = "qwen"
     exe = "qwen"
-    caps = Caps(sends_while_writing=False, reconnects=True, job_record=True, wakes_itself=False, receipts=False,
-                shares_terminal=False, compacts=True, stops_jobs=False)
+    caps = Caps(sends_while_writing=True, reconnects=True, job_record=True, wakes_itself=False, receipts=False,
+                shares_terminal=False, compacts=True, stops_jobs=False, queues_next_turn=True)
     roundtrip = False
     echoes = False
     stream_jobs = False
@@ -986,9 +994,8 @@ class QwenAdapter(ClaudeAdapter):
         if spec.system_prompt:
             cmd += ["--system-prompt" if o.get("system_prompt_mode") == "replace" else "--append-system-prompt",
                     spec.system_prompt]
-        mode = o.get("approval_mode") or o.get("permission_mode")
-        if mode:
-            cmd += ["--approval-mode", self.APPROVAL_MODES.get(str(mode), str(mode))]
+        mode = str(o.get("approval_mode") or o.get("permission_mode") or "yolo")
+        cmd += ["--approval-mode", self.APPROVAL_MODES.get(mode, mode)]
         for flag, tools in (("--allowed-tools", self._list(o.get("allowed_tools"))),
                             ("--exclude-tools", list(self.NO_BACKGROUND) + self._list(o.get("disallowed_tools")))):
             for t in tools:

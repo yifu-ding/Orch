@@ -176,6 +176,10 @@ class Engine:
             agent = self.store.snapshot().agents[name]
             if self.adapters.get(name) is not adapter or agent.proc is None or agent.proc.stream != proc.stream:
                 continue
+            if adapter.caps.queues_next_turn:
+                # Recover a completed pipe write before missed anonymous turn starts
+                # are replayed. Otherwise the reply would have no associated input.
+                self._check_doubt(name, adapter, replaced=False)
             self._drain(name, adapter, catching_up=True)
             current = self.store.snapshot().agents[name].proc
             if connected and current and current.stream == proc.stream:

@@ -626,9 +626,7 @@ class ProcRef:
 @dataclass
 class Caps:
     """What an adapter can do; the engine copies it to Agent.caps."""
-    sends_while_writing: bool = False  # False: messages wait for the turn to end (HoldReason.TURN). True needs receipts,
-    #                                    and a CLI that takes a message into the running turn or tells when it starts:
-    #                                    Claude, Codex, OpenCode True; Qwen, Qoder, Antigravity (own later turn) False
+    sends_while_writing: bool = False  # The CLI can accept another input while its current turn runs.
     reconnects: bool = False  # Orch may close and reconnect to the same process
     job_record: bool = False  # jobs() and job events are reliable
     wakes_itself: bool = False  # a job's end starts a turn (JOB-4); False for Codex and Qwen
@@ -636,6 +634,7 @@ class Caps:
     shares_terminal: bool = False  # a terminal can join the open session (TERM-4)
     compacts: bool = False
     stops_jobs: bool = False  # stop_job() ends one job without ending the CLI
+    queues_next_turn: bool = False  # CLI takes each input in a separate turn and does not echo message IDs
 
 
 @dataclass
@@ -1218,6 +1217,7 @@ class Snapshot:
         t = self.turns.get(agent)
         writing = self.agents[agent].status == AgentStatus.WRITING or (t and t.status == TurnStatus.RUNNING)
         return not (writing or self.open_jobs(agent)
+                    or (self.agents[agent].caps.queues_next_turn and self.buffered_input(agent))
                     or any(m.recipient == agent and m.open and m.sent_at for m in self.messages.values()))
 
     def compact_unavailable(self, agent: str) -> str:
@@ -1258,6 +1258,11 @@ class Snapshot:
     def question_context(self, manager: str, messages: Iterable[Message]) -> List[Tuple[str, str]]:
         return [(m.sender, m.body) for m in messages if m.recipient == manager and m.body.strip()
                 and m.sender in self.agents and self.agents[m.sender].role in (Role.CRITIC, Role.WORKER)]
+
+    def buffered_input(self, agent: str) -> Optional[Message]:
+        """One input already in a serial CLI's pipe, awaiting the turn that consumes it."""
+        return next((m for m in self.messages.values() if m.recipient == agent and
+                     m.status == MessageStatus.DELIVERED and not m.taken_at and m.drop is None), None)
 
     def waiting_for(self, agent: str) -> List[Message]:
         return [m for m in self.messages.values()
@@ -2476,6 +2481,8 @@ def public_state(snap: Snapshot, *, dashboard: bool = False) -> Dict[str, Any]:
         p.pop("route_digest")
         p["queued_model"] = a.queued_model.public() if a.queued_model else None
         waiting = snap.waiting_for(aid)
+        buffered = snap.buffered_input(aid) if a.caps.queues_next_turn and a.proc else None
+        p["buffered_at"] = buffered.delivered_at if buffered else 0.0
         p["waiting"] = len(waiting)
         p["removable_messages"] = [{"id": m.id, "seq": m.seq, "sender": m.sender,
                                     "preview": m.body[:200] or str(m.key or "")}
