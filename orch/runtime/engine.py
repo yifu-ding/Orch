@@ -1185,7 +1185,9 @@ class Engine:
 
         def test() -> None:
             try:
-                with TemporaryDirectory(prefix="smoke-", dir=self.run_dir) as folder:
+                # Probe streams are transient. Open descriptors on an NFS run directory
+                # can keep .nfs files alive during cleanup and mask a successful reply.
+                with TemporaryDirectory(prefix="orch-smoke-") as folder:
                     spec = self._spec(name, choice, None, Path(folder))
                     if spec.choice.backend not in self.factories:
                         raise AdapterError(f"no adapter for {spec.choice.backend}", C.ErrorClass.MISSING_CLI)
