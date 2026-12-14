@@ -635,6 +635,7 @@ class Caps:
     compacts: bool = False
     stops_jobs: bool = False  # stop_job() ends one job without ending the CLI
     queues_next_turn: bool = False  # CLI takes each input in a separate turn and does not echo message IDs
+    inserts_while_writing: bool = False  # selected waiting messages can join the current turn
 
 
 @dataclass
@@ -703,6 +704,7 @@ class Message:
     given: Dict[str, str] = field(default_factory=dict)  # [engine] Rendered.given; into SessionRef.given when taken
     discussion_chat: Optional[bool] = None  # user chat at send time; older records use the receiving turn
     team_names: Dict[str, str] = field(default_factory=dict)  # public names at send time
+    insert_turn: str = ""  # selected for insertion at the next model step in this turn
     via_cli: bool = False  # critic dispatch through orch tell rather than a reply tag
 
     @property
@@ -711,7 +713,7 @@ class Message:
 
     @property
     def removable(self) -> bool:
-        return (self.status == MessageStatus.WAITING and self.drop is None and not self.attempts
+        return (self.status == MessageStatus.WAITING and not self.insert_turn and self.drop is None and not self.attempts
                 and not self.sent_at and not self.delivered_at and not self.taken_at)
 
     @property
@@ -1220,6 +1222,14 @@ class Snapshot:
                     or (self.agents[agent].caps.queues_next_turn and self.buffered_input(agent))
                     or any(m.recipient == agent and m.open and m.sent_at for m in self.messages.values()))
 
+    def can_insert(self, m: Message) -> bool:
+        a = self.agents.get(m.recipient)
+        turn = self.turns.get(m.recipient)
+        return bool(a and a.is_open and a.proc and a.session and a.session.session_id and a.caps.inserts_while_writing
+                    and not (a.stopped_by_user or a.switch or a.retry or a.holds or m.when_idle)
+                    and a.id not in self.terminals and m.removable and m.sendable
+                    and turn and turn.status == TurnStatus.RUNNING)
+
     def compact_unavailable(self, agent: str) -> str:
         a = self.agents.get(agent)
         if not a or not a.is_open or not a.proc or not a.session:
@@ -1548,6 +1558,12 @@ class Chat(UserCommand):
 @dataclass(frozen=True)
 class CriticTell(Chat):
     """CLI dispatch from the run's critic to an open worker."""
+
+
+@dataclass(frozen=True)
+class InsertWaitingMessage(UserCommand):
+    message_id: str = ""
+    turn_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -1960,6 +1976,15 @@ class RestartSession(Action):
     emitters: ClassVar[Tuple[str, ...]] = ("supervisor", "recovery")
     agent: str = ""
     frozen: bool = False
+
+
+@dataclass(frozen=True)
+class PrepareInsertion(Action):
+    emitters: ClassVar[Tuple[str, ...]] = ("engine",)
+    message_id: str = ""
+    turn_id: str = ""
+    rendered: str = ""
+    given: Dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -2462,7 +2487,7 @@ def public_state(snap: Snapshot, *, dashboard: bool = False) -> Dict[str, Any]:
                 d["inbox_seqs"].append(m.seq)
             d["latest_seq"] = max(d["latest_seq"], m.seq)
             revision.update(repr((m.id, m.seq, str(m.status), m.drop, m.holds, m.reply_turn, m.attempts,
-                                  m.taken_at, m.answered_at, m.error)).encode())
+                                  m.taken_at, m.answered_at, m.error, m.insert_turn)).encode())
         d["message_version"] = revision.hexdigest()
     else:
         d = to_dict(snap)
@@ -2484,6 +2509,7 @@ def public_state(snap: Snapshot, *, dashboard: bool = False) -> Dict[str, Any]:
         buffered = snap.buffered_input(aid) if a.caps.queues_next_turn and a.proc else None
         p["buffered_at"] = buffered.delivered_at if buffered else 0.0
         p["waiting"] = len(waiting)
+        p["insertable_messages"] = {m.id: snap.turns[aid].id for m in waiting if snap.can_insert(m)}
         p["removable_messages"] = [{"id": m.id, "seq": m.seq, "sender": m.sender,
                                     "preview": m.body[:200] or str(m.key or "")}
                                    for m in sorted(waiting, key=lambda m: m.seq) if m.removable]

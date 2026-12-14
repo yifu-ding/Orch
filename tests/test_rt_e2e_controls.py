@@ -1,3 +1,6 @@
+from dataclasses import replace
+
+from orch.runtime.adapters.agy_insert import insert_steps
 from rt_e2e_helpers import C, CRITIC, MANAGER, QUIET, W1, Reply, RuntimeCase, milestone, tell
 from test_rt_e2e_messages import QUESTION
 
@@ -103,6 +106,45 @@ class TestControls(RuntimeCase):
             self.assertIsNone(self.state.gates[gate.id].answer)
         self.assert_received_once(MANAGER, key=C.TextKey.DISCUSSION_APPLY)
         self.assertFalse(self.incoming(MANAGER, key=C.TextKey.GATE_ANSWERS))
+
+    def test_insert_only_selected_input_in_current_turn_and_fall_back_when_turn_ends(self):
+        cli = self.cli(W1)
+        cli.caps = replace(cli.caps, sends_while_writing=False, inserts_while_writing=True)
+        cli.script(Reply("First done.", after=10))
+        self.start()
+        self.chat(W1, "Begin.")
+        self.drain()
+        turn = self.state.turns[W1].id
+        def waiting(body):
+            return self.chat(W1, body)["data"]["message_id"]
+        normal, inserted, late = (waiting(s) for s in ("Next turn.", "Use this now.", "Too late."))
+        def select(mid, tid=turn):
+            return self.command(C.InsertWaitingMessage, W1, message_id=mid, turn_id=tid)["ok"]
+        self.assertFalse(select(inserted, "old-turn"))
+        self.assertTrue(select(inserted))
+        self.assertFalse(select(inserted))
+        self.assertFalse(self.command(C.RemoveWaitingMessage, W1, message_id=inserted)["ok"])
+        a = self.state.agents[W1]
+        root = self.path / "run" / "cli" / W1 / (a.proc.stream + ".insert")
+        root.mkdir(parents=True)
+        event = {"conversationId": a.session.session_id, "invocationNum": 1}
+        self.assertFalse(insert_steps(root, dict(event, conversationId="another")))
+        self.assertFalse(insert_steps(root, dict(event, invocationNum=0)))
+        steps = insert_steps(root, event)
+        self.assertEqual(len(steps), 1)
+        self.assertIn(inserted, steps[0]["userMessage"])
+        self.assertIn("Use this now.", steps[0]["userMessage"])
+        self.assertFalse(insert_steps(root, event))
+        self.engine._event(C.Received(W1, self.clock.now(), uid="hook", message_id=inserted, taken=True))
+        self.assertEqual(self.state.turns[W1].joined, [inserted])
+        self.assertTrue(select(late))
+        self.advance(10)
+        self.advance(2)
+        self.advance(2)
+        self.assert_received_once(W1, body="Next turn.")
+        self.assert_received_once(W1, body="Too late.")
+        self.assertEqual(self.state.messages[inserted].reply_turn, turn)
+        self.assertFalse(any(mid == inserted for mid, _ in cli.sent))
 
     def test_remove_only_selected_unsent_message(self):
         self.start()

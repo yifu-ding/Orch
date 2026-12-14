@@ -24,6 +24,7 @@ import re
 import shlex
 import signal
 import subprocess
+import sys
 import time
 import uuid
 from collections import deque
@@ -32,7 +33,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 from ..contracts import (USER, AgentEvent, AgentSpec, Caps, Clock, ErrorClass, Job, JobEnded, JobNoticed, JobStarted,
-                         JobState, ModelInfo, ModelReported, ProcRef, ProcessExited, Said, SessionChange,
+                         JobState, ModelInfo, ModelReported, ProcRef, ProcessExited, Received, Said, SessionChange,
                          SessionChanged, SessionRef, Text, ToolEnd, ToolStart, TurnEnded, TurnStarted, TurnStatus,
                          redact)
 from .base import AdapterError, ProcessNotRunning, BaseAdapter, classify_error, job_id, running_process_start
@@ -180,7 +181,14 @@ class AgyAdapter(BaseAdapter):
         out_path, err_path = os.path.join(d, name + ".jsonl"), os.path.join(d, name + ".err")
         choice = spec.choice
         self.exe = str(choice.options.get("executable") or "agy")
-        cmd = [self.exe] + self._args(choice, session)
+        # Only this CLI loads the hook. The stream-specific directory also isolates resumed processes.
+        hook_root = Path(out_path).resolve().with_suffix(".insert")
+        hooks = hook_root / ".agents" / "hooks.json"
+        hooks.parent.mkdir(parents=True)
+        command = shlex.join([sys.executable, str(Path(__file__).with_name("agy_insert.py").resolve()), str(hook_root)])
+        hooks.write_text(json.dumps({"orch-insert": {"PreInvocation": [{"type": "command", "command": command}]}}))
+        self.caps = replace(type(self).caps, inserts_while_writing=True)
+        cmd = [self.exe] + self._args(choice, session) + ["--add-dir", str(hook_root)]
         env = {**os.environ, **(choice.env or {})}
         fin = os.open(fifo, os.O_RDWR)  # never EOF: the CLI keeps reading while Orch holds it
         try:
@@ -213,6 +221,8 @@ class AgyAdapter(BaseAdapter):
         self.agent = os.path.basename(d)  # run_dir/cli/<agent>/in.fifo
         self.joined, self.popen, self.pid, self.lstart = True, None, proc.pid, lstart
         self.out_path, self.stream, self.err_path = proc.output_file, proc.stream, proc.output_file[:-6] + ".err"
+        hooks = Path(self.out_path).with_suffix(".insert") / ".agents" / "hooks.json"
+        self.caps = replace(type(self).caps, inserts_while_writing=hooks.is_file())
         self.off = int(proc.read_pos or 0)
         self.stopping, self.exited, self.turn_open, self.compacting, self.want = False, False, False, False, ""
         self.system, self.queue = system_prompt, deque()
@@ -389,7 +399,7 @@ class AgyAdapter(BaseAdapter):
             return True
         s = rec.get("step_update") or {}
         return rec.get("event") == "step_update" and s.get("state") == "DONE" and s.get("step_type") in (
-            "tool", "system_message")
+            "tool", "system_message", "user_input")
 
     def _exit_events(self) -> Iterator[AgentEvent]:
         rc = self.popen.returncode if self.popen is not None else None
@@ -549,6 +559,10 @@ class AgyAdapter(BaseAdapter):
             now = self.clock.now()
             started = _BG_TASK.search(content) if step.get("type") == "GENERIC" else None
             ended = _TASK_END.search(content) if step.get("type") == "SYSTEM_MESSAGE" else None
+            if step.get("type") == "USER_INPUT" and step.get("source") == "SYSTEM_SDK":
+                match = re.match(r"<USER_REQUEST>\s*\[Orch message ([a-zA-Z0-9_-]+)\]\n", content)
+                if match and (Path(self.out_path).with_suffix(".insert") / ("claim-" + match[1])).is_file():
+                    parts.append((Received, {"message_id": match[1], "taken": True}))
             if started and job_id(self.agent, started.group(1)) not in self.job_map:
                 descr = _DESCR.search(content)
                 command = self.tool_cmd.get(idx) or (descr.group(1).strip() if descr else "")

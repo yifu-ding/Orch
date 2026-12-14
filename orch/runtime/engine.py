@@ -157,6 +157,8 @@ class Engine:
                         connected = adapter.reconnect(agent.proc, replay_boundary=replay_boundary)
                     elif isinstance(adapter, AgyAdapter):
                         connected = adapter.reconnect(agent.proc, system_prompt=prompt)
+                        turn = self.store.snapshot().turns.get(agent.id)
+                        adapter.turn_open = bool(turn and turn.status == C.TurnStatus.RUNNING)
                     else:
                         connected = adapter.reconnect(agent.proc)
                     if connected:
@@ -574,6 +576,13 @@ class Engine:
         return happened
 
     def _engine_command(self, ev: C.UserCommand, snap: C.Snapshot):
+        if isinstance(ev, C.InsertWaitingMessage):
+            m = snap.messages.get(ev.message_id)
+            if (not m or m.recipient != ev.agent or not snap.can_insert(m)
+                    or snap.turns[ev.agent].id != ev.turn_id):
+                return [C.CommandReply(ev.id, ok=False, data={"why": "This message cannot join that turn."})]
+            r = texts.render(snap, m)
+            return [C.PrepareInsertion(m.id, ev.turn_id, r.text, r.given), C.CommandReply(ev.id)]
         if isinstance(ev, C.RemoveWaitingMessage):
             m = snap.messages.get(ev.message_id)
             if ev.agent not in snap.agents or not m or m.recipient != ev.agent or not m.removable:

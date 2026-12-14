@@ -42,7 +42,7 @@ from .contracts import (
     DiscussionPhase, Drop, DropReason, Ending, Event, FailAgent, Gate, GateKind, GoldenBoard, Hold, HoldAgent, HoldDecision, HoldReason, Intent,
     IntentState, Job, JobEnded, JobNoticed, JobsChecked, JobStarted, JobState, MarkFailed, MarkLost, Message,
     MessageStatus, Milestone, ModelChange, ModelReported, OpenGate, OpenTerminal, ProcessExited, ProcRef,
-    QueueModel, Received, RecordDecision, RouteChanged, SwitchSessionChecked, CompactWorkerSession, RefreshSession, Reject, Release, ReleaseAgent, Reply, ReportJob, Resend, ResetSilence,
+    PrepareInsertion, QueueModel, Received, RecordDecision, RouteChanged, SwitchSessionChecked, CompactWorkerSession, RefreshSession, Reject, Release, ReleaseAgent, Reply, ReportJob, Resend, ResetSilence,
     RestartSession, Retry, Role, SaveChoice, Send, SendFailed, SessionChange, SessionChanged, SessionRef,
     AssignmentSummary, FixerSchedule, SetDiscussion, SetFinished, SetLifecycle, SetMilestones, SetWatch, Lifecycle, SmokeTest, Snapshot,
     StartAgents, StartSwitch, StopAgents, StopJob, SwitchReason, SwitchStep, Tell, Text, TextKey, Tick, ToolEnd,
@@ -258,6 +258,10 @@ class _Change:
         m = self.message(ev.message_id)
         if m is None or m.recipient != a.id:
             return
+        if m.insert_turn and ev.taken:
+            m.insert_turn = ""
+            m.sent_at = at
+            m.attempts += 1
         self._delivered(m, a, at)
         if not ev.taken or m.drop is not None or m.status == MessageStatus.ANSWERED:
             return
@@ -350,6 +354,10 @@ class _Change:
 
     def _on_TurnEnded(self, ev: TurnEnded, a: Agent, at: float) -> None:
         t = self.open_turn(a.id) or self._start_turn(a, (), at)
+        # A last model step may finish before another invocation picks up the request.
+        for m in self.s.messages.values():
+            if m.insert_turn == t.id:
+                self.message(m.id).insert_turn = ""
         ok = ev.status == TurnStatus.OK
         t.status, t.ended, t.text, t.error, t.detail = ev.status, at, ev.text, ev.error, ev.detail
         t.ending = Ending.INTERMEDIATE if self.s.open_jobs(a.id) else Ending.FINAL
@@ -658,6 +666,10 @@ class _Change:
             if a.state is None and g.retry and g.retry.repair_stage == "verified":
                 g.failed_why = ""
             g.retry = a.state
+
+    def _do_PrepareInsertion(self, action: PrepareInsertion) -> None:
+        m = self.message(action.message_id)
+        m.insert_turn, m.rendered, m.given = action.turn_id, action.rendered, dict(action.given)
 
     def _do_QueueModel(self, action: QueueModel) -> None:
         self.known(action.agent).queued_model = action.target

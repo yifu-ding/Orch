@@ -47,6 +47,18 @@ class TestBoardButtons(unittest.TestCase):
         self.page.goto('http://board.test/')
         expect(self.page.locator('#title')).to_have_text('demo')
 
+    def test_insert_waiting_talk_message_targets_the_disclosed_turn(self):
+        self.page.evaluate("""
+          snapshot.agents.manager.insertable_messages = {mu: "current-turn"};
+          window.events.dispatchEvent(new Event("state"));
+        """)
+        self.page.locator("#talkbtn").click()
+        self.page.locator("#talkwho").select_option("manager")
+        self.page.locator("#talklog").get_by_role("button", name="Insert into turn").click()
+        body = self.page.evaluate("requests.at(-1)")
+        self.assertEqual((body["type"], body["agent"], body["message_id"], body["turn_id"]),
+                         ("InsertWaitingMessage", "manager", "mu", "current-turn"))
+
     def test_dispatched_qwen_input_shows_starting_reply_before_output(self):
         self.page.evaluate("""
           const a = snapshot.agents.critic;

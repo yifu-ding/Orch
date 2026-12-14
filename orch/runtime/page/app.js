@@ -618,6 +618,12 @@
         "aria-label": "Open " + name + " details", "aria-haspopup": "dialog", on: { click: () => openAgent(a.id) } }, "…"),
       panel);
   }
+  function insertButton(a, id) {
+    const turn = a?.insertable_messages?.[id];
+    return !old && turn ? h("button", {type: "button", class: "link",
+      title: "Deliver at the next model step in this turn",
+      on: {click: act("InsertWaitingMessage", {agent: a.id, message_id: id, turn_id: turn})}}, "Insert into turn") : null;
+  }
   function agentDetails(a, assignment, jobs, refresh, close) {
     const t = nowSrv(), status = agentSummaryState(a), model = agentModel(a);
     const body = h("div");
@@ -638,6 +644,7 @@
     if (!old) for (const m of a.removable_messages || []) {
       body.append(h("div", { class: "agent-line" },
         h("span", {}, "#" + m.seq + " from " + nm(m.sender) + " · " + m.preview),
+        insertButton(a, m.id),
         h("button", { type: "button", class: "link", "aria-label": "Remove waiting message " + m.seq,
           on: { click: act("RemoveWaitingMessage", { agent: a.id, message_id: m.id }) } }, "Remove")));
     }
@@ -1157,8 +1164,8 @@
     const texts = m.parts ? m.parts.map(p => h("div", { class: "part" },
         h("div", { class: "part-head" }, h("span", {}, "→ " + toNames(named, [p.recipient].concat(p.also || []))),
           h("span", { class: "st " + L.messageTone(p) + (L.messageException(p) ? "" : " plain") }, L.messageException(p) || L.messageStatus(p))),
-        messageContent(p, renderText)))
-      : messageContent(m, renderText);
+        messageContent(p, renderText), !run && insertButton(named[p.recipient], p.id)))
+      : [messageContent(m, renderText), !run && insertButton(named[m.recipient], m.id)];
     const fb = h("div", { class: "fb" }, texts);
     if (m.monitor_reply) fb.append(h("h4", {}, "Monitor reply"), md(m.monitor_reply));
     if (m.turn) {
@@ -1288,7 +1295,8 @@
     const list = extra.concat(stored).sort((a, b) => L.activityTime(b) - L.activityTime(a) || (b.seq || 0) - (a.seq || 0));
     patchRows($("messages"), list, m => m.chunks ? writingRow(m) : msgRow(m), m =>
       m.chunks ? JSON.stringify([m.id, nm(m.sender), m.model]) :
-        JSON.stringify([m, nm(m.sender), nm(m.recipient), L.messageLevel(m, agents())]));
+        JSON.stringify([m, nm(m.sender), nm(m.recipient), L.messageLevel(m, agents()),
+          (m.parts || [m]).map(p => agents()[p.recipient]?.insertable_messages?.[p.id])]));
   }
 
   async function requestTimeline(filter, limit, before) {
@@ -1534,7 +1542,7 @@
     const { rows: log, remaining } = paged ? {rows: all, remaining: talkPage.more} : L.latest(all, listLimit(talkKey));
     const current = writing.get(who);
     const live = current && !all.some(m => m.sender === who && m.turn === current.turn) ? current : null;
-    const sig = JSON.stringify([log.map(m => [m.id, m.status, m.drop]), remaining, paged && !!talkPage.error, paged && !talkPage.version, who, !!disc, disc && disc.phase, live?.id, live?.model]);
+    const sig = JSON.stringify([log.map(m => [m.id, m.status, m.drop, m.insert_turn]), a.insertable_messages, remaining, paged && !!talkPage.error, paged && !talkPage.version, who, !!disc, disc && disc.phase, live?.id, live?.model]);
     const box = $("talklog"), near = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
     const changed = paint(box, sig, () => log.length || live || (paged && talkPage.error) ? [paged ?
       (remaining || talkPage.error ? h("button", {type: "button", class: "link more-list", on: {click: () => {
@@ -1547,7 +1555,8 @@
       const me = m.sender === "user";
       return h("div", { class: "cm" + (me ? " me" : "") + (L.isNotice(m) ? " note" : "") },
         h("div", { class: "w" }, (me ? "You" : m.team_names?.[m.sender] || L.agentName({[m.sender]: {...agents()[m.sender], team_name: ""}}, m.sender)) + " - " + L.stamp(m.created, nowSrv()) + (me ? " - " + L.messageStatus(m) : "")),
-        h("div", { class: "b" }, messageContent(m)));
+        h("div", { class: "b" }, messageContent(m)),
+        m.insert_turn ? h("span", {class: "detail-hint"}, "Waiting for the next model step") : insertButton(a, m.id));
     }), live ? writingRow(live, live.talkView) : null] : h("p", { class: "empty" }, paged && talkPage.busy ? "Loading…" : "Nothing yet. Write below."));
     if (force && live && !changed) {
       live.talkView.paintInput();
