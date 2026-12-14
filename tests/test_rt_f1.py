@@ -294,6 +294,8 @@ class TestSmoke(unittest.TestCase):
         self.assertFalse(same(Choice("qoder", model="ultimate"), "auto"))
         self.assertTrue(same(Choice("qoder", model="GLM-5.3-Flash"), "gfmodel"))
         self.assertFalse(same(Choice("qoder", model="GLM-5.3"), "gfmodel"))
+        self.assertTrue(same(Choice("qoder", model="Qwen4-Max"), "qmodel_latest"))
+        self.assertFalse(same(Choice("qoder", model="Qwen4-Max"), "qmodel_latest_preview"))
 
 
 if __name__ == "__main__":
