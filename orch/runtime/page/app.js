@@ -1460,6 +1460,8 @@
     }
     $("talkfullscreen").textContent = talkFullscreen ? "Exit Full Screen" : "Full Screen";
     $("talkfullscreen").setAttribute("aria-pressed", String(talkFullscreen));
+    $("talkfullscreen").title = talkFullscreen ? "Close Talk and return to the board" : "Expand Talk and keep Team visible";
+    $("talkclose").hidden = talkFullscreen;
     $("talkwindow").setAttribute("aria-modal", String(!talkFullscreen));
     renderTeam();
     fitTalkInput();
@@ -1469,6 +1471,7 @@
     if (closingTalk) return;
     closingTalk = true;
     busy($("talkclose"), true);
+    busy($("talkfullscreen"), true);
     try {
       for (const view of panelSideChats.values()) {
         await view.ready;
@@ -1485,6 +1488,7 @@
     } finally {
       closingTalk = false;
       busy($("talkclose"), false);
+      busy($("talkfullscreen"), false);
       renderTalk();
     }
   }
@@ -2060,7 +2064,8 @@
     });
     $("talkclose").addEventListener("click", closeTalk);
     $("talkfullscreen").addEventListener("click", () => {
-      if (!closingTalk && !$("talk").hidden) setTalkFullscreen(!talkFullscreen);
+      if (closingTalk || $("talk").hidden) return;
+      if (talkFullscreen) closeTalk(); else setTalkFullscreen(true);
     });
     document.addEventListener("visibilitychange", renderBadge);
     $("sidechat").addEventListener("click", toggleSide);
@@ -2075,8 +2080,9 @@
     $("talkin").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendTalk(); } });
     document.addEventListener("keydown", e => {
       if (e.key === "Escape" && !$("talk").hidden && !$("dlg").open && !$("dlg2").open && !$("status-panel").open) {
-        if (talkView === "status") openTalk(who);
-        else if (talkFullscreen) setTalkFullscreen(false); else closeTalk();
+        if (talkFullscreen) closeTalk();
+        else if (talkView === "status") openTalk(who);
+        else closeTalk();
       }
     });
     document.addEventListener("click", e => document.querySelectorAll("details.menu[open]").forEach(menu => {

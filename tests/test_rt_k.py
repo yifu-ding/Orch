@@ -800,19 +800,18 @@ global.SC = {
     await new Promise(resolve => setTimeout(resolve, 10));
     const log = $('talklog'), team = $('team'), previousPosts = posts.length;
     log.scrollHeight = 1000; log.clientHeight = 300; log.scrollTop = 123;
-    await click($('talkfullscreen'));
-    await click($('talkfullscreen'));
     assert.equal(doc.documentElement.dataset.talkFullscreen, 'true');
     assert.equal($('talkwindow').attrs['aria-modal'], 'false');
     assert.equal($('talkfullscreen').attrs['aria-pressed'], 'true');
     assert.equal($('talkfullscreen').textContent, 'Exit Full Screen');
+    assert.equal($('talkclose').hidden, true, 'full screen offers a single exit button');
     assert.equal($('teamfold').hidden, true);
     assert.equal($('talkin').value, 'manager draft');
-    assert.equal(log.scrollTop, 123); // Expanding preserves the history being read.
+    assert.equal(log.scrollTop, 123);
     assert.strictEqual($('team'), team); // The original Team keeps receiving updates.
-    const docName = id => id === 'worker-1' ? 'Worker 1' : 'Manager';
     const quickTalk = id => team.all().find(e => e.className.includes('agent-quick-talk') &&
       e.attrs.title === 'Talk to ' + docName(id));
+    const docName = id => id === 'worker-1' ? 'Worker 1' : 'Manager';
     assert.ok(quickTalk('worker-1'));
     await click(quickTalk('worker-1'));
     assert.equal($('talkwho').value, 'worker-1');
@@ -830,17 +829,19 @@ global.SC = {
     assert.ok(quickTalk('worker-1')); // Switching remains available after a status update.
     await click($('talkfullscreen'));
     assert.equal(doc.documentElement.dataset.talkFullscreen, 'false');
+    assert.equal($('talk').hidden, true, 'Exit Full Screen closes Talk entirely');
     assert.equal($('talkwindow').attrs['aria-modal'], 'true');
     assert.equal($('talkfullscreen').textContent, 'Full Screen');
     assert.equal($('teamfold').hidden, false);
     assert.ok(team.all().some(e => e.className.includes('rail-agent'))); // Restore the earlier Team fold.
-    await click($('talkfullscreen'));
+    await click($('talkbtn'));
     for (const fn of doc.l.keydown) fn({key:'Escape', preventDefault(){}});
     await settle();
     assert.equal(doc.documentElement.dataset.talkFullscreen, 'false');
-    assert.equal($('talk').hidden, false); // First Escape leaves full screen, keeping the conversation.
+    assert.equal($('talk').hidden, true, 'Escape closes full-screen Talk entirely');
+    await click($('talkbtn'));
+    await click($('teamstatus'));
     await click($('talkfullscreen'));
-    await click($('talkclose'));
     assert.equal(doc.documentElement.dataset.talkFullscreen, 'false');
     assert.equal($('talk').hidden, true);
     await click($('talkbtn'));

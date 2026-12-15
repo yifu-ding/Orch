@@ -58,6 +58,9 @@ class TestBoardButtons(unittest.TestCase):
         """)
         page.locator("#talkbtn").click()
         self.assertEqual(page.evaluate("document.documentElement.dataset.talkFullscreen"), "true")
+        expect(page.locator("#talkfullscreen")).to_have_text("Exit Full Screen")
+        expect(page.locator("#talkfullscreen")).to_have_attribute("title", "Close Talk and return to the board")
+        expect(page.locator("#talkclose")).to_be_hidden()
         team = page.locator(".team-card")
         expect(team).to_be_visible()
         rect = team.bounding_box()
@@ -96,6 +99,7 @@ class TestBoardButtons(unittest.TestCase):
     def test_fullscreen_status_switches_with_talk_and_jumps(self):
         page = self.page
         page.locator("#talkbtn").click()
+        self.assertEqual(page.evaluate("document.documentElement.dataset.talkFullscreen"), "true")
         page.locator("#talkin").fill("Keep my manager draft")
         page.locator("#teamstatus").click()
         expect(page.locator("#talk-status-view")).to_be_visible()
@@ -107,16 +111,21 @@ class TestBoardButtons(unittest.TestCase):
         expect(page.locator("#talkwho")).to_be_visible()
         page.locator("#talkwho").select_option("worker-1")
         expect(page.locator("#talkwindow")).to_have_attribute("data-view", "status")
+        expect(page.locator("#talk-h")).to_have_text("Jump to")
         expect(page.locator("#talkwho")).to_have_value("worker-1")
         page.locator("#teamstatus").click()
         expect(page.locator("#talk-h")).to_have_text("Talk to")
         expect(page.locator("#talkwho")).to_have_value("manager")
         expect(page.locator("#talkin")).to_have_value("Keep my manager draft")
-        page.locator("#teamstatus").click()
-        page.locator("#team .agent").filter(has_text="Worker 1").first.locator(".agent-quick-talk").click()
+        page.locator("#talkwho").select_option("worker-1")
         expect(page.locator("#talkwindow")).to_have_attribute("data-view", "chat")
         expect(page.locator("#talkwho")).to_have_value("worker-1")
-        expect(page.locator("#talkin")).to_be_visible()
+        page.locator("#teamstatus").click()
+        expect(page.locator("#talkwindow")).to_have_attribute("data-view", "status")
+        page.locator("#talkfullscreen").click()
+        expect(page.locator("#talk")).to_be_hidden()
+        self.assertEqual(page.evaluate("document.documentElement.dataset.talkFullscreen"), "false")
+        expect(page.locator("#talkfullscreen")).to_have_text("Full Screen")
 
     def test_talk_nested_lists_and_equations(self):
         body = r"""3. **Options**
@@ -220,10 +229,13 @@ class TestBoardButtons(unittest.TestCase):
         expect(end).to_be_enabled()
 
     def test_talk_is_centered_with_send_inside_composer(self):
-        self.page.locator("#talkbtn").click()
-        self.assertEqual(self.page.evaluate("document.documentElement.dataset.talkFullscreen"), "true")
-        self.page.locator("#talkfullscreen").click()
+        manager = self.page.locator("#team .agent").filter(has_text="Manager").first
+        manager.locator(".agent-sum").click()
+        manager.locator(".agent-actions button").filter(has_text="Talk").first.click()
+        expect(self.page.locator("#talk")).to_be_visible()
+        self.assertEqual(self.page.evaluate("document.documentElement.dataset.talkFullscreen"), "false")
         expect(self.page.locator("#talkfullscreen")).to_have_text("Full Screen")
+        expect(self.page.locator("#talkclose")).to_be_visible()
         box = self.page.locator("#talkin")
         dialog = self.page.get_by_role("dialog")
         send = dialog.get_by_role("button", name="Send", exact=True)
@@ -289,7 +301,7 @@ class TestBoardButtons(unittest.TestCase):
         self.page.evaluate('emitTool(40)')
         self.assertEqual(talk.evaluate('el => el.scrollTop'), 0)
         self.assertTrue(messages.evaluate(at_bottom))
-        self.page.locator('#talkclose').click()
+        self.page.locator('#talkfullscreen').click()
         self.page.locator('#talkbtn').click()
         self.assertTrue(talk.evaluate(at_bottom))
 

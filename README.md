@@ -211,11 +211,12 @@ Start the dashboard with `orch run --serve [--open]` or inspect saved runs any t
 - **Full-screen Talk and Status**: **Full Screen** in the header opens Talk with the manager expanded across the
   window, keeping the live Team docked on the right. Quick **Talk** buttons on the Team cards switch agents without
   leaving full screen, and badge counts show unread messages per agent. Outside full screen, Talk opens as a centered
-  dialog. The dialog's **Full Screen** button expands and restores the layout, and **Exit Full Screen** returns to
-  the centered dialog. While Talk is expanded, **Status** swaps the conversation for the team status board in the
-  same pane, refreshing it every 5 seconds, with a **Jump to** picker that scrolls to an open worker or critic.
-  **Talk** switches back without losing drafts or scroll position. Escape leaves Status, then exits full screen,
-  then closes Talk; closing Talk stops status polling.
+  dialog with its own **Close** button and a **Full Screen** button that expands it. In full screen there is a single
+  **Exit Full Screen** button, which closes Talk and returns to the board. While Talk is expanded, **Status** swaps
+  the conversation for the team status board in the same pane, refreshing it every 5 seconds; the header dropdown
+  stays available as a **Jump to** picker that scrolls to an open worker or critic without changing the current chat.
+  **Talk** switches back to the conversation, where the dropdown selects who to talk to, without losing drafts or
+  scroll position. Escape closes expanded Talk, and closing Talk stops status polling.
 - **Gates**: plan approval, milestone approval, milestone changes (started with **Change milestones**, showing old
   and new lists side by side), manager questions (with selectable options and free text), pauses, and operational
   gates (opened on repeated silence or model failure). When multiple answer gates are open, Orch collects your
