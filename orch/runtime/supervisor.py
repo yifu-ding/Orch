@@ -1,7 +1,7 @@
 """Supervisor (SIL-1..5, MSG-5, JOB-2, 5..8, REC-10): everything that is decided from time and state. Pure.
 
-Timers follow "Timers" in contracts.py. They run on Tick; a run's own start (`orch_started`) limits all of them, so
-nothing counts time from before this Orch began. Lost jobs are found when the engine reports JobsChecked.
+Timers follow "Timers" in contracts.py. They run on Tick. Frozen turns retain their saved activity time across
+controller restarts; other timers use `orch_started` as a lower bound. Lost jobs are found on JobsChecked.
 """
 from __future__ import annotations
 
@@ -197,11 +197,20 @@ class _Timers:
                     or a.tools or s.running_jobs(a.id) or a.failed_why or holds or a.stopped_by_user
                     or (a.switch and a.switch.step in (SwitchStep.TESTING, SwitchStep.OPENING))):
                 continue
-            quiet = self.now - self.base(a.last_output, a.frozen_restart, a.retry.until if a.retry else 0.0)
+            # A controller reload is not agent activity. Preserve the saved silence interval, including the
+            # once-per-turn recovery marker. A retry already accepted as a running turn is not a new wait.
+            waiting_until = a.retry.until if a.retry and not a.retry.awaiting_reply else 0.0
+            activity = max((t for t in (a.last_output or a.writing_since, a.frozen_restart, waiting_until) if t),
+                           default=self.start)
+            quiet = self.now - activity
             if quiet < s.settings.frozen_after:
                 continue
             if not a.frozen_restart:
                 self.out.actions.append(RestartSession(a.id, True))
+                lead = s.manager
+                if lead and lead.is_open and a.role in (Role.WORKER, Role.CRITIC):
+                    self.out.add(Tell, lead.id, TextKey.AGENT_STALLED,
+                                 {"agent": a.id, "minutes": int(quiet // 60)}, needs_answer=False)
             elif a.role == Role.WORKER:
                 self.out.actions.append(FailAgent(a.id, FailCause.FROZEN))
             else:

@@ -346,6 +346,11 @@ class _Decide:
         """The time `until` has come, outside a switch."""
         r, t = a.retry, self.s.turns.get(a.id)
         assert r is not None
+        # MSG-5's retry has no interrupted turn. Once a new turn starts, its silence is handled by SIL-4;
+        # retaining the expired reply deadline here would leave the dashboard waiting forever.
+        if (_running(t) and not r.turn and r.awaiting_reply and r.why == FailCause.NO_ANSWER.value
+                and not r.cli_resume and not self.blocked(a) and HoldReason.SEND_FAILED not in a.holds):
+            return self.retry(a, None)
         frozen = _running(t) and t is not None and t.id == r.turn
         if frozen and a.last_output > r.until:  # it writes again
             return self.retry(a, None)

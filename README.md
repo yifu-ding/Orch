@@ -192,6 +192,9 @@ orch stop . --agents                  # close Orch and stop all running agents a
 - **Clean restart.** Closing Orch (Ctrl-C or `orch stop`; the dashboard has no close button) leaves running agents and background jobs alive.
   `orch run --resume` reconnects to the running processes, catches up on any output written while Orch was closed,
   and continues without duplicating messages.
+- **Stalled agents.** Restarting Orch does not reset an agent's silence timer, and an expired waiting-for-reply state
+  clears once a new turn starts. When a worker or critic has no output for `frozen_after` (40 minutes) with no tool call
+  or job running, the manager is notified to send another agent to check its log, process, and provider connection.
 
 ## The dashboard
 
