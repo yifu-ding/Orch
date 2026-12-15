@@ -608,10 +608,14 @@ global.SC = {
     assert.strictEqual(posts.length, 5);
     assert.ok($('toast').textContent.includes('1 of 4 requests accepted'));
   },
-  async startAgents({assert, $, click, lastPost, getState, setState, refresh}) {
+  async startAgents({assert, $, click, lastPost, getState, setState, refresh, byText}) {
     const s = getState(); s.agents['worker-1'].stopped_by_user = true; setState(s); await refresh();
     assert.strictEqual($('stopbtn').textContent, 'Start agents');
     await click($('stopbtn')); assert.deepStrictEqual([lastPost().type, lastPost().agents], ['StartAgents', []]);
+    const card = $('team').all().find(el => el.className.startsWith('agent status-row-') && el.textContent.includes('Worker 1'));
+    await click(card.all().find(el => el.className.includes('agent-details-button')));
+    await click(byText($('dlg-b'), 'Resume'));
+    assert.deepStrictEqual([lastPost().type, lastPost().agents], ['ResumeAgents', ['worker-1']]);
   },
   async workerControls({assert, $, byText, click, lastPost}) {
     const card = $('team').all().filter(e => e.className.split(' ').includes('agent')).find(c => c.textContent.includes('Worker 1'));

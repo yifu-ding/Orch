@@ -256,3 +256,32 @@ class TestControls(RuntimeCase):
         register = self.path / "decisions.md"
         self.assertTrue(register.is_file(), "night decision was not saved")
         self.assertIn("Blue", register.read_text())
+
+    def test_REC_9_ResumeAgents_reopens_the_saved_session_idle(self):
+        worker = self.cli(W1).script(Reply("First pass running.", ends=False), "Follow-up.")
+        self.cli(MANAGER).script(tell(W1, "Begin.") + QUIET)
+        self.start()
+        self.assign()
+        self.advance(2)
+        session = self.state.agents[W1].session.session_id
+        self.assertEqual(self.state.agents[W1].status, C.AgentStatus.WRITING)
+        self.assertTrue(self.engine.submit(C.StopAgents(at=self.clock.now(), id="stop-1"))["ok"])
+        self.advance(2)
+        self.assertTrue(self.state.agents[W1].stopped_by_user)
+        self.assertTrue(self.engine.submit(C.ResumeAgents(at=self.clock.now(), id="resume-1"))["ok"])
+        self.advance(2)
+        self.assertFalse(self.state.agents[W1].stopped_by_user)
+        self.assertEqual((self.state.agents[W1].session.session_id, self.state.agents[W1].status),
+                         (session, C.AgentStatus.IDLE))
+        self.assertEqual(len(worker.starts), 2)
+        self.assertEqual(worker.starts[-1][1].session_id, session)
+        self.assertEqual(self.messages(W1, key=C.TextKey.RESTART_CONTINUE), [])
+        self.assertTrue(self.state.agents[W1].resume_idle)
+        # Start, unlike Resume, lets the unfinished turn go on
+        self.assertTrue(self.engine.submit(C.StopAgents(at=self.clock.now(), id="stop-2"))["ok"])
+        self.advance(2)
+        self.assertTrue(self.engine.submit(C.StartAgents(at=self.clock.now(), id="start-2"))["ok"])
+        self.advance(2)
+        self.assertEqual(len(self.incoming(W1, key=C.TextKey.RESTART_CONTINUE)), 1)
+        self.assertEqual(len(worker.starts), 3)
+        self.assertFalse(self.state.agents[W1].resume_idle)

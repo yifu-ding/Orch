@@ -593,6 +593,13 @@ class TestJobs(Base):
         self.assertFalse(self.a("worker-2").stopped_by_user)
         self.fact(StartAgents, "")
         self.assertFalse(self.a().stopped_by_user)
+        self.fact(StopAgents, "", agents=("worker-1",))
+        self.fact(ResumeAgents, "")
+        self.assertFalse(self.a().stopped_by_user)
+        self.act(RestartSession("worker-1", idle=True))
+        self.assertTrue(self.a().resume_idle)
+        self.act(RestartSession("worker-1"))
+        self.assertFalse(self.a().resume_idle)
 
 
 class TestWorkers(Base):

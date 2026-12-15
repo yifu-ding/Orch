@@ -46,7 +46,7 @@ from .contracts import (
     RestartSession, Retry, Role, SaveChoice, Send, SendFailed, SessionChange, SessionChanged, SessionRef,
     AssignmentSummary, FixerSchedule, SetDiscussion, SetFinished, SetLifecycle, SetMilestones, SetWatch, Lifecycle, SmokeTest, Snapshot,
     StartAgents, StartSwitch, StopAgents, StopJob, SwitchReason, SwitchStep, Tell, Text, TextKey, Tick, ToolEnd,
-    ToolStart, Trigger, Turn, TurnEnded, TurnStarted, TurnStatus, WakeWorker, from_dict, redact, to_dict)
+    ToolStart, Trigger, Turn, TurnEnded, TurnStarted, TurnStatus, WakeWorker, ResumeAgents, from_dict, redact, to_dict)
 
 KEEP_MESSAGES, KEEP_GATES, KEEP_JOBS, KEEP_INTENTS = 300, 50, 50, 50  # closed ones kept in the state
 KEEP_KEYS = 2000  # handled event keys kept in the state; half of them move to the archive when it is full
@@ -504,6 +504,12 @@ class _Change:
             if a:
                 a.stopped_by_user = False
 
+    def _on_ResumeAgents(self, ev: ResumeAgents, _a: Optional[Agent], at: float) -> None:
+        for i in ev.agents or list(self.s.agents):
+            a = self.agent(i)
+            if a:
+                a.stopped_by_user = False
+
     # ---------------------------------------------------------------------------------------- actions
 
     def actions(self, actions: Sequence[Action]) -> None:
@@ -711,8 +717,10 @@ class _Change:
 
     def _do_RestartSession(self, a: RestartSession) -> None:
         g = self.agent(a.agent)
-        if g and a.frozen:
-            g.frozen_restart = self.now
+        if g:
+            if a.frozen:
+                g.frozen_restart = self.now
+            g.resume_idle = a.idle
 
     def _do_SmokeTest(self, a: SmokeTest) -> None:
         g = self.agent(a.agent)

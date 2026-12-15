@@ -825,6 +825,7 @@ class Agent:
     frozen_restart: float = 0.0  # [supervisor] SIL-4: restarted once in this turn; [fact] 0 after a turn ended ok
     last_smoke: float = 0.0  # [engine] last smoke test (REC-6)
     stopped_by_user: bool = False  # [engine] SIL-1, REC-9
+    resume_idle: bool = False  # [engine] ResumeAgents: a session opened after it gets no RESTART_CONTINUE
     discussion_end_notice: str = ""  # end command id until the manager takes the reminder
 
     queued_model: Optional[Choice] = None
@@ -1738,6 +1739,13 @@ class StartAgents(UserCommand):
 
 
 @dataclass(frozen=True)
+class ResumeAgents(UserCommand):
+    """REC-9. Like StartAgents, but the reopened sessions get no prompt: an unfinished turn stays cut, and the agent
+    is idle until something is sent to it."""
+    agents: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class StopOrch(UserCommand):
     """Close Orch; agents=True also stops the agents (assumption 5)."""
     agents: bool = False
@@ -1971,11 +1979,12 @@ class RestartSession(Action):
     """Engine: stop the agent's CLI if it runs, drain its events, open its saved session again with its choice (no second
     CLI ever). Recovery lets an unfinished turn go on: RESTART_CONTINUE (continues = that turn) when the CLI is open
     again after this, StartAgents, a restart after StopOrch(agents=True), TerminalClose or a failed switch; not for an
-    interrupt the user made inside a terminal.
-    Store: frozen_restart = now if `frozen`."""
+    interrupt the user made inside a terminal, and not after ResumeAgents (`idle`: the agent stays idle).
+    Store: frozen_restart = now if `frozen`; resume_idle = `idle`."""
     emitters: ClassVar[Tuple[str, ...]] = ("supervisor", "recovery")
     agent: str = ""
     frozen: bool = False
+    idle: bool = False
 
 
 @dataclass(frozen=True)

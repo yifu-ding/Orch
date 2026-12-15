@@ -595,10 +595,11 @@ class Engine:
             return [C.CompactWorkerSession(ev.agent, snap.agents[ev.agent].session.session_id, ev.id)]
         if isinstance(ev, C.StopOrch):
             return [C.CommandReply(ev.id, data={"stop_orch": True, "stop_agents": ev.agents})]
-        if isinstance(ev, (C.StopAgents, C.StartAgents)):
+        if isinstance(ev, (C.StopAgents, C.StartAgents, C.ResumeAgents)):
             agents = getattr(ev, "agents", ()) or tuple(snap.agents)
-            if isinstance(ev, C.StartAgents):
-                return [C.RestartSession(i) for i in agents if i in snap.agents and snap.agents[i].is_open
+            if isinstance(ev, (C.StartAgents, C.ResumeAgents)):
+                idle = isinstance(ev, C.ResumeAgents)
+                return [C.RestartSession(i, idle=idle) for i in agents if i in snap.agents and snap.agents[i].is_open
                         and C.HoldReason.STOPPED in snap.agents[i].holds] + [
                             C.ReleaseAgent(i, C.HoldReason.STOPPED) for i in agents if i in snap.agents
                         ] + [C.CommandReply(ev.id)]

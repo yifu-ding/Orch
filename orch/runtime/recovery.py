@@ -650,7 +650,10 @@ class _Decide:
                 self.resumed(a)
 
     def resumed(self, a: Agent) -> None:
-        """The program is open again (SIL-4, StartAgents, after a terminal, ...): an unfinished turn goes on."""
+        """The program is open again (SIL-4, StartAgents, after a terminal, ...): an unfinished turn goes on, unless
+        the user asked to resume the session idle (ResumeAgents): then nothing is sent."""
+        if a.resume_idle:
+            return
         t = self.unfinished(a)
         if t is None or a.retry or a.failed_why or any(m.continues for m in self.waiting(a)):
             return

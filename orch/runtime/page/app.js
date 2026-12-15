@@ -705,8 +705,10 @@
       on: { click: ev => workerAct(type, a, ev.currentTarget) } },
       { WorkerClose: "Close", WorkerReopen: "Reopen worker", WorkerDelete: "Delete" }[type])));
     if (a.lifecycle === "open") controls.append(a.stopped_by_user
-      ? h("button", { type: "button", class: "link", title: "Resume this agent in its saved session", on: { click: act("StartAgents", { agents: [a.id] }) } }, "Start")
+      ? h("button", { type: "button", class: "link", title: "Reopen this agent in its saved session; an unfinished turn goes on", on: { click: act("StartAgents", { agents: [a.id] }) } }, "Start")
       : h("button", { type: "button", class: "link danger-link", title: "Stop this agent and its jobs", on: { click: act("StopAgents", { agents: [a.id] }) } }, "Stop"));
+    if (a.lifecycle === "open" && a.stopped_by_user)
+      controls.append(h("button", { type: "button", class: "link", title: "Reopen this agent in its saved session without a prompt; it stays idle until you write to it", on: { click: act("ResumeAgents", { agents: [a.id] }) } }, "Resume"));
     return controls;
   }
   async function openAgent(id) {
