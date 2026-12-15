@@ -65,9 +65,10 @@ def _observe(entry: dict, checked: list[str], now: float) -> None:
 
 
 def observe(state: dict) -> None:
-    if not state.get("run", {}).get("workspace"):
+    run = state.get("run", {})
+    if not run.get("workspace") or not run.get("id"):
         return
-    root = Path(state["run"]["workspace"]).resolve()
+    root = Path(run["workspace"]).resolve()
     boards = []
     for item in state.get("milestones", []):
         if item.get("status") == "dropped":
@@ -77,7 +78,7 @@ def observe(state: dict) -> None:
         except (OSError, ValueError):
             continue
     if boards:
-        with history(root, state["run"]["id"]) as data:
+        with history(root, run["id"]) as data:
             for key, checked in boards:
                 _observe(data.setdefault(key, {}), checked, time.time())
 
