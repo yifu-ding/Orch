@@ -21,8 +21,11 @@
   let receipts = []; // Committed changes newer than the last server snapshot.
   const applyingTalk = new Map(), sendingTalk = new Set(), acknowledgedTalk = new Map();
   let who = "manager";          // the talk panel's recipient
-  let inboxKey, seen, modalRefresh = null;
+  let talkFullscreen = false;
+  let talkView = "chat", talkNavigation = 0, statusGeneration = 0, statusTimer;
+  let statusJump = "", statusJumpPending = false;
   const unread = new Map();
+  let inboxKey, seen, modalRefresh = null, statusTalkPosition = null;
   let goldText = null, auditText = null, auditNotes = null, goldEdit = false, notesEdit = false, lastSide = 0;
 
   // ---------------------------------------------------------------------------------------------- small tools
@@ -604,15 +607,6 @@
     return h("button", { type: "button", class: "sm", on: {
       click: act("RetryAgent", { agent: a.id, retry_until: a.retry.until }) } }, "Retry now");
   }
-  function talkButton(a, close) {
-    if (a.role === "monitor" || a.lifecycle !== "open") return null;
-    const count = unread.get(a.id) || 0;
-    const label = "Talk to " + nm(a.id) + (count ? ", " + count + " unread" : "");
-    return h("button", {type: "button", class: "link agent-talk", title: label, "aria-label": label,
-      "aria-current": String(!$("talk").hidden && who === a.id),
-      on: {click: () => close ? close("talk") : openTalk(a.id)}}, "Talk",
-      count ? h("span", {class: "badge"}, String(count)) : null);
-  }
   function agentCard(a) {
     const name = nm(a.id), role = ROLE[a.role] || "", status = agentSummaryState(a), model = agentModel(a);
     const jobs = activeJobs(a.id), job = jobs[jobs.length - 1];
@@ -626,7 +620,6 @@
         store.set("orch-team-open", JSON.stringify(Array.from(openAgents)));
         fold.setAttribute("aria-expanded", String(open));
         panel.hidden = !open;
-        if (talk) (open ? actions : card).insertBefore(talk, null);
         syncTeamCardsButton(agentList());
       } } },
         h("span", { class: "agent-fold-mark", "aria-hidden": "true" }),
@@ -641,10 +634,14 @@
     if (tags.length) panel.append(h("div", { class: "agent-line tags" }, tags.join(" · ")));
     if (assignment) panel.append(h("div", { class: "agent-line inline-assignment" },
       assignmentTag(), h("span", { class: "assignment-preview" }, assignment)));
-    const actions = agentActions(a), talk = talkButton(a);
+    const actions = agentActions(a);
     panel.append(actions);
     const card = h("div", { class: "agent status-row-" + a.status + (a.status === "closed" ? " closed" : "") },
       fold,
+      talkFullscreen && a.role !== "monitor" && a.lifecycle === "open" ? h("button", {
+        type: "button", class: "link agent-quick-talk", title: "Talk to " + name,
+        "aria-label": "Talk to " + name, on: {click: () => openTalk(a.id)} }, "Talk",
+        unread.get(a.id) ? h("span", {class: "badge"}, String(unread.get(a.id))) : null) : null,
       a.can_retry_now ? h("div", { class: "agent-retry" }, retryNowButton(a)) : null,
       a.choice?.backend === "qwen" && a.buffered_at && a.status === "waiting_job"
         ? h("div", { class: "agent-job-preview" }, "Input sent · awaiting CLI turn") : null,
@@ -655,7 +652,6 @@
       h("button", { type: "button", class: "icon agent-details-button", title: "Open " + name + " details",
         "aria-label": "Open " + name + " details", "aria-haspopup": "dialog", on: { click: () => openAgent(a.id) } }, "…"),
       panel);
-    if (talk) (opened ? actions : card).append(talk);
     return card;
   }
   function insertButton(a, id) {
@@ -728,10 +724,9 @@
         ["transient", "other"].includes(a.retry.error) && a.lifecycle === "open")
       controls.append(h("button", { type: "button", class: "link", on: {
         click: act("RetryAgent", { agent: a.id, repaired: true }) } }, "Test repaired connection"));
-    if (close) {
-      const talk = talkButton(a, close);
-      if (talk) controls.append(talk);
-    }
+    if (a.role !== "monitor" && a.lifecycle === "open") controls.append(h("button", { type: "button", class: "link", title: "Talk to " + name,
+      on: { click: () => close ? close("talk") : openTalk(a.id) } }, "Talk",
+      unread.get(a.id) ? h("span", {class: "badge"}, String(unread.get(a.id))) : null));
     controls.append(h("button", { type: "button", class: "link", title: "Choose the model for " + name,
       on: { click: () => close ? close("model") : openModel(a.id) } }, "Model"));
     if (close) {  // only the details dialog supplies a close callback
@@ -831,15 +826,16 @@
   }
   function renderTeam() {
     const list = agentList(), t = Math.floor(nowSrv() / 60);
-    $("workspace").classList.toggle("team-folded", teamFolded);
+    const folded = teamFolded && !talkFullscreen;
+    $("workspace").classList.toggle("team-folded", folded);
     syncTeamCardsButton(list);
     const fb = $("teamfold");
-    fb.setAttribute("aria-expanded", teamFolded && $("talk").hidden ? "false" : "true");
-    fb.title = !$("talk").hidden ? "Close team" : teamFolded ? "Show the team" : "Fold the team into a narrow strip";
+    fb.hidden = talkFullscreen;
+    fb.setAttribute("aria-expanded", folded ? "false" : "true");
+    fb.title = folded ? "Show the team" : "Fold the team into a narrow strip";
     fb.setAttribute("aria-label", fb.title);
-    fb.textContent = !$("talk").hidden ? "×" : teamFolded ? "‹" : "›";
-    const folded = teamFolded && $("talk").hidden;
-    const sig = JSON.stringify([folded, [...unread], $("talk").hidden ? null : who, list, S.jobs, t, folded ? [] : list.map(a => [assignmentText(a), L.agentTags(a, S)])]);
+    fb.textContent = folded ? "‹" : "›";
+    const sig = JSON.stringify([folded, talkFullscreen, list, S.jobs, t, [...unread], list.map(a => [assignmentText(a), L.agentTags(a, S)])]);
     paint($("team"), sig, () => teamCards(list, agents(), folded ? railDot : agentCard));
     if (!list.length) $("team").textContent = "No agents yet.";
   }
@@ -1442,13 +1438,32 @@
     return agentList().filter(a => a.role !== "monitor" && a.lifecycle === "open").map(a => a.id);
   }
   function openTalk(id) {
-    if (id) { who = id; sideView = null; }
-    if ($("talk").hidden) $("talk").insertBefore($("teamcard"), null);
-    showTalkTeam(false);
+    const returning = talkView === "status" && (!id || id === who);
+    talkNavigation++;
+    if ($("status-panel").open) $("status-panel").close();
+    setTalkView("chat");
+    if (id) { who = id; if (!returning) sideView = null; }
     $("talk").hidden = false;
     $("talkbtn").setAttribute("aria-expanded", "true");
-    renderTalk(true);
+    renderTalk(!returning);
+    markSeen();
     $("talkin").focus();
+  }
+  function setTalkFullscreen(on) {
+    const log = $("talklog"), scrollTop = log.scrollTop, nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 48;
+    if (!on && talkView === "status") setTalkView("chat");
+    talkFullscreen = !!on;
+    document.documentElement.dataset.talkFullscreen = String(talkFullscreen);
+    $("teamstatus").setAttribute("aria-haspopup", talkFullscreen ? "false" : "dialog");
+    if (talkFullscreen && $("status-panel").open) {
+      $("status-panel").close(); setTalkView("status"); refreshStatusBoard();
+    }
+    $("talkfullscreen").textContent = talkFullscreen ? "Exit Full Screen" : "Full Screen";
+    $("talkfullscreen").setAttribute("aria-pressed", String(talkFullscreen));
+    $("talkwindow").setAttribute("aria-modal", String(!talkFullscreen));
+    renderTeam();
+    fitTalkInput();
+    log.scrollTop = nearBottom ? log.scrollHeight : scrollTop;
   }
   async function closeTalk() {
     if (closingTalk) return;
@@ -1462,7 +1477,8 @@
         if (!reply.closed) toast("Restart Orch to enable ending side chats when Talk closes.");
         forgetSide(view);
       }
-      $("workspace").insertBefore($("teamcard"), $("timeline-card"));
+      setTalkView("chat");
+      if (talkFullscreen) setTalkFullscreen(false);
       $("talk").hidden = true;
       $("talkbtn").setAttribute("aria-expanded", "false");
       $("talkbtn").focus();
@@ -1473,10 +1489,7 @@
     }
   }
   function latestSeq() { return S.latest_seq ?? messages().at(-1)?.seq ?? 0; }
-  function showTalkTeam(open) {
-    $("talk").classList.toggle("show-team", open);
-    $("talkteam").setAttribute("aria-expanded", String(open));
-  }
+  function markSeen() { renderBadge(); }
   function renderBadge() {
     if (!S) return;
     const key = "orch-seen:" + S.run.id;
@@ -1500,7 +1513,7 @@
       const last = seen.agents[id] ?? seen.baseline;
       const fresh = seqs.filter(seq => seq > last);
       if (!fresh.length) continue;
-      if (!$("talk").hidden && !sideView && loaded && id === who && !document.hidden) {
+      if (!$("talk").hidden && talkView === "chat" && !sideView && loaded && id === who && !document.hidden) {
         seen.agents[id] = latestSeq();
         store.set(key, JSON.stringify(seen));
       } else {
@@ -1509,7 +1522,6 @@
       }
     }
     paint($("talkbadge"), String(total), () => total ? h("span", {class: "badge"}, String(total)) : []);
-    paint($("talkteam"), String(total), () => ["Team", total ? h("span", {class: "badge"}, String(total)) : []]);
     renderTeam();
   }
   let talkPage, sideView, closingTalk = false;
@@ -1522,7 +1534,7 @@
     if (sideView === view) sideView = null;
   }
   async function refreshSide(view = sideView) {
-    if (!view || view !== sideView || !view.opened || view.loading || closingTalk || $("talk").hidden) return;
+    if (!view || view !== sideView || !view.opened || view.loading || closingTalk || $("talk").hidden || talkView !== "chat") return;
     view.loading = true;
     try {
       const data = await getJson("api/side-chat?" + new URLSearchParams({agent: view.agent, opening: view.opening, limit: view.limit}));
@@ -1569,7 +1581,7 @@
         h("div", {class: "b"}, md(m.body))))] :
       h("p", {class: "empty"}, "Private side chat. Write below."));
     if (changed && near) log.scrollTop = log.scrollHeight;
-    $("talk-h").textContent = "Side chat with";
+    $("talk-h").textContent = talkView === "status" ? "Jump to" : "Side chat with";
     $("talkstatus").textContent = view.status || "";
     busy($("talksend"), !view.opened || closingTalk || sendingTalk.has(view));
   }
@@ -1610,14 +1622,13 @@
   function renderTalk(force) {
     const ids = talkable();
     if (ids.indexOf(who) < 0) who = ids[0] || "manager";
-    paint($("talkwho"), JSON.stringify(ids.map(nm)), () => ids.map(i => h("option", { value: i }, nm(i))));
-    if ($("talkwho").value !== who) $("talkwho").value = who;
+    renderTalkPicker();
     if (sideView && sideView.agent !== who) sideView = null;
     const key = draftKey();
     if (force || $("talkin").dataset.who !== key) { $("talkin").dataset.who = key; $("talkin").value = drafts[key] || ""; fitTalkInput(); }
     $("sidechat").setAttribute("aria-pressed", String(!!sideView));
     $("sidechat").textContent = sideView ? "Main chat" : "Side chat";
-    $("talkacts").hidden = $("talkinfo").hidden = !!sideView;
+    $("talkacts").hidden = $("talkinfo").hidden = !!sideView || talkView === "status";
     renderBadge();
     if ($("talk").hidden) return;
     if (sideView) { renderPrivateTalk(sideView); return; }
@@ -1657,8 +1668,13 @@
     const fresh = force || box._who !== who;   // just opened, or another agent: start at the newest
     box._who = who;
     if (changed && (near || fresh)) box.scrollTop = box.scrollHeight;
-    if (fresh) setTimeout(() => { box.scrollTop = box.scrollHeight; }, 0);   // again once the window is laid out
-    $("talk-h").textContent = "Talk to";
+    if (fresh) {
+      const navigation = talkNavigation, agent = who;
+      setTimeout(() => {
+        if (talkView === "chat" && who === agent && navigation === talkNavigation) box.scrollTop = box.scrollHeight;
+      }, 0);   // again once the window is laid out, unless the user changed views
+    }
+    $("talk-h").textContent = talkView === "status" ? "Jump to" : "Talk to";
     if (applyingTalk.has(who) && (!disc || disc.started !== applyingTalk.get(who) || disc.phase !== "open")) applyingTalk.delete(who);
     const applying = applyingTalk.has(who) || disc?.phase === "applying";
     const changing = discussionChanges.has(who);
@@ -2037,21 +2053,32 @@
     wireTalkResize();
     window.addEventListener("resize", fitTalkInput);
     for (const d of [$("dlg"), $("dlg2")]) dismissOnBackdrop(d, () => d.close());
-    dismissOnBackdrop($("talk"), closeTalk);
-    $("talkbtn").addEventListener("click", () => openTalk());
+    dismissOnBackdrop($("talk"), () => { if (!talkFullscreen) closeTalk(); });
+    $("talkbtn").addEventListener("click", () => {
+      openTalk(Object.values(agents()).find(a => a.role === "manager")?.id || "manager");
+      setTalkFullscreen(true);
+    });
     $("talkclose").addEventListener("click", closeTalk);
-    $("talkteam").addEventListener("click", () => showTalkTeam(true));
+    $("talkfullscreen").addEventListener("click", () => {
+      if (!closingTalk && !$("talk").hidden) setTalkFullscreen(!talkFullscreen);
+    });
     document.addEventListener("visibilitychange", renderBadge);
     $("sidechat").addEventListener("click", toggleSide);
     setInterval(() => refreshSide(), 2000);
     $("talksend").addEventListener("click", sendTalk);
-    $("talkwho").addEventListener("change", e => openTalk(e.target.value));
+    $("talkwho").addEventListener("change", e => {
+      if (talkView === "status") {
+        statusJump = e.target.value; statusJumpPending = !!statusJump; jumpToStatus();
+      } else openTalk(e.target.value);
+    });
     $("talkin").addEventListener("input", e => { drafts[draftKey()] = e.target.value; fitTalkInput(); saveDrafts(); });
     $("talkin").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendTalk(); } });
-    document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("talk").hidden && !$("dlg").open && !$("dlg2").open && !$("status-panel").open) {
-        if ($("talkteam").getAttribute("aria-expanded") === "true") showTalkTeam(false);
-        else closeTalk();
-      } });
+    document.addEventListener("keydown", e => {
+      if (e.key === "Escape" && !$("talk").hidden && !$("dlg").open && !$("dlg2").open && !$("status-panel").open) {
+        if (talkView === "status") openTalk(who);
+        else if (talkFullscreen) setTalkFullscreen(false); else closeTalk();
+      }
+    });
     document.addEventListener("click", e => document.querySelectorAll("details.menu[open]").forEach(menu => {
       if (!menu.contains(e.target)) menu.open = false;
     }));
@@ -2074,7 +2101,13 @@
     $("updatebtn").addEventListener("click", updateOrch);
     $("runsbtn").addEventListener("click", runs);
     $("addworker").addEventListener("click", addWorker);
-    $("teamstatus").addEventListener("click", () => $("status-panel").open ? $("status-panel").close() : openStatusBoard());
+    $("teamstatus").addEventListener("click", () => {
+      if (talkFullscreen && !$("talk").hidden) {
+        if (talkView === "status") { openTalk(who); return; }
+        if ($("status-panel").open) $("status-panel").close();
+        setTalkView("status"); refreshStatusBoard();
+      } else if ($("status-panel").open) $("status-panel").close(); else openStatusBoard();
+    });
     $("status-close").addEventListener("click", () => $("status-panel").close());
     $("status-panel").addEventListener("keydown", e => {
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); $("status-panel").close(); }
@@ -2091,7 +2124,7 @@
       refresh();
       modal("Trash", box, [{label: "Close", value: ""}], refresh);
     });
-    $("teamfold").addEventListener("click", () => $("talk").hidden ? setTeamFolded(!teamFolded) : showTalkTeam(false));
+    $("teamfold").addEventListener("click", () => setTeamFolded(!teamFolded));
     $("changems").addEventListener("click", changeMilestones);
     $("themebtn").addEventListener("click", () => {
       const r = document.documentElement, dark = r.dataset.theme ? r.dataset.theme === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
@@ -2120,29 +2153,102 @@
     } catch (e) { toast("Could not load the full report."); }
   }
 
+  function renderTalkPicker() {
+    const status = talkView === "status";
+    const ids = status ? agentList().filter(a => ["worker", "critic"].includes(a.role) && a.lifecycle === "open").map(a => a.id) : talkable();
+    const select = $("talkwho");
+    paint(select, JSON.stringify([status, ids.map(id => [id, nm(id)])]), () => [
+      status ? h("option", {value: ""}, "Choose an agent") : null,
+      ids.map(id => h("option", {value: id}, nm(id))),
+    ]);
+    if (status && statusJump && !ids.includes(statusJump)) { statusJump = ""; statusJumpPending = false; }
+    select.value = status ? statusJump : who;
+    select.hidden = false;
+    select.setAttribute("aria-label", status ? "Jump to agent status" : "Who to talk to");
+  }
+  function statusHeading(id) {
+    const a = agents()[id];
+    if (!a) return null;
+    const normalize = text => String(text || "").trim().toLowerCase().replace(/[\s_]+/g, "-");
+    const headings = Array.from($("talk-status-content").querySelectorAll("h2"));
+    for (const name of [a.team_name, a.id, nm(id)]) {
+      if (!name) continue;
+      const heading = headings.find(node => normalize(node.textContent) === normalize(name));
+      if (heading) return heading;
+    }
+    return null;
+  }
+  function jumpToStatus() {
+    if (talkView !== "status" || !statusJump) return;
+    const content = $("talk-status-content"), heading = statusHeading(statusJump);
+    if (!heading) return; // A selection made while loading is applied when the status arrives.
+    content.querySelectorAll("h2").forEach(node => node.classList.remove("status-jump-target"));
+    heading.classList.add("status-jump-target");
+    content.scrollTop = Math.max(0, content.scrollTop + heading.getBoundingClientRect().top - content.getBoundingClientRect().top - 8);
+    statusJumpPending = false;
+  }
+  function setTalkView(view) {
+    if (view === "status" && talkView !== "status") {
+      talkNavigation++;
+      const log = $("talklog");
+      statusTalkPosition = {who, top: log.scrollTop, near: log.scrollHeight - log.scrollTop - log.clientHeight < 48};
+    }
+    talkView = view;
+    const status = view === "status";
+    $("talkwindow").dataset.view = view;
+    $("talk-h").textContent = status ? "Jump to" : "Talk to";
+    for (const id of ["sidechat", "talkacts", "talkinfo", "talklog", "talkstatus", "talk-compose"])
+      $(id).hidden = status;
+    renderTalkPicker();
+    $("talk-status-view").hidden = !status;
+    $("teamstatus").setAttribute("aria-expanded", String(status || $("status-panel").open));
+    $("teamstatus").textContent = status ? "Talk" : "Status";
+    $("teamstatus").title = status ? "Return to the conversation" : "Open the team status board";
+    if (!status && !$("status-panel").open) { statusGeneration++; clearTimeout(statusTimer); }
+    if (!status && statusTalkPosition) {
+      const log = $("talklog");
+      if (statusTalkPosition.who === who) log.scrollTop = statusTalkPosition.near ? log.scrollHeight : statusTalkPosition.top;
+      statusTalkPosition = null;
+    }
+    if (status) $("talk-status-content").focus();
+  }
   function openStatusBoard() {
-    const panel = $("status-panel"), content = $("status-content"), notice = $("status-notice");
-    const button = $("teamstatus");
-    let closed = false, timer;
+    const panel = $("status-panel"), button = $("teamstatus");
     panel.show();
     button.setAttribute("aria-expanded", "true");
     panel.addEventListener("close", () => {
-      closed = true;
-      clearTimeout(timer);
-      button.setAttribute("aria-expanded", "false");
+      button.setAttribute("aria-expanded", String(talkView === "status"));
+      if (talkView !== "status") { statusGeneration++; clearTimeout(statusTimer); }
       button.focus();
-    }, { once: true });
+    }, {once: true});
+    refreshStatusBoard();
+  }
+  function refreshStatusBoard() {
+    clearTimeout(statusTimer);
+    const generation = ++statusGeneration;
+    const embedded = talkView === "status" && !$("talk").hidden;
+    const content = $(embedded ? "talk-status-content" : "status-content");
+    const notice = $(embedded ? "talk-status-notice" : "status-notice");
+    const active = () => generation === statusGeneration &&
+      (embedded ? talkView === "status" && !$("talk").hidden : $("status-panel").open);
     if (!content.childElementCount) notice.textContent = "Loading…";
     async function refresh() {
       try {
-        const { text } = await getJson("api/team-status");
-        if (closed) return;
-        paint(content, text, () => md(text.replace(/^# Team status\s*\n/, ""), true));
+        const {text} = await getJson("api/team-status");
+        if (!active()) return;
+        const top = content.scrollTop;
+        const changed = paint(content, text, () => md(text.replace(/^# Team status\s*\n/, ""), true));
+        if (changed) content.scrollTop = top;
+        if (embedded) {
+          renderTalkPicker();
+          if (statusJumpPending) jumpToStatus();
+          else if (statusJump) statusHeading(statusJump)?.classList.add("status-jump-target");
+        }
         notice.textContent = "";
       } catch (e) {
-        if (!closed) notice.textContent = "Could not load the team status. Retrying…";
+        if (active()) notice.textContent = "Could not load the team status. Retrying…";
       }
-      if (!closed) timer = setTimeout(refresh, 5000);
+      if (active()) statusTimer = setTimeout(refresh, 5000);
     }
     refresh();
   }

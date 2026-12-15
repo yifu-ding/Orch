@@ -18,7 +18,7 @@
    <button id="stopbtn" type="button" class="quiet danger-text">Stop agents</button>
    <button id="updatebtn" type="button" class="quiet" title="Take in the new version of Orch and restart it; the agents carry on">Update</button>
    <button class="icon" id="themebtn" type="button" title="Switch between light and dark" aria-label="Switch between light and dark">◐</button>
-   <button class="pri" id="talkbtn" type="button" aria-haspopup="dialog" aria-expanded="false">Talk<span id="talkbadge"></span></button>
+   <button class="pri" id="talkbtn" type="button" aria-haspopup="dialog" aria-expanded="false" title="Open the manager's full-screen conversation">Full Screen<span id="talkbadge"></span></button>
   </div>
  </header>
  <div id="lost" class="banner lost" role="alert" hidden>Connection lost. Trying again&hellip;</div>
@@ -31,13 +31,13 @@
      <div class="section-head"><h2 id="prog-h">Milestones</h2><button type="button" class="link" id="changems">Change milestones</button></div>
      <div id="progress"></div>
     </section>
-    <aside id="teamcard" class="card team-card" aria-labelledby="team-h">
-     <div class="section-head"><h2 id="team-h">Team</h2><button class="link" type="button" id="teamstatus" aria-haspopup="dialog" aria-controls="status-panel" aria-expanded="false" title="Open the team status board">Status</button><span class="grow"></span><button class="link" type="button" id="teamcards" aria-controls="team">Expand all</button><button class="link" type="button" id="addworker">Add agent</button>
+    <aside class="card team-card" aria-labelledby="team-h">
+     <div class="section-head"><h2 id="team-h">Team</h2><button class="link" type="button" id="teamstatus" aria-haspopup="dialog" aria-controls="status-panel talk-status-view" aria-expanded="false" title="Open the team status board">Status</button><span class="grow"></span><button class="link" type="button" id="teamcards" aria-controls="team">Expand all</button><button class="link" type="button" id="addworker">Add agent</button>
       <button class="icon fold" type="button" id="teamfold" aria-controls="team" aria-expanded="true">›</button></div>
      <div id="team" class="team"></div>
      <button type="button" class="link" id="trash">Trash</button>
     </aside>
-    <section id="timeline-card" class="card timeline" aria-labelledby="msgs-h">
+    <section class="card timeline" aria-labelledby="msgs-h">
      <div class="section-head message-head"><h2 id="msgs-h" tabindex="-1">Messages</h2><span id="message-count" class="small mute"></span></div>
      <div id="message-filters">
       <div class="mfilter"><input type="search" id="msearch" placeholder="Search messages" aria-label="Search messages"></div>
@@ -62,14 +62,19 @@
  </main>
 </div>
 
-<div id="talk" hidden role="dialog" aria-modal="true" aria-labelledby="talk-h">
- <div class="win">
+<div id="talk" hidden>
+ <div class="win" id="talkwindow" role="dialog" aria-modal="true" aria-labelledby="talk-h">
   <div class="talk-top"><h2 id="talk-h">Talk to</h2><select id="talkwho" class="sm" aria-label="Who to talk to"></select>
-   <button type="button" class="sm" id="sidechat" aria-pressed="false">Side chat</button><span class="grow"></span><span id="talkacts" class="acts"></span><button type="button" class="sm" id="talkteam" aria-controls="teamcard" aria-expanded="false">Team</button><button type="button" class="sm" id="talkclose" title="Close Talk and end its side chats" aria-label="Close">Close</button></div>
+   <button type="button" class="sm" id="sidechat" aria-pressed="false">Side chat</button>
+   <span class="grow"></span><span id="talkacts" class="acts"></span><button type="button" class="sm" id="talkfullscreen" aria-pressed="false" title="Expand Talk and keep Team visible">Full Screen</button><button type="button" class="sm" id="talkclose" title="Close Talk and end its side chats" aria-label="Close">Close</button></div>
   <div id="talkinfo"></div>
+  <section id="talk-status-view" aria-label="Team status" hidden>
+   <p id="talk-status-notice" role="status"></p>
+   <div id="talk-status-content" role="region" aria-label="Team status" tabindex="0"></div>
+  </section>
   <div id="talklog" tabindex="0" aria-live="polite"></div>
   <small id="talkstatus" role="status"></small>
-  <div class="talk-compose">
+  <div class="talk-compose" id="talk-compose">
    <textarea id="talkin" rows="1" placeholder="Write here. Enter sends, Shift+Enter adds a line." aria-label="Your message"></textarea>
    <button type="button" class="pri" id="talksend" aria-label="Send" title="Send"><span aria-hidden="true">↑</span></button>
    <span id="talkresize" role="separator" tabindex="0" aria-orientation="horizontal" aria-controls="talkin" aria-label="Resize message box" aria-valuenow="0" title="Drag up to enlarge, or use the arrow keys"></span>
