@@ -308,10 +308,11 @@ class Board:
         if talk:
             agents = self.dashboard_state().get("agents", {})
             manager = agents.get(talk, {}).get("role") == "manager"
+            query_agent = "user" if manager else talk
             rows, more = [], True
             cursor = before
             while more and len(rows) <= limit:
-                batch, more = self.runtime.messages(before=cursor, limit=100, agent="user")
+                batch, more = self.runtime.messages(before=cursor, limit=5000, agent=query_agent)
                 if not batch:
                     break
                 rows.extend(sorted((m for m in batch if
@@ -333,7 +334,7 @@ class Board:
         matches = []
         cursor = 0
         while levels:
-            batch, more = self.runtime.messages(before=cursor, limit=500, q=search, agent=agent)
+            batch, more = self.runtime.messages(before=cursor, limit=5000, q=search, agent=agent)
             for m in batch:
                 if _message_level(m, roles) not in levels or _owner(m) in hidden:
                     continue
@@ -668,10 +669,10 @@ class Viewer:
         self.snapshot()
         if self._store is not None:
             return self._store.messages(before, limit, q, agent)
-        ms = [m for m in sorted(self._snap.messages.values(), key=lambda m: -m.seq)
+        ms = [m for m in sorted(self._snap.messages.values(), key=lambda m: m.seq)
               if (not before or m.seq < before) and (not q or q.lower() in m.body.lower())
               and (not agent or agent in (m.sender, m.recipient))]
-        return ms[:limit], len(ms) > limit
+        return (ms[-limit:] if limit else ms), bool(limit) and len(ms) > limit
 
 
 def _live_item(line: str) -> Optional[Dict[str, Any]]:
