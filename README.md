@@ -208,6 +208,14 @@ Start the dashboard with `orch run --serve [--open]` or inspect saved runs any t
     you, and what it writes to others is not sent. When you click **Apply**, it writes the others what you agreed;
     you can also end the discussion without applying.
   - Chatting with a **worker** is instant, and the conversation stays between you and the worker.
+- **Full-screen Talk and Status**: **Full Screen** in the header opens Talk with the manager expanded across the
+  window, keeping the live Team docked on the right. Quick **Talk** buttons on the Team cards switch agents without
+  leaving full screen, and badge counts show unread messages per agent. Outside full screen, Talk opens as a centered
+  dialog. The dialog's **Full Screen** button expands and restores the layout, and **Exit Full Screen** returns to
+  the centered dialog. While Talk is expanded, **Status** swaps the conversation for the team status board in the
+  same pane, refreshing it every 5 seconds, with a **Jump to** picker that scrolls to an open worker or critic.
+  **Talk** switches back without losing drafts or scroll position. Escape leaves Status, then exits full screen,
+  then closes Talk; closing Talk stops status polling.
 - **Gates**: plan approval, milestone approval, milestone changes (started with **Change milestones**, showing old
   and new lists side by side), manager questions (with selectable options and free text), pauses, and operational
   gates (opened on repeated silence or model failure). When multiple answer gates are open, Orch collects your
