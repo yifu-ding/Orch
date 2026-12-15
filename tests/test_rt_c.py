@@ -153,6 +153,14 @@ class TestCriticReplies(unittest.TestCase):
     def test_critic_review_wakes_the_manager(self):
         _, acts = routed(snapshot(), "critic", "Verdict: FAIL, item 2.")
         self.assertEqual([m.body for m in sent_to(acts, "manager")], ["Verdict: FAIL, item 2."])
+    def test_critic_user_chat_replies_to_user_not_manager(self):
+        _, acts = routed(snapshot(), "critic", "ok", triggers=["user_chat"])
+        m = assert_has(self, acts, ToUser, sender="critic", body="ok").message
+        self.assertEqual(m.trigger, Trigger.CRITIC)
+        assert_none(self, acts, Send, recipient="manager")
+        _, acts = routed(snapshot(), "critic", "Review.", triggers=["user_chat", "manager"])
+        assert_has(self, acts, Send, recipient="manager", key=TextKey.CRITIC_REPORT)
+        assert_none(self, acts, ToUser)
     def test_LAB_1_critic_has_no_message_label(self):
         snap = snapshot()
         _, acts = routed(snap, "critic", '<message to="manager">Hi</message>')
