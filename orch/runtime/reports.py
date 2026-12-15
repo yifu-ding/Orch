@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import mimetypes
+import json
 import re
+import shlex
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from ..boards import digest
+from . import report_history
 
 
 MAX_REPORT = 4 << 20
@@ -33,6 +37,9 @@ class Report:
     root: Path
     path: Path
     status: str
+    run: str = ""
+    milestone: str = ""
+    checklist: str = ""
 
     def metadata(self) -> dict:
         return {"path": self.path.relative_to(self.root).as_posix(), "status": self.status}
@@ -45,7 +52,8 @@ class Report:
     def document(self) -> dict:
         metadata = self.metadata()
         text = self.read()
-        return {**metadata, "text": text, "digest": digest(metadata["path"] + "\0" + text)}
+        return {**metadata, "text": text, "digest": digest(metadata["path"] + "\0" + text),
+                **report_history.freshness(self.root, self.run, self.milestone, metadata["path"], self.checklist)}
 
     def image(self, target: str) -> tuple[bytes, str]:
         if not any((match[1] or match[2]).strip(" <>") == target for match in EMBED.finditer(self.read())):
@@ -101,7 +109,8 @@ def catalog(state: dict, run_id: str) -> dict[str, Report]:
             status = "missing"
             if path.exists():
                 status = "ready" if path.is_file() and path.stat().st_size <= MAX_REPORT else "blocked"
-            entries[key] = Report(root, path, status)
+            item = next(item for item in milestones if item["id"] == key)
+            entries[key] = Report(root, path, status, run_id, key, item.get("checklist_path") or "")
         except (OSError, ValueError):
             entries[key] = Report(root, default, "blocked")
     return entries
@@ -123,12 +132,26 @@ def request_command(state: dict, body: dict) -> dict:
     prompts = Path(__file__).with_name("prompts")
     if action == "generate" and report.status == "missing":
         template = prompts / "milestone-report.md"
-    elif action == "revise" and report.status == "ready":
-        if body.get("base") != report.document()["digest"]:
+    elif action in ("revise", "update") and report.status == "ready":
+        document = report.document()
+        if body.get("base") != document["digest"]:
             raise ValueError("Report changed")
-        template = prompts / "milestone-report-changes.md"
+        if action == "update" and not document["update_available"]:
+            raise ValueError("Report is up to date")
+        template = prompts / ("milestone-report-update.md" if action == "update" else "milestone-report-changes.md")
     else:
         raise ValueError("Request does not match report status")
     text = template.read_text(encoding="utf-8").strip().format(
-        key=key, title=item["title"], request=body["request"].strip(), path=report.metadata()["path"])
+        key=key, title=item["title"], request=body["request"].strip(), path=report.metadata()["path"],
+        checklist=item.get("checklist_path") or "", generated_at=(
+            document.get("generated_at") if action == "update" else None),
+        new_items=json.dumps(document.get("new_completed_items", []), ensure_ascii=False) if action == "update" else "")
+    if action in ("generate", "update"):
+        command = ["env", "PYTHONPATH=" + str(Path(__file__).resolve().parents[2]), sys.executable,
+                   "-m", "orch.runtime.report_history", "--workspace", str(report.root), "--run", body["run"],
+                   "--milestone", key, "--path", report.metadata()["path"], "--checklist", report.checklist]
+        text += ("\nHave the worker run this command immediately after finishing the report, before review "
+                 "(and again immediately after any review edits), to record the actual report completion time; "
+                 "do not run it when merely assigning "
+                 "the work or after manual user edits:\n" + shlex.join(command))
     return {"type": "Chat", "id": body["id"], "agent": manager["id"], "text": text}

@@ -33,6 +33,7 @@ from ..recorder import read_json
 from .contracts import (CONTRACT_VERSION, AgentStatus, Agent, CriticTell, Lifecycle, Message, MessageStatus, Milestone, Role, RunInfo, SideChat,
                         Snapshot, TextRef, UserCommand, from_dict, public_state, redact, reply_json, to_dict)
 from . import reports
+from . import report_history
 from .golden import read_board
 from .milestones import read_checklist, flow_revision
 from .store import command_reply_path
@@ -234,6 +235,10 @@ class Board:
 
     def _checklists(self, st: Dict[str, Any]) -> Dict[str, Any]:
         """Read every active task board so progress updates independently on each lane."""
+        try:
+            report_history.observe(st)
+        except (OSError, ValueError):
+            pass  # Report tracking must not interrupt the task board or live conversations.
         active = [m for m in st.get("milestones", []) if m.get("status") == "current"]
         boards = {}
         for m in active:
@@ -814,6 +819,9 @@ def _handler(board: Board, preview_host: str = ""):
                         report = entries[one("milestone")]
                         if one("image"):
                             return self.send(200, *report.image(one("image")))
+                        if one("freshness") == "1":
+                            return self.js(report_history.freshness(report.root, report.run, report.milestone,
+                                                                    report.metadata()["path"], report.checklist))
                         self.js(report.document())
                     except (KeyError, ValueError, OSError):
                         self.js({"error": "Report or image unavailable"}, 404)
