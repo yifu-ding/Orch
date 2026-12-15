@@ -439,11 +439,32 @@
     return [d, n];
   }
 
+  // Content + occurrence identify rows even when the critic ticks them or adds a new task.
+  function checklistRows(checklist) {
+    const sections = new Map();
+    return (checklist?.steps || []).map(step => {
+      const n = sections.get(step.title) || 0; sections.set(step.title, n + 1);
+      const counts = new Map();
+      return {...step, key: JSON.stringify([step.title, n]), rows: (step.items || []).map(item => {
+        const count = counts.get(item[1]) || 0; counts.set(item[1], count + 1);
+        return {key: JSON.stringify([item[1], count]), item};
+      })};
+    });
+  }
+  function orderedChecklist(checklist, order = {}) {
+    const sorted = (rows, keys = []) => {
+      const rank = new Map(keys.map((key, i) => [key, i]));
+      return rows.slice().sort((a, b) => (rank.get(a.key) ?? Infinity) - (rank.get(b.key) ?? Infinity));
+    };
+    return {...checklist, steps: sorted(checklistRows(checklist), order.__steps__).map(step =>
+      ({...step, items: sorted(step.rows, order[step.key]).map(row => row.item)}))};
+  }
+
   const api = {
     STATUS, GATE_KIND, MS_STATUS, NOTE_KEYS, plainName, agentName, clock, stamp, ago, duration, shownOf, messageSections, messageText,
     messageStatus, messageTone, isNotice, agentTags, pairOf, switchStatus, jobStatus, workerActions, sortedMessages, mergeMessages, talkLog,
     openGates, answeredWaiting, gateAnswer, newId, backoff, applyChoice, efforts, markdown, preview,
-    progress, LEVELS, MESSAGE_PAGE, LIST_PAGE, messageLevel, latest, pageQuery, shortModel, characterSize,
+    progress, checklistRows, orderedChecklist, LEVELS, MESSAGE_PAGE, LIST_PAGE, messageLevel, latest, pageQuery, shortModel, characterSize,
     messageException, awaitsAnswer, statusHint, groupReplies, activityTime,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;

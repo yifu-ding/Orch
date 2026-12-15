@@ -7,6 +7,12 @@ A project keeps its team in `.orch/`: a **manager**, one or more **workers**, ea
 immediately, pauses at gates only where you asked to decide or approve, and records the full run under `.orch/runs/`
 with a live web dashboard.
 
+Pending milestones have a **Start** button on the dashboard to run independent milestones in parallel. Each keeps its
+own task board and approval. The manager names the review target with `<decision milestone="m3">ACCEPT</decision>`
+when several milestones are active. Automatic progression waits for all active milestones before starting the next.
+The dashboard's **Task flow ↗** page shows the milestone graph: edit connections, reorder stages, and rearrange each
+milestone's task board without touching what the critic has ticked.
+
 ```
             you ◀──── plan, rubric & milestone approvals, questions, pauses
              │
