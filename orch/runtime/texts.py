@@ -289,7 +289,10 @@ def _milestone_start(t: _Text) -> str:
     next_step = ("Choose the rubrics and assign the work now." if t.snap.night else
                  "Ask me to confirm the rubrics before you hand out the work.")
     return last + t.fill("The milestone “{title}” starts now.\n\n{text}\n\n") + (
-        "Split it into tasks, one per worker, and write each task's rubric" + board + ". " + next_step)
+        "Split it into tasks, one per worker, and write each task's rubric" + board + ". " + next_step) + t.fill(
+        '\nOther active milestones continue. Keep their task boards separate. Reuse existing assignments and '
+        'rubrics if work has already started. Review this milestone with '
+        '<decision milestone="{milestone}">ACCEPT</decision> (or REVISE / PAUSE).')
 
 
 def _gate_answers(t: _Text) -> str:
@@ -571,6 +574,8 @@ TEXTS: Dict[str, Union[str, Callable[[_Text], str]]] = {
     K.SMOKE_FAILED: "The test of {choice} for {agent} failed, so nothing was switched: {why}.",
     K.SWITCH_PENDING: "{agent} switches to {choice} as soon as it is idle and has no job.",
     K.COMMAND_REFUSED: lambda t: next((s for k, s in REFUSED.items() if str(k) == str(t.get("why"))), t.value("why")),
+    K.MILESTONE_START_STATUS: "Cannot start {milestone}: its status is {status}. Only pending milestones can be started.",
+    K.MILESTONE_START_DEPENDENCIES: "Cannot start {milestone}: prerequisite milestones are not complete: {dependencies}. Update Task Flow to change these dependencies.",
     # notices in the chat, for the user
     K.NOTE_AGENT_FAILED: "{agent} has failed: {why}.",
     K.NOTE_WAKEUP_SENT: "Orch queued a job-status message for {worker} ({jobs}).",

@@ -30,10 +30,10 @@ from urllib.parse import parse_qs, urlparse
 
 from ..boards import digest as text_digest
 from ..recorder import read_json
-from .contracts import (CONTRACT_VERSION, AgentStatus, Agent, CriticTell, Lifecycle, Message, MessageStatus, Role, RunInfo, SideChat,
+from .contracts import (CONTRACT_VERSION, AgentStatus, Agent, CriticTell, Lifecycle, Message, MessageStatus, Milestone, Role, RunInfo, SideChat,
                         Snapshot, TextRef, UserCommand, from_dict, public_state, redact, reply_json, to_dict)
 from .golden import read_board
-from .milestones import read_checklist
+from .milestones import read_checklist, flow_revision
 from .store import command_reply_path
 
 PAGE_DIR = Path(__file__).with_name("page")
@@ -197,7 +197,7 @@ class Board:
         with self._lock:
             if self._state is None or time.monotonic() - self._at >= STATE_TTL:
                 try:
-                    st = self.shown(self.runtime.state())
+                    st = self._checklists(self.shown(self.runtime.state()))
                 except Exception:  # the engine is busy or stopping: show the last state
                     if self._state is None:
                         raise
@@ -219,7 +219,7 @@ class Board:
             if cache and time.monotonic() < cache["until"]:
                 return cache["state"]
             try:
-                st = self.shown(read())
+                st = self._checklists(self.shown(read()))
             except Exception:
                 if not cache:
                     raise
@@ -230,6 +230,18 @@ class Board:
             st["rev"] = (cache["state"]["rev"] if cache else 0) + (cache.get("digest") != digest)
             cache.update(state=st, digest=digest, until=time.monotonic() + STATE_TTL)
             return st
+
+    def _checklists(self, st: Dict[str, Any]) -> Dict[str, Any]:
+        """Read every active task board so progress updates independently on each lane."""
+        active = [m for m in st.get("milestones", []) if m.get("status") == "current"]
+        boards = {}
+        for m in active:
+            p = m.get("checklist_path") or ""
+            f = Path(st.get("run", {}).get("workspace") or "", p)
+            boards[m["id"]] = to_dict(read_checklist(p, _read(f) if p and f.is_file() else None))
+        st["checklists"] = boards
+        st["task_flow_revision"] = flow_revision([from_dict(Milestone, m) for m in st.get("milestones", [])])
+        return st
 
     def shown(self, obj: Any) -> Any:
         """Adds `shown` (the rendered words) to every TextRef in obj, in place."""

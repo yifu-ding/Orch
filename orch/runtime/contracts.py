@@ -419,6 +419,8 @@ class TextKey(_Str):
     SMOKE_FAILED = "smoke_failed"  # MOD-7
     SWITCH_PENDING = "switch_pending"
     COMMAND_REFUSED = "command_refused"  # `why`: a Refusal
+    MILESTONE_START_STATUS = "milestone_start_status"
+    MILESTONE_START_DEPENDENCIES = "milestone_start_dependencies"
     # notices to the user in the chat
     NOTE_AGENT_FAILED = "note_agent_failed"
     NOTE_WAKEUP_SENT = "note_wakeup_sent"  # not where wakes_itself is False: there it is the normal way
@@ -520,6 +522,8 @@ TEXT_VALUES: Dict[TextKey, Tuple[str, ...]] = {
     TextKey.SMOKE_FAILED: ("agent", "choice", "why"),
     TextKey.SWITCH_PENDING: ("agent", "choice"),
     TextKey.COMMAND_REFUSED: ("why",),
+    TextKey.MILESTONE_START_STATUS: ("milestone", "status"),
+    TextKey.MILESTONE_START_DEPENDENCIES: ("milestone", "dependencies"),
     TextKey.NOTE_AGENT_FAILED: ("agent", "why"),
     TextKey.NOTE_WAKEUP_SENT: ("worker", "jobs"),
     TextKey.NOTE_MONITOR_FAILED: ("monitor", "worker", "why"),
@@ -914,6 +918,7 @@ class Reply:
     summary: str = ""
     broken: List[BrokenLabel] = field(default_factory=list)
     health: Optional[Health] = None  # monitor only; None: unreadable
+    decision_milestone: str = ""  # required when several milestones are current
 
 
 @dataclass
@@ -1003,7 +1008,7 @@ class Checklist:
 
 @dataclass
 class Milestone:
-    """One milestone. The list order is the order of work. [milestones] unless marked."""
+    """One milestone. List order is the legacy work order; flow_after sets explicit prerequisites. [milestones]"""
     id: str  # "m1", "m2", ...; fixed, never reused (MS-12)
     title: str = ""
     text: str = ""
@@ -1017,6 +1022,9 @@ class Milestone:
     refreshed: List[str] = field(default_factory=list)  # agents whose session start was handled for this milestone
     started: float = 0.0
     ended: float = 0.0
+    flow_after: Optional[List[str]] = None  # None retains the legacy sequential/explicit-parallel behavior
+    file_index: int = 0  # stable checklist/rubric number after rearranging the flow
+    task_order: Dict[str, List[str]] = field(default_factory=dict)  # presentation order; never edits critic checkboxes
 
 
 @dataclass
@@ -1194,6 +1202,13 @@ class Snapshot:
     @property
     def milestone(self) -> Optional[Milestone]:
         return next((m for m in self.milestones if m.status == MilestoneStatus.CURRENT), None)
+
+    def review_milestone(self, reply: Reply) -> Optional[Milestone]:
+        """An explicit review target, or the sole current milestone for older replies."""
+        current = [m for m in self.milestones if m.status == MilestoneStatus.CURRENT]
+        if reply.decision_milestone:
+            return next((m for m in current if m.id == reply.decision_milestone), None)
+        return current[0] if len(current) == 1 else None
 
     def running_jobs(self, agent: str) -> List[Job]:
         return [j for j in self.jobs.values() if j.agent == agent and j.state == JobState.RUNNING]
@@ -1707,6 +1722,31 @@ class ChangeMilestones(UserCommand):
     """MS-10. text: what the user wants."""
     handler: ClassVar[str] = "milestones"
     text: str = ""
+
+
+@dataclass(frozen=True)
+class StartMilestone(UserCommand):
+    """Start a pending milestone alongside any that are already current."""
+    handler: ClassVar[str] = "milestones"
+    milestone_id: str = ""
+
+
+@dataclass(frozen=True)
+class UpdateTaskFlow(UserCommand):
+    """Save the user's milestone order and acyclic dependencies, against the displayed revision."""
+    handler: ClassVar[str] = "milestones"
+    milestone_ids: Tuple[str, ...] = ()
+    dependencies: Dict[str, List[str]] = field(default_factory=dict)
+    base: str = ""
+
+
+@dataclass(frozen=True)
+class UpdateTaskOrder(UserCommand):
+    """Persist task display order without changing checklist contents or completion states."""
+    handler: ClassVar[str] = "milestones"
+    milestone_id: str = ""
+    order: Dict[str, List[str]] = field(default_factory=dict)
+    base: Dict[str, List[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -2399,6 +2439,10 @@ def _fits(tp: Any, v: Any) -> bool:
         return any(_fits(a, v) for a in args)
     if origin in (tuple, Tuple):
         return isinstance(v, (list, tuple)) and all(_fits(args[0], x) for x in v)
+    if origin in (list, List):
+        return isinstance(v, list) and all(_fits(args[0], x) for x in v)
+    if origin in (dict, Dict):
+        return isinstance(v, dict) and all(_fits(args[0], k) and _fits(args[1], x) for k, x in v.items())
     if issubclass(tp, Enum):
         return v in [e.value for e in tp]
     if tp is float:

@@ -7,6 +7,7 @@ Text is never written here: messages carry text keys and values.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from dataclasses import replace
 from typing import Any, List, Optional, Sequence, Tuple
@@ -84,7 +85,45 @@ def parse_list(text: str) -> List[Tuple[str, str, str]]:
 
 def rubric_path(run_dir: str, ms: Sequence[Milestone], m: Milestone) -> str:
     """In the run's folder, named by the milestone's position, as checklist_path (MS-12): the critic sees no id."""
-    return f"{run_dir}/rubric-{[x.id for x in ms].index(m.id) + 1}.md"
+    return f"{run_dir}/rubric-{m.file_index or [x.id for x in ms].index(m.id) + 1}.md"
+
+
+def flow_dependencies(ms: Sequence[Milestone]) -> dict:
+    """Project older sequential plans, including consecutive active parallel lanes, into a DAG."""
+    result, previous, active = {}, [], []
+    for m in ms:
+        if m.status == S.DROPPED:
+            continue
+        if m.status == S.CURRENT:
+            result[m.id] = list(m.flow_after) if m.flow_after is not None else list(previous)
+            active.append(m.id)
+        else:
+            if active:
+                previous, active = active, []
+            result[m.id] = list(m.flow_after) if m.flow_after is not None else list(previous)
+            previous = [m.id]
+    return result
+
+
+def flow_revision(ms: Sequence[Milestone]) -> str:
+    body = [(m.id, m.status.value, m.flow_after) for m in ms]
+    return hashlib.sha256(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+def valid_flow(ids: Sequence[str], dependencies: dict) -> bool:
+    """Every live milestone is named once and all dependencies lead forward through an acyclic graph."""
+    if set(ids) != set(dependencies):
+        return False
+    remaining = set(ids)
+    if any(len(parents) != len(set(parents)) or not set(parents) <= remaining or mid in parents
+           for mid, parents in dependencies.items()):
+        return False
+    while remaining:
+        ready = {mid for mid in remaining if not remaining.intersection(dependencies[mid])}
+        if not ready:
+            return False
+        remaining -= ready
+    return True
 
 
 def _number(ms: Sequence[Milestone]) -> int:
@@ -95,6 +134,10 @@ def merge(old: Sequence[Milestone], listed: Sequence[Tuple[str, str, str]]) -> L
     """MS-12: the list after a change. Finished milestones stay as they are; the current one is rewritten in place and
     stays first of the open ones; later ones follow the new order; new ones get the next ids; later ones left out are
     marked dropped (kept, ids never reused)."""
+    graph_enabled = any(m.flow_after is not None for m in old)
+    if graph_enabled:
+        old = [replace(m, file_index=m.file_index or i + 1) for i, m in enumerate(old)]
+    next_file = max([m.file_index for m in old] or [0]) + 1
     by_id = {m.id: m for m in old}
     nxt, seen, listed_open = _number(old), set(), []
     for mid, title, text in listed:
@@ -104,14 +147,31 @@ def merge(old: Sequence[Milestone], listed: Sequence[Tuple[str, str, str]]) -> L
             if o.status != S.DONE:
                 listed_open.append(replace(o, title=title, text=text, status=S.PENDING if o.status == S.DROPPED else o.status))
         else:
-            listed_open.append(Milestone(f"m{nxt}", title, text))
+            listed_open.append(Milestone(f"m{nxt}", title, text, file_index=next_file if graph_enabled else 0))
+            next_file += 1
             nxt += 1
     done = [m for m in old if m.status == S.DONE]
-    current = next((m for m in listed_open if m.status == S.CURRENT), None) \
-        or next((m for m in old if m.status == S.CURRENT), None)
-    rest = [m for m in listed_open if m is not current]
+    current = [next((m for m in listed_open if m.id == o.id), o) for o in old if o.status == S.CURRENT]
+    current_ids = {m.id for m in current}
+    rest = [m for m in listed_open if m.id not in current_ids]
     dropped = [replace(m, status=S.DROPPED) for m in old if m.status in (S.PENDING, S.DROPPED) and m.id not in seen]
-    return done + ([current] if current else []) + rest + dropped
+    result = done + current + rest + dropped
+    if graph_enabled:
+        live = {m.id for m in result if m.status != S.DROPPED}
+        previous = flow_dependencies(old)
+
+        def surviving_parents(parents: Sequence[str], seen: frozenset = frozenset()) -> List[str]:
+            found = []
+            for parent in parents:
+                if parent in live:
+                    found.append(parent)
+                elif parent not in seen:
+                    found.extend(surviving_parents(previous.get(parent, []), seen | {parent}))
+            return list(dict.fromkeys(found))
+
+        projected = flow_dependencies(result)
+        result = [replace(m, flow_after=surviving_parents(projected.get(m.id, []))) for m in result]
+    return result
 
 
 # ----------------------------------------------------------------------------------------------------- the module
@@ -164,7 +224,7 @@ class _Run:
 
     def checklist_path(self, m: Milestone) -> str:
         """In the run's folder, named by the milestone's position: the critic sees no id (MS-12)."""
-        return f"{self.snap.run.run_dir}/checklist-{[x.id for x in self.ms].index(m.id) + 1}.md"
+        return f"{self.snap.run.run_dir}/checklist-{m.file_index or [x.id for x in self.ms].index(m.id) + 1}.md"
 
     def last_before(self, m: Milestone) -> str:
         """Title of the nearest finished milestone before `m`, or ""."""
@@ -186,6 +246,12 @@ class _Run:
             return []
         if isinstance(ev, C.ChangeMilestones):
             self.change_request(ev)
+        elif isinstance(ev, C.UpdateTaskFlow):
+            self.update_flow(ev)
+        elif isinstance(ev, C.UpdateTaskOrder):
+            self.update_task_order(ev)
+        elif isinstance(ev, C.StartMilestone):
+            self.start_request(ev)
         elif isinstance(ev, C.ReopenMilestone):
             self.reopen(ev)
         elif isinstance(ev, C.TurnEnded) and ev.agent == self.manager:
@@ -213,6 +279,55 @@ class _Run:
                         text=TextRef(K.MILESTONE_CHANGE_REQUEST, {"milestones": shown}), trigger=C.Trigger.USER_CHAT)
         self.out += [C.Send(msg), C.CommandReply(ev.id)]
 
+    def start_request(self, ev: C.StartMilestone) -> None:
+        m = next((x for x in self.ms if x.id == ev.milestone_id), None)
+        if m is None:
+            return self.refuse(C.Refusal.UNKNOWN)
+        if m.status != S.PENDING:
+            self.out.append(C.CommandReply(ev.id, False, TextRef(K.MILESTONE_START_STATUS,
+                            {"milestone": m.id, "status": m.status.value})))
+            return
+        if m.flow_after is not None and not self.ready(m):
+            done = {x.id for x in self.ms if x.status == S.DONE}
+            waiting = ", ".join(mid for mid in flow_dependencies(self.ms).get(m.id, []) if mid not in done)
+            self.out.append(C.CommandReply(ev.id, False, TextRef(K.MILESTONE_START_DEPENDENCIES,
+                            {"milestone": m.id, "dependencies": waiting})))
+            return
+        self.start(m)
+        self.out.append(C.CommandReply(ev.id))
+
+    def update_flow(self, ev: C.UpdateTaskFlow) -> None:
+        if ev.base != flow_revision(self.ms):
+            return self.refuse(C.Refusal.FILE_CHANGED)
+        ids = [m.id for m in self.ms]
+        live = [m.id for m in self.ms if m.status != S.DROPPED]
+        if len(ev.milestone_ids) != len(ids) or set(ev.milestone_ids) != set(ids) \
+                or not valid_flow(live, ev.dependencies):
+            return self.refuse(C.Refusal.NOT_POSSIBLE)
+        stable = {m.id: replace(m, file_index=m.file_index or index + 1,
+                  flow_after=list(ev.dependencies[m.id]) if m.id in ev.dependencies else [])
+                  for index, m in enumerate(self.ms)}
+        self.ms = [stable[mid] for mid in ev.milestone_ids]
+        self.dirty = True
+        self.out.append(C.CommandReply(ev.id))
+
+    def update_task_order(self, ev: C.UpdateTaskOrder) -> None:
+        m = next((m for m in self.ms if m.id == ev.milestone_id), None)
+        if m is None:
+            return self.refuse(C.Refusal.UNKNOWN)
+        if ev.base != m.task_order:
+            return self.refuse(C.Refusal.FILE_CHANGED)
+        if len(ev.order) > 1000 or any(len(key) > 20000 or len(items) > 5000
+                or len(items) != len(set(items)) or any(len(item) > 20000 for item in items)
+                for key, items in ev.order.items()):
+            return self.refuse(C.Refusal.NOT_POSSIBLE)
+        self.put(replace(m, task_order={key: list(items) for key, items in ev.order.items()}))
+        self.out.append(C.CommandReply(ev.id))
+
+    def ready(self, m: Milestone) -> bool:
+        done = {x.id for x in self.ms if x.status == S.DONE}
+        return set(flow_dependencies(self.ms).get(m.id, [])) <= done
+
     def reopen(self, ev: C.ReopenMilestone) -> None:
         """MS-12, 14: a finished milestone becomes the current one again; the manager decides it again (docs/pairs.md)."""
         m = next((x for x in self.ms if x.id == ev.milestone_id), None)
@@ -220,14 +335,7 @@ class _Run:
             return self.refuse(C.Refusal.UNKNOWN)
         if m.status != S.DONE:
             return self.refuse(C.Refusal.NOT_POSSIBLE)
-        old = self.cur()
-        if old:
-            for g in self.open_gate(C.GateKind.MILESTONE, old.id):
-                self.out.append(C.CloseGate(g.id, withdrawn=True))
-            self.put(replace(old, status=S.PENDING, accepted=False))
-        self.put(replace(m, status=S.CURRENT, ended=0.0, accepted=False, refreshed=list(self.snap.agents)))
-        self.finished = False
-        self.start_message(m)
+        self.start(m)
         self.out.append(C.CommandReply(ev.id))
 
     # ---- what the manager wrote
@@ -308,7 +416,7 @@ class _Run:
                 self.tell_manager(K.MILESTONE_CHANGE_UNREADABLE, {"problem": C.Problem.EMPTY.value})
             return
         new = merge(self.snap.milestones, listed)
-        old_cur = self.cur()
+        old_cur = self.snap.review_milestone(r)
         new = [replace(m, rubric=list(r.rubric)) if old_cur and m.id == old_cur.id
                and (m.title, m.text) != (old_cur.title, old_cur.text) else m for m in new]
         for g in self.open_gate(C.GateKind.MILESTONE_CHANGE):
@@ -333,8 +441,13 @@ class _Run:
         """MS-6, 9: rubric and score are kept; ACCEPT opens the approval gate; REVISE changes nothing here. The manager
         runs the pairs and so says itself when a milestone is done (docs/pairs.md): a turn that began before the milestone
         never decides it. A PAUSE is held by gates and decided again."""
-        m = self.cur()
+        m = self.snap.review_milestone(r)
         if m is None:
+            if r.decision and any(x.status == S.CURRENT for x in self.ms):
+                self.out.append(C.Send(C.Message(self.new_id(), C.ORCH, self.manager,
+                    body='Name one active milestone in your decision, for example '
+                         '<decision milestone="m3">ACCEPT</decision>. No milestone was accepted.',
+                    trigger=C.Trigger.ORCH)))
             return
         if r.rubric:
             m = replace(m, rubric=list(r.rubric))
@@ -378,17 +491,20 @@ class _Run:
         if isinstance(self.ev, C.DiscussionApply):
             # An accepted milestone awaiting user review is editable again; only a later
             # decision can advance it.
-            m = self.cur()
-            if m and any(isinstance(a, C.CloseGate) and a.withdrawn and
+            for m in [x for x in self.ms if x.status == S.CURRENT]:
+                if any(isinstance(a, C.CloseGate) and a.withdrawn and
                          snap.gates[a.gate_id].kind == C.GateKind.MILESTONE and
                          snap.gates[a.gate_id].milestone == m.id for a in self.prior):
-                self.put(replace(m, accepted=False, held_decision=None))
+                    self.put(replace(m, accepted=False, held_decision=None))
         closing = {a.gate_id: a.answer for a in self.prior
                    if isinstance(a, C.CloseGate) and not a.withdrawn and a.answer is not None}
         for gid, ans in closing.items():
             g = snap.gates.get(gid)
             if g and g.is_open and g.kind == C.GateKind.MILESTONE_CHANGE and ans.approve:
                 self.apply_change(g)
+            elif g and g.is_open and g.kind == C.GateKind.MILESTONE \
+                    and sum(m.status == S.CURRENT for m in snap.milestones) > 1:
+                self.answered(g, bool(ans.approve))
         for a in self.prior:
             if isinstance(a, C.Send) and a.message.key == K.GATE_ANSWERS:
                 started = []
@@ -407,8 +523,8 @@ class _Run:
             self.start_plan([replace(m) for m in g.new])
             return True
         elif g.kind == C.GateKind.MILESTONE:
-            m = self.cur()
-            if m is None or m.id != g.milestone:
+            m = next((m for m in self.ms if m.id == g.milestone and m.status == S.CURRENT), None)
+            if m is None:
                 return False
             if ok and m.accepted:
                 return self.advance(m)
@@ -418,10 +534,10 @@ class _Run:
 
     def apply_change(self, g: C.Gate) -> None:
         """MS-11 to 14: apply the approved list on what is there now."""
-        old_cur = self.cur()
+        old_current = [m for m in self.ms if m.status == S.CURRENT]
         listed = [(m.id, m.title, m.text) for m in g.new if m.status != S.DROPPED]
         self.ms, self.dirty = merge(self.ms, listed), True
-        if old_cur:
+        for old_cur in old_current:
             m = next(x for x in self.ms if x.id == old_cur.id)
             if (m.title, m.text) != (old_cur.title, old_cur.text):
                 proposed = next((x for x in g.new if x.id == m.id), None)
@@ -434,24 +550,40 @@ class _Run:
                 # a rewritten milestone is decided again from the start
                 self.put(replace(m, rubric=list(proposed.rubric) if proposed else [], score=None, accepted=False,
                                  summary=""))
-        elif self.cur() is None:  # added after the last one (MS-14): starts like any other
-            nxt = next((x for x in self.ms if x.status == S.PENDING), None)
-            if nxt:
-                self.start(nxt)
+        if self.cur() is None:  # added after the last one (MS-14): starts like any other
+            if any(x.flow_after is not None for x in self.ms):
+                for nxt in [x for x in self.ms if x.status == S.PENDING and self.ready(x)]:
+                    self.start(nxt)
+            else:
+                nxt = next((x for x in self.ms if x.status == S.PENDING), None)
+                if nxt:
+                    self.start(nxt)
 
     # ---- starting and ending milestones
     def start(self, m: Milestone) -> None:
         """The milestone becomes the current one; the manager gets the usual first message (its reply carries the
         rubric)."""
-        refreshed = [] if any(x.status == S.DONE for x in self.ms) else list(self.snap.agents)  # none at the very first
+        # Starting another lane must not compact the sessions doing the existing work.
+        refreshed = list(self.snap.agents) if self.cur() or not any(x.status == S.DONE for x in self.ms) else []
         m = replace(m, status=S.CURRENT, started=self.snap.now, ended=0.0, accepted=False,
                     refreshed=refreshed)
-        self.put(replace(m, checklist_path=self.checklist_path(m)))
+        m = replace(m, checklist_path=m.checklist_path or self.checklist_path(m))
+        self.put(m)
         self.finished = False
-        self.start_message(self.cur())
+        self.start_message(m)
 
     def advance(self, m: Milestone) -> bool:
         self.put(replace(m, status=S.DONE, ended=self.snap.now))
+        if any(x.flow_after is not None for x in self.ms):
+            ready = [x for x in self.ms if x.status == S.PENDING and self.ready(x)]
+            for nxt in ready:
+                self.start(nxt)
+            if not any(x.status in (S.CURRENT, S.PENDING) for x in self.ms):
+                self.finished = True
+                self.note(K.NOTE_FINISHED, {})
+            return bool(ready)
+        if self.cur():
+            return False  # finish the active lanes before starting the next pending milestone
         nxt = next((x for x in self.ms if x.status == S.PENDING), None)
         if nxt:
             self.start(nxt)
@@ -478,6 +610,8 @@ class _Run:
         with no session, or one that began after the milestone, needs none; one that is busy with something else
         (held, switching, retrying, in a terminal or a discussion) is left for later."""
         snap, m, done = self.snap, self.cur(), []
+        if sum(x.status == S.CURRENT for x in self.ms) > 1:
+            return  # parallel work shares sessions; do not compact them between lanes
         if not any(x.status == S.DONE and 0 < x.ended <= m.started for x in self.ms):
             return  # the first milestone starts on new sessions
         for a in snap.agents.values():
