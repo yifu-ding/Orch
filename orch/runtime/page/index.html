@@ -6,6 +6,7 @@
 <title>Orch dashboard</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="reports.css">
 </head>
 <body>
 <a class="skip" href="#msgs-h">Skip to messages</a>
@@ -28,7 +29,7 @@
   <div id="notices" role="status"></div>
   <div class="workspace" id="workspace">
     <section class="card progress-card" aria-labelledby="prog-h">
-     <div class="section-head"><h2 id="prog-h">Milestones</h2><span class="grow"></span><button type="button" class="link" id="opentaskflow">Task flow ↗</button><button type="button" class="link" id="changems">Change milestones</button></div>
+     <div class="section-head"><h2 id="prog-h">Milestones</h2><span class="grow"></span><button type="button" class="link" id="openreports" aria-haspopup="dialog">View Report ↗</button><button type="button" class="link" id="opentaskflow">Task flow ↗</button><button type="button" class="link" id="changems">Change milestones</button></div>
      <div id="progress"></div>
     </section>
     <aside class="card team-card" aria-labelledby="team-h">
@@ -86,6 +87,8 @@
 <dialog id="dlg2" aria-labelledby="dlg-h2"><h3 id="dlg-h2"></h3><div id="dlg-b2"></div><div class="acts" id="dlg-a2"></div></dialog>
 <div id="toast" role="status" aria-live="polite"></div>
 <script src="logic.js"></script>
+<script src="report-markdown.js"></script>
+<script src="reports.js"></script>
 <script src="taskflow.js"></script>
 <script src="app.js"></script>
 </body>

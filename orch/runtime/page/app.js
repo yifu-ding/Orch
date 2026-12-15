@@ -221,13 +221,13 @@
   }
 
   // ------------------------------------------------------------------------------------------------ commands
-  async function submit(body, btn, batch = false) {
+  async function submit(body, btn, batch = false, endpoint = "api/command") {
     busy(btn, true);
     try {
       let reply = null;
       for (let i = 0; i < 4 && !reply; i++) {   // the same id each time: a repeated command does nothing
         try {
-          const r = await fetch("api/command", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+          const r = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
           const j = await r.json().catch(() => ({}));
           if (r.status >= 500 && i < 3) { await sleep(L.backoff(i)); continue; }
           reply = r.ok || j.ok !== undefined ? j : { ok: false, shown: j.error || "Orch did not accept that." };
@@ -368,10 +368,10 @@
   function render() {
     if (!S) return;
     $("oldnote").hidden = true;
-    ["header-actions", "message-filters", "resources", "changems", "opentaskflow", "teamstatus", "addworker", "notices"].forEach(id => { $(id).hidden = false; });
+    ["header-actions", "message-filters", "resources", "changems", "openreports", "opentaskflow", "teamstatus", "addworker", "notices"].forEach(id => { $(id).hidden = false; });
     syncWriting();
     renderHeader(); renderNotices(); renderNeeds(); renderTeam(); renderProgress(); renderMessages();
-    renderTalk(); renderSide(); taskFlow?.update();
+    renderTalk(); renderSide(); taskFlow?.update(); reports?.update();
     if (modalRefresh) modalRefresh();
   }
 
@@ -790,11 +790,13 @@
   // progress: milestones and the current checklist
   const taskFlow = window.OrchTaskFlow?.create({h, md, logic: L, state: () => old ? null : S,
     getJson, toast, confirmBox,
-    openReport: undefined, // Reports arrive in a follow-up pull request.
+    openReport: id => reports.open(id),
     saveFlow: fields => cmd("UpdateTaskFlow", fields),
     saveTasks: fields => cmd("UpdateTaskOrder", fields)});
   // the checklist shown under the milestones: the current one's, or the one picked on a card
   let ckPick = null, ckRun = null, hideDone = store.get("orch-hide-done") === "1";
+  const reports = window.OrchReports?.create({h, md, getJson, toast, state: () => old ? null : S,
+    sendRequest: (fields, button) => submit({id: L.newId(), ...fields}, button, false, "api/reports")});
   function checklistList(ck) {
     if (ck.error === "missing") return h("p", { class: "mute" }, "The manager has not written the task board yet.");
     if (ck.error) return h("p", { class: "mute" }, "The task board cannot be read.");
@@ -1902,7 +1904,7 @@
         render(); loadTimeline();
       } } }, "Back to the current run"));
     $("needs").hidden = true;
-    ["header-actions", "message-filters", "resources", "changems", "teamstatus", "addworker", "teamcards", "notices", "message-pages"].forEach(id => { $(id).hidden = true; });
+    ["header-actions", "message-filters", "resources", "changems", "openreports", "opentaskflow", "teamstatus", "addworker", "teamcards", "notices", "message-pages"].forEach(id => { $(id).hidden = true; });
     $("title").textContent = r.project || "Earlier run";
     $("runstate").textContent = "Read only";
     const snapshotAgents = j.agents && !Array.isArray(j.agents);
@@ -1969,6 +1971,7 @@
   }
 
   function wire() {
+    $("openreports").addEventListener("click", () => reports?.open(ckPick));
     $("opentaskflow").addEventListener("click", () => taskFlow?.open());
     wireTalkResize();
     window.addEventListener("resize", fitTalkInput);
@@ -1982,7 +1985,9 @@
     $("talkwho").addEventListener("change", e => { who = e.target.value; renderTalk(true); markSeen(); });
     $("talkin").addEventListener("input", e => { drafts[draftKey()] = e.target.value; fitTalkInput(); saveDrafts(); });
     $("talkin").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendTalk(); } });
-    document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("talk").hidden && !$("dlg").open && !$("dlg2").open) closeTalk(); });
+    document.addEventListener("keydown", e => {
+      if (e.key === "Escape" && !$("talk").hidden && !$("dlg").open && !$("dlg2").open && !reports?.isOpen()) closeTalk();
+    });
     document.addEventListener("click", e => document.querySelectorAll("details.menu[open]").forEach(menu => {
       if (!menu.contains(e.target)) menu.open = false;
     }));

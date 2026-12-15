@@ -17,7 +17,7 @@ from rt_helpers import *  # noqa: F401,F403  (puts the repository on the path)
 from orch.runtime import contracts as C
 
 PAGE = Path(__file__).resolve().parents[1] / "orch" / "runtime" / "page"
-FILES = ["index.html", "style.css", "logic.js", "taskflow.js", "app.js"]
+FILES = ["index.html", "style.css", "logic.js", "taskflow.js", "app.js", "reports.js", "report-markdown.js", "reports.css"]
 NODE = shutil.which("node")
 
 

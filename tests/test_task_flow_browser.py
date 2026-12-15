@@ -334,3 +334,22 @@ class TestTaskFlowBrowser(unittest.TestCase):
         self.page.screenshot(path="/private/tmp/orch-task-flow-mobile.png")
         self.assertEqual(self.page.evaluate("document.documentElement.scrollWidth <= innerWidth"), True)
         self.assertEqual(self.errors, [])
+
+    def test_card_report_opens_the_selected_milestone_and_returns_to_flow(self):
+        items = {item.id: {"path": item.id + ".md", "status": "ready" if item.id == "m1" else "missing"}
+                 for item in self.snap.milestones}
+        self.page.route("**/api/reports?*", lambda route: route.fulfill(json={"items": items, "request": "Collect results"}))
+        self.page.route("**/api/report?*milestone=m1", lambda route: route.fulfill(json={**items["m1"], "text": "# Findings"}))
+        self.open()
+        for footer in self.page.locator(".flow-node-bottom").all():
+            expect(footer.locator("button.link")).to_have_text(["Report ↗", "Open ↗"])
+        self.page.get_by_role("button", name="Report for Data readiness").click()
+        expect(self.page.locator(".report-paper h1")).to_have_text("Findings")
+        self.page.keyboard.press("Escape")
+        expect(self.page.locator(".flow-viewport")).to_be_visible()
+        self.page.get_by_role("button", name="Report for Multicenter training").click()
+        expect(self.page.locator(".report-empty")).to_contain_text("m3.md")
+        self.page.get_by_role("button", name="Close reports").click()
+        expect(self.page.locator(".flow-viewport")).to_be_visible()
+        self.assertEqual(self.posts, [])
+        self.assertEqual(self.errors, [])

@@ -2506,6 +2506,9 @@ def _load(tp: Any, v: Any) -> Any:
 # GET  /api/audit                              {"report", "running"}: report = the reply part of the newest audit, redacted
 # GET  /api/runs                               {"runs": [{"id", "project", "status", "started", "old": bool}]}
 # GET  /api/run?id=                            an old run, as today's board state (UI-6)
+# GET  /api/reports?run=ID                   report status and workspace-relative path by milestone, request prompt
+# GET  /api/report?run=ID&milestone=ID       report markdown and digest, or an embedded image with &image=REFERENCE
+# POST /api/reports                          {run, milestone, request, id}: generate, or add action=revise and base=digest
 # Shown texts (gate.words, message.text, reply.text) carry a TextRef; J adds `shown`, the rendered words, next to it.
 
 
