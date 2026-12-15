@@ -3,6 +3,7 @@
 
   function create({h, md, state, getJson, toast, sendRequest}) {
     let dialog, run, selected, entries, prompt, list, pick, reader, count, epoch = 0, signature;
+    let timer, refreshUpdate;
     const sent = new Set(), drafts = new Map();
     const isOpen = () => !!dialog?.open;
     const milestones = () => (state()?.milestones || []).filter(item => item.status !== "dropped");
@@ -95,6 +96,7 @@
     }
 
     async function show(id) {
+      refreshUpdate = null;
       const ticket = ++epoch;
       selected = id;
       pick.value = id;
@@ -117,10 +119,44 @@
             headings[event.target.value]?.scrollIntoView({block: "start"});
             event.target.selectedIndex = 0;
           }}}, h("option", {value: ""}, "Sections"), headings.map((heading, index) => h("option", {value: index}, heading.textContent)));
+        const feedback = h("p", {role: "status", class: "report-update-feedback mute"});
+        let busy = false, checking = false;
+        const updateKey = fresh => run + "/" + id + "/update/" + fresh.generated_at;
+        const setUpdate = fresh => {
+          report.generated_at = fresh.generated_at;
+          update.disabled = busy || !fresh.update_available || sent.has(updateKey(fresh));
+          update.title = sent.has(updateKey(fresh)) ? "Update requested; waiting for the worker." : fresh.update_reason;
+        };
+        const update = button("Update Report", async () => {
+          if (update.disabled) return;
+          busy = true;
+          update.disabled = true;
+          const key = updateKey(report);
+          try {
+            if (await request(item, {value: "Update the report with newly completed rubric results."}, update,
+              feedback, {action: "update", base: report.digest})) {
+              sent.add(key);
+              feedback.textContent = "Update requested. Refresh after the worker finishes.";
+            }
+          } finally {
+            busy = false;
+            await refreshUpdate?.();
+          }
+        }, "report-ask report-update");
+        setUpdate(report);
+        refreshUpdate = async () => {
+          if (checking || busy || ticket !== epoch) return;
+          checking = true;
+          try {
+            const fresh = await getJson(url + "&freshness=1");
+            if (ticket === epoch) setUpdate(fresh);
+          } catch { /* Retain the last known status until the next refresh. */ }
+          finally { checking = false; }
+        };
         const top = h("div", {class: "report-meta"}, h("span", {title: report.path}, report.path.split("/").pop()),
-          headings.length ? contents : null, button("Ask for changes", () => askForChanges(item, report),
+          headings.length ? contents : null, update, button("Ask for changes", () => askForChanges(item, report),
             "report-ask", {"aria-haspopup": "dialog"}));
-        reader.replaceChildren(top, article);
+        reader.replaceChildren(top, feedback, article);
       } catch {
         if (ticket === epoch) reader.replaceChildren(message("Could not open this report. Refresh to try again."));
       }
@@ -156,6 +192,8 @@
       reader = h("section", {class: "report-reader", tabindex: "0", "aria-label": "Report content"}, message("Loading…"));
       dialog = h("dialog", {id: "reports", "aria-label": "Milestone reports", on: {close: () => {
         epoch++;
+        clearInterval(timer);
+        refreshUpdate = null;
         dialog.remove();
         document.documentElement.classList.remove("reports-open");
       }}}, h("div", {class: "flow-header"},
@@ -168,6 +206,7 @@
       document.documentElement.classList.add("reports-open");
       dialog.showModal();
       refresh(preferred);
+      timer = setInterval(() => refreshUpdate?.(), 5000);
     }
     function update() {
       if (!isOpen()) return;

@@ -34,6 +34,9 @@
 .report-meta span { flex: 1; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .report-meta select.sm { width: 116px; background-color: var(--panel); border-color: var(--line); }
 .report-ask { flex: none; color: var(--accent); background: var(--accent-wash); border-color: transparent; font-weight: 600; }
+.report-update:disabled { color: var(--mute); background: var(--surface); cursor: default; opacity: .65; }
+.report-update-feedback:empty { display: none; }
+.report-update-feedback { margin-bottom: 16px; }
 .report-changes { padding: 22px; }
 .report-changes h2 { font-size: 18px; }
 .report-changes p { margin: 10px 0 18px; line-height: 1.65; }
@@ -111,6 +114,7 @@
 }
 @media (max-width: 600px) {
   .report-meta { gap: 8px; }
+  .report-meta { flex-wrap: wrap; padding-block: 8px; }
   .report-meta select.sm { width: 100px; }
   .report-meta:has(select) span { display: none; }
   .progress-card .section-head { column-gap: 9px; }
