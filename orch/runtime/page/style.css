@@ -239,6 +239,12 @@ button.link.agent-talk[aria-current="true"] {
 .agent-line .label { color: var(--mute); margin-right: 6px; }
 .agent-line.danger-text { color: var(--danger); }
 .agent-line.tags { color: var(--warn); }
+.dismiss-notice { display: inline; border: 0; background: none; color: inherit; font: inherit; line-height: 1; padding: 2px 4px; margin-left: 3px; cursor: pointer; }
+.dismiss-notice:hover { background: var(--surface); }
+.agent.agent-attention, .rail-agent.agent-attention { --attention-bg: light-dark(#f1f1f1, #2b2b2b); --attention-ink: light-dark(#686868, #b0b0b0); --attention-edge: light-dark(#999, #888); background: var(--attention-bg); border-color: var(--attention-edge); box-shadow: inset 3px 0 0 var(--attention-edge); }
+.rail-agent.agent-attention { color: var(--attention-ink); box-shadow: inset 0 0 0 2px var(--attention-edge); }
+.agent-attention .agent-state, .agent-attention .agent-name { color: var(--attention-ink); }
+.agent-attention .dot { background: var(--attention-edge); }
 .assignment { margin-block: 12px; }
 .assignment > .md { min-width: 0; }
 .agent-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 9px; margin-top: 9px; padding-top: 7px; border-top: 1px solid var(--line); }

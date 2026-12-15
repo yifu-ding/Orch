@@ -206,6 +206,8 @@ Start the dashboard with `orch run --serve [--open]` or inspect saved runs any t
   and waiting messages. Milestone cards are at the top; the picked milestone's details and checklist fold below them.
   Messages appear newest first, one line per agent output (opened, it lists each message that output sent, with its
   recipient and status), filtered by one chip per agent.
+- **Agent status hints**: dismiss the fallback or preferred-model hint with its `×`; it returns only when the model or
+  failure changes. Cards gray out after a connection failure lasts 5 minutes or a silent turn lasts 10 minutes.
 - **Chat and discussions**:
   - Chatting with the **manager** or **critic** opens a **discussion**: while it is open the agent talks only with
     you, and what it writes to others is not sent. When you click **Apply**, it writes the others what you agreed;

@@ -424,6 +424,68 @@ const ctx = {assert, $, clipboard, byText, click, lastPost, posts, gets, type, s
 
 SCENARIOS_JS = r"""
 global.SC = {
+  async agentNotices({assert, $, click, byText, getState, refresh, store, posts}) {
+    const state = getState(), a = state.agents['worker-1'];
+    a.status = 'idle'; a.retry = null; a.switch = null;
+    a.choice = {backend:'codex', provider:'cch', model:'gpt-6.1-sol', model_id:'cch', name:'cch'};
+    a.choices = [{...a.choice, provider:'openai_http', model_id:'official', name:''}];
+    a.actual_model = a.choice.model;
+    a.model_history = [{at:state.now-100, model:'cch/gpt-6.1-sol', reason:'backup', detail:'Old provider usage limit'}];
+    const card = () => $('team').all().find(e => e.className.split(' ').includes('agent') && e.textContent.includes('Worker 1'));
+    const dismiss = (root, kind) => root.all().find(e => e.attrs['aria-label'] === 'Dismiss this '+kind+' notice');
+    await refresh();
+    assert.ok(card().textContent.includes('Fallback at'));
+    assert.ok(card().textContent.includes('Preferred model:'));
+    const count = posts.length;
+    await click(dismiss(card(), 'fallback')); await click(dismiss(card(), 'preferred'));
+    await refresh();
+    assert.ok(!card().textContent.includes('Fallback at'));
+    assert.ok(!card().textContent.includes('Preferred model:'));
+    assert.equal(posts.length, count, 'dismissal must not change the agent or send a command');
+    assert.ok(Object.keys(store).some(k => k.startsWith('orch-fallback-dismissed:')));
+    assert.ok(Object.keys(store).some(k => k.startsWith('orch-preferred-dismissed:')));
+    a.model_history.push({...a.model_history[0], at:state.now-5, detail:'New failure'});
+    a.choices[0].model_id = 'new-preference';
+    await refresh();
+    assert.ok(card().textContent.includes('New failure'));
+    assert.ok(card().textContent.includes('Preferred model:'));
+    await click(byText(card(), '…')); await click(byText($('dlg-b'), 'Model'));
+    assert.ok($('dlg-b').textContent.includes('Preferred model:'));
+    await click(dismiss($('dlg-b'), 'preferred'));
+    assert.ok(!$('dlg-b').textContent.includes('Preferred model:'));
+    a.choices[0] = {...a.choice, name:''};
+    await refresh();
+    assert.ok(!card().textContent.includes('Preferred model:'));
+    assert.ok(!$('dlg-b').textContent.includes('Preferred model:'));
+    // Matching AGY choices must also ignore an old backup name.
+    a.choice = {backend:'agy', model:'gemini-4-neon-high', model_id:'neon', name:'neon'};
+    a.choices = [{...a.choice, name:''}];
+    await refresh();
+    assert.ok(!card().textContent.includes('Preferred model:'));
+  },
+  async agentAttention({assert, $, getState, refresh}) {
+    const s = getState(), a = s.agents['worker-1'];
+    s.jobs = {}; a.jobs = []; a.tools = []; a.retry = null; a.switch = null;
+    a.holds = []; a.stopped_by_user = false;
+    const card = () => $('team').all().find(e => e.className.split(' ').includes('agent') && e.textContent.includes('Worker 1'));
+    const gray = () => card().className.includes('agent-attention');
+    a.status = 'failed'; s.turns[a.id] = {status:'error', ended:s.now-10};
+    await refresh(); assert.ok(!gray(), 'brief failures keep their normal color');
+    s.now += 310; await refresh(); assert.ok(gray());
+    assert.ok(card().textContent.includes('Connection issue for'));
+    a.status = 'idle'; await refresh(); assert.ok(!gray(), 'recovery removes gray immediately');
+    a.status = 'failed'; s.turns[a.id].ended = s.now-5;
+    await refresh(); assert.ok(!gray(), 'a later failure starts a new timer');
+    a.status = 'writing'; a.writing_since = s.now-700; a.last_output = s.now-700;
+    s.turns[a.id] = {status:'writing', started:s.now-700};
+    await refresh(); assert.ok(gray()); assert.ok(card().textContent.includes('No response for'));
+    a.tools = ['long-tool']; await refresh(); assert.ok(!gray());
+    a.tools = []; s.jobs = {job:{id:'job',agent:a.id,state:'running',started:s.now-700}};
+    await refresh(); assert.ok(!gray(), 'running jobs are not a crashed connection');
+    s.jobs = {}; a.last_output = s.now; await refresh(); assert.ok(!gray());
+    a.status = 'failed'; a.stopped_by_user = true; s.now += 600;
+    await refresh(); assert.ok(!gray(), 'user-stopped agents are not crashed');
+  },
   async board({assert, $, created, getState, refresh, byText, click, lastPost}) {
     const t = $('team').textContent;
     assert.ok(t.includes('Worker 1') && t.includes('Writing'), t);       // UI-1: status of each agent
@@ -1371,6 +1433,12 @@ class TestSmoke(unittest.TestCase):
 
     def test_UI_3_model_window(self):
         self.run_scenario("models")
+
+    def test_model_notices_can_be_dismissed_without_hiding_new_events(self):
+        self.run_scenario("agentNotices")
+
+    def test_long_failures_turn_gray_and_recover_without_affecting_jobs(self):
+        self.run_scenario("agentAttention")
 
     def test_UI_3_pending_switch(self):
         def m(d):
