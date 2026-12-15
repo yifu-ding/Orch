@@ -528,6 +528,9 @@
   }
   const openAgents = new Set((() => { try { return JSON.parse(store.get("orch-team-open") || "[]"); } catch (e) { return []; } })());
   let teamFolded = store.get("orch-team-folded") === "1";
+  function awaitingQwen(a) {
+    return a.choice?.backend === "qwen" && a.status === "idle" && a.buffered_at && !a.holds?.length && !a.retry;
+  }
   function agentSummaryState(a) {
     const switching = L.switchStatus(a, S);
     if (a.status === "closed") return "Closed";
@@ -541,6 +544,7 @@
     if (a.status === "writing") return "Writing";
     if (a.retry?.cli_resume && !a.proc)
       return a.jobs?.length ? "Resuming saved CLI session · job running" : "Resuming saved CLI session";
+    if (awaitingQwen(a)) return "Awaiting CLI";
     if (a.buffered_at && !a.holds?.length && !a.retry && a.choice?.backend !== "qwen") return "Starting reply";
     if (a.status === "waiting_job") return "Waiting for job";
     if (a.retry?.cli_resume && a.proc && a.waiting) return "Waiting for saved session reply";
@@ -576,7 +580,8 @@
   function agentStatusDot(a, jobs) {
     const running = a.status === "waiting_job" ||
       ((a.status === "writing" || a.status === "idle") && jobs.some(j => j.state === "running"));
-    const status = a.buffered_at && a.choice?.backend !== "qwen" && a.status === "idle" && !a.retry && !a.holds?.length ? "writing" : a.status;
+    const pending = a.buffered_at && a.status === "idle" && !a.retry && !a.holds?.length;
+    const status = pending ? (awaitingQwen(a) ? "pending" : "writing") : a.status;
     return h("span", { class: "dot status-" + status + (running ? " job-running" : ""), "aria-hidden": "true" });
   }
   function selectedModel(a) {
@@ -589,6 +594,9 @@
   function modelDescription(a) {
     const selected = selectedModel(a);
     if (!a.actual_model) return "Selected model: " + selected;
+    if (a.choice?.backend === "qwen" && a.proc && !a.switch && a.choice.model &&
+        !["auto", "default", a.actual_model.toLowerCase()].includes(a.choice.model.toLowerCase()))
+      return "Model mismatch · running " + a.actual_model + " · selected " + a.choice.model;
     return "Last reported by CLI: " + a.actual_model +
       (selected && a.actual_model !== selected && a.actual_model !== a.choice?.model ? " · Selected model: " + selected : "");
   }
@@ -628,23 +636,17 @@
         h("span", { class: "agent-state", title: status }, status, lastActivity(a)),
         a.waiting ? h("span", { class: "agent-count", title: a.waiting + " message(s) wait for " + name }, String(a.waiting)) : null);
     const tags = L.agentTags(a, S), assignment = a.assignment?.line;
-    panel.append(h("div", { class: "agent-meta" },
-      model ? h("span", { class: "model-name", title: modelDescription(a) }, L.shortModel(model)) : null,
-      h("span", { class: "agent-when" }, status)));
+    if (model) panel.append(h("div", { class: "agent-meta" },
+      h("span", { class: "model-name", title: modelDescription(a) }, L.shortModel(model))));
     if (tags.length) panel.append(h("div", { class: "agent-line tags" }, tags.join(" · ")));
     if (assignment) panel.append(h("div", { class: "agent-line inline-assignment" },
       assignmentTag(), h("span", { class: "assignment-preview" }, assignment)));
-    if (a.status === "failed" && a.failed_why) panel.append(h("div", { class: "agent-line danger-text" }, a.failed_why));
     const actions = agentActions(a), talk = talkButton(a);
     panel.append(actions);
     const card = h("div", { class: "agent status-row-" + a.status + (a.status === "closed" ? " closed" : "") },
       fold,
       a.can_retry_now ? h("div", { class: "agent-retry" }, retryNowButton(a)) : null,
-      a.choice?.backend === "qwen" && a.proc && !a.switch && a.choice.model && a.actual_model &&
-        !["auto", "default", a.actual_model.toLowerCase()].includes(a.choice.model.toLowerCase())
-        ? h("div", { class: "agent-job-preview danger-text" }, "Model mismatch · selected " + a.choice.model +
-            " · running " + a.actual_model) : null,
-      a.choice?.backend === "qwen" && a.buffered_at && a.status !== "writing"
+      a.choice?.backend === "qwen" && a.buffered_at && a.status === "waiting_job"
         ? h("div", { class: "agent-job-preview" }, "Input sent · awaiting CLI turn") : null,
       a.queued_model ? h("div", { class: "agent-job-preview" },
         (a.queued_model.model || a.queued_model.label) + " queued after the current turn") : null,
@@ -673,6 +675,8 @@
     if (assignment) body.append(h("div", { class: "agent-line assignment" },
       assignmentTag(), md(assignment)));
     if (a.status === "failed" && a.failed_why) body.append(h("div", { class: "agent-line danger-text" }, a.failed_why));
+    if (awaitingQwen(a))
+      body.append(h("div", { class: "agent-line" }, "Orch sent the message. Qwen has yet to report a new turn."));
     if (a.status === "writing" && a.buffered_at)
       body.append(h("div", { class: "agent-line" }, "CLI accepted the next message. Waiting for it to be read."));
     if (a.waiting) {

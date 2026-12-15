@@ -1080,7 +1080,13 @@ class QwenAdapter(ClaudeAdapter):
         return cmd + extra
 
     def _env(self, spec: AgentSpec) -> Dict[str, str]:
-        return {**os.environ, **spec.choice.env}
+        env = {**os.environ, **spec.choice.env}
+        # Disable Qwen Code's post-turn auto-memory extractor and dreamer, which can block stdin for minutes.
+        if not env.get("QWEN_CODE_SYSTEM_SETTINGS_PATH"):
+            cfg = os.path.abspath(os.path.join(os.path.dirname(__file__), "qwen_system_settings.json"))
+            if os.path.isfile(cfg):
+                env["QWEN_CODE_SYSTEM_SETTINGS_PATH"] = cfg
+        return env
 
     def _line(self, message_id: str, text: str) -> str:
         return json.dumps({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}})
