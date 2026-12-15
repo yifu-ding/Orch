@@ -68,6 +68,47 @@ class TestBoardButtons(unittest.TestCase):
         """)
         expect(self.page.locator('.agent-state').filter(has_text='Starting reply').first).to_be_visible()
 
+    def test_pending_milestone_can_start_alongside_current_ones(self):
+        self.page.evaluate("""() => {
+          snapshot.milestones = [
+            {id:'m2', title:'Base direction', status:'current'},
+            {id:'m3', title:'Activation direction', status:'pending'}
+          ];
+          snapshot.rev += 1;
+          events.dispatchEvent(new MessageEvent('state', {data: JSON.stringify({rev:snapshot.rev})}));
+        }""")
+        self.page.locator('.ms-pending').get_by_role('button', name='Start', exact=True).click()
+        self.assertEqual(self.page.evaluate("requests.at(-1).type"), "StartMilestone")
+        self.assertEqual(self.page.evaluate("requests.at(-1).milestone_id"), "m3")
+        self.page.evaluate("reply({ok:true})")
+
+    def test_parallel_milestones_show_their_own_progress_and_board(self):
+        self.page.evaluate("""() => {
+          snapshot.milestones = [
+            {id:'m2', title:'Base direction', status:'current'},
+            {id:'m3', title:'Activation direction', status:'current'}
+          ];
+          snapshot.checklists = {
+            m2:{steps:[{title:'Base task', done:false, items:[[false,'Base item']]}]},
+            m3:{steps:[{title:'Activation task', done:true, items:[[true,'Activation item']]}]}
+          };
+          snapshot.rev += 1;
+          events.dispatchEvent(new MessageEvent('state', {data: JSON.stringify({rev:snapshot.rev})}));
+        }""")
+        expect(self.page.locator('.mscard').nth(0)).to_contain_text('0 of 1 done')
+        expect(self.page.locator('.mscard').nth(1)).to_contain_text('1 of 1 done')
+        self.page.locator('.mscard').nth(1).click()
+        board = self.page.locator('.ck-list')
+        expect(board).to_have_attribute('open', '')
+        expect(board.locator('h3')).to_have_text('Task board · Milestone 2')
+        expect(board).to_contain_text('Activation item')
+        expect(board).not_to_contain_text('Base item')
+        self.page.evaluate("events.dispatchEvent(new MessageEvent('state', {data:'{}'}))")
+        expect(board).to_contain_text('Activation item')
+        self.page.locator('.mscard').nth(0).click()
+        expect(board).to_contain_text('Base item')
+        expect(board).not_to_contain_text('Activation item')
+
     def test_night_waits_for_confirmation(self):
         night = self.page.locator('#nightbtn')
         night.click()
