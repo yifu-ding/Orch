@@ -154,12 +154,8 @@ def page(title: str, body: str, live: bool) -> str:
 
 
 def _turns_for_round(rdir: Path) -> List[Dict[str, Any]]:
-    out = []
-    for p in sorted(rdir.glob("t*.json")):
-        d = read_json(p)
-        if isinstance(d, dict) and "turn_id" in d:
-            out.append(d)
-    return out
+    from .runtime.store import read_turns
+    return read_turns(rdir)
 
 
 CLAUDE_MODEL = re.compile(r"^(opus|sonnet|haiku|default|best|opusplan)(\[1m\])?$|^(anthropic/)?claude[-.]", re.I)

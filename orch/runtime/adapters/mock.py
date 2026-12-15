@@ -203,7 +203,7 @@ class MockCLI:
     def _turn(self, r: Reply, ids: Tuple[str, ...]) -> None:
         self._busy, self._current = True, r
         t = r.start_after
-        self.emit(TurnStarted, t, message_ids=ids)
+        self.emit(TurnStarted, t, message_ids=ids, cli_turn_id=str(self._n + 1) if self.caps.interrupts_turn else "")
         if r.model:
             self.emit(ModelReported, t, model=r.model)
         for i, tool in enumerate(r.tools):

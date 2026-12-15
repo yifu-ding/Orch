@@ -107,7 +107,7 @@ class TestControls(RuntimeCase):
         self.assert_received_once(MANAGER, key=C.TextKey.DISCUSSION_APPLY)
         self.assertFalse(self.incoming(MANAGER, key=C.TextKey.GATE_ANSWERS))
 
-    def test_insert_only_selected_input_in_current_turn_and_fall_back_when_turn_ends(self):
+    def test_auto_insert_and_late_fallback(self):
         cli = self.cli(W1)
         cli.caps = replace(cli.caps, sends_while_writing=False, inserts_while_writing=True)
         cli.script(Reply("First done.", after=10))
@@ -115,36 +115,106 @@ class TestControls(RuntimeCase):
         self.chat(W1, "Begin.")
         self.drain()
         turn = self.state.turns[W1].id
-        def waiting(body):
-            return self.chat(W1, body)["data"]["message_id"]
-        normal, inserted, late = (waiting(s) for s in ("Next turn.", "Use this now.", "Too late."))
-        def select(mid, tid=turn):
-            return self.command(C.InsertWaitingMessage, W1, message_id=mid, turn_id=tid)["ok"]
-        self.assertFalse(select(inserted, "old-turn"))
-        self.assertTrue(select(inserted))
-        self.assertFalse(select(inserted))
-        self.assertFalse(self.command(C.RemoveWaitingMessage, W1, message_id=inserted)["ok"])
         a = self.state.agents[W1]
         root = self.path / "run" / "cli" / W1 / (a.proc.stream + ".insert")
         root.mkdir(parents=True)
+        inserted = self.chat(W1, "Use this now.")["data"]["message_id"]
+        self.assertEqual(self.state.messages[inserted].insert_turn, turn)
+        self.assertFalse(self.command(C.InsertWaitingMessage, W1, message_id=inserted, turn_id=turn)["ok"])
+        self.assertFalse(self.command(C.RemoveWaitingMessage, W1, message_id=inserted)["ok"])
+        self.engine.store.act("notify", [
+            C.Send(C.Message("other", MANAGER, W1, "New detail")),
+            C.Send(C.Message("after", MANAGER, W1, "Wait", when_idle=True))])
+        self.engine.step()
         event = {"conversationId": a.session.session_id, "invocationNum": 1}
         self.assertFalse(insert_steps(root, dict(event, conversationId="another")))
         self.assertFalse(insert_steps(root, dict(event, invocationNum=0)))
         steps = insert_steps(root, event)
-        self.assertEqual(len(steps), 1)
+        self.assertEqual(len(steps), 2)
         self.assertIn(inserted, steps[0]["userMessage"])
         self.assertIn("Use this now.", steps[0]["userMessage"])
+        self.assertIn("New detail", steps[1]["userMessage"])
         self.assertFalse(insert_steps(root, event))
+        self.assertEqual(self.state.messages[inserted].status, C.MessageStatus.WAITING)
         self.engine._event(C.Received(W1, self.clock.now(), uid="hook", message_id=inserted, taken=True))
         self.assertEqual(self.state.turns[W1].joined, [inserted])
-        self.assertTrue(select(late))
+        late = self.chat(W1, "Too late.")["data"]["message_id"]
+        self.assertEqual(self.state.messages[late].insert_turn, turn)
         self.advance(10)
         self.advance(2)
         self.advance(2)
-        self.assert_received_once(W1, body="Next turn.")
         self.assert_received_once(W1, body="Too late.")
         self.assertEqual(self.state.messages[inserted].reply_turn, turn)
-        self.assertFalse(any(mid == inserted for mid, _ in cli.sent))
+        self.assertFalse(any(mid in (inserted, "other") for mid, _ in cli.sent))
+        self.assertIn("unconfirmed", self.state.messages["other"].error)
+        self.engine._event(C.Received(W1, self.clock.now(), uid="delayed", message_id="other", taken=True))
+        self.assertEqual(self.state.messages["other"].reply_turn, turn)
+        self.assertEqual(sum(mid == "after" for mid, _ in cli.sent), 1)
+
+    def test_explicit_steer_rejection_falls_back_once_without_retrying_the_turn(self):
+        from orch.runtime.adapters.base import SteerRejected
+        from unittest.mock import patch
+        cli = self.cli(W1)
+        cli.script(Reply("First", after=10), "Second")
+        self.start()
+        self.chat(W1, "Start")
+        self.drain()
+        with patch.object(self.engine.adapters[W1], "send", side_effect=SteerRejected("not steerable")):
+            mid = self.chat(W1, "Follow up")["data"]["message_id"]
+        self.assertTrue(self.state.messages[mid].when_idle)
+        self.assertFalse(self.state.messages[mid].sent_at)
+        self.assertIsNone(self.state.agents[W1].retry)
+        self.advance(12)
+        self.advance(2)
+        self.assert_received_once(W1, body="Follow up")
+
+    def test_rejected_cancel_keeps_input_available(self):
+        cli = self.cli(W1)
+        cli.caps = replace(cli.caps, interrupts_turn=True)
+        cli.script(Reply("Done", after=10))
+        self.start()
+        self.chat(W1, "Start")
+        self.drain()
+        turn = self.state.turns[W1]
+        self.assertFalse(self.command(C.CancelTurn, W1, turn_id=turn.id)["ok"])
+        self.assertFalse(self.state.turns[W1].cancel_requested)
+        self.chat(W1, "Another")
+        self.advance(12)
+        self.assert_received_once(W1, body="Another")
+        self.assertTrue(cli.alive)
+
+    def test_cancel_exact_turn_then_chat_in_same_process(self):
+        cli = self.cli(W1)
+        cli.caps = replace(cli.caps, interrupts_turn=True)
+        cli.script(Reply("", ends=False), "New answer.")
+        self.start()
+        self.chat(W1, "First")
+        self.drain()
+        turn = self.state.turns[W1]
+        before = (cli.pid, cli.session_id)
+        calls = []
+        def interrupt(token):
+            calls.append(token)
+            cli.emit(C.TurnEnded, status=C.TurnStatus.STOPPED)
+            return True
+        self.engine.adapters[W1].interrupt_turn = interrupt
+        self.assertFalse(self.command(C.CancelTurn, W1, turn_id="old")["ok"])
+        self.assertFalse(self.command(C.CancelTurn, MANAGER, turn_id=turn.id)["ok"])
+        self.assertTrue(self.command(C.CancelTurn, W1, turn_id=turn.id)["ok"])
+        self.assertFalse(self.command(C.CancelTurn, W1, turn_id=turn.id)["ok"])
+        self.drain()
+        self.assertTrue(self.state.turns[W1].cancelled)
+        self.assertEqual(self.state.messages[turn.started_by[0]].drop, C.DropReason.CANCELLED)
+        self.assertIsNone(self.state.agents[W1].retry)
+        self.assertEqual(self.state.agents[W1].status, C.AgentStatus.IDLE)
+        self.assertTrue(cli.alive)
+        self.assertEqual(len(cli.sent), 1)
+        self.chat(W1, "New task")
+        self.assertFalse(self.command(C.CancelTurn, W1, turn_id=turn.id)["ok"])
+        self.advance(2)
+        self.assertEqual(calls, [turn.cli_turn_id])
+        self.assertEqual((cli.pid, cli.session_id), before)
+        self.assertEqual(self.state.turns[W1].text, "New answer.")
 
     def test_remove_only_selected_unsent_message(self):
         self.start()

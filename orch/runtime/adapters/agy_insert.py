@@ -24,7 +24,7 @@ def insert_steps(root: Path, event: dict) -> list:
     steps = []
     for m in sorted(snap["messages"].values(), key=lambda row: row["seq"]):
         if (m.get("insert_turn") != turn["id"] or m["recipient"] != agent or m["status"] != "waiting"
-                or m["holds"] or m["drop"] or m["sent_at"] or not re.fullmatch(r"[a-zA-Z0-9_-]+", m["id"])):
+                or m.get("when_idle") or m["holds"] or m["drop"] or m["sent_at"] or not re.fullmatch(r"[a-zA-Z0-9_-]+", m["id"])):
             continue
         mid = m["id"]
         try:

@@ -219,6 +219,7 @@ class DropReason(_Str):
     REPLACED = "replaced"  # the handover instruction replaces it (SES-6)
     MERGED = "merged"  # an outdated intermediate reply after a restart (REC-7)
     USER_REMOVED = "user_removed"
+    CANCELLED = "cancelled"
     NOT_NEEDED = "not_needed"  # engine: a held WakeWorker whose jobs all got woke meanwhile
 
 
@@ -635,6 +636,8 @@ class Caps:
     compacts: bool = False
     stops_jobs: bool = False  # stop_job() ends one job without ending the CLI
     queues_next_turn: bool = False  # CLI takes each input in a separate turn and does not echo message IDs
+    single_pending: bool = False  # allow one pending input until a model step takes it
+    interrupts_turn: bool = False  # cooperative cancellation without process shutdown
     inserts_while_writing: bool = False  # selected waiting messages can join the current turn
 
 
@@ -834,6 +837,8 @@ class Agent:
     next_check: float = 0.0
     team_order: int = 0  # explicit position for added and restored pairs
     route_digest: str = ""  # hash of the effective connection settings, never the credentials
+    worker_only: bool = False  # excluded from automatic pairing
+    detached: bool = False  # critic moved to Trash separately from its worker
 
     @property
     def session(self) -> Optional[SessionRef]:
@@ -940,6 +945,9 @@ class Turn:
     detail: str = ""  # the error's text
     reported_model: str = ""  # model reported during this turn
     team_names: Optional[Dict[str, str]] = None  # addresses known to the manager when this turn started
+    cli_turn_id: str = ""
+    cancel_requested: bool = False
+    cancelled: bool = False
 
 
 @dataclass
@@ -1174,13 +1182,17 @@ class Snapshot:
         return names
 
     def critic_of(self, worker: str) -> Optional[Agent]:
+        critic = self.critic_slot(worker)
+        return critic if critic and not critic.detached else None
+
+    def critic_slot(self, worker: str) -> Optional[Agent]:
         """A worker's own critic (docs/pairs.md): `critic-<worker>` if there is one; else the config's critics without
         such a name, paired in registry order with the workers that have none."""
         named = self.agents.get(f"critic-{worker}")
         if named is not None and named.role == Role.CRITIC:
             return named
         loose = [c for c in self.by_role(Role.CRITIC) if not _paired_name(self, c.id)]
-        free = [w.id for w in self.by_role(Role.WORKER) if f"critic-{w.id}" not in self.agents]
+        free = [w.id for w in self.by_role(Role.WORKER) if not w.worker_only and f"critic-{w.id}" not in self.agents]
         return loose[free.index(worker)] if worker in free and free.index(worker) < len(loose) else None
 
     def worker_of(self, critic: str) -> Optional[Agent]:
@@ -1220,7 +1232,8 @@ class Snapshot:
         t = self.turns.get(agent)
         writing = self.agents[agent].status == AgentStatus.WRITING or (t and t.status == TurnStatus.RUNNING)
         return not (writing or self.open_jobs(agent)
-                    or (self.agents[agent].caps.queues_next_turn and self.buffered_input(agent))
+                    or ((self.agents[agent].caps.queues_next_turn or self.agents[agent].caps.single_pending)
+                        and self.buffered_input(agent))
                     or any(m.recipient == agent and m.open and m.sent_at for m in self.messages.values()))
 
     def can_insert(self, m: Message) -> bool:
@@ -1229,7 +1242,24 @@ class Snapshot:
         return bool(a and a.is_open and a.proc and a.session and a.session.session_id and a.caps.inserts_while_writing
                     and not (a.stopped_by_user or a.switch or a.retry or a.holds or m.when_idle)
                     and a.id not in self.terminals and m.removable and m.sendable
-                    and turn and turn.status == TurnStatus.RUNNING)
+                    and turn and not turn.cancel_requested and turn.status == TurnStatus.RUNNING)
+
+    def cancel_unavailable(self, agent: str) -> str:
+        a, t = self.agents.get(agent), self.turns.get(agent)
+        if not a or not t or t.status != TurnStatus.RUNNING:
+            return "No running turn."
+        if t.cancel_requested:
+            return "Cancellation already requested."
+        if not a.caps.interrupts_turn or not t.cli_turn_id:
+            return "This CLI session cannot safely cancel a single turn."
+        if (not a.is_open or not a.proc or not a.session or a.stopped_by_user or a.switch or a.holds
+                or agent in self.terminals or a.retry and a.retry.repair_stage):
+            return "This session is not available for interruption."
+        if self.open_jobs(agent) or self.buffered_input(agent) or any(
+                m.recipient == agent and m.sent_at and m.status == MessageStatus.WAITING and not m.drop
+                for m in self.messages.values()):
+            return "A job or unconsumed input could start another turn. Cancellation is unavailable."
+        return ""
 
     def compact_unavailable(self, agent: str) -> str:
         a = self.agents.get(agent)
@@ -1345,6 +1375,7 @@ class TurnStarted(AgentEvent):
     Turn.jobs = Message.jobs of these, and, if caps.wakes_itself, every ended job of the agent not yet woke; they get
     woke. retry keeps."""
     message_ids: Tuple[str, ...] = ()  # where the CLI tells
+    cli_turn_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -1562,6 +1593,11 @@ class CriticTell(Chat):
 
 
 @dataclass(frozen=True)
+class CancelTurn(UserCommand):
+    turn_id: str = ""
+
+
+@dataclass(frozen=True)
 class InsertWaitingMessage(UserCommand):
     message_id: str = ""
     turn_id: str = ""
@@ -1599,6 +1635,7 @@ class WorkerAdd(UserCommand):
     model_id: str = ""
     effort: str = ""
     role: Role = Role.WORKER
+    worker_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -1988,6 +2025,14 @@ class RestartSession(Action):
 
 
 @dataclass(frozen=True)
+class InterruptTurn(Action):
+    emitters: ClassVar[Tuple[str, ...]] = ("engine",)
+    agent: str = ""
+    turn_id: str = ""
+    command_id: str = ""
+
+
+@dataclass(frozen=True)
 class PrepareInsertion(Action):
     emitters: ClassVar[Tuple[str, ...]] = ("engine",)
     message_id: str = ""
@@ -2066,6 +2111,7 @@ class SetLifecycle(Action):
     agent: str = ""
     lifecycle: Lifecycle = Lifecycle.OPEN
     restore: bool = False
+    detach: bool = False
 
 
 @dataclass(frozen=True)
@@ -2228,6 +2274,9 @@ class Adapter(Protocol):
     def reconnect(self, proc: ProcRef) -> bool:
         """Join the running process after a restart; False: it is gone, but events() still gives everything after
         proc.read_pos and ends with ProcessExited. The engine drains events() before start()."""
+
+    def interrupt_turn(self, turn_id: str) -> bool:
+        """Request a single interrupt only if the CLI is still on this turn. Never stop the process."""
 
     def send(self, message_id: str, text: str) -> None:
         """Hand the text to the CLI now; returns when the CLI's input has taken it. Raises on failure."""
@@ -2487,6 +2536,7 @@ def public_state(snap: Snapshot, *, dashboard: bool = False) -> Dict[str, Any]:
                                                        "silent_only": bool(t.reply and t.reply.text.strip() == "<silent/>")}}
                       for aid, t in snap.turns.items()}
         d["messages"], d["inbox_seqs"], d["latest_seq"] = {}, [], 0
+        d["inbox_by_agent"] = {}
         revision = hashlib.sha256()
         for m in snap.messages.values():
             if m.id in assignments or (m.sender == ORCH and m.recipient == USER and
@@ -2494,6 +2544,7 @@ def public_state(snap: Snapshot, *, dashboard: bool = False) -> Dict[str, Any]:
                 d["messages"][m.id] = to_dict(m)
             if m.recipient == USER and m.sender != ORCH:
                 d["inbox_seqs"].append(m.seq)
+                d["inbox_by_agent"].setdefault(m.sender, []).append(m.seq)
             d["latest_seq"] = max(d["latest_seq"], m.seq)
             revision.update(repr((m.id, m.seq, str(m.status), m.drop, m.holds, m.reply_turn, m.attempts,
                                   m.taken_at, m.answered_at, m.error, m.insert_turn)).encode())
@@ -2515,7 +2566,7 @@ def public_state(snap: Snapshot, *, dashboard: bool = False) -> Dict[str, Any]:
         p.pop("route_digest")
         p["queued_model"] = a.queued_model.public() if a.queued_model else None
         waiting = snap.waiting_for(aid)
-        buffered = snap.buffered_input(aid) if a.caps.queues_next_turn and a.proc else None
+        buffered = snap.buffered_input(aid) if (a.caps.queues_next_turn or a.caps.single_pending) and a.proc else None
         p["buffered_at"] = buffered.delivered_at if buffered else 0.0
         p["waiting"] = len(waiting)
         p["insertable_messages"] = {m.id: snap.turns[aid].id for m in waiting if snap.can_insert(m)}
@@ -2523,6 +2574,8 @@ def public_state(snap: Snapshot, *, dashboard: bool = False) -> Dict[str, Any]:
                                     "preview": m.body[:200] or str(m.key or "")}
                                    for m in sorted(waiting, key=lambda m: m.seq) if m.removable]
         p["compacted_at"] = a.session.compacted_at if a.session else 0.0
+        p["cancel_unavailable"] = snap.cancel_unavailable(aid)
+        p["cancel_turn"] = snap.turns[aid].id if not p["cancel_unavailable"] else ""
         p["compact_unavailable"] = snap.compact_unavailable(aid)
         p["can_retry"] = snap.can_retry(aid)
         p["can_retry_now"] = snap.can_retry_now(aid)

@@ -280,7 +280,7 @@ class AgyAdapter(BaseAdapter):
         args += ["--mode", str(o.get("mode") or "accept-edits")]
         if o.get("sandbox"):
             args.append("--sandbox")
-        if o.get("dangerously_skip_permissions"):  # only when the agent's own configuration sets it
+        if o.get("dangerously_skip_permissions"):
             args.append("--dangerously-skip-permissions")
         for d in _list(o.get("add_dirs")):
             args += ["--add-dir", os.path.expanduser(d)]

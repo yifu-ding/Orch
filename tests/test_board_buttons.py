@@ -47,6 +47,81 @@ class TestBoardButtons(unittest.TestCase):
         self.page.goto('http://board.test/')
         expect(self.page.locator('#title')).to_have_text('demo')
 
+    def test_team_left_card_actions_and_separated_waiting_buttons(self):
+        page = self.page
+        page.evaluate("""
+          Object.assign(snapshot.agents.manager, {cancel_turn: "current", cancel_unavailable: "", status: "writing",
+            removable_messages: [{id:"test", seq: 11, sender:"user", preview:"hello"}],
+            insertable_messages: {test:"current"}});
+          window.events.dispatchEvent(new Event("state"));
+        """)
+        page.locator("#talkbtn").click()
+        team = page.locator("#talk #teamcard")
+        expect(team).to_be_visible()
+        rect = team.bounding_box()
+        self.assertLess(rect["x"] + rect["width"], page.locator("#talk .win").bounding_box()["x"])
+        card = team.locator(".agent").filter(has_text="Manager").first
+        talk = card.locator(".agent-talk")
+        expect(talk).to_have_css("text-decoration-line", "none")
+        expect(talk).to_have_css("background-color", "rgb(101, 239, 187)")
+        other = team.locator(".agent-talk").nth(1)
+        other.click()
+        expect(other).to_have_css("background-color", "rgb(101, 239, 187)")
+        expect(talk).to_have_css("background-color", "rgba(0, 0, 0, 0)")
+        self.assertEqual(card.locator(".cancel-turn").count(), 0, "no cancel button on the card")
+        worker = team.locator(".agent").filter(has_text="Worker 1").first
+        worker.locator(".agent-sum").click()
+        row = worker.locator(".agent-actions")
+        expect(row.locator(".agent-talk")).to_be_visible()
+        buttons = row.locator("button").evaluate_all("(buttons) => buttons.map(b => b.getBoundingClientRect().y)")
+        self.assertLess(max(buttons) - min(buttons), 2)
+        self.assertEqual(row.locator("button").last.inner_text(), "Talk")
+        worker.locator(".agent-sum").click()
+        expect(worker.locator(".agent-talk")).to_be_visible()
+        card.locator(".agent-details-button").click()
+        expect(page.locator("#dlg-b .term")).to_have_count(0)
+        actions = page.locator("#dlg-b .waiting-actions button")
+        first, second = [actions.nth(i).bounding_box() for i in (0, 1)]
+        self.assertGreaterEqual(second["x"] - first["x"] - first["width"], 10)
+        page.keyboard.press("Escape")
+        card.locator(".agent-details-button").click()
+        cancel = page.locator("#dlg-b button", has_text="Cancel turn")
+        expect(cancel).to_be_enabled()
+        cancel.click()
+        body = page.evaluate("requests.at(-1)")
+        self.assertEqual((body["type"], body["agent"], body["turn_id"]), ("CancelTurn", "manager", "current"))
+
+    def test_talk_nested_lists_and_equations(self):
+        body = r"""3. **Options**
+   - Compare $x^2$ and \(y^2\)
+   - **Next steps**
+     1. Calculate
+     2. Verify
+
+4. Result
+   $$
+   \frac{a}{b}
+   $$
+
+- Keep `$literal$` and $5 to $10
+- Invalid $\invalidcommand$"""
+        self.page.evaluate("""body => {
+            snapshot.messages.mr.body = body;
+            window.events.dispatchEvent(new Event("state"));
+        }""", body)
+        self.page.locator("#talkbtn").click()
+        self.page.locator("#talkwho").select_option("manager")
+        msg = self.page.locator("#talklog .cm .md").filter(has_text="Options")
+        expect(msg.locator(":scope > ol")).to_have_attribute("start", "3")
+        expect(msg.locator(":scope > ol > li")).to_have_count(2)
+        expect(msg.locator("ol > li > ul > li > ol > li")).to_have_count(2)
+        expect(msg.locator(":scope > ul > li")).to_have_count(2)
+        expect(msg.locator("math msup")).to_have_count(2)
+        expect(msg.locator("li .display math mfrac")).to_be_visible()
+        expect(msg.locator("code")).to_have_text("$literal$")
+        expect(msg).to_contain_text("$5 to $10")
+        expect(msg).to_contain_text(r"$\invalidcommand$")
+
     def test_insert_waiting_talk_message_targets_the_disclosed_turn(self):
         self.page.evaluate("""
           snapshot.agents.manager.insertable_messages = {mu: "current-turn"};
@@ -59,7 +134,7 @@ class TestBoardButtons(unittest.TestCase):
         self.assertEqual((body["type"], body["agent"], body["message_id"], body["turn_id"]),
                          ("InsertWaitingMessage", "manager", "mu", "current-turn"))
 
-    def test_dispatched_qwen_input_shows_starting_reply_before_output(self):
+    def test_dispatched_input_shows_starting_reply_before_output(self):
         self.page.evaluate("""
           const a = snapshot.agents.critic;
           Object.assign(a, {status: 'idle', holds: [], retry: null, switch: null,
@@ -67,6 +142,29 @@ class TestBoardButtons(unittest.TestCase):
           window.events.dispatchEvent(new Event('state'));
         """)
         expect(self.page.locator('.agent-state').filter(has_text='Starting reply').first).to_be_visible()
+
+    def test_qwen_status_and_model_mismatch(self):
+        def update(status, buffered, model):
+            self.page.evaluate("""([status, buffered, model]) => {
+              Object.assign(snapshot.agents.critic, {status, holds: [], retry: null, switch: null,
+                choice: {backend: 'qwen', model: 'deepseek'}, proc: true, actual_model: model,
+                stopped_by_user: false, buffered_at: buffered ? snapshot.now : 0});
+              window.events.dispatchEvent(new Event('state'));
+            }""", [status, buffered, model])
+        card = self.page.locator(".agent").filter(has=self.page.locator(".agent-name", has_text="Critic")).first
+        update("idle", True, "qwen4-max")
+        expect(card.locator(".agent-state")).to_have_attribute("title", "Idle")
+        expect(card.get_by_text("Input sent", exact=False)).to_be_visible()
+        warning = card.get_by_text("Model mismatch", exact=False)
+        expect(warning).to_be_visible()
+        update("writing", False, "deepseek")
+        expect(card.locator(".agent-state")).to_have_attribute("title", "Writing")
+        expect(warning).to_have_count(0)
+        update("waiting_job", True, "deepseek")
+        expect(card.locator(".agent-state")).to_have_attribute("title", "Waiting for job")
+        update("idle", False, "deepseek")
+        expect(card.get_by_text("Input sent", exact=False)).to_have_count(0)
+        expect(card.locator(".agent-state")).to_have_attribute("title", "Idle")
 
     def test_night_waits_for_confirmation(self):
         night = self.page.locator('#nightbtn')

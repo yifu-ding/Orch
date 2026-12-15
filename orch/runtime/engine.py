@@ -1,10 +1,12 @@
 """Run the runtime's event loop and perform the store's durable intents."""
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import logging
 import os
+import shutil
 import threading
 import time
 from concurrent.futures import Future
@@ -20,17 +22,19 @@ import yaml
 from ..config import ConfigError
 from . import contracts as C
 from . import recovery, routing, golden, labels, milestones, models, reminders, texts
-from .adapters.base import AdapterError, ProcessNotRunning
+from .adapters.base import AdapterError, ProcessNotRunning, SteerRejected
 from .adapters.agy import AgyAdapter
 from .adapters.claude import surviving_shell_jobs
 from .adapters.codex import CodexAdapter, codex_env
 from .adapters.opencode import OpenCodeAdapter
-from .store import Store, StoreError, command_reply_path
+from .store import Store, StoreError, append_reply, read_reply
 
 LOG = logging.getLogger(__name__)
 
 
 class Engine:
+    CLI_STREAM_KEEP_S = 86400  # a CLI's output is compressed once it is this old and its CLI is gone
+
     def __init__(self, run_dir, clock: C.Clock, adapters: Dict[str, Callable[[], C.Adapter]],
                  settings: Dict[str, Any], modules: Optional[Iterable[C.Module]] = None):
         self.run_dir, self.clock = Path(run_dir), clock
@@ -52,6 +56,8 @@ class Engine:
         self._audit_stop = threading.Event()
         self._audit_rounds: Optional[int] = None  # snap.rounds when the last audit started
         self._side_engines = {}
+        self._live: Dict[str, Any] = {}  # open live/<agent>.jsonl, one handle per agent
+        self._sweep_stop = threading.Event()
         self._audit_final = False  # the last audit started while the run was finished
         self._smoke_stop = threading.Event()
         self._smokes = set()
@@ -101,6 +107,9 @@ class Engine:
                 raise
             self._sync_team_status()
             self._fill_catalog()
+            if not saved.run.side_chat:
+                self._sweep_stop = threading.Event()
+                threading.Thread(target=self._sweep_cli_streams, name="cli-sweep", daemon=True).start()
             if snap_or_none is None and not saved.run.side_chat:
                 for a in saved.agents.values():
                     if (self.run_dir / "side-chats" / a.id / "state.json").is_file():
@@ -290,6 +299,9 @@ class Engine:
             self._closed = True
             self._smoke_stop.set()
             self._audit_stop.set()
+            self._sweep_stop.set()
+            for agent in list(self._live):
+                self._close_live(agent)
             for side, stop, thread in self._side_engines.values():
                 stop.set()
                 thread.join()
@@ -345,6 +357,10 @@ class Engine:
     # Event and command handling
 
     def _event(self, event: C.Event, *, record_live: bool = False) -> bool:
+        if isinstance(event, C.TurnEnded):
+            turn = self.store.snapshot().turns.get(event.agent)
+            if turn and turn.cancel_requested and event.meta.get("interrupted"):
+                event = replace(event, status=C.TurnStatus.STOPPED, error=None, text="")
         ev = self.store.begin(event)
         if ev is None:
             return False
@@ -391,12 +407,35 @@ class Engine:
             item.update(tool_id=event.tool_id, call=C.redact(event.call))
         directory = self.run_dir / "live"
         try:
-            directory.mkdir(exist_ok=True)
-            fd = os.open(directory / f"{event.agent}.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-            with os.fdopen(fd, "a", encoding="utf-8") as f:
-                f.write(json.dumps(item) + "\n")
+            f = self._live.get(event.agent)
+            if f is None:
+                directory.mkdir(exist_ok=True)
+                fd = os.open(directory / f"{event.agent}.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+                f = os.fdopen(fd, "a", encoding="utf-8")
+                self._live[event.agent] = f
+            f.write(json.dumps(item) + "\n")
+            f.flush()
         except OSError as exc:
             LOG.debug("Could not write live activity for %s: %s", event.agent, exc)
+            self._close_live(event.agent)
+
+    def _close_live(self, agent: str) -> None:
+        f = self._live.pop(agent, None)
+        if f is not None:
+            try:
+                f.close()
+            except OSError:
+                pass
+
+    def _sweep_cli_streams(self) -> None:
+        """Housekeeping in its own thread: once a day the output of CLIs that ended a day ago is compressed."""
+        while True:
+            try:
+                archive_cli_streams(self.run_dir, self.CLI_STREAM_KEEP_S)
+            except Exception as exc:  # never a reason to stop
+                LOG.warning("Could not archive CLI streams: %s", exc)
+            if self._sweep_stop.wait(self.CLI_STREAM_KEEP_S):
+                return
 
     def _write_rubrics(self, run_dir: str, actions: Sequence[C.Action]) -> None:
         """MS-12: each milestone's rubric is kept in its own file, which the critic reads; written when it differs from
@@ -417,9 +456,6 @@ class Engine:
 
     def _command_dir(self) -> Path:
         return self.run_dir / "commands"
-
-    def _reply_path(self, command_id: str) -> Path:
-        return command_reply_path(self.run_dir, command_id)
 
     def _end_side_chat(self, agent: str) -> None:
         side, stop, thread = self._side_engines[agent]
@@ -502,11 +538,11 @@ class Engine:
 
     def _command(self, command: C.UserCommand, confirm: Optional[Future] = None) -> Dict[str, Any]:
         if isinstance(command, C.SideChat):
-            path = self._reply_path(command.id)
-            if path.is_file():
-                return self._saved_reply(command)
+            saved = read_reply(self.run_dir, command.id)
+            if saved is not None:
+                return saved
             reply = self._side_chat(command)
-            self._write(path, json.dumps(reply))
+            append_reply(self.run_dir, command.id, reply)
             return reply
         gates = ()
         if confirm is not None and isinstance(command, (C.DiscussionApply, C.GateAnswer)):
@@ -535,9 +571,9 @@ class Engine:
         return reply if confirm is not None else self._saved_reply(command)
 
     def _saved_reply(self, command: C.UserCommand) -> Dict[str, Any]:
-        path = self._reply_path(command.id)
-        if path.exists():
-            return json.loads(path.read_text(encoding="utf-8"))
+        saved = read_reply(self.run_dir, command.id)
+        if saved is not None:
+            return saved
         return C.reply_json(C.CommandReply(command.id, ok=False), "The command produced no reply.")
 
     def _read_commands(self) -> bool:
@@ -576,6 +612,14 @@ class Engine:
         return happened
 
     def _engine_command(self, ev: C.UserCommand, snap: C.Snapshot):
+        if isinstance(ev, C.CancelTurn):
+            t = snap.turns.get(ev.agent)
+            why = snap.cancel_unavailable(ev.agent)
+            if not t or t.id != ev.turn_id:
+                why = "The turn has changed. Nothing was cancelled."
+            if why:
+                return [C.CommandReply(ev.id, ok=False, data={"why": why})]
+            return [C.InterruptTurn(ev.agent, ev.turn_id, ev.id)]
         if isinstance(ev, C.InsertWaitingMessage):
             m = snap.messages.get(ev.message_id)
             if (not m or m.recipient != ev.agent or not snap.can_insert(m)
@@ -652,13 +696,12 @@ class Engine:
                     # StopAgents supplies the facts for the combined command.
                     self._event(C.StopAgents(at=intent.created, id=f"stop/{a.command_id}"))
                 self._reconcile_lifecycle()
-            path = self._reply_path(a.command_id)
-            if not path.exists():
+            if read_reply(self.run_dir, a.command_id) is None:
                 shown = texts.words(a.text, self.store.snapshot()) if a.text else ""
                 extra = self._effect_path("command", a.command_id)
                 if extra.exists():
                     a = replace(a, data={**a.data, **json.loads(extra.read_text(encoding="utf-8"))})
-                self._write(path, json.dumps(C.reply_json(a, shown), ensure_ascii=False))
+                append_reply(self.run_dir, a.command_id, C.reply_json(a, shown))
                 extra.unlink(missing_ok=True)
             if a.data.get("stop_orch"):
                 self._stop_requested = True
@@ -675,8 +718,30 @@ class Engine:
             self._restart(a.agent, intent, replay)
         elif isinstance(a, (C.StartSwitch, C.AdvanceSwitch)):
             return self._switch(intent, a.switch, replay)
+        elif isinstance(a, C.InterruptTurn):
+            # Interrupt is edge-triggered. Never replay it against a potentially newer turn.
+            if read_reply(self.run_dir, a.command_id) is not None:
+                return True
+            snap = self.store.snapshot()
+            turn = snap.turns.get(a.agent)
+            agent = snap.agents.get(a.agent)
+            adapter = self.adapters.get(a.agent)
+            why = "The CLI turn has changed or cannot be interrupted safely."
+            if replay:
+                why = "Interrupt was not replayed after restart. Check the current turn."
+            elif (turn and turn.id == a.turn_id and turn.cancel_requested and agent and agent.proc
+                  and adapter and adapter.proc and adapter.proc.stream == agent.proc.stream):
+                try:
+                    if adapter.interrupt_turn(turn.cli_turn_id):
+                        why = ""
+                except (AdapterError, OSError, ValueError, AttributeError) as exc:
+                    why = "Could not confirm interruption: " + C.redact(str(exc))
+            if why and not replay:
+                self.store.interrupt_rejected(a.agent, a.turn_id)
+            reply = C.CommandReply(a.command_id, ok=not why, data={"why": why} if why else {})
+            self._perform(self.store.act(intent.id + "/reply", [reply]))
         elif isinstance(a, C.CompactWorkerSession):
-            if not self._reply_path(a.command_id).exists():
+            if read_reply(self.run_dir, a.command_id) is None:
                 snap = self.store.snapshot()
                 agent = snap.agents.get(a.agent)
                 why = snap.compact_unavailable(a.agent)
@@ -765,6 +830,11 @@ class Engine:
             return None
         snap = self.store.snapshot()
         agent = snap.agents[msg.recipient]
+        if snap.can_insert(msg):
+            r = texts.render(snap, msg)
+            tid = snap.turns[agent.id].id
+            self.store.act(f"auto-insert/{tid}/{msg.id}", [C.PrepareInsertion(msg.id, tid, r.text, r.given)])
+            return None
         if (agent.stopped_by_user or agent.id in self._opening or
                 not agent.caps.sends_while_writing and (agent.status == C.AgentStatus.WRITING
                                                        or agent.id in self._awaiting_turn)):
@@ -789,6 +859,9 @@ class Engine:
         msg = self.store.message(msg.id)
         try:
             adapter.send(msg.id, r.text)
+        except SteerRejected:
+            self.store.defer_input(msg.id)
+            return ""
         except Exception as exc:
             self._event(C.SendFailed(agent.id, self.clock.now(), f"{msg.id}/{msg.attempts}", msg.id,
                                      self._error(exc), str(exc),
@@ -1333,3 +1406,40 @@ class Engine:
                 os.replace(temp, path)
             finally:
                 temp.unlink(missing_ok=True)
+
+
+def archive_cli_streams(run_dir: Path, keep_s: float) -> int:
+    """cli/<agent>/out-N.jsonl and err-N.txt of starts whose last write is older than keep_s go to
+    cli/<agent>/archive/ as .gz. The file of a CLI that still runs stays: pid.json names it. The next start numbers
+    its files by counting out-*.jsonl in the agent's folder, so the old ones must leave it. Returns how many went."""
+    cutoff = time.time() - keep_s
+    root = Path(run_dir) / "cli"
+    done = 0
+    for folder in sorted(p for p in root.glob("*") if p.is_dir()) if root.is_dir() else []:
+        try:
+            meta = json.loads((folder / "pid.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            meta = {}
+        alive = False
+        if isinstance(meta.get("pid"), int):
+            try:
+                os.kill(meta["pid"], 0)
+                alive = True
+            except OSError:
+                alive = False
+        current = os.path.basename(str(meta.get("out") or ""))
+        for out in sorted(folder.glob("out-*.jsonl")):
+            try:
+                if out.stat().st_mtime >= cutoff or (alive and out.name == current):
+                    continue
+                (folder / "archive").mkdir(exist_ok=True)
+                err = folder / (out.name.replace("out-", "err-", 1)[:-len(".jsonl")] + ".txt")
+                for src in (out, err):
+                    if src.is_file():
+                        with src.open("rb") as f, gzip.open(folder / "archive" / (src.name + ".gz"), "wb") as z:
+                            shutil.copyfileobj(f, z)
+                        src.unlink()
+                done += 1
+            except OSError as exc:
+                LOG.debug("Could not archive %s: %s", out, exc)
+    return done

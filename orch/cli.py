@@ -93,8 +93,8 @@ def init_project(root: Path, force: bool) -> int:
         "agents/manager/agent.yaml": """\
 role: manager
 description: Owns the milestones and the rubric; reports to me.
-model: opus
-backup: codex-astra
+model: agy.gemini-4-neon-high
+backup: claude.claude-opus-5-5-high
 goal_file: goal.md          # only the manager reads the goal
 max_rounds: 400             # worker replies across the run (safety cap)
 approve_plan: true          # wait for my OK on the milestone plan
@@ -105,14 +105,14 @@ approve_milestones: true    # and after each milestone the manager accepts
         "agents/critic/agent.yaml": """\
 role: critic
 description: Turns milestones into instructions and reviews every change.
-model: gpt-6.2-sol
-backup: claude-haiku, qwen4-max-preview   # backups, tried in order
+model: codex.gpt-6.2-sol-medium
+backup: claude.claude-haiku-5-5-high, qwen.qwen4-max   # backups, tried in order
 """,
         "agents/worker/agent.yaml": """\
 role: worker
 description: Does the work in the repository.
-model: claude-haiku
-backup: deepseek-v4-pro, glm-5.3
+model: claude.claude-haiku-5-5-high
+backup: qwen.glm-5.4, qwen.qwen4-max
 fresh_session: compact      # each milestone: summarise in place (milestone = new session; never = keep)
 """,
         "agents/auditor/agent.yaml": AUDITOR_YAML,
@@ -130,55 +130,66 @@ fresh_session: compact      # each milestone: summarise in place (milestone = ne
 
 
 SETTINGS_YAML = """\
+# Auto-approve tool requests for AGY sessions in this project.
+agy_dangerously_skip_permissions: true
+
+# Model IDs follow <backend>.<model>[-<effort>].
 models:
-  opus:
+  agy.gemini-4-neon-high:
+    backend: agy
+    backend_options: {model: gemini-4-neon-high, dangerously_skip_permissions: true}
+  agy.gemini-4-neon-medium:
+    backend: agy
+    backend_options: {model: gemini-4-neon-medium, dangerously_skip_permissions: true}
+  claude.claude-opus-5-5-high:
     backend: claude
-    backend_options: {model: opus, effort: medium, permission_mode: auto, extra_args: ["--autocompact", "400k"]}
-  codex-astra:
+    backend_options: {model: claude-opus-5-5, effort: high, permission_mode: auto}
+  claude.claude-haiku-5-5-high:
+    backend: claude
+    backend_options: {model: claude-haiku-5-5, effort: high, permission_mode: auto}
+  codex.gpt-6.2-astra-high:
     backend: codex
-    backend_options: {model: gpt-6.2-astra, effort: medium}
-  gpt-6.2-sol:
+    backend_options: {model: gpt-6.2-astra, effort: high}
+  codex.gpt-6.2-sol-medium:
     backend: codex
     backend_options: {model: gpt-6.2-sol, effort: medium}
-  claude-haiku:
-    backend: claude
-    backend_options: {model: haiku, effort: medium, permission_mode: auto, extra_args: ["--autocompact", "400k"]}
-  qwen4-max-preview:
-    backend: opencode
-    backend_options: {model: alibaba-token-plan-cn/qwen4-max-preview}
-  deepseek-v4-pro:
-    backend: opencode
-    backend_options: {model: zenmux/deepseek/deepseek-v4-pro}
-  glm-5.3:
-    backend: opencode
-    backend_options: {model: alibaba-token-plan-cn/glm-5.3}
-  deepseek-v4-pro-auditor:
-    backend: opencode
+  qwen.qwen4-max:
+    backend: qwen
+    backend_options: {model: qwen4-max, permission_mode: auto}
+  qwen.glm-5.4:
+    backend: qwen
+    backend_options: {model: glm-5.4, permission_mode: auto}
+  qwen.qwen4-max-auditor:
+    backend: qwen
     backend_options:
-      model: alibaba-token-plan-cn/deepseek-v4-pro
+      model: qwen4-max
+      permission_mode: auto
       disallowed_tools: [Bash, Read, Edit, Write, Glob, Grep, WebFetch, WebSearch, Task, NotebookEdit]
-  deepseek-v4-pro-zenmux:
-    backend: opencode
+  qwen.glm-5.4-auditor:
+    backend: qwen
     backend_options:
-      model: zenmux/deepseek/deepseek-v4-pro
+      model: glm-5.4
+      permission_mode: auto
       disallowed_tools: [Bash, Read, Edit, Write, Glob, Grep, WebFetch, WebSearch, Task, NotebookEdit]
-  qwen3.8-flash:
-    backend: opencode
+  qwen.qwen3.8-flash:
+    backend: qwen
     backend_options:
-      model: alibaba-token-plan-cn/qwen3.8-flash
+      model: qwen3.8-flash
+      permission_mode: auto
       disallowed_tools: [Edit, Write, NotebookEdit, Task, WebFetch, WebSearch]
-  deepseek-v4.1-flash:
-    backend: opencode
+  qwen.deepseek-v4.1-flash-1214:
+    backend: qwen
     backend_options:
-      model: zenmux/deepseek/deepseek-v4.1-flash
+      model: deepseek-v4.1-flash-1214
+      permission_mode: auto
       disallowed_tools: [Edit, Write, NotebookEdit, Task, WebFetch, WebSearch]
 """
 
 AUDITOR_YAML = """\
 role: auditor
 description: Reads how the agents talk to each other (never the task) and keeps a short list of findings in audit.md.
-model: deepseek-v4-pro-auditor
-backup: deepseek-v4-pro-zenmux
+model: qwen.qwen4-max-auditor
+backup: qwen.glm-5.4-auditor
 audit_every: 10             # rounds between audits, plus one when the run ends (0 = only `orch audit`)
 audit_points: 5             # at most this many points per audit
 """
@@ -186,8 +197,8 @@ audit_points: 5             # at most this many points per audit
 MONITOR_YAML = """\
 role: monitor
 description: Summarizes assignments and checks progress on long-running work for the manager.
-model: qwen3.8-flash
-backup: deepseek-v4.1-flash
+model: qwen.qwen3.8-flash
+backup: qwen.deepseek-v4.1-flash-1214
 """
 
 def cmd_audit(a: argparse.Namespace) -> int:
@@ -573,16 +584,17 @@ def cmd_show(a: argparse.Namespace) -> int:
         st = read_json(run / "state.json", {}) or {}
         print(f"═══ {st.get('monitor')} / {st.get('run_id')}  [{st.get('status')}]  {run}")
         if a.turn:
-            hits = list((run / "rounds").glob(f"*/t*-*.json"))
-            for h in hits:
-                d = read_json(h, {}) or {}
-                if d.get("turn_id") == a.turn or d.get("turn_id", "").startswith(a.turn):
-                    print(json.dumps({k: v for k, v in d.items() if k not in ("input", "output", "system_prompt")}, indent=2))
-                    print("\n──── INPUT ────\n" + (d.get("input") or ""))
-                    print("──── OUTPUT ────\n" + (d.get("output") or ""))
-                    if d.get("stderr"):
-                        print("──── STDERR ────\n" + d["stderr"])
+            from .runtime.store import read_turns
+            for rdir in sorted((run / "rounds").glob("r*")) if (run / "rounds").is_dir() else []:
+                for d in read_turns(rdir):
+                    if d.get("turn_id") == a.turn or d.get("turn_id", "").startswith(a.turn):
+                        print(json.dumps({k: v for k, v in d.items() if k not in ("input", "output", "system_prompt")}, indent=2))
+                        print("\n──── INPUT ────\n" + (d.get("input") or ""))
+                        print("──── OUTPUT ────\n" + (d.get("output") or ""))
+                        if d.get("stderr"):
+                            print("──── STDERR ────\n" + d["stderr"])
             continue
+        from .runtime.store import read_turns
         for rdir in sorted((run / "rounds").iterdir()):
             rs = read_json(rdir / "round.json", {}) or {}
             if a.round and rs.get("round") != a.round:
@@ -590,8 +602,7 @@ def cmd_show(a: argparse.Namespace) -> int:
             print(f"\nRound {rs.get('round')}  [{rs.get('status')}]  {rs.get('decision') or ''}")
             if rs.get("verdicts"):
                 print("  verdicts: " + ", ".join(f"{k}={v}" for k, v in rs["verdicts"].items()))
-            for tp in sorted(rdir.glob("t*.json")):
-                t = read_json(tp, {}) or {}
+            for t in read_turns(rdir):
                 out = (t.get("output") or "").strip().replace("\n", " ")
                 print(f"  {t.get('turn_id', '?'):<32} {t.get('status', '?'):<8} {str(t.get('duration_s')):>7}s  "
                       f"{out[:a.width] + ('…' if len(out) > a.width else '')}")

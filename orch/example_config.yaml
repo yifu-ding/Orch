@@ -3,29 +3,41 @@
 # For a project folder (.orch/settings.yaml + .orch/agents/*/agent.yaml), run: orch init . --project
 
 output_dir: ./orch-runs
+agy_dangerously_skip_permissions: true
 
 models:
-  opus:
+  agy.gemini-4-neon-high:
+    backend: agy
+    backend_options:
+      model: gemini-4-neon-high
+      dangerously_skip_permissions: true
+  claude.claude-opus-5-5-high:
     backend: claude
     backend_options:
-      model: opus
-      effort: medium
+      model: claude-opus-5-5
+      effort: high
       permission_mode: auto
-  codex-sol:
+  codex.gpt-6.2-sol-medium:
     backend: codex
     backend_options:
       model: gpt-6.2-sol
       effort: medium
-  sonnet:
+  claude.claude-haiku-5-5-high:
     backend: claude
     backend_options:
-      model: sonnet
-      effort: medium
+      model: claude-haiku-5-5
+      effort: high
       permission_mode: auto
-  qwen-max:
-    backend: opencode
+  qwen.qwen4-max:
+    backend: qwen
     backend_options:
-      model: alibaba-token-plan-cn/qwen4-max-preview
+      model: qwen4-max
+      permission_mode: auto
+  qwen.glm-5.4:
+    backend: qwen
+    backend_options:
+      model: glm-5.4
+      permission_mode: auto
 
 retry_waits: [60, 120, 240]
 fallback_cooldown: 18000
@@ -51,18 +63,18 @@ monitors:
       - name: manager
         role: manager
         description: Owns the milestones, the tasks and their rubrics; runs each worker-critic pair; reports to me.
-        model: opus
-        backup: codex-sol
+        model: agy.gemini-4-neon-high
+        backup: claude.claude-opus-5-5-high
 
       - name: critic
         role: critic
         description: Checks its worker's results against the task's rubric (each further worker gets a critic like it).
-        model: codex-sol
-        backup: sonnet
+        model: codex.gpt-6.2-sol-medium
+        backup: claude.claude-haiku-5-5-high
 
       - name: worker
         role: worker
         description: Does the work in the repository.
-        model: sonnet
-        backup: qwen-max
+        model: claude.claude-haiku-5-5-high
+        backup: qwen.glm-5.4, qwen.qwen4-max
         fresh_session: compact

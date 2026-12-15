@@ -420,7 +420,8 @@ class TestMock(unittest.TestCase):
     def test_protocol_and_registry(self):
         methods = [n for n in vars(C.Adapter) if not n.startswith("_") and callable(getattr(C.Adapter, n))]
         self.assertEqual([n for n in methods if not hasattr(BaseAdapter, n)], [])
-        self.assertEqual(len(methods), 13)
+        self.assertIn("interrupt_turn", methods)
+        self.assertEqual(len(methods), 14)
         self.assertIsInstance(adapters.make("mock", self.clock), MockAdapter)
         with self.assertRaises(ValueError):
             adapters.make("none", self.clock)

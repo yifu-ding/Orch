@@ -304,3 +304,13 @@ def mock_agents(clock: FakeClock, *ids: str, caps: Caps = ALL_CAPS) -> Dict[str,
         ad.start(C.AgentSpec(i, C.Role(i.split("-")[0]), CLAUDE, "/work"), None)
         out[i] = (cli, ad)
     return out
+
+
+def turn_record(run_dir: Path, tid: str) -> Dict[str, Any]:
+    """A turn's record as the readers of the run folder see it (the layout of old and new runs alike)."""
+    from orch.runtime.store import read_turns
+    for rdir in sorted((Path(run_dir) / "rounds").glob("r*")):
+        for t in read_turns(rdir):
+            if t.get("turn_id") == tid:
+                return t
+    return {}

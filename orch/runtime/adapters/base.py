@@ -18,6 +18,10 @@ class AdapterError(Exception):
         self.error = error
 
 
+class SteerRejected(AdapterError):
+    """The CLI explicitly refused the input before accepting it."""
+
+
 class ProcessNotRunning(AdapterError):
     """The attached CLI is dead and this input was never written."""
 
@@ -76,6 +80,9 @@ class BaseAdapter:
         raise NotImplementedError
 
     def reconnect(self, proc: ProcRef) -> bool:
+        return False
+
+    def interrupt_turn(self, turn_id: str) -> bool:
         return False
 
     def send(self, message_id: str, text: str) -> None:

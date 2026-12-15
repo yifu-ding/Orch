@@ -121,6 +121,32 @@ class Feed(unittest.TestCase):
 
 
 class TestClaudeStream(Feed):
+    def test_control_interrupt_only_for_the_same_pipe_turn(self):
+        for cls in (X.ClaudeAdapter, X.QwenAdapter, X.QoderAdapter):
+            ad = cls(FakeClock())
+            ad._off = 11
+            if cls == X.QwenAdapter:
+                self.assertFalse(ad._control_ready)
+                ad._handle({"type": "control_response", "response": {"request_id": "orch-init", "subtype": "success"}})
+            token = ad._start_turn()[0].cli_turn_id
+            with patch.object(ad, "_write") as write, patch.object(ad, "_read"):
+                self.assertFalse(ad.interrupt_turn("other"))
+                if cls == X.QoderAdapter:
+                    self.assertFalse(ad.interrupt_turn(token))
+                    write.assert_not_called()
+                    continue
+                self.assertTrue(ad.interrupt_turn(token))
+                self.assertEqual(json.loads(write.call_args.args[0])["request"], {"subtype": "interrupt"})
+                abort = {"terminal_reason": "aborted_streaming"} if cls == X.ClaudeAdapter else {
+                    "error": {"message": "Operation cancelled."}}
+                result = ad._result(dict(abort, is_error=True, subtype="error_during_execution"))
+                self.assertEqual(result[-1].status, TurnStatus.STOPPED)
+                ad._off += 50
+                ad._start_turn()
+                self.assertFalse(ad.interrupt_turn(token))
+                write.assert_called_once()
+                self.assertEqual(ad._result({"result": "new answer", "subtype": "success"})[-1].status, TurnStatus.OK)
+
     def test_MSG_1_message_during_a_tool_is_taken_into_the_same_turn(self):
         """Sample 1a: queued at once, echoed at the tool boundary into the open turn, one TurnEnded."""
         ad, ev = self.read([
@@ -128,7 +154,7 @@ class TestClaudeStream(Feed):
             task_started("fg1", background=False), queued(A2), task_end("fg1", out=""), tool_done("tu1"),
             echo(A2, "BANANA"), queued(A2, "started"), say("FIRST-DONE BANANA"), queued(A2, "completed"),
             result("FIRST-DONE BANANA", 2), queued(A1, "completed")])
-        self.assertEqual(kinds(ev), ["Received", "ModelReported", "TurnStarted", "ToolStart", "Received", "ToolEnd",
+        self.assertEqual(kinds(ev), ["Received", "TurnStarted", "ModelReported", "ToolStart", "Received", "ToolEnd",
                                      "Received", "Text", "TurnEnded", "ProcessExited"])
         self.assertEqual([(r.message_id, r.taken) for r in of(ev, Received)], [(A1, False), (A2, False), (A2, True)])
         self.assertEqual(of(ev, TurnStarted)[0].message_ids, (A1,))
@@ -405,6 +431,23 @@ class TestQwenStream(Feed):
         ad.config_home = str(self.home)
         return ad
 
+    def test_qwen_init_starts_each_turn_before_output_even_without_control(self):
+        for control in (False, True):
+            ad = X.QwenAdapter(FakeClock())
+            if control:
+                ad._handle({"type": "control_response", "response": {"request_id": "orch-init", "subtype": "success"}})
+            for offset in (10, 80):
+                ad._off = offset
+                init = {"type": "system", "subtype": "init", "session_id": SID, "model": "deepseek"}
+                start, = of(ad._handle(init), TurnStarted)
+                self.assertEqual(bool(start.cli_turn_id), control)
+                self.assertFalse(of(ad._handle(init), TurnStarted))
+                self.assertFalse(of(ad._handle({"type": "assistant", "message": {"content": []}}), TurnStarted))
+                self.assertEqual(kinds(ad._handle(json.loads(result("ok")))), ["TurnEnded"])
+                self.assertFalse(ad._open)
+            ad._compacting = True
+            self.assertFalse(of(ad._handle(init), TurnStarted))
+
     def test_JOB_4_qwen_never_wakes_itself_and_a_turn_starts_with_its_first_output(self):
         self.assertFalse(X.QwenAdapter.caps.wakes_itself)
         self.assertTrue(X.QwenAdapter.caps.sends_while_writing)
@@ -648,6 +691,31 @@ class TestProcess(unittest.TestCase):
         self.assertIn("Bash(nohup:*)", qoder)
         self.assertNotIn("BASH_MAX", " ".join(X.QoderAdapter(FakeClock())._env(spec)))
 
+    def test_qwen_selects_protocol_by_model_across_launch_modes(self):
+        adapter = X.QwenAdapter(FakeClock())
+        spec = self.spec()
+        spec.choice.backend = "qwen"
+        spec.choice.env["QWEN_HOME"] = self.tmp.name
+        settings = {"security": {"auth": {"selectedType": "openai"}},
+                    "modelProviders": {"openai": [{"id": "qwen4-max"}, {"id": "primus-deepseek"}],
+                                       "anthropic": [{"id": "deepseek-v4.1-flash-1214"}]}}
+        path = Path(self.tmp.name) / "settings.json"
+        path.write_text(json.dumps(settings))
+        for model, auth in (("primus-deepseek", "openai"), ("deepseek-v4.1-flash-1214", "anthropic")):
+            spec.choice.model = model
+            for resume, terminal in ((False, False), (True, False), (True, True)):
+                cmd = adapter._args(spec, SID, resume, terminal)
+                self.assertEqual(cmd[cmd.index("--model") + 1], model)
+                self.assertEqual(cmd[cmd.index("--auth-type") + 1], auth)
+        settings["modelProviders"]["openai"].append({"id": spec.choice.model})
+        path.write_text(json.dumps(settings))
+        with self.assertRaisesRegex(AdapterError, "Multiple Qwen protocols"):
+            adapter._args(spec, SID, False, False)
+        for flags in (["--auth-type=openai"], ["--auth-type", "openai"]):
+            spec.choice.options["extra_args"] = flags
+            cmd = adapter._args(spec, SID, False, False)
+            self.assertEqual([x for x in cmd if x.startswith("--auth-type")], flags[:1])
+
     def test_qwen_defaults_to_yolo_and_respects_explicit_approval(self):
         adapter = X.QwenAdapter(FakeClock())
         for options, mode in (({}, "yolo"), ({"permission_mode": "plan"}, "plan"),
@@ -682,7 +750,7 @@ class TestProcess(unittest.TestCase):
         ev = self.wait(ad, TurnEnded)
         got = json.loads(self.lines("GOT")[0][4:])
         self.assertEqual((got["uuid"], got["message"]["content"]), (X.to_uuid(mid), "hello"))
-        self.assertEqual(kinds(ev)[:3], ["SessionChanged", "Received", "ModelReported"])
+        self.assertEqual(kinds(ev)[:4], ["SessionChanged", "Received", "TurnStarted", "ModelReported"])
         self.assertEqual(ev[0].change, SessionChange.NEW)
         self.assertEqual(ev[0].uid, f"start:{ad._pid}")
         self.assertEqual(of(ev, TurnStarted)[0].message_ids, (mid,))

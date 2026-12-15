@@ -165,7 +165,7 @@ class TestCrash(unittest.TestCase):
             self.assertEqual({a.status for a in s.agents.values()}, {AgentStatus.IDLE})
             seqs = [m.seq for m in s.messages.values()]
             self.assertEqual(seqs, sorted(set(seqs)))
-            files = sorted(p.name for p in (store.run_dir / "rounds").glob("r*/t*.json"))
+            files = sorted(p.name for p in (store.run_dir / "rounds").glob("r*/t*.output.md"))
             self.assertEqual(len(files), len(set(files)))
         return steps
 

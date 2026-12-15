@@ -81,6 +81,13 @@ def choices(settings: Dict[str, Any], agent_yaml: Dict[str, Any]) -> List[Choice
 def resolve(choice: Choice, settings: Dict[str, Any], agent_yaml: Dict[str, Any]) -> Choice:
     """The choice with its env and options, as the CLI needs it. A choice that is not in the files any more (the one of
     an old session) keeps its own model and address, with the agent's own options."""
+    resolved = _resolve_choice(choice, settings, agent_yaml)
+    if resolved.backend == "agy" and (settings or {}).get("agy_dangerously_skip_permissions") is True:
+        resolved.options["dangerously_skip_permissions"] = True
+    return resolved
+
+
+def _resolve_choice(choice: Choice, settings: Dict[str, Any], agent_yaml: Dict[str, Any]) -> Choice:
     models = config.parse_models((settings or {}).get("models"))
     y = agent_yaml or {}
     try:

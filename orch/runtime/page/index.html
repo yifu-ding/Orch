@@ -31,13 +31,13 @@
      <div class="section-head"><h2 id="prog-h">Milestones</h2><button type="button" class="link" id="changems">Change milestones</button></div>
      <div id="progress"></div>
     </section>
-    <aside class="card team-card" aria-labelledby="team-h">
+    <aside id="teamcard" class="card team-card" aria-labelledby="team-h">
      <div class="section-head"><h2 id="team-h">Team</h2><button class="link" type="button" id="teamstatus" aria-haspopup="dialog" aria-controls="status-panel" aria-expanded="false" title="Open the team status board">Status</button><span class="grow"></span><button class="link" type="button" id="teamcards" aria-controls="team">Expand all</button><button class="link" type="button" id="addworker">Add agent</button>
       <button class="icon fold" type="button" id="teamfold" aria-controls="team" aria-expanded="true">›</button></div>
      <div id="team" class="team"></div>
      <button type="button" class="link" id="trash">Trash</button>
     </aside>
-    <section class="card timeline" aria-labelledby="msgs-h">
+    <section id="timeline-card" class="card timeline" aria-labelledby="msgs-h">
      <div class="section-head message-head"><h2 id="msgs-h" tabindex="-1">Messages</h2><span id="message-count" class="small mute"></span></div>
      <div id="message-filters">
       <div class="mfilter"><input type="search" id="msearch" placeholder="Search messages" aria-label="Search messages"></div>
@@ -62,10 +62,10 @@
  </main>
 </div>
 
-<div id="talk" hidden>
- <div class="win" role="dialog" aria-modal="true" aria-labelledby="talk-h">
+<div id="talk" hidden role="dialog" aria-modal="true" aria-labelledby="talk-h">
+ <div class="win">
   <div class="talk-top"><h2 id="talk-h">Talk to</h2><select id="talkwho" class="sm" aria-label="Who to talk to"></select>
-   <button type="button" class="sm" id="sidechat" aria-pressed="false">Side chat</button><span class="grow"></span><span id="talkacts" class="acts"></span><button type="button" class="sm" id="talkclose" title="Close Talk and end its side chats" aria-label="Close">Close</button></div>
+   <button type="button" class="sm" id="sidechat" aria-pressed="false">Side chat</button><span class="grow"></span><span id="talkacts" class="acts"></span><button type="button" class="sm" id="talkteam" aria-controls="teamcard" aria-expanded="false">Team</button><button type="button" class="sm" id="talkclose" title="Close Talk and end its side chats" aria-label="Close">Close</button></div>
   <div id="talkinfo"></div>
   <div id="talklog" tabindex="0" aria-live="polite"></div>
   <small id="talkstatus" role="status"></small>
@@ -85,6 +85,7 @@
 <dialog id="dlg" aria-labelledby="dlg-h"><h3 id="dlg-h"></h3><div id="dlg-b"></div><div class="acts" id="dlg-a"></div></dialog>
 <dialog id="dlg2" aria-labelledby="dlg-h2"><h3 id="dlg-h2"></h3><div id="dlg-b2"></div><div class="acts" id="dlg-a2"></div></dialog>
 <div id="toast" role="status" aria-live="polite"></div>
+<script src="vendor/katex-0.19.1.min.js"></script>
 <script src="logic.js"></script>
 <script src="app.js"></script>
 </body>

@@ -21,7 +21,8 @@
   let receipts = []; // Committed changes newer than the last server snapshot.
   const applyingTalk = new Map(), sendingTalk = new Set(), acknowledgedTalk = new Map();
   let who = "manager";          // the talk panel's recipient
-  let seenSeq = null, modalRefresh = null;
+  let inboxKey, seen, modalRefresh = null;
+  const unread = new Map();
   let goldText = null, auditText = null, auditNotes = null, goldEdit = false, notesEdit = false, lastSide = 0;
 
   // ---------------------------------------------------------------------------------------------- small tools
@@ -70,8 +71,19 @@
   }
 
   // the text of a user or an agent as small Markdown, built as nodes
+  function equation(token) {
+    const node = h("span", { class: token.display ? "equation display" : "equation" });
+    try {
+      window.katex.render(token.s, node, {
+        output: "mathml", displayMode: token.display, trust: false, maxExpand: 500, maxSize: 20
+      });
+    } catch {
+      node.textContent = token.raw;
+    }
+    return node;
+  }
   function spanNodes(list) {
-    return list.map(s => s.t === "code" ? h("code", {}, s.s) : (s.t === "b" || s.t === "i") ? h(s.t, {}, spanNodes(s.children))
+    return list.map(s => s.t === "math" ? equation(s) : s.t === "code" ? h("code", {}, s.s) : (s.t === "b" || s.t === "i") ? h(s.t, {}, spanNodes(s.children))
       : s.t === "report" ? h("button", { type: "button", class: "link", on: { click: () => showFullReport(s.turn) } }, "Full report")
       : s.t === "path" ? h("button", { type: "button", class: "link file-path", title: "Copy path " + (s.path || s.s),
         "aria-label": "Copy path " + s.s + (s.path ? " (" + s.path + ")" : ""), on: { click: () => copyPath(s.path || s.s) } }, s.s)
@@ -104,10 +116,17 @@
   function mdInto(box, blocks, documentHeadings) {
     blocks.forEach(b => {
       if (b.t === "code") box.append(h("pre", {}, b.s));
+      else if (b.t === "math") box.append(equation(b));
       else if (b.t === "hr") box.append(h("hr"));
       else if (b.t === "quote") { const q = h("blockquote"); mdInto(q, b.blocks, documentHeadings); box.append(q); }
       else if (b.t === "h") box.append(h(documentHeadings ? "h" + b.level : "h4", {}, spanNodes(b.c)));
-      else if (b.t === "ul" || b.t === "ol") box.append(h(b.t, {}, b.items.map(i => h("li", {}, spanNodes(i)))));
+      else if (b.t === "ul" || b.t === "ol") {
+        box.append(h(b.t, { start: b.start }, b.items.map(blocks => {
+          const li = h("li");
+          mdInto(li, blocks, documentHeadings);
+          return li;
+        })));
+      }
       else if (b.t === "table") {
         const cell = (tag, c, k) => h(tag, b.align[k] ? { style: "text-align:" + b.align[k] } : {}, spanNodes(c));
         box.append(h("div", { class: "table-wrap" }, h("table", {},
@@ -370,7 +389,7 @@
     $("oldnote").hidden = true;
     ["header-actions", "message-filters", "resources", "changems", "teamstatus", "addworker", "notices"].forEach(id => { $(id).hidden = false; });
     syncWriting();
-    renderHeader(); renderNotices(); renderNeeds(); renderTeam(); renderProgress(); renderMessages();
+    renderHeader(); renderNotices(); renderNeeds(); renderProgress(); renderMessages();
     renderTalk(); renderSide();
     if (modalRefresh) modalRefresh();
   }
@@ -421,12 +440,12 @@
     const blocks = L.markdown(text), titles = new Set(milestones.map(m => m.title));
     for (const block of blocks) {
       if (block.t !== "ol") continue;
-      block.items = block.items.map(item => {
-        const [first, ...rest] = item;
-        if (first?.t !== "text") return item;
+      block.items.forEach(item => {
+        const line = item[0]?.lines?.[0], first = line?.[0];
+        if (first?.t !== "text") return;
         const title = first.s.split(/\s+[—–-]\s+|:\s+/, 1)[0].trimEnd();
-        if (!titles.has(title)) return item;
-        return [{ t: "b", s: title }, { t: "text", s: first.s.slice(title.length) }, ...rest];
+        if (titles.has(title)) line.splice(0, 1,
+          { t: "b", children: [{ t: "text", s: title }] }, { t: "text", s: first.s.slice(title.length) });
       });
     }
     mdInto(box, blocks);
@@ -522,7 +541,7 @@
     if (a.status === "writing") return "Writing";
     if (a.retry?.cli_resume && !a.proc)
       return a.jobs?.length ? "Resuming saved CLI session · job running" : "Resuming saved CLI session";
-    if (a.buffered_at && !a.holds?.length && !a.retry) return "Starting reply";
+    if (a.buffered_at && !a.holds?.length && !a.retry && a.choice?.backend !== "qwen") return "Starting reply";
     if (a.status === "waiting_job") return "Waiting for job";
     if (a.retry?.cli_resume && a.proc && a.waiting) return "Waiting for saved session reply";
     if (a.retry && !a.retry.cli_resume) return a.retry.awaiting_reply ? "Waiting for reply" : "Waiting to retry";
@@ -557,7 +576,7 @@
   function agentStatusDot(a, jobs) {
     const running = a.status === "waiting_job" ||
       ((a.status === "writing" || a.status === "idle") && jobs.some(j => j.state === "running"));
-    const status = a.buffered_at && a.status === "idle" && !a.retry && !a.holds?.length ? "writing" : a.status;
+    const status = a.buffered_at && a.choice?.backend !== "qwen" && a.status === "idle" && !a.retry && !a.holds?.length ? "writing" : a.status;
     return h("span", { class: "dot status-" + status + (running ? " job-running" : ""), "aria-hidden": "true" });
   }
   function selectedModel(a) {
@@ -577,6 +596,15 @@
     return h("button", { type: "button", class: "sm", on: {
       click: act("RetryAgent", { agent: a.id, retry_until: a.retry.until }) } }, "Retry now");
   }
+  function talkButton(a, close) {
+    if (a.role === "monitor" || a.lifecycle !== "open") return null;
+    const count = unread.get(a.id) || 0;
+    const label = "Talk to " + nm(a.id) + (count ? ", " + count + " unread" : "");
+    return h("button", {type: "button", class: "link agent-talk", title: label, "aria-label": label,
+      "aria-current": String(!$("talk").hidden && who === a.id),
+      on: {click: () => close ? close("talk") : openTalk(a.id)}}, "Talk",
+      count ? h("span", {class: "badge"}, String(count)) : null);
+  }
   function agentCard(a) {
     const name = nm(a.id), role = ROLE[a.role] || "", status = agentSummaryState(a), model = agentModel(a);
     const jobs = activeJobs(a.id), job = jobs[jobs.length - 1];
@@ -590,6 +618,7 @@
         store.set("orch-team-open", JSON.stringify(Array.from(openAgents)));
         fold.setAttribute("aria-expanded", String(open));
         panel.hidden = !open;
+        if (talk) (open ? actions : card).insertBefore(talk, null);
         syncTeamCardsButton(agentList());
       } } },
         h("span", { class: "agent-fold-mark", "aria-hidden": "true" }),
@@ -606,10 +635,17 @@
     if (assignment) panel.append(h("div", { class: "agent-line inline-assignment" },
       assignmentTag(), h("span", { class: "assignment-preview" }, assignment)));
     if (a.status === "failed" && a.failed_why) panel.append(h("div", { class: "agent-line danger-text" }, a.failed_why));
-    panel.append(agentActions(a));
-    return h("div", { class: "agent status-row-" + a.status + (a.status === "closed" ? " closed" : "") },
+    const actions = agentActions(a), talk = talkButton(a);
+    panel.append(actions);
+    const card = h("div", { class: "agent status-row-" + a.status + (a.status === "closed" ? " closed" : "") },
       fold,
       a.can_retry_now ? h("div", { class: "agent-retry" }, retryNowButton(a)) : null,
+      a.choice?.backend === "qwen" && a.proc && !a.switch && a.choice.model && a.actual_model &&
+        !["auto", "default", a.actual_model.toLowerCase()].includes(a.choice.model.toLowerCase())
+        ? h("div", { class: "agent-job-preview danger-text" }, "Model mismatch · selected " + a.choice.model +
+            " · running " + a.actual_model) : null,
+      a.choice?.backend === "qwen" && a.buffered_at && a.status !== "writing"
+        ? h("div", { class: "agent-job-preview" }, "Input sent · awaiting CLI turn") : null,
       a.queued_model ? h("div", { class: "agent-job-preview" },
         (a.queued_model.model || a.queued_model.label) + " queued after the current turn") : null,
       job ? h("div", { class: "agent-job-preview" }, h("span", { class: "label" }, jobs.length === 1 ? "Job" : jobs.length + " jobs"),
@@ -617,6 +653,8 @@
       h("button", { type: "button", class: "icon agent-details-button", title: "Open " + name + " details",
         "aria-label": "Open " + name + " details", "aria-haspopup": "dialog", on: { click: () => openAgent(a.id) } }, "…"),
       panel);
+    if (talk) (opened ? actions : card).append(talk);
+    return card;
   }
   function insertButton(a, id) {
     const turn = a?.insertable_messages?.[id];
@@ -636,13 +674,13 @@
       assignmentTag(), md(assignment)));
     if (a.status === "failed" && a.failed_why) body.append(h("div", { class: "agent-line danger-text" }, a.failed_why));
     if (a.status === "writing" && a.buffered_at)
-      body.append(h("div", { class: "agent-line" }, "Next message delivered to Qwen"));
+      body.append(h("div", { class: "agent-line" }, "CLI accepted the next message. Waiting for it to be read."));
     if (a.waiting) {
       const why = (a.holds || []).map(x => ({ terminal: "a terminal is open", "switch": "model is being switched", turn: "it is writing", send_failed: "sending failed", stopped: "stopped by you" }[x])).filter(Boolean);
       body.append(h("div", { class: "agent-line" }, a.waiting + " message(s) waiting", why.length ? " · " + why.join(", ") : ""));
     }
     if (!old) for (const m of a.removable_messages || []) {
-      body.append(h("div", { class: "agent-line" },
+      body.append(h("div", { class: "agent-line waiting-actions" },
         h("span", {}, "#" + m.seq + " from " + nm(m.sender) + " · " + m.preview),
         insertButton(a, m.id),
         h("button", { type: "button", class: "link", "aria-label": "Remove waiting message " + m.seq,
@@ -686,8 +724,10 @@
         ["transient", "other"].includes(a.retry.error) && a.lifecycle === "open")
       controls.append(h("button", { type: "button", class: "link", on: {
         click: act("RetryAgent", { agent: a.id, repaired: true }) } }, "Test repaired connection"));
-    if (a.role !== "monitor" && a.lifecycle === "open") controls.append(h("button", { type: "button", class: "link", title: "Talk to " + name,
-      on: { click: () => close ? close("talk") : openTalk(a.id) } }, "Talk"));
+    if (close) {
+      const talk = talkButton(a, close);
+      if (talk) controls.append(talk);
+    }
     controls.append(h("button", { type: "button", class: "link", title: "Choose the model for " + name,
       on: { click: () => close ? close("model") : openModel(a.id) } }, "Model"));
     if (close) {  // only the details dialog supplies a close callback
@@ -698,8 +738,16 @@
           if (reply?.ok && !reply.queued) toast("Context compaction started for " + name + ".");
         } } }, "Compact"));
     }
-    if (a.role !== "monitor" && a.lifecycle === "open") controls.append(terminalLink(a));
-    if (["worker", "fixer"].includes(a.role)) L.workerActions(a).forEach(type => controls.append(h("button", { type: "button",
+    if (close && a.status === "writing") {
+      controls.append(h("button", { type: "button", class: "link", disabled: !a.cancel_turn,
+        title: a.cancel_unavailable || "Cancel the current turn and keep the session", on: { click: async ev => {
+          if (!a.cancel_turn) return;
+          const reply = await cmd("CancelTurn", {agent: a.id, turn_id: a.cancel_turn}, ev.currentTarget);
+          if (reply?.ok && !reply.queued) toast("Interrupt requested for " + name + ".");
+        } } }, "Cancel turn"));
+      if (a.cancel_unavailable) controls.append(h("span", {class: "mute cancel-reason"}, a.cancel_unavailable));
+    }
+    if (["worker", "fixer", "critic"].includes(a.role)) L.workerActions(a).forEach(type => controls.append(h("button", { type: "button",
       class: type === "WorkerDelete" ? "link danger-link" : "link",
       title: { WorkerClose: "Close this worker and keep its session", WorkerReopen: "Reopen this worker in its saved session", WorkerDelete: "Move this agent to Trash" }[type],
       on: { click: ev => workerAct(type, a, ev.currentTarget) } },
@@ -716,7 +764,7 @@
     let close;
     const refresh = () => {
       const a = agents()[id], jobs = activeJobs(id), assignment = a && assignmentText(a);
-      paint(box, JSON.stringify([a, assignment, jobs, listLimit("jobs:" + id), a && L.agentTags(a, S)]), () => a && a.lifecycle !== "deleted"
+      paint(box, JSON.stringify([a, unread.get(id), assignment, jobs, listLimit("jobs:" + id), a && L.agentTags(a, S)]), () => a && a.lifecycle !== "deleted"
         ? agentDetails(a, assignment, jobs, refresh, close) : h("p", {}, "This agent is no longer on the team."));
     };
     const result = await modal(nm(id) + " details", done => { close = done; refresh(); return box; },
@@ -747,7 +795,9 @@
     renderTeam();
   }
   async function workerAct(type, a, btn) {
-    if (type === "WorkerDelete" && !(await confirmBox("Delete " + nm(a.id) + "?", "You can restore the saved session from Trash.", "Delete", "danger"))) return;
+    if (type === "WorkerDelete" && !(await confirmBox("Delete " + nm(a.id) + "?", a.role === "critic"
+      ? "The worker will keep its current session. You can restore this critic from Trash."
+      : "You can restore the saved session from Trash.", "Delete", "danger"))) return;
     cmd(type, { agent: a.id }, btn);
   }
   function syncTeamCardsButton(list) {
@@ -780,12 +830,13 @@
     $("workspace").classList.toggle("team-folded", teamFolded);
     syncTeamCardsButton(list);
     const fb = $("teamfold");
-    fb.setAttribute("aria-expanded", teamFolded ? "false" : "true");
-    fb.title = teamFolded ? "Show the team" : "Fold the team into a narrow strip";
+    fb.setAttribute("aria-expanded", teamFolded && $("talk").hidden ? "false" : "true");
+    fb.title = !$("talk").hidden ? "Close team" : teamFolded ? "Show the team" : "Fold the team into a narrow strip";
     fb.setAttribute("aria-label", fb.title);
-    fb.textContent = teamFolded ? "‹" : "›";
-    const sig = JSON.stringify([teamFolded, list, S.jobs, t, teamFolded ? [] : list.map(a => [assignmentText(a), L.agentTags(a, S)])]);
-    paint($("team"), sig, () => teamCards(list, agents(), teamFolded ? railDot : agentCard));
+    fb.textContent = !$("talk").hidden ? "×" : teamFolded ? "‹" : "›";
+    const folded = teamFolded && $("talk").hidden;
+    const sig = JSON.stringify([folded, [...unread], $("talk").hidden ? null : who, list, S.jobs, t, folded ? [] : list.map(a => [assignmentText(a), L.agentTags(a, S)])]);
+    paint($("team"), sig, () => teamCards(list, agents(), folded ? railDot : agentCard));
     if (!list.length) $("team").textContent = "No agents yet.";
   }
 
@@ -1387,11 +1438,12 @@
     return agentList().filter(a => a.role !== "monitor" && a.lifecycle === "open").map(a => a.id);
   }
   function openTalk(id) {
-    if (id) who = id;
+    if (id) { who = id; sideView = null; }
+    if ($("talk").hidden) $("talk").insertBefore($("teamcard"), null);
+    showTalkTeam(false);
     $("talk").hidden = false;
     $("talkbtn").setAttribute("aria-expanded", "true");
     renderTalk(true);
-    markSeen();
     $("talkin").focus();
   }
   async function closeTalk() {
@@ -1406,6 +1458,7 @@
         if (!reply.closed) toast("Restart Orch to enable ending side chats when Talk closes.");
         forgetSide(view);
       }
+      $("workspace").insertBefore($("teamcard"), $("timeline-card"));
       $("talk").hidden = true;
       $("talkbtn").setAttribute("aria-expanded", "false");
       $("talkbtn").focus();
@@ -1416,12 +1469,44 @@
     }
   }
   function latestSeq() { return S.latest_seq ?? messages().at(-1)?.seq ?? 0; }
-  function markSeen() { if (S) { seenSeq = latestSeq(); store.set("orch-seen", String(seenSeq)); } renderBadge(); }
+  function showTalkTeam(open) {
+    $("talk").classList.toggle("show-team", open);
+    $("talkteam").setAttribute("aria-expanded", String(open));
+  }
   function renderBadge() {
     if (!S) return;
-    if (seenSeq === null) { const v = store.get("orch-seen"); seenSeq = v !== null ? Number(v) : latestSeq(); }
-    const n = S.inbox_seqs ? S.inbox_seqs.filter(seq => seq > seenSeq).length : messages().filter(m => m.recipient === "user" && m.seq > seenSeq && m.sender !== "orch").length;
-    paint($("talkbadge"), String(n) + $("talk").hidden, () => n && $("talk").hidden ? h("span", { class: "badge" }, String(n)) : []);
+    const key = "orch-seen:" + S.run.id;
+    if (key !== inboxKey) {
+      inboxKey = key;
+      const previous = store.get("orch-seen");
+      const baseline = previous !== null && Number(previous) <= latestSeq() ? Number(previous) : latestSeq();
+      seen = {baseline, agents: {}};
+      try { seen = JSON.parse(store.get(key)) || seen; } catch (_) {}
+      store.set(key, JSON.stringify(seen));
+    }
+    const inbox = S.inbox_by_agent || Object.create(null);
+    if (!S.inbox_by_agent) for (const m of messages()) {
+      if (m.recipient === "user" && m.sender !== "orch") (inbox[m.sender] ||= []).push(m.seq);
+    }
+    const loaded = !S.message_version || (talkPage?.who === who && talkPage.run === S.run.id &&
+      talkPage.version === S.message_version && !talkPage.error);
+    unread.clear();
+    let total = 0;
+    for (const [id, seqs] of Object.entries(inbox)) {
+      const last = seen.agents[id] ?? seen.baseline;
+      const fresh = seqs.filter(seq => seq > last);
+      if (!fresh.length) continue;
+      if (!$("talk").hidden && !sideView && loaded && id === who && !document.hidden) {
+        seen.agents[id] = latestSeq();
+        store.set(key, JSON.stringify(seen));
+      } else {
+        unread.set(id, fresh.length);
+        total += fresh.length;
+      }
+    }
+    paint($("talkbadge"), String(total), () => total ? h("span", {class: "badge"}, String(total)) : []);
+    paint($("talkteam"), String(total), () => ["Team", total ? h("span", {class: "badge"}, String(total)) : []]);
+    renderTeam();
   }
   let talkPage, sideView, closingTalk = false;
   const panelSideChats = new Map();
@@ -1544,7 +1629,7 @@
     const { rows: log, remaining } = paged ? {rows: all, remaining: talkPage.more} : L.latest(all, listLimit(talkKey));
     const current = writing.get(who);
     const live = current && !all.some(m => m.sender === who && m.turn === current.turn) ? current : null;
-    const sig = JSON.stringify([log.map(m => [m.id, m.status, m.drop, m.insert_turn]), a.insertable_messages, remaining, paged && !!talkPage.error, paged && !talkPage.version, who, !!disc, disc && disc.phase, live?.id, live?.model]);
+    const sig = JSON.stringify([log.map(m => [m.id, m.status, m.drop, m.insert_turn, m.taken_at, m.error]), a.insertable_messages, remaining, paged && !!talkPage.error, paged && !talkPage.version, who, !!disc, disc && disc.phase, live?.id, live?.model]);
     const box = $("talklog"), near = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
     const changed = paint(box, sig, () => log.length || live || (paged && talkPage.error) ? [paged ?
       (remaining || talkPage.error ? h("button", {type: "button", class: "link more-list", on: {click: () => {
@@ -1558,7 +1643,7 @@
       return h("div", { class: "cm" + (me ? " me" : "") + (L.isNotice(m) ? " note" : "") },
         h("div", { class: "w" }, (me ? "You" : m.team_names?.[m.sender] || L.agentName({[m.sender]: {...agents()[m.sender], team_name: ""}}, m.sender)) + " - " + L.stamp(m.created, nowSrv()) + (me ? " - " + L.messageStatus(m) : "")),
         h("div", { class: "b" }, messageContent(m)),
-        m.insert_turn ? h("span", {class: "detail-hint"}, "Waiting for the next model step") : insertButton(a, m.id));
+        m.insert_turn ? h("span", {class: "detail-hint"}, m.error || "Waiting for the next model step") : insertButton(a, m.id));
     }), live ? writingRow(live, live.talkView) : null] : h("p", { class: "empty" }, paged && talkPage.busy ? "Loading…" : "Nothing yet. Write below."));
     if (force && live && !changed) {
       live.talkView.paintInput();
@@ -1680,7 +1765,8 @@
     addRow();
     const more = h("button", { type: "button", class: "link", on: { click: addRow } }, "Add another batch");
     const role = h("select", {"aria-label": "Agent role"},
-      h("option", {value: "worker"}, "Worker with critic"), h("option", {value: "fixer"}, "Fixer"));
+      h("option", {value: "worker"}, "Worker with critic"),
+      h("option", {value: "worker_only"}, "Worker only"), h("option", {value: "fixer"}, "Fixer"));
     const body = h("div", {}, field("Role", role), list, more);
     const result = await modal("Add agents", body, [{ label: "Add agents", value: "add", cls: "pri",
       valid: () => rows.every(({ count }) => {
@@ -1695,7 +1781,8 @@
       for (const { model, count, effort } of rows) {
         for (let i = 0; i < Number(count.value); i++) {
           trigger.textContent = "Adding " + (sent + 1) + " of " + total + "…";
-          const reply = await submit({ type: "WorkerAdd", id: L.newId(), role: role.value || "worker", like: like?.id || "",
+          const reply = await submit({ type: "WorkerAdd", id: L.newId(), role: role.value === "fixer" ? "fixer" : "worker",
+            ...(role.value === "worker_only" ? {worker_only: true} : {}), like: like?.id || "",
             model_id: model.value, effort: model.value && effort.children.length ? effort.value : "" }, null, true);
           if (!reply?.ok) {
             toast(sent + " of " + total + " requests accepted. " +
@@ -1949,13 +2036,18 @@
     dismissOnBackdrop($("talk"), closeTalk);
     $("talkbtn").addEventListener("click", () => openTalk());
     $("talkclose").addEventListener("click", closeTalk);
+    $("talkteam").addEventListener("click", () => showTalkTeam(true));
+    document.addEventListener("visibilitychange", renderBadge);
     $("sidechat").addEventListener("click", toggleSide);
     setInterval(() => refreshSide(), 2000);
     $("talksend").addEventListener("click", sendTalk);
-    $("talkwho").addEventListener("change", e => { who = e.target.value; renderTalk(true); markSeen(); });
+    $("talkwho").addEventListener("change", e => openTalk(e.target.value));
     $("talkin").addEventListener("input", e => { drafts[draftKey()] = e.target.value; fitTalkInput(); saveDrafts(); });
     $("talkin").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendTalk(); } });
-    document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("talk").hidden && !$("dlg").open && !$("dlg2").open) closeTalk(); });
+    document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("talk").hidden && !$("dlg").open && !$("dlg2").open && !$("status-panel").open) {
+        if ($("talkteam").getAttribute("aria-expanded") === "true") showTalkTeam(false);
+        else closeTalk();
+      } });
     document.addEventListener("click", e => document.querySelectorAll("details.menu[open]").forEach(menu => {
       if (!menu.contains(e.target)) menu.open = false;
     }));
@@ -1981,13 +2073,13 @@
     $("teamstatus").addEventListener("click", () => $("status-panel").open ? $("status-panel").close() : openStatusBoard());
     $("status-close").addEventListener("click", () => $("status-panel").close());
     $("status-panel").addEventListener("keydown", e => {
-      if (e.key === "Escape") { e.preventDefault(); $("status-panel").close(); }
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); $("status-panel").close(); }
     });
     $("teamcards").addEventListener("click", toggleTeamCards);
     $("trash").addEventListener("click", () => {
       const box = h("div");
       function refresh() {
-        const deleted = Object.values(agents()).filter(a => ["worker", "fixer"].includes(a.role) && a.lifecycle === "deleted");
+        const deleted = Object.values(agents()).filter(a => (["worker", "fixer"].includes(a.role) || a.detached) && a.lifecycle === "deleted");
         paint(box, JSON.stringify(deleted.map(a => a.id)), () => deleted.length ? deleted.map(a =>
           h("div", {class: "row"}, nm(a.id), h("button", {class: "link", type: "button",
             on: {click: act("WorkerRestore", {agent: a.id})}}, "Restore"))) : h("p", {}, "Trash is empty."));
@@ -1995,7 +2087,7 @@
       refresh();
       modal("Trash", box, [{label: "Close", value: ""}], refresh);
     });
-    $("teamfold").addEventListener("click", () => setTeamFolded(!teamFolded));
+    $("teamfold").addEventListener("click", () => $("talk").hidden ? setTeamFolded(!teamFolded) : showTalkTeam(false));
     $("changems").addEventListener("click", changeMilestones);
     $("themebtn").addEventListener("click", () => {
       const r = document.documentElement, dark = r.dataset.theme ? r.dataset.theme === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;

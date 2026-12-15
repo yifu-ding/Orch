@@ -294,6 +294,32 @@ class TestStart(Base):
 
 
 class TestMessages(Base):
+    def test_legacy_1196_only_marks_step_parent_as_read(self):
+        for finish in ("tool-calls", "stop"):
+            a = self.adapter()
+            with patch("orch.runtime.adapters.opencode._request", side_effect=[
+                    (404, None), (200, {"healthy": True, "version": "1.19.6"})]):
+                self.assertTrue(a._probe_api(123, "", "", 1))
+            self.assertTrue(a.caps.sends_while_writing and a.caps.single_pending)
+            ids = ["msg_x111111111111", "msg_x222222222222"]
+            def user(i, at):
+                return {"info": {"id": ids[i], "role": "user", "time": {"created": at}}, "parts": []}
+            def step(i, at, end, reason):
+                return {"info": {"id": "s" + str(i), "parentID": ids[i], "role": "assistant",
+                                 "modelID": "m", "providerID": "p", "finish": reason,
+                                 "time": {"created": at, "completed": end}}, "parts": []}
+            rows = [user(0, 100), step(0, 110, 160, finish), user(1, 120)]
+            a._call = Mock(return_value=(200, rows))
+            ev = a._process(a._legacy_records(0))
+            self.assertFalse(self.of(ev, Received))
+            rows.append(step(1, 170, 180, "stop"))
+            later = a._process(a._legacy_records(a._since()))
+            if finish == "tool-calls":
+                self.assertEqual([r.message_id for r in self.of(later, Received) if r.taken], [ids[1][4:]])
+            else:
+                self.assertEqual(self.of(later, TurnStarted)[0].message_ids, (ids[1][4:],))
+            self.assertFalse(a._process(a._legacy_records(a._since())))
+
     def test_release_session_api_sends_and_reads_a_completed_turn(self):
         a = self.adapter()
         a.legacy = True
@@ -392,6 +418,20 @@ class TestMessages(Base):
 
 
 class TestTurns(Base):
+    def test_interrupt_requires_an_unchanged_tail(self):
+        for legacy in (False, True):
+            a = self.adapter()
+            a.sid, a.legacy = "session", legacy
+            a._begin("current", ())
+            with patch.object(a, "_records", return_value=[]) as records, patch.object(a, "_call") as call:
+                call.return_value = (200, True if legacy else {"interrupted": True})
+                self.assertFalse(a.interrupt_turn("old"))
+                self.assertTrue(a.interrupt_turn("current"))
+                records.return_value = [{"type": "idle", "id": "end"}]
+                self.assertFalse(a.interrupt_turn("current"))
+                call.assert_called_once_with("POST", "/session/session/abort" if legacy else
+                                             "/api/session/session/interrupt", {})
+
     def test_MSG_3_turn_start_text_end_and_model(self):
         a, _ = self.started()
         self.drain(a)

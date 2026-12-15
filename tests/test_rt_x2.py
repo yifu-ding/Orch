@@ -144,6 +144,15 @@ class TestOpen(Rig):
 
 
 class TestTurns(Rig):
+    def test_interrupt_targets_only_the_native_turn(self):
+        ad = self.adapter()
+        ad.thread_id = "thread"
+        ad._started(ad._begin("current"))
+        with patch.object(ad, "_pump"), patch.object(ad, "_rpc") as rpc:
+            self.assertFalse(ad.interrupt_turn("old"))
+            self.assertTrue(ad.interrupt_turn("current"))
+            rpc.assert_called_once_with("turn/interrupt", {"threadId": "thread", "turnId": "current"}, timeout=5)
+
     def test_switch_check_requires_the_loaded_thread_and_its_own_confirmation(self):
         ad, proc, spec = self.started()
         mid = "x0000000000a1"

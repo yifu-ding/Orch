@@ -168,7 +168,7 @@ class _Decide:
 
     def unfinished(self, a: Agent) -> Optional[Turn]:
         t = self.s.turns.get(a.id)
-        if t is None or t.status not in (TurnStatus.ERROR, TurnStatus.STOPPED) or TextKey.HANDOVER_WRITE in t.keys:
+        if t is None or t.cancelled or t.status not in (TurnStatus.ERROR, TurnStatus.STOPPED) or TextKey.HANDOVER_WRITE in t.keys:
             return None
         if not (t.started_by or t.joined or t.jobs) and t.triggers == [Trigger.USER_CHAT]:
             return None  # the user stopped it in a terminal

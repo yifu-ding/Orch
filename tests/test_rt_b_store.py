@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 
 from rt_helpers import *
-from orch import report, timeline
+from orch import report
 from orch.runtime import store as S
 from orch.runtime.store import Store, StoreError
 
@@ -426,7 +426,22 @@ class TestTurns(Base):
         self.assertEqual((self.dir / "state.json").read_text(), written)
         self.assertEqual((self.a().last_output, self.a().proc.read_pos), (T0 + 3, str(self.n)))
         self.assertIsNone(self.store.pending)
-        self.do(Tick("", T0 + 3))
+        self.clock.advance(S.PASSING_SAVE_INTERVAL)
+        self.do(Tick("", self.clock.now()))
+        self.assertEqual(self.reopen() and self.a().proc.read_pos, str(self.n))
+
+    def test_progress_is_written_by_a_tick_after_the_interval(self):
+        self.make()
+        self.fact(TurnStarted)  # saved: a turn's start is a change that counts
+        written = (self.dir / "state.json").read_text()
+        self.fact(Text, text="abc")
+        self.clock.advance(S.PASSING_SAVE_INTERVAL - 1)
+        self.do(Tick("", self.clock.now()))
+        self.assertEqual((self.dir / "state.json").read_text(), written)
+        self.assertEqual(self.a().proc.read_pos, str(self.n))  # in memory all the same
+        self.clock.advance(1)
+        self.do(Tick("", self.clock.now()))
+        self.assertNotEqual((self.dir / "state.json").read_text(), written)
         self.assertEqual(self.reopen() and self.a().proc.read_pos, str(self.n))
 
 
@@ -453,6 +468,52 @@ class TestTurnFiles(Base):
         self.assertEqual(self.t("critic").id, "r006-t01-critic")
         st = json.loads((self.dir / "state.json").read_text())
         self.assertEqual((st["turn_counts"]["ok"], st["cost_usd"], st["round"]), (11, 2.75, 6))
+
+    def test_records_in_one_file_per_round_and_one_output_per_turn(self):
+        self.run_turns()
+        rounds = self.dir / "rounds"
+        self.assertEqual([p.name for p in list(rounds.glob("r*/t*.json")) + list(rounds.glob("r*/t*.input.md"))], [])
+        records = {t["turn_id"]: t for rdir in sorted(rounds.glob("r*")) for t in S.read_turns(rdir)}
+        self.assertEqual(len(records), 3)
+        first = next(t for t in records.values() if t["output"].startswith("All done"))
+        self.assertEqual((first["agent"], first["status"], first["session_id"], first["meta"]["total_cost_usd"]),
+                         ("critic", "ok", "s-critic", 0.5))
+        self.assertEqual((rounds / f"r{first['round']:03d}" / "t01-critic.output.md").read_text(), first["output"])
+        self.assertFalse((rounds / f"r{first['round']:03d}" / "t01-critic.json").exists())
+        running = records[self.t().id]
+        self.assertEqual((running["agent"], running["status"]), ("worker-1", "running"))
+        self.assertFalse((rounds / f"r{running['round']:03d}" / f"t{running['seq']:02d}-{running['agent']}.output.md").exists())
+        lines = [json.loads(l) for l in (rounds / f"r{first['round']:03d}" / "turns.jsonl").read_text().splitlines()]
+        self.assertEqual([l["status"] for l in lines], ["running", "ok"])  # a line when it starts, one when it ends
+        lines = [json.loads(l) for l in (rounds / f"r{running['round']:03d}" / "turns.jsonl").read_text().splitlines()]
+        self.assertEqual([(l["agent"], l["status"]) for l in lines], [("critic", "running"), ("critic", "ok"), ("worker-1", "running")])
+
+    def test_the_records_of_a_run_before_the_layout_are_read_beside_the_new(self):
+        self.make()
+        self.fact(TurnStarted)
+        self.fact(TurnEnded, text="New.")
+        d = self.dir / "rounds" / "r001"
+        (d / "t09-old.json").write_text(json.dumps({"turn_id": "r001-t09-old", "status": "ok", "output": "Old."}))
+        by_id = {t["turn_id"]: t for t in S.read_turns(d)}
+        self.assertEqual((by_id["r001-t09-old"]["output"], by_id[self.t().id]["output"]), ("Old.", "New."))
+        with (d / "turns.jsonl").open("a") as f:
+            f.write(json.dumps({"turn_id": "r001-t09-old", "status": "ok", "output": "Newer."}) + "\n")
+            f.write('{"turn_id": "r001-t10-torn", "out')  # a crash in the middle of a line
+        by_id = {t["turn_id"]: t for t in S.read_turns(d)}
+        self.assertEqual((by_id["r001-t09-old"]["output"], "r001-t10-torn" in by_id), ("Newer.", False))
+
+
+class TestReplies(Base):
+    def test_answers_in_one_file_and_the_last_one_counts(self):
+        d = self.dir
+        S.append_reply(d, "c1", {"ok": True, "shown": "first"})
+        S.append_reply(d, "c1", {"ok": True, "shown": "again"})
+        S.append_reply(d, "c2", {"ok": False})
+        self.assertEqual((S.read_reply(d, "c1"), S.read_reply(d, "c2"), S.read_reply(d, "c3")),
+                         ({"ok": True, "shown": "again"}, {"ok": False}, None))
+        S.command_reply_path(d, "c2").parent.mkdir(parents=True)
+        S.command_reply_path(d, "c2").write_text(json.dumps({"ok": True, "shown": "a file of an old run"}))
+        self.assertEqual(S.read_reply(d, "c2"), {"ok": True, "shown": "a file of an old run"})
 
 
 class TestSessions(Base):
@@ -511,7 +572,7 @@ class TestSessions(Base):
         a = self.a()
         self.assertEqual((a.switch, a.choice.name, a.session.session_id, a.sessions[old.session_key]),
                          (None, "codex backup", "C1", old))
-        self.assertEqual(json.loads(timeline.turn_path(self.dir, self.t().id).read_text())["backend"], "codex")
+        self.assertEqual(turn_record(self.dir, self.t().id)["backend"], "codex")
 
     def test_REC_8_failed_switch_changes_nothing(self):
         self.make()

@@ -86,6 +86,7 @@ class TestServer(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertNotIn("history 100", json.dumps(st))
         self.assertIn(100, st["inbox_seqs"])
+        self.assertIn(100, st["inbox_by_agent"]["manager"])
         url = "/api/messages?talk=manager&limit=15"
         page = call(self.port, "GET", url)[1]
         self.assertEqual([m["seq"] for m in page["messages"]], list(range(130, 145)))

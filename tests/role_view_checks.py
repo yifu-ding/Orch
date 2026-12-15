@@ -50,14 +50,10 @@ def names_above(mon: Any, role: str) -> List[str]:
 
 
 def run_turns(run_dir: Path) -> List[Dict[str, Any]]:
+    from orch.runtime.store import read_turns
     out = []
-    for p in sorted((Path(run_dir) / "rounds").glob("r*/t*.json")):
-        if p.name.endswith(".input.json"):
-            continue
-        try:
-            out.append(json.loads(p.read_text(encoding="utf-8")))
-        except (OSError, ValueError):
-            continue
+    for rdir in sorted((Path(run_dir) / "rounds").glob("r*")):
+        out += read_turns(rdir)
     return out
 
 

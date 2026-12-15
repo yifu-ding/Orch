@@ -202,6 +202,36 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(snap.agents["worker-1"].session.session_id, pair[0].session.session_id)
         self.assertTrue(snap.agents["critic"].is_open)
 
+    def test_dashboard_worker_only_and_critic_trash(self):
+        team = [agent("worker-1", proc=None), agent("critic", proc=None),
+                agent("worker-2", proc=None), agent("reviewer", role="critic", proc=None)]
+        engine = self.engine(team, modules=[workers.module()])
+        workspace = self.path / "project"
+        folder = workspace / ".orch" / "agents" / "worker-1"
+        folder.mkdir(parents=True)
+        (folder / "agent.yaml").write_text("role: worker\nmodel: haiku\n")
+        engine.store.configure(run=replace(engine.store.snapshot().run, workspace=str(workspace)))
+        board = Board(engine, self.path)
+        status, reply = board.command({"type": "WorkerAdd", "id": "solo", "worker_only": True})
+        self.assertEqual((status, reply["ok"]), (200, True))
+        solo = reply["data"]["agent"]
+        self.assertTrue(engine.submit(C.WorkerDelete("critic", id="detach"))["ok"])
+        engine.step()
+        snap = engine.store.snapshot()
+        snap = C.from_dict(C.Snapshot, json.loads(json.dumps(C.to_dict(snap))))
+        self.assertTrue(snap.agents[solo].worker_only)
+        self.assertTrue(snap.agents["worker-1"].is_open)
+        self.assertTrue(snap.agents["critic"].detached)
+        self.assertIsNone(snap.critic_of("worker-1"))
+        self.assertIsNone(snap.critic_of(solo))
+        self.assertEqual(snap.critic_of("worker-2").id, "reviewer")
+        self.assertEqual(len(snap.agents), 5)
+        self.assertTrue(engine.submit(C.WorkerDelete("worker-1", id="delete"))["ok"])
+        self.assertTrue(engine.submit(C.WorkerRestore("worker-1", id="restore"))["ok"])
+        self.assertIsNone(engine.store.snapshot().critic_of("worker-1"))
+        self.assertTrue(engine.submit(C.WorkerRestore("critic", id="restore-c"))["ok"])
+        self.assertTrue(engine.store.snapshot().critic_of("worker-1").is_open)
+
     def test_add_fixer_from_dashboard_writes_reloadable_role(self):
         import yaml
         _, worker = self.cli()

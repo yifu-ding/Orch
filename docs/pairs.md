@@ -1,4 +1,4 @@
-# Pairs: one manager, a critic for each worker
+# Workers and optional critics
 
 ## Why
 
@@ -32,11 +32,11 @@ the rubric and the file names.
 
 The manager addresses numbered pairs as `worker-N` and `critic-N`. Deleting a pair closes the gap and tells the manager which names changed. Restoring it from Trash appends it to the team with its saved sessions. Session files and historical messages keep their original identities.
 
-Internally, a worker's critic is `critic-<worker>` when that agent exists. Otherwise the config's own critics are paired in
-registry order with the workers that have no named critic. A worker without any critic gets one made like the first
-critic (`workers._pair_up`, `workers.critic_for`). Adding, closing, reopening or deleting a worker does the same to
-its critic. `Snapshot.critic_of` and `Snapshot.worker_of` give the pairing; the dashboard lists each critic under its
-worker.
+**Add agent** defaults to **Worker with critic**. Choose **Worker only** to skip automatic pairing for every worker in the batch.
+
+Open a critic’s details and select **Delete critic** to move just that critic to Trash. Its worker keeps running. Restore the critic from Trash to rejoin its original worker. If both were deleted separately, restore the worker first.
+
+Orch matches `critic-<worker>` by name and assigns other configured critics in registry order. Workers added alone skip this matching. A separately deleted critic keeps its place in the order so other pairs stay together. Automatic pairing only fills missing slots for workers that expect a critic. Closing, reopening, deleting or restoring a worker also applies to its attached critic.
 
 ## When a task does not pass
 

@@ -588,6 +588,7 @@ global.SC = {
   async workerBatches({assert, $, byText, click, posts, setReply}) {
     await click($('addworker'));
     const panel = $('dlg-b'), more = byText(panel, 'Add another batch');
+    panel.all().find(e => e.attrs['aria-label'] === 'Agent role').value = 'worker_only';
     await click(more); await click(more);
     await click(byText(panel, 'Remove'));
     const models = panel.all().filter(e => e.attrs['aria-label'] === 'Model');
@@ -601,6 +602,7 @@ global.SC = {
     counts[1].value = '1'; await click(add);
     assert.deepStrictEqual(posts.map(b => [b.model_id, b.effort]), [['alpha','low'], ['alpha','low'], ['beta','high']]);
     assert.strictEqual(new Set(posts.map(b => b.id)).size, 3);
+    assert.ok(posts.every(b => b.role === 'worker' && b.worker_only));
     await click($('addworker'));
     panel.querySelector('input').value = '4';
     setReply(() => ({ok: posts.length === 4, shown: 'Model unavailable.'}));
@@ -618,6 +620,11 @@ global.SC = {
     assert.deepStrictEqual([lastPost().type, lastPost().agents], ['ResumeAgents', ['worker-1']]);
   },
   async workerControls({assert, $, byText, click, lastPost}) {
+    const critic = $('team').all().find(c => c.className.split(' ').includes('agent') && c.textContent.includes('Critic 1'));
+    await click(byText(critic, '…'));
+    await click(byText($('dlg-b'), 'Delete')); await click(byText($('dlg-a2'), 'Delete'));
+    assert.deepStrictEqual([lastPost().type, lastPost().agent], ['WorkerDelete', 'critic']);
+    await click(byText($('dlg-a'), 'Close'));
     const card = $('team').all().filter(e => e.className.split(' ').includes('agent')).find(c => c.textContent.includes('Worker 1'));
     await click(byText(card, '…'));
     await click(byText($('dlg-b'), 'Close')); assert.deepStrictEqual([lastPost().type, lastPost().agent], ['WorkerClose', 'worker-1']);
@@ -676,6 +683,39 @@ global.SC = {
     assert.deepStrictEqual([lastPost().opening, lastPost().close], [second, true]);
     await click($('talkbtn')); input.scrollHeight = 20; type(input, 'x');
     assert.strictEqual(input.style.height, '44px');
+  },
+  async cancelTurn({assert, $, click, getState, refresh, lastPost, byText}) {
+    const w = getState().agents['worker-1'];
+    w.cancel_turn = 'this-turn'; w.cancel_unavailable = ''; w.status = 'writing';
+    await refresh();
+    const card = $('team').all().find(c => c.className.split(' ').includes('agent') && c.textContent.includes('Worker 1'));
+    assert.ok(!card.all().some(b => b.className === 'icon cancel-turn'), 'no cancel button on the card');
+    await click(byText(card, '…'));
+    const button = byText($('dlg-b'), 'Cancel turn');
+    assert.ok(button && !button.disabled);
+    await click(button);
+    assert.deepStrictEqual([lastPost().type, lastPost().agent, lastPost().turn_id], ['CancelTurn','worker-1','this-turn']);
+    assert.ok(!$('dlg-b').all().some(b => b.textContent === 'Terminal'));
+  },
+  async talkTeam({assert, $, click, type, getState, refresh}) {
+    const state = getState();
+    state.latest_seq = 100002;
+    state.inbox_by_agent = {manager: [100001], 'worker-1': [100002]};
+    await refresh();
+    const buttons = () => $('team').all().filter(el => el.className === 'link agent-talk');
+    assert.strictEqual($('talkbadge').textContent, '2');
+    await click($('talkbtn'));
+    assert.ok($('talk').contains($('teamcard')));
+    assert.strictEqual($('talkbadge').textContent, '1');
+    type($('talkin'), 'manager draft');
+    await click(buttons().find(b => b.textContent === 'Talk1'));
+    assert.strictEqual($('talkwho').value, 'worker-1');
+    assert.strictEqual($('talkbadge').textContent, '');
+    assert.strictEqual($('talkin').value, '');
+    await click(buttons().find(b => b.attrs.title === 'Talk to Manager'));
+    assert.strictEqual($('talkin').value, 'manager draft');
+    await click($('talkclose'));
+    assert.ok($('workspace').contains($('teamcard')));
   },
   async talk({assert, $, click, lastPost, type, byText, clipboard, getState, refresh, posts, setReply, settle}) {
     await click($('talkbtn')); assert.ok(!$('talk').hidden);
@@ -1306,6 +1346,12 @@ class TestSmoke(unittest.TestCase):
 
     def test_private_talk_and_autosize(self):
         self.run_scenario("privateTalk")
+
+    def test_cancel_on_agent_card(self):
+        self.run_scenario("cancelTurn")
+
+    def test_talk_team_and_per_agent_unread(self):
+        self.run_scenario("talkTeam")
 
     def test_UI_3_talk_and_discuss(self):
         self.run_scenario("talk")

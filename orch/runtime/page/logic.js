@@ -90,6 +90,9 @@
   }
 
   function messageStatus(m) {
+    if (m.drop === "cancelled") return "Cancelled";
+    if (m.status === "delivered" && m.recipient !== "user" && m.taken_at) return "Read by CLI";
+    if (m.status === "delivered" && m.recipient !== "user" && m.delivered_at) return "Accepted by CLI";
     if (m.drop) return "Not sent: " + (DROP[m.drop] || "dropped");
     if (m.status === "waiting" && m.holds && m.holds.length) {
       return "Waiting: " + m.holds.map(h => HOLD[h] || h).join(", ");
@@ -143,6 +146,7 @@
   }
 
   function messageException(m) {
+    if (m.drop === "cancelled") return "Cancelled";
     if (m.drop) return "Dropped";
     if (m.status === "waiting" && (m.holds || []).length) return "Held";
     if (m.status === "waiting" || m.status === "failed") return messageStatus(m);
@@ -188,6 +192,7 @@
   function statusHint(m) {
     if (m.status === "answered" && !m.drop) return "Answered. The recipient replied to this message.";
     if (m.status === "delivered" && !m.drop) {
+      if (m.recipient !== "user" && m.delivered_at && !m.taken_at) return "Accepted by CLI. Waiting for a model step.";
       return "Delivered. This message reached the recipient." + (awaitsAnswer(m) ? " Waiting for a reply." : "");
     }
     if (m.status === "waiting" && !(m.holds || []).length) return "Waiting. This message is queued to be sent.";
@@ -217,12 +222,13 @@
     const list = Object.values(agents || {});
     const isWorker = id => (agents[id] || {}).role === "worker";
     const named = id => (agents["critic-" + id] || {}).role === "critic";
-    const free = list.filter(x => x.role === "worker" && !named(x.id));
+    const free = list.filter(x => x.role === "worker" && !x.worker_only && !named(x.id));
     const loose = list.filter(x => x.role === "critic" && !(x.id.startsWith("critic-") && isWorker(x.id.slice(7))));
+    if (a.detached || a.worker_only) return "";
     if (a.role === "worker") {
-      if (named(a.id)) return "critic-" + a.id;
+      if (named(a.id)) return agents["critic-" + a.id].detached ? "" : "critic-" + a.id;
       const i = free.findIndex(x => x.id === a.id);
-      return i >= 0 && i < loose.length ? loose[i].id : "";
+      return i >= 0 && i < loose.length && !loose[i].detached ? loose[i].id : "";
     }
     if (a.role === "critic") {
       if (a.id.startsWith("critic-") && isWorker(a.id.slice(7))) return a.id.slice(7);
@@ -266,6 +272,7 @@
   // the controls of one worker; a deleted worker shows nothing
   function workerActions(a) {
     if (a.lifecycle === "deleted") return [];
+    if (a.role === "critic") return ["WorkerDelete"];
     return a.lifecycle === "closed" ? ["WorkerReopen", "WorkerDelete"] : ["WorkerClose", "WorkerDelete"];
   }
 
@@ -332,7 +339,8 @@
   const inline = /(`[^`]+`)|(\*\*[^*]+\*\*)|((?<![*\w])\*[^*\s](?:[^*]*[^*\s])?\*(?![*\w]))|(\[([^\]]+)\]\((https?:\/\/[^)\s]+)\))/;
   const reportLink = /\[Full report\]\(<rounds\/(r\d+)\/(t\d+-[\w-]+)\.output\.md>\)/;
   const localLink = /\[(?<label>[^\]\n]+)\]\((?:<(?<quoted>\/(?!\/)[^<>\n]+)>|(?<path>\/(?!\/)(?:[^()\s<>]|\([^()\s<>]*\))+))\)/g;
-  const inlineTokens = new RegExp([inline.source, fileLink.source, reportLink.source, localLink.source].join("|"), "g");
+  const formula = /(?<math>\\\(.+?\\\)|\\\[.+?\\\]|(?<!\\)\$\$.+?\$\$|(?<![\\$])\$(?![\s$])(?:\\.|[^$\\])+?(?<!\s)\$(?![\d$]))/;
+  const inlineTokens = new RegExp([inline.source, fileLink.source, reportLink.source, localLink.source, formula.source].join("|"), "g");
   function spans(line) {
     const out = [];
     let i = 0;
@@ -342,6 +350,11 @@
       if (m[1]) out.push({ t: "code", s: tok.slice(1, -1) });
       else if (m[2]) out.push({ t: "b", children: spans(tok.slice(2, -2)) });
       else if (m[3]) out.push({ t: "i", children: spans(tok.slice(1, -1)) });
+      else if (m.groups.math) {
+        const display = tok.startsWith("$$") || tok.startsWith("\\[");
+        const n = display || tok.startsWith("\\(") ? 2 : 1;
+        out.push({ t: "math", s: tok.slice(n, -n), raw: tok, display });
+      }
       else if (m[8]) out.push({ t: "report", turn: m[8] + "-" + m[9] });
       else {
         const boldLabel = /^\[\*\*[^*]+\*\*\]/.test(tok);
@@ -356,7 +369,8 @@
     if (i < line.length) out.push({ t: "text", s: line.slice(i) });
     return out;
   }
-  // a table row "| a | b |" as its cells; a | inside `code` stays in its cell
+  // Pipes inside code or math belong to the cell.
+  const cellFormula = new RegExp(formula.source, "y");
   function tableCells(line) {
     let s = line.trim();
     if (s.startsWith("|")) s = s.slice(1);
@@ -365,6 +379,11 @@
     let cur = "", code = false;
     for (let k = 0; k < s.length; k++) {
       const c = s[k];
+      if (!code && (c === "$" || c === "\\")) {
+        cellFormula.lastIndex = k;
+        const match = cellFormula.exec(s);
+        if (match) { cur += match[0]; k = cellFormula.lastIndex - 1; continue; }
+      }
       if (c === "\\" && s[k + 1] === "|") { cur += "|"; k++; continue; }
       if (c === "`") code = !code;
       if (c === "|" && !code) { cells.push(cur.trim()); cur = ""; continue; }
@@ -377,10 +396,12 @@
   function isTableStart(lines, i) {
     return /\|/.test(lines[i] || "") && TABLE_SEP.test(lines[i + 1] || "") && /\|/.test(lines[i + 1] || "");
   }
-  function markdown(src) {
+  const LI = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
+  const displayStart = /^\s*(\$\$|\\\[)/;
+  function markdown(src, depth = 0) {
+    if (depth > 32) return [{ t: "code", s: src }];
     const L = String(src || "").replace(/\r\n?/g, "\n").split("\n"), out = [];
     let i = 0;
-    const LI = /^\s*([-*+]|\d+[.)])\s+(.*)$/;
     while (i < L.length) {
       const l = L[i];
       if (/^\s*```/.test(l)) {
@@ -392,7 +413,7 @@
       if (/^\s*>/.test(l)) {
         const q = [];
         while (i < L.length && /^\s*>/.test(L[i])) q.push(L[i++].replace(/^\s*>\s?/, ""));
-        out.push({ t: "quote", blocks: markdown(q.join("\n")) }); continue;
+        out.push({ t: "quote", blocks: markdown(q.join("\n"), depth + 1) }); continue;
       }
       if (isTableStart(L, i)) {
         const head = tableCells(L[i]);
@@ -408,14 +429,38 @@
       }
       const hm = l.match(/^(#{1,6})\s+(.*)/);
       if (hm) { out.push({ t: "h", level: hm[1].length, c: spans(hm[2]) }); i++; continue; }
-      if (LI.test(l)) {
-        const ordered = /^\s*\d/.test(l), items = [];
-        while (i < L.length && LI.test(L[i])) items.push(spans(L[i++].match(LI)[2]));
-        out.push({ t: ordered ? "ol" : "ul", items: items }); continue;
+      const marker = l.match(LI);
+      if (marker) {
+        const indent = marker[1].length, ordered = /^\d/.test(marker[2]), items = [];
+        while (i < L.length) {
+          const next = L[i].match(LI);
+          if (!next || next[1].length !== indent || /^\d/.test(next[2]) !== ordered) break;
+          const body = [next[3]], width = L[i++].length - next[3].length;
+          // Keep indented paragraphs, nested lists and display math with their parent.
+          while (i < L.length) {
+            const pad = L[i].search(/\S/);
+            if (pad >= 0 && pad <= indent) break;
+            body.push(L[i++].slice(Math.min(width, Math.max(0, pad))));
+          }
+          items.push(markdown(body.join("\n"), depth + 1));
+        }
+        out.push({ t: ordered ? "ol" : "ul", start: ordered ? parseInt(marker[2], 10) : null, items });
+        continue;
+      }
+      const open = l.match(displayStart);
+      if (open) {
+        const close = open[1] === "$$" ? "$$" : "\\]";
+        let end = i;
+        while (end < L.length && !L[end].includes(close, end === i ? open[0].length : 0)) end++;
+        if (end < L.length && L[end].trimEnd().endsWith(close)) {
+          const raw = L.slice(i, end + 1).join("\n").trim();
+          out.push({ t: "math", s: raw.slice(2, -2), raw, display: true });
+          i = end + 1; continue;
+        }
       }
       if (!l.trim()) { i++; continue; }
       const p = [];
-      while (i < L.length && L[i].trim() && !/^\s*```/.test(L[i]) && !/^#{1,6}\s/.test(L[i]) && !LI.test(L[i]) &&
+      while (i < L.length && L[i].trim() && !/^\s*```/.test(L[i]) && !/^#{1,6}\s/.test(L[i]) && !LI.test(L[i]) && (!p.length || !displayStart.test(L[i])) &&
         !isTableStart(L, i) && !/^\s*>/.test(L[i]) && !/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(L[i])) p.push(L[i++]);
       out.push({ t: "p", lines: p.map(spans) });
     }

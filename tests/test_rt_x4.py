@@ -137,10 +137,23 @@ class AgyArgsTest(unittest.TestCase):
         self.assertEqual(args[args.index("--effort") + 1], "high")
         self.assertEqual(args[args.index("--model") + 1], "gemini-3.8-flash")
 
-    def test_no_permission_bypass_unless_the_agent_sets_it(self) -> None:
+    def test_no_permission_bypass_unless_configured(self) -> None:
         self.assertNotIn("--dangerously-skip-permissions", self.a._args(Choice(model="m"), None))
         args = self.a._args(Choice(model="m", options={"dangerously_skip_permissions": True}), None)
         self.assertIn("--dangerously-skip-permissions", args)
+
+    def test_project_approval_for_new_and_saved_agy_sessions(self) -> None:
+        from orch.runtime.models import resolve
+        settings = {"agy_dangerously_skip_permissions": True}
+        for backend in ("agy", "claude"):
+            choice = Choice(backend=backend, model="m")
+            resolved = resolve(choice, settings, {})
+            self.assertEqual(bool(resolved.options.get("dangerously_skip_permissions")), backend == "agy")
+            if backend == "agy":
+                for terminal in (False, True):
+                    for session in (None, SessionRef(session_id=CONV)):
+                        args = self.a._args(resolved, session, terminal)
+                        self.assertEqual(args.count("--dangerously-skip-permissions"), 1)
 
     def test_resume_passes_the_conversation(self) -> None:
         args = self.a._args(Choice(model="m"), SessionRef(session_id=CONV))

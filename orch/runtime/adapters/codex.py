@@ -35,7 +35,7 @@ from ..contracts import (AgentEvent, AgentSpec, Caps, Choice, Clock, ErrorClass,
                          ModelInfo, ModelReported, ProcRef, ProcessExited, Received, Said, SessionChange,
                          SessionChanged, SessionRef, Text, ToolEnd, ToolStart, TurnEnded, TurnStarted, TurnStatus, USER)
 from ..models import same_model
-from .base import AdapterError, BaseAdapter, classify_error, job_id, running_process_start
+from .base import AdapterError, BaseAdapter, SteerRejected, classify_error, job_id, running_process_start
 
 UNLOAD_SECS = 31536000  # thread_unload_delay_secs: jobs must outlive a client-less minute
 TURN_STATUS_POLL_SECS = 15  # recover a missing turn/completed notification from the server's history
@@ -239,7 +239,7 @@ def _socket_path(directory: str) -> str:
 class CodexAdapter(BaseAdapter):
     backend = "codex"
     caps = Caps(sends_while_writing=True, reconnects=True, job_record=True, wakes_itself=False, receipts=True,
-                shares_terminal=True, compacts=True,
+                shares_terminal=True, compacts=True, interrupts_turn=True,
                 stops_jobs=True)  # CONTRACT: backgroundTerminals/terminate is in the schema only, not probed live
 
     def __init__(self, clock: Clock):
@@ -682,7 +682,7 @@ class CodexAdapter(BaseAdapter):
     def _started(self, t: _Turn) -> None:
         if not t.emitted and not t.compact:
             t.emitted = True
-            self._emit(TurnStarted, f"turn:{t.id}:start", message_ids=tuple(t.lead))
+            self._emit(TurnStarted, f"turn:{t.id}:start", message_ids=tuple(t.lead), cli_turn_id=t.id)
 
     def _note(self, m: Dict[str, Any]) -> None:
         method, p = m.get("method", ""), m.get("params") or {}
@@ -755,6 +755,7 @@ class CodexAdapter(BaseAdapter):
                     self._emit(Received, f"um:{iid}", message_id=cid, taken=True)
                 else:
                     t.lead.append(cid)
+                    self._started(t)
             return
         self._started(t)
         t.last_item = iid or t.last_item
@@ -949,6 +950,17 @@ class CodexAdapter(BaseAdapter):
 
     # --------------------------------------------------------------------------------------------- sending
 
+    def interrupt_turn(self, turn_id: str) -> bool:
+        self._pump()
+        if (self._detached or not self.thread_id or not self._t or self._t.id != turn_id
+                or turn_id in self._closed):
+            return False
+        try:
+            self._rpc("turn/interrupt", {"threadId": self.thread_id, "turnId": turn_id}, timeout=5)
+        except _RpcError:
+            return False
+        return True
+
     def send(self, message_id: str, text: str) -> None:
         if self._detached:
             raise AdapterError("not connected", ErrorClass.OTHER)
@@ -966,7 +978,7 @@ class CodexAdapter(BaseAdapter):
                                              "clientUserMessageId": message_id, "input": inp})
                 except _RpcError as e:
                     if "not steerable" in e.text or "activeTurnNotSteerable" in e.text:
-                        raise AdapterError(e.text, ErrorClass.TRANSIENT)
+                        raise SteerRejected(e.text)
                     if not re.search(r"no active turn|expected active turn", e.text):
                         raise
                     self._start_turn(message_id, inp)

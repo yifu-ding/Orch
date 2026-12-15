@@ -48,15 +48,16 @@ def window(run_dir: Path, snap: Snapshot) -> Tuple[float, float]:
 
 
 def turns(run_dir: Path, since: float, until: float) -> List[Dict[str, Any]]:
-    """The turn files this runtime wrote (they name their protocol) that started in the stretch, by start."""
+    """The turn records this runtime wrote (they name their protocol) that started in the stretch, by start."""
+    from .store import read_turns
     out = []
-    for p in Path(run_dir).glob("rounds/r*/t*.json"):
-        t = read_json(p, {}) or {}
-        if not isinstance(t, dict) or not t.get("turn_id") or not t.get("communication_protocol"):
-            continue
-        at = _epoch(t.get("started_at"))
-        if since <= at <= until:
-            out.append({**t, "_at": at})
+    for rdir in sorted(Path(run_dir).glob("rounds/r*")):
+        for t in read_turns(rdir):
+            if not t.get("turn_id") or not t.get("communication_protocol"):
+                continue
+            at = _epoch(t.get("started_at"))
+            if since <= at <= until:
+                out.append({**t, "_at": at})
     return sorted(out, key=lambda t: t["_at"])
 
 

@@ -34,7 +34,7 @@ from .contracts import (CONTRACT_VERSION, AgentStatus, Agent, CriticTell, Lifecy
                         Snapshot, TextRef, UserCommand, from_dict, public_state, redact, reply_json, to_dict)
 from .golden import read_board
 from .milestones import read_checklist
-from .store import command_reply_path
+from .store import read_reply, read_turns
 
 PAGE_DIR = Path(__file__).with_name("page")
 MAX_BODY = 1 << 20  # a command may carry a whole golden board or notes file
@@ -271,7 +271,7 @@ class Board:
             return 404, {"error": "Unknown agent"}
         directory = self.run_dir / "side-chats" / agent
         empty = {"messages": [], "status": "", "more": False}
-        receipt = read_json(command_reply_path(self.run_dir, opening)) if opening else None
+        receipt = read_reply(self.run_dir, opening) if opening else None
         if opening and receipt is None:  # A standalone viewer queued the open on disk.
             return 200, {**empty, "status": "Opening…"}
         if not (directory / "state.json").is_file():
@@ -401,9 +401,7 @@ class Board:
         if not match:
             return {}
         folder, name = match.groups()
-        t = read_json(self.run_dir / "rounds" / folder / (name + ".json")) or {}
-        if t.get("turn_id") != tid:
-            return {}
+        t = next((t for t in read_turns(self.run_dir / "rounds" / folder) if t.get("turn_id") == tid), {})
         summary = {"model": t.get("model") or "", "input_chars": len(t.get("input") or ""),
                    "output_chars": len(t.get("output") or ""), "ended": _epoch(t.get("ended_at")),
                    "draft": bool(t.get("draft")),
@@ -425,13 +423,19 @@ class Board:
     # -- files of the run
     def turn(self, tid: str, run: str = "") -> Dict[str, Any]:
         rd = self._run_folder(run) if run else self.run_dir
-        for p in sorted(rd.glob("rounds/r*/t*.json")) if rd else []:
-            t = read_json(p) or {}
-            if t.get("turn_id") == tid:
-                out = {k: t.get(k) for k in ("turn_id", "agent", "purpose", "status", "input", "output",
-                                             "system_prompt", "stderr", "session_id", "duration_s", "ended_at", "model", "draft")}
-                out["stderr"] = redact(str(out["stderr"] or ""))
-                return out
+        if not rd:
+            return {"error": "not found"}
+        rounds = rd / "rounds"
+        # The id names its round; the other rounds are looked at only for an id that does not follow the pattern.
+        mine = rounds / tid.partition("-")[0]
+        folders = [mine] + [p for p in sorted(rounds.glob("r*")) if p != mine] if rounds.is_dir() else []
+        for rdir in folders:
+            for t in read_turns(rdir):
+                if t.get("turn_id") == tid:
+                    out = {k: t.get(k) for k in ("turn_id", "agent", "purpose", "status", "input", "output",
+                                                 "system_prompt", "stderr", "session_id", "duration_s", "ended_at", "model", "draft")}
+                    out["stderr"] = redact(str(out["stderr"] or ""))
+                    return out
         return {"error": "not found"}
 
     def live(self, agent: str, start: int, tail: int = 0, before: Optional[int] = None) -> Dict[str, Any]:
@@ -647,10 +651,9 @@ class Viewer:
         write_command(self.run_dir, command)
         if isinstance(command, SideChat) and command.close:
             # The panel can discard its private draft once the controller confirms the fork ended.
-            path = command_reply_path(self.run_dir, command.id)
             deadline = time.monotonic() + 20
             while time.monotonic() < deadline and self.orch_running():
-                reply = read_json(path)
+                reply = read_reply(self.run_dir, command.id)
                 if reply is not None:
                     return reply
                 time.sleep(0.1)

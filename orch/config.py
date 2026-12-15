@@ -38,7 +38,7 @@ RUN_PROMPT_VARS = ("golden_board", "checklist_files")
 RETRY_WAITS = [60.0, 120.0, 240.0]
 # B8: the project's model list: `.orch/settings.yaml` (a project folder) or `models:` at the top of a config file
 SETTINGS_FILES = ("settings.yaml", "settings.yml", "settings.json")
-SETTINGS_KEYS = ("models", "retry_waits", "fallback_cooldown", "runtime")
+SETTINGS_KEYS = ("models", "retry_waits", "fallback_cooldown", "runtime", "agy_dangerously_skip_permissions")
 MODEL_KEYS = ("backend", "backend_options", "env", "retries")  # a model is shown by its id
 
 # B5: a turn that progress checks watch (a worker's, in managed mode) may run long; only this high limit stops it

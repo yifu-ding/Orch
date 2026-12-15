@@ -170,7 +170,7 @@ def _tool_rules(o: Dict[str, Any]) -> List[Dict[str, str]]:
 class OpenCodeAdapter(BaseAdapter):
     backend = "opencode"
     caps = Caps(sends_while_writing=True, reconnects=True, job_record=True, wakes_itself=True, receipts=True,
-                shares_terminal=True, compacts=True, stops_jobs=False)
+                shares_terminal=True, compacts=True, stops_jobs=False, interrupts_turn=True)
     poll_every = 1.0  # seconds between two reads of the session
     stop_grace = 5.0  # seconds from SIGTERM to SIGKILL
 
@@ -182,6 +182,7 @@ class OpenCodeAdapter(BaseAdapter):
         self.pstart = 0.0
         self.auto = True
         self.legacy = False
+        self._turn_token = ""
         self.dir = Path(".")
         self.popen: Any = None
         self.attached = self._gone = False
@@ -256,7 +257,11 @@ class OpenCodeAdapter(BaseAdapter):
         if status != 200 or not isinstance(info, dict) or info.get("healthy") is not True:
             return False
         self.legacy = True
-        self.caps = replace(type(self).caps, sends_while_writing=False, job_record=False, wakes_itself=False)
+        # 1.19.6 accepts prompt_async during a tool call. Its /api prompt
+        # endpoint uses a different execution path and cannot steer this session.
+        step_input = info.get("version") == "1.19.6"
+        self.caps = replace(type(self).caps, sends_while_writing=step_input, single_pending=step_input,
+                            job_record=False, wakes_itself=False, interrupts_turn=step_input)
         return True
 
     def _info_path(self) -> Path:
@@ -531,6 +536,22 @@ class OpenCodeAdapter(BaseAdapter):
 
     # ------------------------------------------------------------------------------------------------ sending
 
+    def interrupt_turn(self, turn_id: str) -> bool:
+        if not self._open or not turn_id or turn_id != self._turn_token:
+            return False
+        # Session-scoped API. Recheck the durable tail before using it.
+        rows = self._records(self._since())
+        if rows is None or any(r.get("type") in ("idle", "user", "synthetic") and r.get("id") not in self._seen
+                               for r in rows):
+            return False
+        path = f"/session/{self.sid}/abort" if self.legacy else f"/api/session/{self.sid}/interrupt"
+        status, result = self._call("POST", path, {})
+        if status != 200:
+            return False
+        if self.legacy:
+            return result is True
+        return isinstance(result, dict) and result.get("interrupted") is True
+
     def send(self, message_id: str, text: str) -> None:
         if not self.sid:
             raise AdapterError("no session is open", ErrorClass.OTHER)
@@ -714,12 +735,25 @@ class OpenCodeAdapter(BaseAdapter):
         if status != 200 or not isinstance(rows, list):
             raise _fail(status, rows, "read messages")
         records = []
+        # A persisted user row acknowledges admission, even during generation.
+        # Only the next assistant step with that parent proves consumption.
+        steps = {}
+        if self.caps.single_pending:
+            for row in rows:
+                info = row["info"]
+                if info["role"] == "assistant" and info.get("parentID") and not info.get("summary"):
+                    steps.setdefault(info["parentID"], info["time"]["created"])
         for row in rows:
             info, parts = row["info"], row["parts"]
             if info["role"] == "user":
                 if any(p.get("type") == "compaction" for p in parts):
                     continue
-                records.append({"id": info["id"], "time": info["time"], "type": "user",
+                taken = info["time"]
+                if self.caps.single_pending:
+                    if info["id"] not in steps:
+                        continue
+                    taken = {"created": steps[info["id"]]}
+                records.append({"id": info["id"], "time": taken, "type": "user",
                                 "text": _text_of({"content": parts})})
                 continue
             if info.get("summary"):
@@ -737,7 +771,7 @@ class OpenCodeAdapter(BaseAdapter):
                 records.append({"id": info["id"] + "-idle", "time": {"created": completed}, "type": "idle",
                                 "outcome": "failed" if err else "completed", "error": error})
         # Release OpenCode can go idle after a tool error without writing a final assistant step.
-        if rows and records and records[-1]["type"] == "assistant":
+        if rows and records and rows[-1]["info"]["role"] == "assistant" and records[-1]["type"] == "assistant":
             idle = self._legacy_failed_tool_idle(rows[-1], since)
             if idle:
                 records.append(idle)
@@ -801,7 +835,8 @@ class OpenCodeAdapter(BaseAdapter):
         self._open = True
         self._model = ""  # record the actual model for this turn, even when unchanged
         self._texts = {}
-        return [(TurnStarted, f"start:{rid}", {"message_ids": ids})]
+        self._turn_token = rid
+        return [(TurnStarted, f"start:{rid}", {"message_ids": ids, "cli_turn_id": rid})]
 
     def _synthetic(self, rec: Dict[str, Any], rid: str) -> List[Tuple[type, str, Dict[str, Any]]]:
         md = rec.get("metadata") or {}
@@ -899,7 +934,8 @@ class OpenCodeAdapter(BaseAdapter):
         outcome, err = rec.get("outcome"), rec.get("error")
         kw: Dict[str, Any] = {"text": rec.get("handoff") or "\n\n".join(self._texts.values()),
                               "session_id": self.sid}
-        if outcome == "interrupted":  # nobody here interrupts: a terminal, inactivity or a newer prompt did
+        if outcome == "interrupted" or (isinstance(err, dict) and err.get("type") == "MessageAbortedError"):
+            kw["meta"] = {"interrupted": True}
             kw.update(status=TurnStatus.ERROR, error=ErrorClass.TRANSIENT, detail="turn interrupted")
         elif outcome == "failed" or err:
             kw.update(status=TurnStatus.ERROR, error=self._error_class(err), detail=self._error_text(err))

@@ -6,7 +6,11 @@ Files in the run folder
   state.prev.json   the write before it, used if state.json cannot be read
   ledger.jsonl      the ledger: closed messages that left the state (one line each; the last line of an id counts)
   archive.jsonl     gates, jobs and handled event keys that left the state
-  rounds/rNNN/      turn files, as today
+  rounds/rNNN/      turns.jsonl: each turn's record, one line when it starts and one when it ends (the last line of
+                    a turn counts); tNN-<agent>.output.md: what agents are given the path of. Runs before this
+                    layout have tNN-<agent>.{json,input.md,output.md} instead; readers take both.
+  commands/replies.jsonl   the answers of the dashboard's commands, {"id", "reply"}; older ones are files in
+                    commands/replies/
   locks/run.lock    one Orch per run
 
 How the engine uses it, per event (steps of contracts.py)
@@ -37,7 +41,7 @@ from ..recorder import Recorder
 from ..report import cost_basis, endpoint_host
 from .models import same_model
 from .contracts import (
-    CONTRACT_VERSION, USER, Action, AddWorker, AdvanceSwitch, Agent, AgentEvent, AskManagerToCheck,
+    CONTRACT_VERSION, USER, InterruptTurn, Action, AddWorker, AdvanceSwitch, Agent, AgentEvent, AskManagerToCheck,
     Assignment, CheckSwitchSession, Checklist, Clock, CloseGate, CloseTerminal, CommandReply, CountRound, Discarded,
     DiscussionPhase, Drop, DropReason, Ending, Event, FailAgent, Gate, GateKind, GoldenBoard, Hold, HoldAgent, HoldDecision, HoldReason, Intent,
     IntentState, Job, JobEnded, JobNoticed, JobsChecked, JobStarted, JobState, MarkFailed, MarkLost, Message,
@@ -55,7 +59,7 @@ PROTOCOL = "runtime-1"  # `communication_protocol` of the turn files
 PASSING = (Text, ToolStart, ToolEnd, Tick)  # progress may repeat and is not saved one by one; a Tick has no replay
 OPENING = (SwitchStep.OPENING, SwitchStep.CONFIRMING)
 # the actions with an "Engine:" line (a Send to the user has none)
-ENGINE_ACTIONS = (Send, Release, Resend, ReleaseAgent, RecordDecision, StartSwitch, AdvanceSwitch, RestartSession,
+ENGINE_ACTIONS = (InterruptTurn, Send, Release, Resend, ReleaseAgent, RecordDecision, StartSwitch, AdvanceSwitch, RestartSession,
                   CompactWorkerSession, RefreshSession, SmokeTest, CheckSwitchSession, SaveChoice, FailAgent, AddWorker, SetLifecycle, StopJob,
                   OpenTerminal, CloseTerminal, CommandReply)
 # what whoever creates a message fixes; the store raises if a known id comes with another content
@@ -63,9 +67,73 @@ FIXED = ("sender", "recipient", "body", "text", "needs_answer", "trigger", "turn
 
 T = TypeVar("T")
 
+PASSING_SAVE_INTERVAL = 30.0  # seconds: unsaved progress is written with the next saved change, or by a Tick after this
+
 
 def command_reply_path(run_dir: Path, command_id: str) -> Path:
+    """Where a run before replies.jsonl kept the answer of a command."""
     return run_dir / "commands" / "replies" / (hashlib.sha256(command_id.encode()).hexdigest() + ".json")
+
+
+def replies_path(run_dir: Path) -> Path:
+    return run_dir / "commands" / "replies.jsonl"
+
+
+def append_reply(run_dir: Path, command_id: str, reply: Dict[str, Any]) -> None:
+    """One line per answer; flushed, not fsynced: an answer is a courtesy copy of what the state records."""
+    path = replies_path(run_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "ab") as f:
+        f.write((json.dumps({"id": command_id, "reply": reply}, ensure_ascii=False, default=str) + "\n")
+                .encode("utf-8", "replace"))
+        f.flush()
+
+
+def read_reply(run_dir: Path, command_id: str) -> Optional[Dict[str, Any]]:
+    """The answer of a command: its file in an old run, else its last line in replies.jsonl."""
+    old = _read_json(command_reply_path(run_dir, command_id))
+    if old is not None:
+        return old
+    try:
+        with replies_path(run_dir).open("rb") as f:
+            lines = f.read().split(b"\n")
+    except OSError:
+        return None
+    found = None
+    for raw in lines:
+        if not raw:  # the last line, or one a crash tore: nothing after it counts
+            break
+        try:
+            d = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(d, dict) and d.get("id") == command_id and isinstance(d.get("reply"), dict):
+            found = d["reply"]
+    return found
+
+
+def read_turns(rdir: Path) -> List[Dict[str, Any]]:
+    """The records of one round's turns, by turn id: turns.jsonl and the t*.json files of runs before it. The last
+    record of a turn counts."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for p in sorted(rdir.glob("t*.json")) if rdir.is_dir() else []:
+        d = _read_json(p)
+        if d is not None and "turn_id" in d:
+            out[str(d["turn_id"])] = d
+    try:
+        with (rdir / "turns.jsonl").open("rb") as f:
+            for raw in f:
+                if not raw.endswith(b"\n"):
+                    break
+                try:
+                    d = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(d, dict) and "turn_id" in d:
+                    out[str(d["turn_id"])] = d
+    except OSError:
+        pass
+    return [out[k] for k in sorted(out)]
 
 
 class StoreError(Exception):
@@ -226,7 +294,7 @@ class _Change:
     def _carry(self, t: Turn, old_id: str) -> bool:
         """The unfinished turn goes on in t (Message.continues)."""
         old = self.st.kept.get(old_id) or next((x for x in self.s.turns.values() if x.id == old_id), None)
-        if old is None or old.id == t.id:
+        if old is None or old.id == t.id or old.cancelled:
             return False
         for name in ("started_by", "joined"):
             _add(getattr(t, name), *[i for i in getattr(old, name) if i not in t.started_by + t.joined])
@@ -259,7 +327,16 @@ class _Change:
         if m is None or m.recipient != a.id:
             return
         if m.insert_turn and ev.taken:
+            target = m.insert_turn
             m.insert_turn = ""
+            if not self.open_turn(a.id) or self.s.turns[a.id].id != target:
+                # A late transcript receipt belongs to its original turn only.
+                m.sent_at, m.reply_turn, m.error = at, target, ""
+                m.attempts += 1
+                self._taken(m, a, at)
+                if m.needs_answer:
+                    m.status, m.answered_at = MessageStatus.ANSWERED, at
+                return
             m.sent_at = at
             m.attempts += 1
         self._delivered(m, a, at)
@@ -295,7 +372,7 @@ class _Change:
                     self._enter(t, i, t.joined, a, at)
             self._draft(t)
         else:
-            self._start_turn(a, ev.message_ids, at)
+            self._start_turn(a, ev.message_ids, at).cli_turn_id = ev.cli_turn_id
 
     def _start_turn(self, a: Agent, ids: Sequence[str], at: float) -> Turn:
         last = self.s.turns.get(a.id)
@@ -357,7 +434,41 @@ class _Change:
         # A last model step may finish before another invocation picks up the request.
         for m in self.s.messages.values():
             if m.insert_turn == t.id:
-                self.message(m.id).insert_turn = ""
+                m = self.message(m.id)
+                # Reserve an unclaimed hook slot before allowing normal delivery.
+                # A hook may already have read an older snapshot concurrently.
+                if not a.proc or not a.caps.inserts_while_writing:
+                    m.insert_turn = ""
+                    continue
+                root = self.store.run_dir / "cli" / a.id / (a.proc.stream + ".insert")
+                claim = root / ("claim-" + m.id)
+                try:
+                    with claim.open("x") as f:
+                        f.write("fallback")
+                except FileNotFoundError:
+                    pass  # no hook directory
+                except FileExistsError:
+                    try:
+                        reserved = claim.read_bytes() == b"fallback"
+                    except OSError:
+                        reserved = False
+                    if not reserved:
+                        m.error = "Insertion unconfirmed. Waiting for the CLI transcript."
+                        continue
+                except OSError:
+                    m.error = "Insertion unconfirmed. Cannot check the CLI receipt."
+                    continue
+                m.insert_turn = ""
+        if t.cancel_requested and ev.status == TurnStatus.STOPPED:
+            t.cancelled = True
+            a.retry, a.failed_why, a.frozen_restart = None, "", 0.0
+            for mid in t.started_by + t.joined:
+                m = self.message(mid)
+                if m and not m.drop and m.needs_answer and (m.open or m.reply_turn == t.id):
+                    m.status, m.drop, m.answered_at = MessageStatus.FAILED, DropReason.CANCELLED, 0.0
+                if a.assignment and a.assignment.message_id == mid:
+                    a.assignment = None
+        t.cancel_requested = False
         ok = ev.status == TurnStatus.OK
         t.status, t.ended, t.text, t.error, t.detail = ev.status, at, ev.text, ev.error, ev.detail
         t.ending = Ending.INTERMEDIATE if self.s.open_jobs(a.id) else Ending.FINAL
@@ -673,6 +784,11 @@ class _Change:
                 g.failed_why = ""
             g.retry = a.state
 
+    def _do_InterruptTurn(self, action: InterruptTurn) -> None:
+        t = self.open_turn(action.agent)
+        if t and t.id == action.turn_id:
+            t.cancel_requested = True
+
     def _do_PrepareInsertion(self, action: PrepareInsertion) -> None:
         m = self.message(action.message_id)
         m.insert_turn, m.rendered, m.given = action.turn_id, action.rendered, dict(action.given)
@@ -755,6 +871,8 @@ class _Change:
             turn = self.open_turn(manager.id)
             if turn and turn.team_names is None:  # a turn started before the controller upgrade
                 turn.team_names = self.s.team_names()
+        if g.role == Role.CRITIC:
+            g.detached = a.detach
         g.lifecycle = a.lifecycle
         if not g.is_open:
             g.queued_model = None
@@ -883,7 +1001,7 @@ class _Change:
             "system_prompt": self.store.system_prompts.get(a.id, ""), "input": "\n\n".join(given), "output": t.text,
             "milestone": next((i for i, m in enumerate(s.milestones) if m is s.milestone), None),
             "communication_protocol": PROTOCOL, "triggers": [str(x) for x in t.triggers],
-            "messages": t.started_by + t.joined, "jobs": t.jobs, "draft": t.draft}
+            "messages": t.started_by + t.joined, "jobs": t.jobs, "draft": t.draft, "cancelled": t.cancelled}
         if ev:
             rec.update(meta=ev.meta, stderr=t.detail, error=str(t.error) if t.error else None,
                        ending=str(t.ending), cost_basis=self._basis(a, ev))
@@ -974,6 +1092,7 @@ class Store:
         self._keys: Set[str] = set()  # every event ever handled
         self._mutex = threading.RLock()
         self._dirty = False  # progress that is not saved yet
+        self._saved_at = 0.0  # when state.json was last written
         self._status = "running"
         self._rec: Optional[Recorder] = None
         if not readonly:
@@ -1056,6 +1175,8 @@ class Store:
                 raise StoreError(f"{event.key} was not begun")
             if passing and not actions and not (self._dirty and isinstance(event, Tick)):
                 return []
+            if passing and not actions and self.clock.now() - self._saved_at < PASSING_SAVE_INTERVAL:
+                return []  # progress only: it goes with the next saved change, or with a Tick after the interval
             own = [_take(a) for a in actions]
             with self._change() as c:
                 c.actions(own)
@@ -1096,9 +1217,16 @@ class Store:
             return False
         # Without echoed IDs, only one input may be waiting inside the CLI. The next
         # TurnStarted consumes exactly that input, even after a controller reconnect.
+        if a.caps.single_pending and a.proc and any(
+                x.recipient == a.id and not x.drop and not x.taken_at and (x.sent_at or x.delivered_at)
+                and x.status in (MessageStatus.WAITING, MessageStatus.DELIVERED)
+                for x in s.messages.values() if x.id != m.id):
+            return False
         if a.caps.queues_next_turn and a.proc and s.buffered_input(a.id):
             return False
         t = s.turns.get(a.id)
+        if m.insert_turn or (t and t.cancel_requested):
+            return False
         return not (m.when_idle and ((t and t.status == TurnStatus.RUNNING) or any(
             x.recipient == a.id and x.open and x.sent_at for x in s.messages.values())))
 
@@ -1146,6 +1274,19 @@ class Store:
         """An agent of the config; a known id stays as it is."""
         with self._mutex, self._change() as c:
             c._do_AddWorker(AddWorker(agent=_take(agent)))
+
+    def defer_input(self, mid: str) -> None:
+        # Only after an explicit negative acknowledgement. Keep the original ID.
+        with self._mutex, self._change() as c:
+            m = c.message(mid)
+            if m and m.status == MessageStatus.WAITING:
+                m.sent_at, m.when_idle = 0.0, True
+
+    def interrupt_rejected(self, agent: str, turn_id: str) -> None:
+        with self._mutex, self._change() as c:
+            t = c.open_turn(agent)
+            if t and t.id == turn_id:
+                t.cancel_requested = False
 
     def set_agent(self, agent: str, **kw: Any) -> None:
         """caps and what the config says: choices, display, cwd, fresh_session."""
@@ -1233,14 +1374,14 @@ class Store:
 
     def _write(self, st: State) -> None:
         _write(self.run_dir, _dump(st, self._status, self.clock.now()))
+        self._saved_at = self.clock.now()
 
     def _write_turn(self, rec: Dict[str, Any]) -> None:
         d = self._rec.round_dir(rec["round"])
-        stem = f"t{rec['seq']:02d}-{rec['agent']}"
-        _replace(d / f"{stem}.json", json.dumps(rec, indent=2, ensure_ascii=False, default=str))
-        _replace(d / f"{stem}.input.md", rec["input"])
+        _append_line(d / "turns.jsonl", json.dumps(rec, ensure_ascii=False, default=str))
         if rec["status"] != TurnStatus.RUNNING:
-            _replace(d / f"{stem}.output.md", rec["output"])
+            # What agents read when a prompt gives them its path; the record above is the durable copy.
+            _replace(d / f"t{rec['seq']:02d}-{rec['agent']}.output.md", rec["output"], sync=False)
 
     def _archive(self, rows: List[Tuple[str, Dict[str, Any]]]) -> None:
         for name in ("ledger", "archive"):
@@ -1334,14 +1475,26 @@ def _dump(st: State, status: str, now: float) -> str:
         "runtime_version": CONTRACT_VERSION, "runtime": runtime}, ensure_ascii=False, default=str)
 
 
-def _replace(path: Path, text: str) -> None:
-    """The whole file or nothing, also when the computer stops."""
+def _replace(path: Path, text: str, sync: bool = True) -> None:
+    """The whole file or nothing, also when the computer stops. sync=False: whole, but only as durable as a rename."""
     tmp = path.with_name(path.name + ".tmp")
     with open(tmp, "wb") as f:
         f.write(text.encode("utf-8", "replace"))
         f.flush()
-        os.fsync(f.fileno())
+        if sync:
+            os.fsync(f.fileno())
     os.replace(tmp, path)
+
+
+def _append_line(path: Path, line: str) -> None:
+    with open(path, "ab+") as f:
+        if f.seek(0, os.SEEK_END):  # a line torn by a crash must not swallow the next one
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                f.write(b"\n")
+        f.write((line + "\n").encode("utf-8", "replace"))
+        f.flush()
+        os.fsync(f.fileno())
 
 
 def _write(run_dir: Path, text: str) -> None:

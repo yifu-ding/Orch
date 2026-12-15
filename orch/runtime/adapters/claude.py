@@ -6,8 +6,8 @@ Files are in `<run_dir>/cli/<agent>/`: `in-N.fifo`, `out-N.jsonl`, `err-N.txt` (
 start() found or left), `sent.jsonl` (the journal of messages written to the pipe).
 
 Claude gives every message back by uuid (`command_lifecycle`, the replay echo): the message id is part of the uuid.
-Qoder replays the text only (matched by text against the journal); Qwen replays nothing, its turn starts with its
-first output. Qwen does not wake itself after a job and writes no job event: its jobs are read from its status files.
+Qoder replays the text only (matched by text against the journal); Qwen replays nothing and emits system/init
+for each turn. Qwen does not wake itself after a job and writes no job event: its jobs are read from its status files.
 """
 from __future__ import annotations
 
@@ -186,7 +186,7 @@ class ClaudeAdapter(BaseAdapter):
     backend = "claude"
     exe = "claude"
     caps = Caps(sends_while_writing=True, reconnects=True, job_record=True, wakes_itself=True, receipts=True,
-                shares_terminal=False, compacts=True, stops_jobs=False)
+                shares_terminal=False, compacts=True, stops_jobs=False, interrupts_turn=True)
     term_grace = 8.0  # seconds the CLI has to end after SIGTERM
     roundtrip = True  # the message id comes back in the uuid
     echoes = True  # the CLI replays the messages it takes in
@@ -219,6 +219,9 @@ class ClaudeAdapter(BaseAdapter):
     def _reset(self) -> None:
         """What reading the output of one process builds up."""
         self._open = False  # a turn was started and not ended
+        self._turn_token = ""
+        self._lead = ""
+        self._control_ready = self.backend == "claude"
         self._parts: List[str] = []
         self._synth: Optional[str] = None  # the error field of a synthetic (API error) message of this turn
         self._compacting = False
@@ -317,6 +320,10 @@ class ClaudeAdapter(BaseAdapter):
         started = info[0] if info else self.clock.now()
         self._attach(out, fifo, proc.pid, started, 0, sid)
         self._popen = proc
+        if self.backend == "qwen":
+            # Qwen locks in direct mode if its first input is a user message.
+            self._write(json.dumps({"type": "control_request", "request_id": "orch-init",
+                                    "request": {"subtype": "initialize"}}))
         self._write_json(os.path.join(self._dir, "pid.json"), {"pid": proc.pid, "started": started, "session": sid,
                                                               "out": out, "fifo": fifo})
         self._started_event(SessionChange.RESUMED if resume else SessionChange.NEW, sid)
@@ -458,6 +465,18 @@ class ClaudeAdapter(BaseAdapter):
                     raise AdapterError(f"input pipe: {ex}", ErrorClass.TRANSIENT)
         finally:
             os.close(fd)
+
+    def interrupt_turn(self, turn_id: str) -> bool:
+        # No turn selector on this pipe. The controller excludes unconsumed input,
+        # terminal traffic and jobs, and serializes writes until the result.
+        self._read()
+        if not (self._control_ready and self._open and turn_id and self._turn_token == turn_id):
+            return False
+        if self._compacting or any(isinstance(e, (TurnEnded, TurnStarted, JobStarted)) for e in self._queue):
+            return False
+        self._write(json.dumps({"type": "control_request", "request_id": "orch-interrupt-" + str(uuidlib.uuid4()),
+                                "request": {"subtype": "interrupt"}}))
+        return True
 
     def send(self, message_id: str, text: str) -> None:
         self._note(message_id, "try", text)
@@ -602,6 +621,11 @@ class ClaudeAdapter(BaseAdapter):
         kind, sub = e.get("type"), e.get("subtype")
         if kind == "system":
             return self._system(e, sub)
+        if kind == "control_response" and self.backend == "qwen":
+            response = e.get("response") or {}
+            if response.get("request_id") == "orch-init" and response.get("subtype") == "success":
+                self._control_ready = True
+            return []
         if kind == "command_lifecycle":
             return self._lifecycle(e)
         if self._compacting and kind != "result":
@@ -636,6 +660,10 @@ class ClaudeAdapter(BaseAdapter):
                                     change=SessionChange.DIFFERENT if self._sid else SessionChange.NEW))
                 self._sid = sid
             out += self._report_model(e.get("model") if self.reports_init_model else "")
+            # Both direct and control-mode Qwen send init per prompt, before inference.
+            # Control readiness only governs whether the turn can be interrupted.
+            if self.backend == "qwen" and not self._open and not self._compacting:
+                out += self._start_turn()
         elif sub == "compact_boundary":
             out.append(self._ev(SessionChanged, session_id=self._sid, change=SessionChange.COMPACTED))
             self._compact_done = True
@@ -687,6 +715,10 @@ class ClaudeAdapter(BaseAdapter):
         mid = self._id_of(e.get("command_uuid"))
         if not mid or mid == COMPACT_ID:
             return []
+        if e.get("state") == "started" and not self._open and self.backend == "claude":
+            self._lead = mid
+            self._note(mid, "taken")
+            return self._start_turn((mid,))
         if e.get("state") == "queued":
             self._note(mid, "queued")
             return [self._ev(Received, message_id=mid)]
@@ -710,7 +742,9 @@ class ClaudeAdapter(BaseAdapter):
 
     def _start_turn(self, ids: Tuple[str, ...] = ()) -> List[AgentEvent]:
         self._open, self._parts, self._synth = True, [], None
-        return [self._ev(TurnStarted, message_ids=ids)]
+        # Use the durable stream offset so reconnect can reconstruct the same token.
+        self._turn_token = f"{self._stream}:{self._off}" if self._control_ready else ""
+        return [self._ev(TurnStarted, message_ids=ids, cli_turn_id=self._turn_token)]
 
     def _user(self, e: Dict[str, Any]) -> List[AgentEvent]:
         blocks = _blocks((e.get("message") or {}).get("content"))
@@ -732,6 +766,8 @@ class ClaudeAdapter(BaseAdapter):
         mid = self._match(e, text)
         if not mid and self.roundtrip:
             return out  # not ours: the turn starts with its own output
+        if mid and mid == self._lead and self._open:
+            return out  # lifecycle started already identified this input
         if mid:
             self._note(mid, "taken")
         if self._open:
@@ -796,7 +832,8 @@ class ClaudeAdapter(BaseAdapter):
             out += self._start_turn()
         status = TurnStatus.OK
         error, detail = None, ""
-        if self._asked:
+        if (self._asked or str(r.get("terminal_reason", "")).startswith("aborted_")
+                or (self.backend == "qwen" and (r.get("error") or {}) == {"message": "Operation cancelled."})):
             status = TurnStatus.STOPPED
         elif failed:
             status, (error, detail) = TurnStatus.ERROR, failed
@@ -804,6 +841,7 @@ class ClaudeAdapter(BaseAdapter):
         out.append(self._ev(TurnEnded, text=reply, status=status, error=error, detail=detail,
                             session_id=str(r.get("session_id") or self._sid), meta=self._meta(r)))
         self._open, self._parts, self._synth = False, [], None
+        self._lead = ""
         return out
 
     def _failure(self, r: Dict[str, Any], text: str) -> Optional[Tuple[ErrorClass, str]]:
@@ -966,7 +1004,7 @@ class QwenAdapter(ClaudeAdapter):
     backend = "qwen"
     exe = "qwen"
     caps = Caps(sends_while_writing=True, reconnects=True, job_record=True, wakes_itself=False, receipts=False,
-                shares_terminal=False, compacts=True, stops_jobs=False, queues_next_turn=True)
+                shares_terminal=False, compacts=True, stops_jobs=False, queues_next_turn=True, interrupts_turn=True)
     roundtrip = False
     echoes = False
     stream_jobs = False
@@ -983,6 +1021,36 @@ class QwenAdapter(ClaudeAdapter):
         self.config_home = os.path.expanduser("~/.qwen")
         self._pending: Dict[str, str] = {}  # tool_use_id -> command of a background shell call
 
+    def _model_auth(self, spec: AgentSpec) -> str:
+        """Qwen silently uses the first model of the active protocol for a foreign model id."""
+        env = spec.choice.env
+        home = env.get("QWEN_HOME") or os.environ.get("QWEN_HOME") or (
+            os.path.join(env["HOME"], ".qwen") if env.get("HOME") else self.config_home)
+        providers, protocols = {}, {}
+        for root in (home, os.path.join(spec.cwd, ".qwen") if spec.cwd else ""):
+            if not root:
+                continue
+            settings = self._read_json(os.path.join(root, "settings.json"))
+            for field, dest in (("modelProviders", providers), ("providerProtocol", protocols)):
+                if isinstance(settings.get(field), dict):
+                    dest.update(settings[field])
+        matches = set()
+        for provider, entries in providers.items():
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                if not isinstance(entry, dict) or entry.get("id") != spec.choice.model:
+                    continue
+                auth = protocols.get(provider, provider)
+                if auth in ("openai", "openai-responses"):
+                    auth = {"responses": "openai-responses", "chat-completions": "openai"}.get(entry.get("wireApi"), auth)
+                if isinstance(auth, str) and auth:
+                    matches.add(auth)
+        if len(matches) > 1:
+            raise AdapterError(f"Multiple Qwen protocols for {spec.choice.model}. Set backend_options.auth_type.",
+                               ErrorClass.OTHER)
+        return next(iter(matches), "")
+
     def _args(self, spec: AgentSpec, sid: str, resume: bool, terminal: bool) -> List[str]:
         o = spec.choice.options
         cmd = [str(o.get("executable") or self.exe)]
@@ -991,6 +1059,11 @@ class QwenAdapter(ClaudeAdapter):
         cmd += ["--resume" if resume else "--session-id", sid]
         if spec.choice.model:
             cmd += ["--model", spec.choice.model]
+        extra = self._list(o.get("extra_args"))
+        if not any(arg.split("=", 1)[0] in ("--auth-type", "--authType") for arg in extra):
+            auth = o.get("auth_type") or (spec.choice.model and self._model_auth(spec))
+            if auth:
+                cmd += ["--auth-type", str(auth)]
         if spec.system_prompt:
             cmd += ["--system-prompt" if o.get("system_prompt_mode") == "replace" else "--append-system-prompt",
                     spec.system_prompt]
@@ -1004,7 +1077,7 @@ class QwenAdapter(ClaudeAdapter):
             cmd += ["--include-directories", os.path.expanduser(d)]
         if o.get("mcp_config"):
             cmd += ["--mcp-config", os.path.expanduser(str(o["mcp_config"]))]
-        return cmd + self._list(o.get("extra_args"))
+        return cmd + extra
 
     def _env(self, spec: AgentSpec) -> Dict[str, str]:
         return {**os.environ, **spec.choice.env}
