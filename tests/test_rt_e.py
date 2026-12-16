@@ -240,10 +240,37 @@ class TestFrozenAndRounds(unittest.TestCase):
         snap = snapshot(self.writing("monitor"))
         self.assertEqual(run_tick(snap), [])
 
-    def test_SIL_4_never_from_before_this_orch_began(self):
-        snap = snapshot(self.writing())
-        snap.orch_started = T0 - 100
-        self.assertEqual(run_tick(snap), [])
+    def test_SIL_4_silence_survives_controller_restarts_for_all_working_roles(self):
+        for who in ("worker-1", "critic", "manager"):
+            snap = snapshot(self.writing(who))
+            for started in (T0 - 100, T0 - 1, T0):
+                snap.orch_started = started
+                assert_has(self, run_tick(snap), RestartSession, agent=who, frozen=True)
+
+    def test_SIL_4_new_activity_and_recovery_are_respected_after_reload(self):
+        for fields in ({"last_output": T0 - 10}, {"frozen_restart": T0 - 10}):
+            snap = snapshot(self.writing(**fields))
+            snap.orch_started = T0
+            assert_none(self, run_tick(snap), RestartSession)
+
+    def test_SIL_4_worker_and_critic_notify_manager_once_at_first_recovery(self):
+        for who in ("worker-1", "critic"):
+            snap = snapshot(self.writing(who))
+            notice = assert_has(self, run_tick(snap), Tell, recipient="manager", key=TextKey.AGENT_STALLED)
+            self.assertEqual(notice.message.text.values, {"agent": who, "minutes": 41})
+            self.assertFalse(notice.message.needs_answer)
+            snap.agents[who].frozen_restart = T0
+            snap.orch_started = T0
+            assert_none(self, run_tick(snap), Tell, key=TextKey.AGENT_STALLED)
+            snap.now += 2401
+            assert_none(self, run_tick(snap), Tell, key=TextKey.AGENT_STALLED)
+        assert_none(self, run_tick(snapshot(self.writing("manager"))), Tell, key=TextKey.AGENT_STALLED)
+
+    def test_SIL_4_expired_reply_wait_does_not_extend_frozen_turn(self):
+        snap = snapshot(self.writing("critic", retry=RetryState(
+            until=T0 - 2300, why="no_answer", awaiting_reply=True)))
+        snap.orch_started = T0
+        assert_has(self, run_tick(snap), RestartSession, agent="critic", frozen=True)
 
     def test_SIL_5_each_worker_reply_to_the_critic_is_a_round(self):
         snap = snapshot(workers=2)

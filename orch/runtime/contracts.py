@@ -45,7 +45,8 @@ Sending (MSG-6)
     Received(taken=False); delivered ones stay.
   - The engine's own Received carries a uid with `attempts`, so each transmission has its own.
 
-Timers: never from before this Orch began. Frozen (SIL-4) counts from max(last_output, orch_started). Unanswered (MSG-5)
+Timers: frozen (SIL-4) preserves saved agent activity and recovery times across controller restarts. Other timers
+never count from before this Orch began. Unanswered (MSG-5)
 counts from max(sent_at, checked_at, recipient.idle_since, orch_started) and stands still while the recipient writes, is
 held or retrying. The job fallback (JOB-5, also JOB_LOST) counts from max(job.ended, idle_since), never while writing.
 With caps.wakes_itself False there is no minute: WakeWorker goes out as soon as the job ended (or is LOST) and its agent
@@ -365,6 +366,7 @@ class TextKey(_Str):
     # to the critic
     NOBODY_WATCHES = "nobody_watches"  # REC-10, after 2 failures
     JOB_NO_PROGRESS = "job_no_progress"  # JOB-6
+    AGENT_STALLED = "agent_stalled"  # SIL-4: manager arranges an independent diagnosis
     JOBS_STOPPED = "jobs_stopped"  # no longer sent: the critic's reminder shows the worker's state (kept for stored data)
     # monitor
     FIXER_CHECK = "fixer_check"
@@ -528,6 +530,7 @@ TEXT_VALUES: Dict[TextKey, Tuple[str, ...]] = {
     TextKey.NOTE_AGENT_FAILED: ("agent", "why"),
     TextKey.NOTE_WAKEUP_SENT: ("worker", "jobs"),
     TextKey.NOTE_MONITOR_FAILED: ("monitor", "worker", "why"),
+    TextKey.AGENT_STALLED: ("agent", "minutes"),
     TextKey.NOTE_SWITCHED: ("agent", "choice", "new_session"),
     TextKey.NOTE_REVIEW_WITHDRAWN: ("milestone", "title"),
     TextKey.NOTE_FINISHED: (),

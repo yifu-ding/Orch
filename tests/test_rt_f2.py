@@ -156,6 +156,27 @@ def fail_five_times(test: Any, w: World) -> None:
 
 
 class TestRetry(unittest.TestCase):
+    def test_running_turn_clears_consumed_no_answer_retry_without_interrupting_it(self):
+        for who in (W, "critic", "manager"):
+            snap = snapshot(agent(who, status="writing", retry=RetryState(
+                attempt=1, until=T0 - 1, why="no_answer", awaiting_reply=True)),
+                turn(who, id="running-reply", status="running"))
+            acts = decide(module(), snap, tick(snap))
+            cleared = assert_has(self, acts, Retry, agent=who)
+            self.assertIsNone(cleared.state)
+            assert_none(self, acts, RestartSession)
+            assert_none(self, acts, StartSwitch)
+
+    def test_running_turn_does_not_clear_unrelated_or_held_recovery(self):
+        for changes in ({"turn": "previous-turn"}, {"cli_resume": True}, {"why": "network failure"}):
+            r = RetryState(attempt=1, until=T0 - 1, why="no_answer", awaiting_reply=True)
+            snap = snapshot(agent(W, status="writing", retry=replace(r, **changes)),
+                            turn(W, id="running-reply", status="running"))
+            assert_none(self, decide(module(), snap, tick(snap)), Retry)
+        snap.agents[W].retry = r
+        snap.agents[W].holds = [HoldReason.TERMINAL]
+        assert_none(self, decide(module(), snap, tick(snap)), Retry)
+
     def test_failed_turn_followed_by_cli_exit_keeps_retry_budget(self):
         w = world()
         w.a().caps = replace(w.a().caps, reconnects=True)

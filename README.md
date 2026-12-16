@@ -198,6 +198,9 @@ orch stop . --agents                  # close Orch and stop all running agents a
 - **Clean restart.** Closing Orch (Ctrl-C or `orch stop`; the dashboard has no close button) leaves running agents and background jobs alive.
   `orch run --resume` reconnects to the running processes, catches up on any output written while Orch was closed,
   and continues without duplicating messages.
+- **Stalled agents.** Restarting Orch does not reset an agent's silence timer, and an expired waiting-for-reply state
+  clears once a new turn starts. When a worker or critic has no output for `frozen_after` (40 minutes) with no tool call
+  or job running, the manager is notified to send another agent to check its log, process, and provider connection.
 
 ## The dashboard
 
@@ -219,6 +222,8 @@ Start the dashboard with `orch run --serve [--open]` or inspect saved runs any t
   critic to review only layout and style. For an existing report, use **Ask for changes** to send instructions
   through the manager to the original worker. The worker edits the same file. If the report changed since you
   opened it, refresh and review the latest version before resubmitting. Use **Refresh** to load the finished file.
+- **Agent status hints**: dismiss the fallback or preferred-model hint with its `×`; it returns only when the model or
+  failure changes. Cards gray out after a connection failure lasts 5 minutes or a silent turn lasts 10 minutes.
 - **Chat and discussions**:
   - Chatting with the **manager** or **critic** opens a **discussion**: while it is open the agent talks only with
     you, and what it writes to others is not sent. When you click **Apply**, it writes the others what you agreed;

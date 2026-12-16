@@ -458,6 +458,10 @@ TEXTS: Dict[str, Union[str, Callable[[_Text], str]]] = {
                        "sense.",
     K.JOBS_STOPPED: "I stopped {worker}'s background work: {jobs}. No result will come from it.",
     K.MONITOR_REPORT: _monitor_report,
+    K.AGENT_STALLED: "{agent} has produced no output for {minutes} minutes, with no tool call or background job running. "
+                     "Orch is attempting to reopen the same session. Assign another available agent to independently "
+                     "check its live log, CLI process and provider connectivity, and report the cause and a specific fix. "
+                     "Keep communication through you; do not interrupt other running work or duplicate the stalled task.",
     # labels and workers, to whoever wrote them
     K.LABEL_RETURNED: lambda t: t.fill("Part of your reply went nowhere, because a label could not be read ({label}: "
                                        "{problem}). Write just that part again, with the whole label, for example ")

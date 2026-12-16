@@ -238,14 +238,50 @@
     return "";
   }
 
-  function agentTags(a, snap) {
+  function preferredModel(a) {
+    const preferred = a.choices?.[0], current = a.choice;
+    if (!preferred || !current) return null;
+    const same = preferred.model_id && current.model_id ? preferred.model_id === current.model_id :
+      ["backend", "provider", "model"].every(k => (preferred[k] || "") === (current[k] || ""));
+    return same ? null : preferred;
+  }
+  function fallbackNotice(a) {
+    const last = a.model_history?.[a.model_history.length - 1];
+    return last?.reason === "backup" ? {
+      key: JSON.stringify([last.at, last.model, last.detail]),
+      text: ["Fallback at " + clock(last.at), last.detail].filter(Boolean).join(" · "),
+    } : null;
+  }
+  function preferredNotice(a) {
+    const preferred = preferredModel(a);
+    if (!preferred) return null;
+    const route = c => [c.backend, c.provider, c.model_id, c.model];
+    return {key: JSON.stringify([route(a.choice), route(preferred)]),
+      text: "Preferred model: " + (preferred.model || preferred.label)};
+  }
+  function agentIssue(a, snap, now) {
+    if (a.lifecycle === "closed" || a.status === "closed" || a.stopped_by_user ||
+        a.holds?.includes("terminal")) return null;
+    const jobs = Object.values(snap.jobs || {}).filter(j => j.agent === a.id);
+    if (a.status === "waiting_job" || jobs.some(j => j.state === "running") || a.tools?.length) return null;
+    const sw = a.switch, turn = snap.turns?.[a.id];
+    if (a.status === "failed" || (a.retry && !a.retry.awaiting_reply && a.status !== "writing") || (sw?.error && a.status !== "writing"))
+      return {kind: "connection", since: (sw?.error ? sw.step_at : turn?.status === "error" ? turn.ended : 0) || now};
+    if (sw && ["testing", "opening", "confirming"].includes(sw.step) && a.status !== "writing")
+      return {kind: "connection", since: sw.step_at || sw.created || now};
+    if (a.status === "writing") {
+      const since = Math.max(a.last_output || 0, a.writing_since || 0, turn?.started || 0);
+      if (since && now - since >= 600) return {kind: "unresponsive", since};
+    }
+    return null;
+  }
+  function agentTags(a, snap, dismissedFallback = "", dismissedPreferred = "") {
     const t = [];
     if (a.stopped_by_user) t.push("stopped by you");
-    const preferred = a.choices?.[0];
-    if (preferred && (a.choice?.name || a.switch?.reason === "backup" || a.queued_model))
-      t.push("Preferred model: " + (preferred.model || preferred.label));
-    const last = a.model_history?.[a.model_history.length - 1];
-    if (last?.reason === "backup") t.push(["Fallback at " + clock(last.at), last.detail].filter(Boolean).join(" · "));
+    const preferred = preferredNotice(a);
+    if (preferred && preferred.key !== dismissedPreferred) t.push(preferred.text);
+    const notice = fallbackNotice(a);
+    if (notice && notice.key !== dismissedFallback) t.push(notice.text);
     const retry = a.retry;
     if (retry?.cli_resume && !a.proc) t.push([retry.why, "Reopening saved session on " +
       (a.choice?.model || a.choice?.label || "the selected model"), retry.attempt ? "Next try at " + clock(retry.until) : ""].filter(Boolean).join(" · "));
@@ -542,7 +578,7 @@
 
   const api = {
     STATUS, GATE_KIND, MS_STATUS, NOTE_KEYS, plainName, agentName, clock, stamp, ago, duration, shownOf, messageSections, messageText,
-    messageStatus, messageTone, isNotice, agentTags, pairOf, switchStatus, jobStatus, workerActions, sortedMessages, mergeMessages, talkLog,
+    messageStatus, messageTone, isNotice, agentTags, preferredModel, preferredNotice, fallbackNotice, agentIssue, pairOf, switchStatus, jobStatus, workerActions, sortedMessages, mergeMessages, talkLog,
     openGates, runState, answeredWaiting, gateAnswer, newId, backoff, applyChoice, efforts, markdown, preview, talkSoundUpdate, talkSoundFor,
     progress, checklistRows, orderedChecklist, LEVELS, MESSAGE_PAGE, LIST_PAGE, messageLevel, latest, pageQuery, shortModel, characterSize,
     messageException, awaitsAnswer, statusHint, groupReplies, activityTime,

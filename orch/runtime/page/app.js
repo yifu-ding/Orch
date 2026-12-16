@@ -189,6 +189,47 @@
     const id = incoming.map(m => L.talkSoundFor(m, state.agents, context, agentSounds)).find(Boolean);
     if (id) await playTalkSound(id);
   }
+  const noticeDismissals = new Map(), agentIssues = new Map();
+  function agentStorageKey(a, kind) {
+    return "orch-" + kind + ":" + JSON.stringify([S.run.workspace, S.run.id, a.id]);
+  }
+  function agentTags(a) {
+    return L.agentTags(a, S, dismissedNotice(a, "fallback"), dismissedNotice(a, "preferred"));
+  }
+  function dismissedNotice(a, kind) {
+    const key = agentStorageKey(a, kind + "-dismissed");
+    return noticeDismissals.get(key) || store.get(key) || "";
+  }
+  function noticeContent(a, notice, kind) {
+    return [notice.text, h("button", {type: "button", class: "dismiss-notice",
+      title: "Dismiss this " + kind + " notice", "aria-label": "Dismiss this " + kind + " notice", on: {click: () => {
+        const key = agentStorageKey(a, kind + "-dismissed");
+        noticeDismissals.set(key, notice.key); store.set(key, notice.key); render();
+      }}}, "×")];
+  }
+  function renderAgentTags(a, tags) {
+    const notices = [["fallback", L.fallbackNotice(a)], ["preferred", L.preferredNotice(a)]];
+    return h("div", {class: "agent-line tags"}, tags.map((text, i) => {
+      const match = notices.find(([, notice]) => notice?.text === text);
+      return [i ? " · " : "", match ? noticeContent(a, match[1], match[0]) : text];
+    }));
+  }
+  function agentHealth(a) {
+    const issue = L.agentIssue(a, S, nowSrv()), key = agentStorageKey(a, "issue-since");
+    if (!issue) {
+      if (agentIssues.has(key) || store.get(key)) { agentIssues.delete(key); store.set(key, ""); }
+      return null;
+    }
+    const route = JSON.stringify([a.choice?.backend, a.choice?.provider, a.choice?.model_id, a.choice?.model]);
+    let prior = agentIssues.get(key);
+    if (!prior) { try { prior = JSON.parse(store.get(key) || "null"); } catch {} }
+    const since = prior?.route === route && prior.kind === issue.kind ? Math.min(prior.since, issue.since) : issue.since;
+    const record = {route, kind: issue.kind, since};
+    if (JSON.stringify(prior) !== JSON.stringify(record)) store.set(key, JSON.stringify(record));
+    agentIssues.set(key, record);
+    if (nowSrv() - since < (issue.kind === "connection" ? 300 : 600)) return null;
+    return {text: (issue.kind === "connection" ? "Connection issue for " : "No response for ") + L.duration(nowSrv() - since)};
+  }
   // agents whose lines are hidden; new agents show
   let hiddenWho = new Set((() => { try { return JSON.parse(store.get("orch-message-hidden") || "[]"); } catch (e) { return []; } })());
   let drafts = {};
@@ -730,6 +771,8 @@
     const switching = L.switchStatus(a, S);
     if (a.status === "closed") return "Closed";
     if (a.stopped_by_user) return "Stopped";
+    const health = agentHealth(a);
+    if (health) return health.text;
     if (a.retry?.repair_stage === "probe" && !switching) return "Testing repaired connection";
     if (a.retry?.repair_stage === "session" && a.status !== "writing" && !switching) return "Waiting for saved session";
     if (a.status === "writing" && a.actual_model && (!switching || a.switch?.step === "confirming"))
@@ -820,15 +863,16 @@
         !name.toLowerCase().startsWith(role.toLowerCase()) ? h("span", { class: "agent-role" }, role) : null,
         h("span", { class: "agent-state", title: status }, status, lastActivity(a)),
         a.waiting ? h("span", { class: "agent-count", title: a.waiting + " message(s) wait for " + name }, String(a.waiting)) : null);
-    const tags = L.agentTags(a, S), assignment = a.assignment?.line;
+    const tags = agentTags(a), assignment = a.assignment?.line;
     if (model) panel.append(h("div", { class: "agent-meta" },
       h("span", { class: "model-name", title: modelDescription(a) }, L.shortModel(model))));
-    if (tags.length) panel.append(h("div", { class: "agent-line tags" }, tags.join(" · ")));
+    if (tags.length) panel.append(renderAgentTags(a, tags));
     if (assignment) panel.append(h("div", { class: "agent-line inline-assignment" },
       assignmentTag(), h("span", { class: "assignment-preview" }, assignment)));
     const actions = agentActions(a);
     panel.append(actions);
-    const card = h("div", { class: "agent status-row-" + a.status + (a.status === "closed" ? " closed" : "") },
+    const card = h("div", { class: "agent status-row-" + a.status + (a.status === "closed" ? " closed" : "") +
+      (agentHealth(a) ? " agent-attention" : "") },
       fold,
       talkFullscreen && a.role !== "monitor" && a.lifecycle === "open" ? h("button", {
         type: "button", class: "link agent-quick-talk", title: "Talk to " + name,
@@ -858,8 +902,8 @@
     body.append(h("div", { class: "agent-meta" },
       model ? h("span", { class: "model-name" }, modelDescription(a)) : null,
       h("span", { class: "agent-when" }, status, activityTime(a) ? [" · ", lastActivity(a)] : null)));
-    const tags = L.agentTags(a, S);
-    if (tags.length) body.append(h("div", { class: "agent-line tags" }, tags.join(" · ")));
+    const tags = agentTags(a);
+    if (tags.length) body.append(renderAgentTags(a, tags));
     if (assignment) body.append(h("div", { class: "agent-line assignment" },
       assignmentTag(), md(assignment)));
     if (a.status === "failed" && a.failed_why) body.append(h("div", { class: "agent-line danger-text" }, a.failed_why));
@@ -955,7 +999,7 @@
     let close;
     const refresh = () => {
       const a = agents()[id], jobs = activeJobs(id), assignment = a && assignmentText(a);
-      paint(box, JSON.stringify([a, unread.get(id), assignment, jobs, listLimit("jobs:" + id), a && L.agentTags(a, S)]), () => a && a.lifecycle !== "deleted"
+      paint(box, JSON.stringify([a, unread.get(id), assignment, jobs, listLimit("jobs:" + id), a && agentTags(a), a && agentHealth(a)]), () => a && a.lifecycle !== "deleted"
         ? agentDetails(a, assignment, jobs, refresh, close) : h("p", {}, "This agent is no longer on the team."));
     };
     const result = await modal(nm(id) + " details", done => { close = done; refresh(); return box; },
@@ -966,7 +1010,7 @@
   function railDot(a) {
     const at = activityTime(a);
     const name = nm(a.id), st = agentSummaryState(a) + (at ? " · " + activityAge(at, nowSrv()) : "");
-    return h("button", { type: "button", class: "rail-agent", title: name + ": " + st, "aria-label": name + ": " + st,
+    return h("button", { type: "button", class: "rail-agent" + (agentHealth(a) ? " agent-attention" : ""), title: name + ": " + st, "aria-label": name + ": " + st,
       "aria-haspopup": "dialog", on: { click: () => openAgent(a.id) } },
       agentStatusDot(a, activeJobs(a.id)), h("span", { class: "rail-initial" }, railLabel(a)));
   }
@@ -1027,7 +1071,7 @@
     fb.title = folded ? "Show the team" : "Fold the team into a narrow strip";
     fb.setAttribute("aria-label", fb.title);
     fb.textContent = folded ? "‹" : "›";
-    const sig = JSON.stringify([folded, talkFullscreen, list, S.jobs, t, [...unread], list.map(a => [assignmentText(a), L.agentTags(a, S)])]);
+    const sig = JSON.stringify([folded, talkFullscreen, [...unread], $("talk").hidden ? null : who, list, S.jobs, t, list.map(a => [assignmentText(a), agentTags(a), agentHealth(a)])]);
     paint($("team"), sig, () => teamCards(list, agents(), folded ? railDot : agentCard));
     if (!list.length) $("team").textContent = "No agents yet.";
   }
@@ -2061,9 +2105,9 @@
       if (a.can_retry_now) body.push(retryNowButton(a));
       if (a.actual_model && !matches(a.choice))
         body.push(h("p", {}, h("b", {}, "CLI reports "), a.actual_model));
-      const preferred = a.choices?.[0];
-      if (preferred && (preferred.model_id !== a.choice.model_id || a.choice.name))
-        body.push(h("p", {}, "Preferred model: " + (preferred.model || preferred.label)));
+      const preferred = L.preferredNotice(a);
+      if (preferred && preferred.key !== dismissedNotice(a, "preferred"))
+        body.push(h("p", {}, noticeContent(a, preferred, "preferred")));
       if (a.switch) {
         const status = L.switchStatus(a, S);
         body.push(h("div", { class: "banner note switch-note" }, h("div", { class: "t" }, status + ": " + (a.switch.target.label || "the new model") +
@@ -2118,7 +2162,8 @@
       return body;
     };
     const holder = h("div");
-    const refresh = () => paint(holder, JSON.stringify([S.agents[id], S.catalog, !!S.terminals?.[id]]), build);
+    const refresh = () => paint(holder, JSON.stringify([S.agents[id], S.catalog, !!S.terminals?.[id],
+      dismissedNotice(S.agents[id] || {id}, "preferred")]), build);
     modal("Model of " + nm(id), holder, [{ label: "Close", value: true }], refresh);
     refresh();
   }
