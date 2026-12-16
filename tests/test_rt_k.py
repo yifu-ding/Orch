@@ -327,7 +327,9 @@ class El {
   querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter(c => c !== this); }
   focus() { doc.activeElement = this; }
+  getBoundingClientRect() { return {top: this.rectTop || 0}; }
   showModal() { this.open = true; }
+  show() { this.open = true; }
   close(v) { this.open = false; this.returnValue = v === undefined ? '' : v; this.fire('close'); }
   setSelectionRange() {}
 }
@@ -364,6 +366,7 @@ async function fetchStub(url, opt) {
     }
     return json(state); }
   if (url.startsWith('api/side-chat')) return json({status: 'idle', messages: [{id:'s1',sender:'manager',body:'Private reply'}]});
+  if (url.startsWith('api/team-status')) return json({text: fixture.teamStatus || '# Team status\n\n## Worker 1\nReviewing results.'});
   if (url.startsWith('api/golden')) return json({text: 'Always be kind.', digest: 'd1', path: '/x'});
   if (url.startsWith('api/audit_notes')) return json({text: 'my notes', digest: 'n1', path: '/y'});
   if (url.startsWith('api/audit')) return json({report: 'All fine.', running: false});
@@ -715,25 +718,153 @@ global.SC = {
     assert.deepStrictEqual([lastPost().type, lastPost().agent, lastPost().turn_id], ['CancelTurn','worker-1','this-turn']);
     assert.ok(!$('dlg-b').all().some(b => b.textContent === 'Terminal'));
   },
-  async talkTeam({assert, $, click, type, getState, refresh}) {
-    const state = getState();
-    state.latest_seq = 100002;
-    state.inbox_by_agent = {manager: [100001], 'worker-1': [100002]};
+  async statusJump({assert, $, click, type, getState, refresh, fixture, posts}) {
+    const s = getState();
+    s.agents['worker-2'].lifecycle = 'open';
+    fixture.teamStatus = '# Team status\n\n## Worker 1\nFirst task.\n\n## Worker 2\nSecond task.\n\n## Critic\nReview task.';
+    await refresh(); await click($('talkbtn'));
+    type($('talkin'), 'Manager draft stays here');
+    await click($('teamstatus'));
+    assert.equal($('talk-h').textContent, 'Jump to');
+    assert.equal($('talkwho').hidden, false);
+    assert.equal($('talkwho').attrs['aria-label'], 'Jump to agent status');
+    assert.ok($('talkwho').children.some(o => o.value === 'worker-2'));
+    const content = $('talk-status-content');
+    const target = content.all().find(e => e.tagName === 'H2' && e.textContent === 'Worker 2');
+    assert.ok(target);
+    content.scrollTop = 40; content.rectTop = 100; target.rectTop = 500;
+    const count = posts.length;
+    $('talkwho').value = 'worker-2'; $('talkwho').fire('change');
+    assert.equal(content.scrollTop, 432);
+    assert.equal($('talkwindow').dataset.view, 'status', 'Jump to must stay on Status');
+    assert.ok(target.className.includes('status-jump-target'));
     await refresh();
-    const buttons = () => $('team').all().filter(el => el.className === 'link agent-talk');
-    assert.strictEqual($('talkbadge').textContent, '2');
-    await click($('talkbtn'));
-    assert.ok($('talk').contains($('teamcard')));
-    assert.strictEqual($('talkbadge').textContent, '1');
-    type($('talkin'), 'manager draft');
-    await click(buttons().find(b => b.textContent === 'Talk1'));
-    assert.strictEqual($('talkwho').value, 'worker-1');
-    assert.strictEqual($('talkbadge').textContent, '');
-    assert.strictEqual($('talkin').value, '');
-    await click(buttons().find(b => b.attrs.title === 'Talk to Manager'));
-    assert.strictEqual($('talkin').value, 'manager draft');
+    assert.equal($('talkwho').value, 'worker-2');
+    assert.equal($('talk-h').textContent, 'Jump to', 'state refresh must not overwrite the heading');
+    assert.equal(content.scrollTop, 432);
+    assert.equal(posts.length, count, 'jumping must not send messages or change the agent');
+    await click($('teamstatus'));
+    assert.equal($('talk-h').textContent, 'Talk to');
+    assert.equal($('talkwho').value, 'manager', 'Status selection must not change the previous chat');
+    assert.equal($('talkin').value, 'Manager draft stays here');
+    $('talkwho').value = 'worker-1'; $('talkwho').fire('change');
+    assert.equal($('talkwindow').dataset.view, 'chat');
+    assert.equal($('talkwho').value, 'worker-1');
+  },
+  async statusInFullscreen({assert, $, click, byText, type, getState, refresh, fixture, gets}) {
+    await click($('teamstatus'));
+    assert.ok($('status-panel').open);
+    assert.ok($('status-content').textContent.includes('Reviewing results'));
+    await click($('status-close'));
+    await click($('talkbtn')); type($('talkin'), 'Keep my manager draft');
+    assert.equal($('talkfullscreen').attrs['aria-pressed'], 'true');
+    assert.equal($('talkwho').value, 'manager');
+    $('talklog').scrollHeight = 1000; $('talklog').clientHeight = 100; $('talklog').scrollTop = 222;
+    await click($('teamstatus'));
+    assert.ok(!$('status-panel').open, 'full-screen Status must not open an underlying dialog');
+    assert.equal($('talkwindow').dataset.view, 'status');
+    assert.equal($('teamstatus').textContent, 'Talk');
+    assert.ok(!$('talk-status-view').hidden && $('talklog').hidden && $('talk-compose').hidden);
+    assert.ok($('talk-status-content').textContent.includes('Reviewing results'));
+    await refresh(); assert.ok($('talkacts').hidden && $('talkinfo').hidden);
+    fixture.teamStatus = '# Team status\n\nQueue changed.';
+    await new Promise(r => setTimeout(r, 20));
+    assert.ok($('talk-status-content').textContent.includes('Queue changed'), 'Status must refresh while shown');
+    const card = name => $('team').all().find(e => e.className.split(' ').includes('agent') && e.textContent.includes(name));
+    const talk = name => card(name).all().find(e => e.className.includes('agent-quick-talk'));
+    await click($('teamstatus'));
+    assert.equal($('talkwindow').dataset.view, 'chat');
+    assert.equal($('teamstatus').textContent, 'Status');
+    assert.equal($('talkin').value, 'Keep my manager draft');
+    await click($('teamstatus'));
+    await click(talk('Manager'));
+    assert.equal($('talkwindow').dataset.view, 'chat');
+    assert.ok($('talk-status-view').hidden && !$('talk-compose').hidden);
+    assert.equal($('talkin').value, 'Keep my manager draft');
+    assert.equal($('talklog').scrollTop, 222);
+    await click($('teamstatus')); await click(talk('Worker 1'));
+    assert.equal($('talkwho').value, 'worker-1');
+    assert.equal($('talkwindow').dataset.view, 'chat');
+    await click($('teamstatus')); await click($('teamstatus'));
+    assert.equal($('talkwho').value, 'worker-1', 'the toggle returns to the previous agent');
     await click($('talkclose'));
-    assert.ok($('workspace').contains($('teamcard')));
+    const count = gets.filter(u => u.startsWith('api/team-status')).length;
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(gets.filter(u => u.startsWith('api/team-status')).length, count, 'closed Status must stop polling');
+    await click($('talkbtn'));
+    assert.equal($('talkwho').value, 'manager', 'the home Full Screen button always opens Manager');
+    assert.equal($('talkfullscreen').attrs['aria-pressed'], 'true');
+  },
+  async perAgentUnread({assert, $, click, getState, refresh}) {
+    const s = getState(), base = Math.max(...Object.values(s.messages).map(m => m.seq));
+    s.latest_seq = base+2; s.inbox_by_agent = {manager:[base+1], 'worker-1':[base+2]};
+    await refresh(); assert.equal($('talkbadge').textContent, '2');
+    await click($('talkbtn')); assert.equal($('talkbadge').textContent, '1');
+    await click($('teamstatus'));
+    s.latest_seq++; s.inbox_by_agent.manager.push(s.latest_seq);
+    await refresh(); assert.equal($('talkbadge').textContent, '2', 'Status must not mark the hidden chat read');
+    const talk = name => $('team').all().find(e => e.className.split(' ').includes('agent') && e.textContent.includes(name))
+      .all().find(e => e.className.includes('agent-quick-talk'));
+    await click(talk('Worker 1')); assert.equal($('talkbadge').textContent, '1');
+    await click(talk('Manager')); assert.equal($('talkbadge').textContent, '');
+  },
+  async fullscreenTalk({assert, $, click, type, getState, refresh, posts, doc, byText, settle}) {
+    // Start with the Team rail folded: expanded Talk must expose real, live cards.
+    await click($('teamfold'));
+    await click($('talkbtn'));
+    assert.equal($('talkfullscreen').attrs['aria-pressed'], 'true');
+    type($('talkin'), 'manager draft');
+    // Let openTalk's deferred initial scroll finish before simulating reading history.
+    await new Promise(resolve => setTimeout(resolve, 10));
+    const log = $('talklog'), team = $('team'), previousPosts = posts.length;
+    log.scrollHeight = 1000; log.clientHeight = 300; log.scrollTop = 123;
+    assert.equal(doc.documentElement.dataset.talkFullscreen, 'true');
+    assert.equal($('talkwindow').attrs['aria-modal'], 'false');
+    assert.equal($('talkfullscreen').attrs['aria-pressed'], 'true');
+    assert.equal($('talkfullscreen').textContent, 'Exit Full Screen');
+    assert.equal($('talkclose').hidden, true, 'full screen offers a single exit button');
+    assert.equal($('teamfold').hidden, true);
+    assert.equal($('talkin').value, 'manager draft');
+    assert.equal(log.scrollTop, 123);
+    assert.strictEqual($('team'), team); // The original Team keeps receiving updates.
+    const quickTalk = id => team.all().find(e => e.className.includes('agent-quick-talk') &&
+      e.attrs.title === 'Talk to ' + docName(id));
+    const docName = id => id === 'worker-1' ? 'Worker 1' : 'Manager';
+    assert.ok(quickTalk('worker-1'));
+    await click(quickTalk('worker-1'));
+    assert.equal($('talkwho').value, 'worker-1');
+    assert.equal(doc.documentElement.dataset.talkFullscreen, 'true');
+    type($('talkin'), 'worker draft');
+    await click(quickTalk('manager'));
+    assert.equal($('talkwho').value, 'manager');
+    assert.equal($('talkin').value, 'manager draft');
+    assert.equal(posts.length, previousPosts); // Resizing and switching never send a message.
+    const s = getState();
+    s.agents['worker-1'].status = 'failed';
+    s.agents['worker-1'].failed_why = 'fullscreen live status';
+    await refresh();
+    assert.ok(team.all().some(e => e.className.includes('status-row-failed')));
+    assert.ok(quickTalk('worker-1')); // Switching remains available after a status update.
+    await click($('talkfullscreen'));
+    assert.equal(doc.documentElement.dataset.talkFullscreen, 'false');
+    assert.equal($('talk').hidden, true, 'Exit Full Screen closes Talk entirely');
+    assert.equal($('talkwindow').attrs['aria-modal'], 'true');
+    assert.equal($('talkfullscreen').textContent, 'Full Screen');
+    assert.equal($('teamfold').hidden, false);
+    assert.ok(team.all().some(e => e.className.includes('rail-agent'))); // Restore the earlier Team fold.
+    await click($('talkbtn'));
+    for (const fn of doc.l.keydown) fn({key:'Escape', preventDefault(){}});
+    await settle();
+    assert.equal(doc.documentElement.dataset.talkFullscreen, 'false');
+    assert.equal($('talk').hidden, true, 'Escape closes full-screen Talk entirely');
+    await click($('talkbtn'));
+    await click($('teamstatus'));
+    await click($('talkfullscreen'));
+    assert.equal(doc.documentElement.dataset.talkFullscreen, 'false');
+    assert.equal($('talk').hidden, true);
+    await click($('talkbtn'));
+    assert.equal($('talkfullscreen').attrs['aria-pressed'], 'true');
+    assert.equal($('talkin').value, 'manager draft');
   },
   async talk({assert, $, click, lastPost, type, byText, clipboard, getState, refresh, posts, setReply, settle}) {
     await click($('talkbtn')); assert.ok(!$('talk').hidden);
@@ -1368,8 +1499,17 @@ class TestSmoke(unittest.TestCase):
     def test_cancel_on_agent_card(self):
         self.run_scenario("cancelTurn")
 
-    def test_talk_team_and_per_agent_unread(self):
-        self.run_scenario("talkTeam")
+    def test_fullscreen_talk_keeps_live_team_switching_and_drafts(self):
+        self.run_scenario("fullscreenTalk")
+
+    def test_fullscreen_status_switches_with_talk_and_preserves_drafts(self):
+        self.run_scenario("statusInFullscreen")
+
+    def test_status_agent_picker_jumps_without_switching_chats(self):
+        self.run_scenario("statusJump")
+
+    def test_unread_counts_are_per_agent_and_status_does_not_mark_read(self):
+        self.run_scenario("perAgentUnread")
 
     def test_UI_3_talk_and_discuss(self):
         self.run_scenario("talk")

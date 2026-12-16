@@ -40,14 +40,15 @@ class TestBoardButtons(unittest.TestCase):
               return new Promise(resolve => window.reply = (body, status = 200) => resolve(
                 new Response(JSON.stringify(body), {status})));
             }
-            const body = url.startsWith('api/state') ? snapshot : {messages: [], items: [], text: ''};
+            const body = url.startsWith('api/state') ? snapshot : {messages: [], items: [],
+              text: url.startsWith('api/team-status') ? '# Team status\n\n## Worker 1\nReviewing results.' : ''};
             return new Response(JSON.stringify(body));
           };
         """)
         self.page.goto('http://board.test/')
         expect(self.page.locator('#title')).to_have_text('demo')
 
-    def test_team_left_card_actions_and_separated_waiting_buttons(self):
+    def test_fullscreen_talk_docks_live_team_and_keeps_detailed_actions(self):
         page = self.page
         page.evaluate("""
           Object.assign(snapshot.agents.manager, {cancel_turn: "current", cancel_unavailable: "", status: "writing",
@@ -56,28 +57,32 @@ class TestBoardButtons(unittest.TestCase):
           window.events.dispatchEvent(new Event("state"));
         """)
         page.locator("#talkbtn").click()
-        team = page.locator("#talk #teamcard")
+        self.assertEqual(page.evaluate("document.documentElement.dataset.talkFullscreen"), "true")
+        expect(page.locator("#talkfullscreen")).to_have_text("Exit Full Screen")
+        expect(page.locator("#talkfullscreen")).to_have_attribute("title", "Close Talk and return to the board")
+        expect(page.locator("#talkclose")).to_be_hidden()
+        team = page.locator(".team-card")
         expect(team).to_be_visible()
         rect = team.bounding_box()
-        self.assertLess(rect["x"] + rect["width"], page.locator("#talk .win").bounding_box()["x"])
+        talk = page.locator("#talk .win").bounding_box()
+        self.assertGreaterEqual(rect["x"], talk["x"] + talk["width"] - 1)
+        expect(page.locator("#teamfold")).to_be_hidden()
         card = team.locator(".agent").filter(has_text="Manager").first
-        talk = card.locator(".agent-talk")
-        expect(talk).to_have_css("text-decoration-line", "none")
-        expect(talk).to_have_css("background-color", "rgb(101, 239, 187)")
-        other = team.locator(".agent-talk").nth(1)
-        other.click()
-        expect(other).to_have_css("background-color", "rgb(101, 239, 187)")
-        expect(talk).to_have_css("background-color", "rgba(0, 0, 0, 0)")
-        self.assertEqual(card.locator(".cancel-turn").count(), 0, "no cancel button on the card")
         worker = team.locator(".agent").filter(has_text="Worker 1").first
+        worker.locator(".agent-quick-talk").click()
+        expect(page.locator("#talkwho")).to_have_value("worker-1")
+        self.assertEqual(page.evaluate("document.documentElement.dataset.talkFullscreen"), "true")
+        expect(worker.locator(".agent-quick-talk")).to_be_visible()
+        card.locator(".agent-quick-talk").click()
+        expect(page.locator("#talkwho")).to_have_value("manager")
+        self.assertEqual(card.locator(".cancel-turn").count(), 0, "no cancel button on the card")
         worker.locator(".agent-sum").click()
         row = worker.locator(".agent-actions")
-        expect(row.locator(".agent-talk")).to_be_visible()
+        expect(row.locator("button", has_text="Talk").first).to_be_visible()
         buttons = row.locator("button").evaluate_all("(buttons) => buttons.map(b => b.getBoundingClientRect().y)")
         self.assertLess(max(buttons) - min(buttons), 2)
-        self.assertEqual(row.locator("button").last.inner_text(), "Talk")
         worker.locator(".agent-sum").click()
-        expect(worker.locator(".agent-talk")).to_be_visible()
+        expect(worker.locator(".agent-quick-talk")).to_be_visible()
         card.locator(".agent-details-button").click()
         expect(page.locator("#dlg-b .term")).to_have_count(0)
         actions = page.locator("#dlg-b .waiting-actions button")
@@ -90,6 +95,37 @@ class TestBoardButtons(unittest.TestCase):
         cancel.click()
         body = page.evaluate("requests.at(-1)")
         self.assertEqual((body["type"], body["agent"], body["turn_id"]), ("CancelTurn", "manager", "current"))
+
+    def test_fullscreen_status_switches_with_talk_and_jumps(self):
+        page = self.page
+        page.locator("#talkbtn").click()
+        self.assertEqual(page.evaluate("document.documentElement.dataset.talkFullscreen"), "true")
+        page.locator("#talkin").fill("Keep my manager draft")
+        page.locator("#teamstatus").click()
+        expect(page.locator("#talk-status-view")).to_be_visible()
+        expect(page.locator("#talklog")).to_be_hidden()
+        expect(page.locator("#talk-compose")).to_be_hidden()
+        expect(page.locator("#talk-h")).to_have_text("Jump to")
+        expect(page.locator("#teamstatus")).to_have_text("Talk")
+        expect(page.locator("#talk-status-content")).to_contain_text("Reviewing results")
+        expect(page.locator("#talkwho")).to_be_visible()
+        page.locator("#talkwho").select_option("worker-1")
+        expect(page.locator("#talkwindow")).to_have_attribute("data-view", "status")
+        expect(page.locator("#talk-h")).to_have_text("Jump to")
+        expect(page.locator("#talkwho")).to_have_value("worker-1")
+        page.locator("#teamstatus").click()
+        expect(page.locator("#talk-h")).to_have_text("Talk to")
+        expect(page.locator("#talkwho")).to_have_value("manager")
+        expect(page.locator("#talkin")).to_have_value("Keep my manager draft")
+        page.locator("#talkwho").select_option("worker-1")
+        expect(page.locator("#talkwindow")).to_have_attribute("data-view", "chat")
+        expect(page.locator("#talkwho")).to_have_value("worker-1")
+        page.locator("#teamstatus").click()
+        expect(page.locator("#talkwindow")).to_have_attribute("data-view", "status")
+        page.locator("#talkfullscreen").click()
+        expect(page.locator("#talk")).to_be_hidden()
+        self.assertEqual(page.evaluate("document.documentElement.dataset.talkFullscreen"), "false")
+        expect(page.locator("#talkfullscreen")).to_have_text("Full Screen")
 
     def test_talk_nested_lists_and_equations(self):
         body = r"""3. **Options**
@@ -233,8 +269,14 @@ class TestBoardButtons(unittest.TestCase):
         expect(apply).to_be_enabled()
         expect(end).to_be_enabled()
 
-    def test_talk_fills_window_with_send_inside_composer(self):
-        self.page.locator("#talkbtn").click()
+    def test_talk_is_centered_with_send_inside_composer(self):
+        manager = self.page.locator("#team .agent").filter(has_text="Manager").first
+        manager.locator(".agent-sum").click()
+        manager.locator(".agent-actions button").filter(has_text="Talk").first.click()
+        expect(self.page.locator("#talk")).to_be_visible()
+        self.assertEqual(self.page.evaluate("document.documentElement.dataset.talkFullscreen"), "false")
+        expect(self.page.locator("#talkfullscreen")).to_have_text("Full Screen")
+        expect(self.page.locator("#talkclose")).to_be_visible()
         box = self.page.locator("#talkin")
         dialog = self.page.get_by_role("dialog")
         send = dialog.get_by_role("button", name="Send", exact=True)
@@ -242,7 +284,11 @@ class TestBoardButtons(unittest.TestCase):
             self.page.set_viewport_size({"width": width, "height": viewport_height})
             box.fill("two lines\nof text")
             window = dialog.bounding_box()
-            self.assertEqual((window["y"], window["height"]), (0, viewport_height))
+            self.assertGreater(window["y"], 0)
+            self.assertLessEqual(window["width"], 850)
+            self.assertLess(window["height"], viewport_height)
+            self.assertAlmostEqual(window["x"] * 2 + window["width"], width, delta=1)
+            self.assertAlmostEqual(window["y"] * 2 + window["height"], viewport_height, delta=1)
             composer = self.page.locator(".talk-compose").bounding_box()
             button = send.bounding_box()
             self.assertEqual(button["width"], button["height"])
@@ -296,7 +342,7 @@ class TestBoardButtons(unittest.TestCase):
         self.page.evaluate('emitTool(40)')
         self.assertEqual(talk.evaluate('el => el.scrollTop'), 0)
         self.assertTrue(messages.evaluate(at_bottom))
-        self.page.locator('#talkclose').click()
+        self.page.locator('#talkfullscreen').click()
         self.page.locator('#talkbtn').click()
         self.assertTrue(talk.evaluate(at_bottom))
 
