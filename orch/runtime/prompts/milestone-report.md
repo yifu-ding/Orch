@@ -1,0 +1,4 @@
+[Milestone report · {key} · {title}] {request}
+Pass the request below to the worker responsible for this milestone: summarize only the results that already exist and write a Markdown report following report/SKILL.md, save it to `{path}` inside the project, and reference images with relative paths. Write the report in English, in a direct and concrete style.
+Draft from the current progress without waiting for the milestone to finish. Distinguish completed work from work still in progress. If there are no results yet, say so plainly: do not start or rerun experiments to fill the report, and do not change milestone status.
+Have the paired critic check only format and style against the same skill; it does not verify numbers or source files. Do not overwrite an existing report. Report back the path when done.

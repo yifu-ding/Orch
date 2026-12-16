@@ -396,13 +396,13 @@
   }
 
   // ------------------------------------------------------------------------------------------------ commands
-  async function submit(body, btn, batch = false) {
+  async function submit(body, btn, batch = false, endpoint = "api/command") {
     busy(btn, true);
     try {
       let reply = null;
       for (let i = 0; i < 4 && !reply; i++) {   // the same id each time: a repeated command does nothing
         try {
-          const r = await fetch("api/command", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+          const r = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
           const j = await r.json().catch(() => ({}));
           if (r.status >= 500 && i < 3) { await sleep(L.backoff(i)); continue; }
           reply = r.ok || j.ok !== undefined ? j : { ok: false, shown: j.error || "Orch did not accept that." };
@@ -547,10 +547,10 @@
   function render() {
     if (!S) return;
     $("oldnote").hidden = true;
-    ["header-actions", "message-filters", "resources", "changems", "teamstatus", "addworker", "notices"].forEach(id => { $(id).hidden = false; });
+    ["header-actions", "message-filters", "resources", "changems", "openreports", "opentaskflow", "teamstatus", "addworker", "notices"].forEach(id => { $(id).hidden = false; });
     syncWriting();
     renderHeader(); renderNotices(); renderNeeds(); renderProgress(); renderMessages();
-    renderTalk(); renderSide();
+    renderTalk(); renderSide(); taskFlow?.update(); reports?.update();
     if (modalRefresh) modalRefresh();
   }
 
@@ -1037,8 +1037,15 @@
   }
 
   // progress: milestones and the current checklist
+  const taskFlow = window.OrchTaskFlow?.create({h, md, logic: L, state: () => old ? null : S,
+    getJson, toast, confirmBox,
+    openReport: id => reports.open(id),
+    saveFlow: fields => cmd("UpdateTaskFlow", fields),
+    saveTasks: fields => cmd("UpdateTaskOrder", fields)});
   // the checklist shown under the milestones: the current one's, or the one picked on a card
-  let ckPick = null, hideDone = store.get("orch-hide-done") === "1";
+  let ckPick = null, ckRun = null, hideDone = store.get("orch-hide-done") === "1";
+  const reports = window.OrchReports?.create({h, md, getJson, toast, state: () => old ? null : S,
+    sendRequest: (fields, button) => submit({id: L.newId(), ...fields}, button, false, "api/reports")});
   function checklistList(ck) {
     if (ck.error === "missing") return h("p", { class: "mute" }, "The manager has not written the task board yet.");
     if (ck.error) return h("p", { class: "mute" }, "The task board cannot be read.");
@@ -1053,29 +1060,49 @@
   let msOpen = store.get("orch-msdetails-open") === "1";
   function foldBox(cls, open, store_key, title, note, setOpen) {
     const box = h("details", { class: "ck-box " + cls, open }, h("summary", { class: "ck-head" }, h("h3", {}, title), note ? h("span", { class: "mute small" }, note) : null));
-    box.addEventListener("toggle", () => { setOpen(box.open); store.set(store_key, box.open ? "1" : "0"); });
+    box.addEventListener("toggle", () => {
+      if (!box.isConnected) return;
+      setOpen(box.open); store.set(store_key, box.open ? "1" : "0");
+    });
     return box;
   }
   function renderProgress() {
     const ms = S.milestones || [], ck = S.checklist || {};
+    const scrollLeft = ckRun === S.run.id ? ($("progress").querySelector(".ms")?.scrollLeft || 0) : 0;
+    if (ckRun !== S.run.id) {
+      ckRun = S.run.id;
+      ckPick = store.get("orch-checklist-pick:" + ckRun);
+    }
     const cur = ms.find(m => m.status === "current");
     const shown = ms.find(m => m.id === ckPick) || cur || ms.filter(m => m.status === "done").pop() || null;
-    paint($("progress"), JSON.stringify([ms, ck, shown && shown.id, hideDone]), () => {
+    const boards = S.checklists || {};
+    const boardFor = m => boards[m.id] || (cur && m.id === cur.id ? ck : {});
+    paint($("progress"), JSON.stringify([ms, ck, boards, shown && shown.id, hideDone]), () => {
       if (!ms.length) return h("p", { class: "empty" }, "No milestones yet.");
-      const [d, n] = L.progress(ck);
-      const pick = m => { ckPick = m.id; renderProgress(); };
-      const out = [h("ol", { class: "ms" }, ms.map((m, i) => h("li", { class: "mscard ms-" + m.status + (shown && shown.id === m.id ? " picked" : ""),
+      const [d, n] = L.progress(shown ? boardFor(shown) : ck);
+      const pick = m => {
+        ckPick = m.id;
+        ckOpen = true;
+        store.set("orch-checklist-pick:" + ckRun, m.id);
+        store.set("orch-checklist-open", "1");
+        renderProgress();
+      };
+      const out = [h("ol", { class: "ms" }, ms.map((m, i) => {
+        const [done, total] = L.progress(boardFor(m));
+        return h("li", { class: "mscard ms-" + m.status + (shown && shown.id === m.id ? " picked" : ""),
           tabindex: "0", role: "button", "aria-pressed": shown && shown.id === m.id ? "true" : "false", title: "Show this milestone's details and task board below",
           on: { click: ev => { if (!ev.target.closest("button")) pick(m); }, keydown: ev => { if ((ev.key === "Enter" || ev.key === " ") && ev.target === ev.currentTarget) { ev.preventDefault(); pick(m); } } } },
           h("div", { class: "ms-top" }, h("span", { class: "ms-num", "aria-hidden": "true" }, m.status === "done" ? "✓" : String(i + 1)),
             h("span", { class: "ms-status" }, L.MS_STATUS[m.status] || ""),
             h("span", { class: "grow" }),
+            m.status === "pending" ? h("button", { type: "button", class: "link ms-start", title: "Start alongside the active milestones",
+              on: { click: act("StartMilestone", { milestone_id: m.id }) } }, "Start") : null,
             m.status === "done" ? h("button", { type: "button", class: "link ms-reopen", title: "Open this milestone again",
               on: { click: act("ReopenMilestone", { milestone_id: m.id }) } }, "Reopen") : null,
             m.score !== null && m.score !== undefined && m.status === "done" ? h("span", { class: "ms-score", title: "Score out of 5" }, m.score + " / 5") : null),
           h("div", { class: "t" }, m.title),
-          m.status === "current" && n ? [h("div", { class: "bar" }, h("i", { style: "width:" + Math.round(100 * d / n) + "%" })), h("div", { class: "mute small" }, d + " of " + n + " done")] : null,
-          null)))];
+          m.status === "current" && total ? [h("div", { class: "bar" }, h("i", { style: "width:" + Math.round(100 * done / total) + "%" })), h("div", { class: "mute small" }, done + " of " + total + " done")] : null,
+          null); }))];
       if (shown) {
         if (shown.text || (shown.rubric || []).length) {
           const box = foldBox("ms-details", msOpen, "orch-msdetails-open", "Details", shown.title, v => { msOpen = v; });
@@ -1083,23 +1110,26 @@
             (shown.rubric || []).length ? [h("div", { class: "ms-sub" }, "Rubric"), h("ul", {}, shown.rubric.map(r => h("li", {}, r)))] : null));
           out.push(box);
         }
-        const box = foldBox("ck-list", ckOpen, "orch-checklist-open", "Task board",
+        const box = foldBox("ck-list", ckOpen, "orch-checklist-open", "Task board · Milestone " + (ms.indexOf(shown) + 1),
           shown.title + (shown.status === "current" && n ? " · " + d + " of " + n + " done" : ""), v => { ckOpen = v; });
         box.querySelector("summary").append(h("label", {class: "notes-switch"}, h("input", {type: "checkbox", checked: hideDone,
           on: {change: ev => { hideDone = ev.target.checked; store.set("orch-hide-done", hideDone ? "1" : "0"); renderProgress(); }}}),
           "Hide finished tasks"));
-        if (shown.status === "current") box.append(checklistList(ck));
+        if (shown.status === "current" && (boards[shown.id] || shown.id === (cur && cur.id))) box.append(checklistList(L.orderedChecklist(boardFor(shown), shown.task_order)));
         else if (shown.checklist_path) {
           const holder = h("div", {}, h("p", { class: "mute" }, "Loading…"));
           box.append(holder);
           cached("api/checklist?milestone=" + encodeURIComponent(shown.id))
-            .then(c => holder.replaceChildren(checklistList(c)))
+            .then(c => holder.replaceChildren(checklistList(L.orderedChecklist(c, shown.task_order))))
             .catch(() => holder.replaceChildren(h("p", { class: "mute" }, "Could not load this checklist.")));
         } else box.append(h("p", { class: "mute" }, "No task board yet."));
         out.push(box);
       }
       return out;
     });
+    // Card selection and task-board updates rebuild the strip along with its details.
+    const strip = $("progress").querySelector(".ms");
+    if (strip) strip.scrollLeft = scrollLeft;
   }
 
 
@@ -2170,7 +2200,7 @@
         render(); loadTimeline();
       } } }, "Back to the current run"));
     $("needs").hidden = true;
-    ["header-actions", "message-filters", "resources", "changems", "teamstatus", "addworker", "teamcards", "notices", "message-pages"].forEach(id => { $(id).hidden = true; });
+    ["header-actions", "message-filters", "resources", "changems", "openreports", "opentaskflow", "teamstatus", "addworker", "teamcards", "notices", "message-pages"].forEach(id => { $(id).hidden = true; });
     $("title").textContent = r.project || "Earlier run";
     $("runstate").textContent = "Read only";
     const snapshotAgents = j.agents && !Array.isArray(j.agents);
@@ -2240,6 +2270,8 @@
     $("mutebtn").addEventListener("click", openSoundSettings);
     document.addEventListener("pointerdown", armTalkSound);
     document.addEventListener("keydown", armTalkSound);
+    $("openreports").addEventListener("click", () => reports?.open(ckPick));
+    $("opentaskflow").addEventListener("click", () => taskFlow?.open());
     wireTalkResize();
     window.addEventListener("resize", fitTalkInput);
     for (const d of [$("dlg"), $("dlg2")]) dismissOnBackdrop(d, () => d.close());
@@ -2254,7 +2286,7 @@
     $("talkwho").addEventListener("change", e => openTalk(e.target.value));
     $("talkin").addEventListener("input", e => { drafts[draftKey()] = e.target.value; fitTalkInput(); saveDrafts(); });
     $("talkin").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendTalk(); } });
-    document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("talk").hidden && !$("dlg").open && !$("dlg2").open && !$("status-panel").open) {
+    document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("talk").hidden && !$("dlg").open && !$("dlg2").open && !$("status-panel").open && !reports?.isOpen()) {
         if ($("talkteam").getAttribute("aria-expanded") === "true") showTalkTeam(false);
         else closeTalk();
       } });

@@ -5,8 +5,8 @@ It decides nothing. The API is the one at the end of contracts.py. Standard libr
     board = Board(runtime, run_dir, words=lambda ref: ..., runs_root=...)
     server, url = serve(board, host="127.0.0.1", port=8765)
 
-Safety: a non-loopback bind is the user's choice (as before: no password); only files of the page folder and a few
-known files of the run folder are ever read; nothing that holds an environment or a key is put into a reply; a
+Safety: a non-loopback bind is the user's choice (as before: no password); only page assets, milestone reports,
+their local images and known run files are read; nothing that holds an environment or a key is put into a reply; a
 request is small, a client that is slow or gone only ends its own thread.
 """
 from __future__ import annotations
@@ -30,10 +30,12 @@ from urllib.parse import parse_qs, urlparse
 
 from ..boards import digest as text_digest
 from ..recorder import read_json
-from .contracts import (CONTRACT_VERSION, AgentStatus, Agent, CriticTell, Lifecycle, Message, MessageStatus, Role, RunInfo, SideChat,
+from .contracts import (CONTRACT_VERSION, AgentStatus, Agent, CriticTell, Lifecycle, Message, MessageStatus, Milestone, Role, RunInfo, SideChat,
                         Snapshot, TextRef, UserCommand, from_dict, public_state, redact, reply_json, to_dict)
+from . import reports
+from . import report_history
 from .golden import read_board
-from .milestones import read_checklist
+from .milestones import read_checklist, flow_revision
 from .store import read_reply, read_turns
 
 PAGE_DIR = Path(__file__).with_name("page")
@@ -212,7 +214,7 @@ class Board:
         with self._lock:
             if self._state is None or time.monotonic() - self._at >= STATE_TTL:
                 try:
-                    st = self.shown(self.runtime.state())
+                    st = self._checklists(self.shown(self.runtime.state()))
                     st["update"] = _update_info(self.run_dir)
                 except Exception:  # the engine is busy or stopping: show the last state
                     if self._state is None:
@@ -235,7 +237,7 @@ class Board:
             if cache and time.monotonic() < cache["until"]:
                 return cache["state"]
             try:
-                st = self.shown(read())
+                st = self._checklists(self.shown(read()))
                 st["update"] = _update_info(self.run_dir)
             except Exception:
                 if not cache:
@@ -247,6 +249,22 @@ class Board:
             st["rev"] = (cache["state"]["rev"] if cache else 0) + (cache.get("digest") != digest)
             cache.update(state=st, digest=digest, until=time.monotonic() + STATE_TTL)
             return st
+
+    def _checklists(self, st: Dict[str, Any]) -> Dict[str, Any]:
+        """Read every active task board so progress updates independently on each lane."""
+        try:
+            report_history.observe(st)
+        except (OSError, ValueError):
+            pass  # Report tracking must not interrupt the task board or live conversations.
+        active = [m for m in st.get("milestones", []) if m.get("status") == "current"]
+        boards = {}
+        for m in active:
+            p = m.get("checklist_path") or ""
+            f = Path(st.get("run", {}).get("workspace") or "", p)
+            boards[m["id"]] = to_dict(read_checklist(p, _read(f) if p and f.is_file() else None))
+        st["checklists"] = boards
+        st["task_flow_revision"] = flow_revision([from_dict(Milestone, m) for m in st.get("milestones", [])])
+        return st
 
     def shown(self, obj: Any) -> Any:
         """Adds `shown` (the rendered words) to every TextRef in obj, in place."""
@@ -814,6 +832,21 @@ def _handler(board: Board, preview_host: str = ""):
                     self.events()
                 elif api == "golden":
                     self.js(board.golden())
+                elif api in ("reports", "report"):
+                    try:
+                        entries = reports.catalog(board.dashboard_state(), one("run"))
+                        if api == "reports":
+                            return self.js({"items": {key: item.metadata() for key, item in entries.items()},
+                                            "request": reports.REQUEST})
+                        report = entries[one("milestone")]
+                        if one("image"):
+                            return self.send(200, *report.image(one("image")))
+                        if one("freshness") == "1":
+                            return self.js(report_history.freshness(report.root, report.run, report.milestone,
+                                                                    report.metadata()["path"], report.checklist))
+                        self.js(report.document())
+                    except (KeyError, ValueError, OSError):
+                        self.js({"error": "Report or image unavailable"}, 404)
                 elif api == "checklist":
                     c = board.checklist(one("milestone"))
                     self.js(c, 404 if c.get("error") == "not found" else 200)
@@ -850,7 +883,8 @@ def _handler(board: Board, preview_host: str = ""):
         def do_POST(self) -> None:
             if not self.allowed():
                 return self.js({"error": "forbidden"}, 403)
-            if urlparse(self.path).path != "/api/command":
+            route = urlparse(self.path).path
+            if route not in ("/api/command", "/api/reports"):
                 return self.js({"error": "not found"}, 404)
             if not (self.headers.get("Content-Type") or "").lower().startswith("application/json"):
                 return self.js({"ok": False, "error": "send application/json"}, 415)
@@ -865,6 +899,12 @@ def _handler(board: Board, preview_host: str = ""):
                 body = json.loads(self.rfile.read(n) or b"{}")
             except (ValueError, UnicodeDecodeError):
                 return self.js({"ok": False, "error": "bad json"}, 400)
+            if route == "/api/reports":
+                try:
+                    read = getattr(board.runtime, "dashboard_state", board.runtime.state)
+                    body = reports.request_command(read(), body)
+                except (ValueError, OSError):
+                    return self.js({"ok": False, "shown": "The report changed or is unavailable. Refresh and try again."}, 409)
             self.js(*board.command(body)[::-1])
 
         def events(self) -> None:

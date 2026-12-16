@@ -7,6 +7,12 @@ A project keeps its team in `.orch/`: a **manager**, one or more **workers**, ea
 immediately, pauses at gates only where you asked to decide or approve, and records the full run under `.orch/runs/`
 with a live web dashboard.
 
+Pending milestones have a **Start** button on the dashboard to run independent milestones in parallel. Each keeps its
+own task board and approval. The manager names the review target with `<decision milestone="m3">ACCEPT</decision>`
+when several milestones are active. Automatic progression waits for all active milestones before starting the next.
+The dashboard's **Task flow ↗** page shows the milestone graph: edit connections, reorder stages, and rearrange each
+milestone's task board without touching what the critic has ticked.
+
 ```
             you ◀──── plan, rubric & milestone approvals, questions, pauses
              │
@@ -203,6 +209,16 @@ Start the dashboard with `orch run --serve [--open]` or inspect saved runs any t
   and waiting messages. Milestone cards are at the top; the picked milestone's details and checklist fold below them.
   Messages appear newest first, one line per agent output (opened, it lists each message that output sent, with its
   recipient and status), filtered by one chip per agent.
+- **View Report**: read one Markdown report per milestone, including Adjustable Media v2 captions, image
+  sizing and side-by-side layouts. The viewer reads `reports/<run-id>/<milestone-id>.md` in the workspace.
+  It also recognizes existing files in `subpages/` or `reports/` named after a milestone or its unique title
+  prefix, followed by `-实验报告.md`, `-报告.md` or `-report.md`. Keep referenced images inside the workspace.
+  Any milestone without a report offers **Generate Report**, even before work starts. The report covers
+  progress to date without starting work or changing milestone status. Edit the request before clicking;
+  the manager asks the responsible worker to collect existing results using the report skill and the paired
+  critic to review only layout and style. For an existing report, use **Ask for changes** to send instructions
+  through the manager to the original worker. The worker edits the same file. If the report changed since you
+  opened it, refresh and review the latest version before resubmitting. Use **Refresh** to load the finished file.
 - **Chat and discussions**:
   - Chatting with the **manager** or **critic** opens a **discussion**: while it is open the agent talks only with
     you, and what it writes to others is not sent. When you click **Apply**, it writes the others what you agreed;

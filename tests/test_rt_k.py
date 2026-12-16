@@ -17,7 +17,7 @@ from rt_helpers import *  # noqa: F401,F403  (puts the repository on the path)
 from orch.runtime import contracts as C
 
 PAGE = Path(__file__).resolve().parents[1] / "orch" / "runtime" / "page"
-FILES = ["index.html", "style.css", "logic.js", "app.js"]
+FILES = ["index.html", "style.css", "logic.js", "taskflow.js", "app.js", "reports.js", "report-markdown.js", "reports.css"]
 NODE = shutil.which("node")
 
 
@@ -73,7 +73,7 @@ class TestPageFiles(unittest.TestCase):
             self.assertIsNone(re.search(bad, read(f)), f)
 
     def test_works_offline_no_outside_resources(self):
-        text = all_text()
+        text = all_text().replace("http://www.w3.org/2000/svg", "")  # SVG namespace is not a network resource.
         self.assertIsNone(re.search(r"https?://|@import|//cdn", text))
         html = read("index.html")
         for ref in re.findall(r"""(?:src|href)="([^"]+)""", html):
