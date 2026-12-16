@@ -1280,7 +1280,9 @@ class Engine:
                 result = C.SmokeResult(name, intent.created, choice=choice, why=str(exc), error=self._error(exc))
             repair = intent.action.repair_id if isinstance(intent.action, C.SmokeTest) else ""
             switch = intent.action.switch if isinstance(intent.action, (C.StartSwitch, C.AdvanceSwitch)) else None
-            results.put((intent, replace(result, at=intent.created, uid=intent.id, repair_id=repair,
+            # Resolution may fill routing fields absent from a saved choice. Keep the request identity so
+            # recovery can match this result to that choice and its scoped probe.
+            results.put((intent, replace(result, choice=choice, at=intent.created, uid=intent.id, repair_id=repair,
                                          switch_probe=switch.probe_key if switch else "")))
 
         threading.Thread(target=test, name=f"orch-smoke-{name}", daemon=True).start()
