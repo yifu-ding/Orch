@@ -574,9 +574,15 @@ global.SC = {
     const s0 = getState(); s0.update = {version: '0.1.0', commit: 'abc1234'}; setState(s0); await refresh();
     assert.strictEqual($('orchver').textContent, 'v0.1.0 (abc1234)');
     assert.strictEqual($('orchver').hidden, false);
+    await click($('mutebtn'));
+    assert.ok($('dlg').open);
+    assert.ok($('dlg-b').all().some(e => e.attrs['aria-label'] === 'Sound for Worker 1'));
+    await click(byText($('dlg-a'), 'Cancel'));
+    assert.strictEqual(posts.length, 0, 'sound preferences do not send backend commands');
     setReply(() => ({ok:true, confirmed:{run:getState().run.id, at:getState().now + 1, night:true}}));
     await click($('nightbtn')); assert.deepStrictEqual([lastPost().type, lastPost().on], ['SetNight', true]);
     assert.strictEqual($('nightbtn').attrs['aria-pressed'], 'true');
+    assert.ok($('mutebtn').title.includes('Muted'));
     setReply(() => ({ok:true}));
     await click($('addworker')); assert.ok($('dlg').open);   // the model to start it on
     await click(byText($('dlg-a'), 'Add agents')); assert.strictEqual(lastPost().type, 'WorkerAdd');

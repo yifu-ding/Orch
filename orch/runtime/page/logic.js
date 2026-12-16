@@ -293,6 +293,34 @@
       (agentId === managerId && m.sender === "orch" && m.recipient === "user"));
   }
 
+  // Silence only replies whose turn was triggered exclusively by Orch patrols.
+  function patrolReply(message, messages = {}) {
+    if (!message.turn) return false;
+    const inputs = Object.values(messages).filter(m => m.reply_turn === message.turn &&
+      m.recipient === message.sender && (!message.seq || m.seq < message.seq));
+    const patrolKeys = ["silence_check", "job_no_progress", "monitor_check", "fixer_check", "monitor_report"];
+    return inputs.length > 0 && inputs.every(m => m.sender === "orch" && patrolKeys.includes(m.text?.key));
+  }
+  function talkSoundFor(message, agents = {}, messages = {}, sounds = {}) {
+    const role = agents?.[message.sender]?.role || message.sender.replace(/-\d+$/, "");
+    if (message.recipient !== "user" || ["user", "orch"].includes(role) || ["user", "orch"].includes(message.sender)) return null;
+    if (role === "manager" && patrolReply(message, messages)) return null;
+    if (Object.hasOwn(sounds, message.sender)) return sounds[message.sender] === "mute" ? null : sounds[message.sender];
+    if (message.needs_answer || role === "critic") return "warning";
+    if (role === "manager") return "terminalBell";
+    return "responseReceived1";
+  }
+
+  // Establish a silent baseline per run; state refreshes and reconnects never replay old mail.
+  function talkSoundUpdate(previous, state) {
+    const seqs = state.inbox_seqs || sortedMessages(state.messages)
+      .filter(m => m.recipient === "user" && m.sender !== "orch").map(m => m.seq);
+    const seq = seqs.reduce((max, n) => Math.max(max, n), state.latest_seq || 0);
+    const sameRun = previous && previous.run === state.run.id;
+    return { run: state.run.id, seq: sameRun ? Math.max(previous.seq, seq) : seq,
+      notify: !!sameRun && seqs.some(n => n > previous.seq) };
+  }
+
   // LAB-6: the latest reply of a worker that went to the user can be sent on to the critic
   function openGates(gates) {
     const g = Object.keys(gates || {}).map(k => gates[k]).filter(x => !x.closed);
@@ -494,7 +522,7 @@
   const api = {
     STATUS, GATE_KIND, MS_STATUS, NOTE_KEYS, plainName, agentName, clock, stamp, ago, duration, shownOf, messageSections, messageText,
     messageStatus, messageTone, isNotice, agentTags, pairOf, switchStatus, jobStatus, workerActions, sortedMessages, mergeMessages, talkLog,
-    openGates, runState, answeredWaiting, gateAnswer, newId, backoff, applyChoice, efforts, markdown, preview,
+    openGates, runState, answeredWaiting, gateAnswer, newId, backoff, applyChoice, efforts, markdown, preview, talkSoundUpdate, talkSoundFor,
     progress, LEVELS, MESSAGE_PAGE, LIST_PAGE, messageLevel, latest, pageQuery, shortModel, characterSize,
     messageException, awaitsAnswer, statusHint, groupReplies, activityTime,
   };

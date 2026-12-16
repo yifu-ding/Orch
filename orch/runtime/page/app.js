@@ -30,6 +30,162 @@
     get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
     set(k, v) { try { window.localStorage.setItem(k, v); } catch (e) { /* no storage: fine */ } },
   };
+  const soundOptions = [
+    ["responseReceived1", "Digital reply"], ["warning", "Warning pulse"], ["terminalBell", "Terminal bell"],
+    ["error", "Low alert"], ["foldedAreas", "Fold sweep"], ["diffLineInserted", "Bright chime"],
+  ];
+  const talkSounds = soundOptions.map(([id]) => id);
+  let agentSounds = (() => {
+    try {
+      const value = JSON.parse(store.get("orch-agent-sounds") || "{}");
+      return Object.fromEntries(Object.entries(value || {}).filter(([, id]) => id === "mute" || talkSounds.includes(id)));
+    } catch { return {}; }
+  })();
+  let soundContext, soundCursor, lastSound = -Infinity, soundNight = null, soundEpoch = 0;
+  let soundMuted = store.get("orch-sound-muted") === "true", soundNightPending = false;
+  const soundBuffers = new Map(), soundSources = new Set();
+  const talkSoundMuted = () => soundMuted || soundNightPending || !S || !!S.night;
+  function silenceTalkSound() {
+    soundEpoch++;
+    for (const source of soundSources) { try { source.stop(); } catch {} }
+    soundSources.clear();
+  }
+  function renderSoundButton() {
+    const button = $("mutebtn");
+    const members = soundAgents();
+    const muted = talkSoundMuted() || !members.some(a => configuredSound(a.id));
+    for (const [id, hidden] of [["sound-slash", !muted], ["sound-waves", muted]]) {
+      if (hidden) $(id).setAttribute("hidden", ""); else $(id).removeAttribute("hidden");
+    }
+    button.classList.toggle("on", !muted);
+    button.title = "Notification sounds · " + (muted ? "Muted" : "On");
+    button.setAttribute("aria-label", button.title);
+  }
+  function soundAgents() {
+    const rank = {manager: 0, worker: 1, critic: 2, fixer: 3, monitor: 4};
+    return Object.values(S?.agents || {}).filter(a => a.lifecycle !== "deleted" && !["user", "orch"].includes(a.id))
+      .sort((a, b) => (rank[a.role] ?? 9) - (rank[b.role] ?? 9) ||
+        L.agentName(S.agents, a.id).localeCompare(L.agentName(S.agents, b.id), undefined, {numeric: true}));
+  }
+  function configuredSound(id, choices = agentSounds) {
+    return L.talkSoundFor({sender: id, recipient: "user"}, S?.agents, {}, choices);
+  }
+  async function openSoundSettings() {
+    if (!S) return;
+    const draft = {...agentSounds};
+    const members = soundAgents();
+    const all = h("input", {type: "checkbox", checked: soundMuted});
+    const note = h("p", {class: "mute sound-note", role: "status"},
+      S.night ? "Night mode is on. Sounds and previews are paused." : "Choose a sound to hear it. Changes apply only after Save.");
+    const rows = members.map(a => {
+      const name = L.agentName(S.agents, a.id);
+      const select = h("select", {id: "sound-for-" + a.id, "aria-label": "Sound for " + name},
+        h("option", {value: "mute"}, "Mute"), soundOptions.map(([id, label]) => h("option", {value: id}, label)));
+      select.value = configuredSound(a.id, draft) || "mute";
+      draft[a.id] = select.value;
+      select.addEventListener("change", () => {
+        draft[a.id] = select.value;
+        silenceTalkSound();
+        if (select.value !== "mute") { armTalkSound(); playTalkSound(select.value, {preview: true}); }
+      });
+      return h("div", {class: "sound-row"}, h("label", {for: select.id},
+        h("span", {}, name), h("small", {class: "mute"}, L.plainName(a.role || a.id))), select);
+    });
+    const body = h("div", {class: "sound-settings"}, note,
+      h("label", {class: "sound-global"}, all, h("span", {}, "Mute all")),
+      h("div", {class: "sound-roles"}, rows.length ? rows : h("p", {class: "mute"}, "No roles in this run.")));
+    const saved = await modal("Notification sounds", body,
+      [{label: "Cancel", value: false}, {label: "Save", value: true, cls: "pri"}]);
+    silenceTalkSound();
+    if (saved === true) {
+      agentSounds = draft;
+      soundMuted = all.checked;
+      store.set("orch-agent-sounds", JSON.stringify(agentSounds));
+      store.set("orch-sound-muted", String(soundMuted));
+      renderSoundButton();
+    }
+  }
+  function syncTalkSound() {
+    if (soundNight && !S.night) {
+      soundMuted = false;
+      store.set("orch-sound-muted", "false");
+    }
+    soundNight = !!S.night;
+    if (soundNightPending || S.night) silenceTalkSound();
+    renderSoundButton();
+  }
+  function armTalkSound() {
+    // A gesture may unlock audio while muted; it never plays a sound itself.
+    try {
+      const Context = window.AudioContext || window.webkitAudioContext;
+      if (!Context) return;
+      soundContext ||= new Context();
+      if (soundContext.state === "suspended") soundContext.resume().catch(() => {});
+    } catch { /* Sound support must never interrupt the board. */ }
+  }
+  function soundBuffer(id) {
+    if (!soundBuffers.has(id)) {
+      const pending = fetch("sounds/" + id + ".mp3").then(r => {
+        if (!r.ok) throw new Error("Sound unavailable");
+        return r.arrayBuffer();
+      }).then(data => soundContext.decodeAudioData(data));
+      soundBuffers.set(id, pending);
+      pending.catch(() => soundBuffers.delete(id));
+    }
+    return soundBuffers.get(id);
+  }
+  async function playTalkSound(id, {preview = false} = {}) {
+    const epoch = soundEpoch;
+    const blocked = () => preview ? (!S || !!S.night || soundNightPending) : talkSoundMuted();
+    if (!talkSounds.includes(id) || blocked() || old || !soundContext) return;
+    if (preview && soundContext.state === "suspended") {
+      try { await soundContext.resume(); } catch { return; }
+    }
+    if (epoch !== soundEpoch || soundContext.state !== "running") return;
+    if (!preview && Date.now() - lastSound < 800) return;
+    if (!preview) lastSound = Date.now();
+    try {
+      const buffer = await soundBuffer(id);
+      if (epoch !== soundEpoch || blocked() || old) return;
+      const source = soundContext.createBufferSource(), gain = soundContext.createGain();
+      source.buffer = buffer; gain.gain.value = 0.5;
+      source.connect(gain); gain.connect(soundContext.destination);
+      soundSources.add(source);
+      source.onended = () => { soundSources.delete(source); source.disconnect(); gain.disconnect(); };
+      source.start();
+    } catch { /* Missing audio must never interrupt incoming messages. */ }
+  }
+  async function notifyTalk(state, previous) {
+    if (talkSoundMuted() || old) return;
+    const epoch = soundEpoch, incoming = [];
+    let before = (state.latest_seq || soundCursor.seq) + 1;
+    // Compact snapshots contain seqs, not message roles. Read only the new inbox pages.
+    while (true) {
+      const data = await getJson("api/messages?" + new URLSearchParams({agent: "user", before, limit: 100}));
+      if (epoch !== soundEpoch || talkSoundMuted() || old || S.run.id !== state.run.id) return;
+      const rows = data.messages || [];
+      incoming.push(...rows.filter(m => m.seq > previous.seq && m.seq < before));
+      const earliest = rows.reduce((n, m) => Math.min(n, m.seq), before);
+      if (!data.more || !rows.length || earliest <= previous.seq || earliest >= before) break;
+      before = earliest;
+    }
+    let context = state.messages;
+    if (incoming.some(m => m.turn && (state.agents?.[m.sender]?.role || m.sender) === "manager")) {
+      // The compact board omits turn inputs. Full message metadata links each
+      // input's reply_turn to the manager output's turn; no text matching needed.
+      try {
+        const full = await getJson("api/state");
+        if (full.run.id !== state.run.id) return;
+        context = full.messages;
+      } catch { /* Unknown provenance keeps ordinary notifications audible. */ }
+    }
+    if (epoch !== soundEpoch || talkSoundMuted() || old || S.run.id !== state.run.id) return;
+    // Prioritize messages needing attention, then the newest audible arrival.
+    incoming.sort((a, b) => Number(!!b.needs_answer || state.agents?.[b.sender]?.role === "critic" || /^critic(?:-\d+)?$/.test(b.sender)) -
+      Number(!!a.needs_answer || state.agents?.[a.sender]?.role === "critic" || /^critic(?:-\d+)?$/.test(a.sender)) || b.seq - a.seq);
+    const id = incoming.map(m => L.talkSoundFor(m, state.agents, context, agentSounds)).find(Boolean);
+    if (id) await playTalkSound(id);
+  }
   // agents whose lines are hidden; new agents show
   let hiddenWho = new Set((() => { try { return JSON.parse(store.get("orch-message-hidden") || "[]"); } catch (e) { return []; } })());
   let drafts = {};
@@ -320,7 +476,11 @@
     loading = true;
     try {
       const j = await getJson("api/state?view=board");
+      const previousSound = soundCursor;
+      soundCursor = L.talkSoundUpdate(soundCursor, j);
       S = j;
+      syncTalkSound();
+      if (soundCursor.notify && !old) notifyTalk(j, previousSound).catch(() => {});
       receipts = receipts.filter(r => r.run === j.run.id && r.at > j.now);
       receipts.forEach(applyReceipt);
       for (const [agent, change] of discussionChanges) {
@@ -395,6 +555,7 @@
   }
 
   function renderHeader() {
+    renderSoundButton();
     const name = (S.run && S.run.project) || "Orch board";
     $("title").textContent = name; document.title = name + " - Orch board";
     const stopped = agentList().some(a => a.stopped_by_user && a.lifecycle === "open");
@@ -1562,6 +1723,12 @@
         renderTalk();
         return;
       }
+      const previous = new Set(view.rows.map(m => m.id));
+      const tail = view.rows.at(-1)?.id;
+      const tailIndex = data.messages.findIndex(m => m.id === tail);
+      const fresh = tail ? data.messages.slice(tailIndex >= 0 ? tailIndex + 1 : data.messages.length) : data.messages;
+      const reply = fresh.find(m => !previous.has(m.id) && L.talkSoundFor({...m, recipient: "user"}, S?.agents, {}, agentSounds));
+      if (reply) playTalkSound(L.talkSoundFor({...reply, recipient: "user"}, S?.agents, {}, agentSounds));
       view.rows = data.messages;
       view.more = data.more;
       view.status = data.status;
@@ -2070,6 +2237,9 @@
   }
 
   function wire() {
+    $("mutebtn").addEventListener("click", openSoundSettings);
+    document.addEventListener("pointerdown", armTalkSound);
+    document.addEventListener("keydown", armTalkSound);
     wireTalkResize();
     window.addEventListener("resize", fitTalkInput);
     for (const d of [$("dlg"), $("dlg2")]) dismissOnBackdrop(d, () => d.close());
@@ -2103,8 +2273,11 @@
       if (!S || btn.disabled) return;
       const on = !S.night;
       btn.textContent = on ? "Turning on…" : "Turning off…";
+      soundNightPending = on;
+      if (on) silenceTalkSound();
+      renderSoundButton();
       try { await cmd("SetNight", { on }, btn); }
-      finally { btn.textContent = "Night mode"; }
+      finally { soundNightPending = false; syncTalkSound(); btn.textContent = "Night mode"; renderHeader(); }
     });
     $("stopbtn").addEventListener("click", stopStart);
     $("updatebtn").addEventListener("click", updateOrch);

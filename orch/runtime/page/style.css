@@ -471,3 +471,16 @@ dialog .acts { justify-content: flex-end; margin-top: 12px; }
 #status-content li { margin-block: 5px; }
 #status-notice { margin: 10px 20px; }
 #status-notice:empty { display: none; }
+
+.sound-button { display: inline-flex; align-items: center; gap: 5px; }
+.sound-button svg { flex: none; }
+.sound-note { font-size: 12px; margin-bottom: 12px; }
+.sound-global { display: flex; align-items: center; gap: 8px; padding: 9px 11px; border-radius: 7px; background: var(--surface); }
+.sound-global input { margin: 0; width: auto; accent-color: var(--accent); }
+.sound-roles { max-height: min(48dvh, 380px); overflow-y: auto; margin-top: 6px; }
+.sound-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(130px, 48%); gap: 12px; align-items: center; padding: 10px 2px; }
+.sound-row + .sound-row { border-top: 1px solid var(--line); }
+.sound-row label { display: grid; gap: 2px; font-weight: 550; }
+.sound-row small { font-weight: 400; }
+.sound-row select { width: 100%; min-width: 0; }
+dialog:has(.sound-settings) { max-height: calc(100dvh - 26px); overflow-y: auto; }
