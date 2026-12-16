@@ -46,6 +46,14 @@ header { min-height: 40px; display: flex; align-items: center; justify-content: 
 .header-actions button.quiet:hover { background: var(--panel); border-color: var(--line); }
 .header-actions button.quiet.on { color: var(--accent); border-color: var(--line); }
 .header-actions button.quiet.danger-text { color: var(--danger, #a33); }
+#nightbtn.quiet { color: var(--mute); }
+#nightbtn.quiet.on {
+  color: light-dark(#263b89, #e3e8ff);
+  background: light-dark(#e7edff, #323c68);
+  border-color: light-dark(#aab9ec, #7589d5);
+  font-weight: 700;
+}
+#nightbtn.quiet.on:hover { background: light-dark(#dbe3ff, #3a477d); }
 .run-heading, .header-actions, #runstate, .state-label { display: flex; align-items: center; gap: 8px; }
 .run-heading { flex-wrap: wrap; gap: 3px 13px; min-width: 0; }
 .header-actions { flex: none; flex-wrap: wrap; justify-content: flex-end; }
@@ -427,12 +435,44 @@ dialog:has(.agent-detail) { width: min(840px, calc(100vw - 26px)); max-height: c
 .batch-field > * { width: 100%; min-width: 0; }
 .worker-batch button { grid-column: 2; }
 dialog .acts { justify-content: flex-end; margin-top: 12px; }
+.sound-button { display: inline-flex; align-items: center; gap: 5px; }
+.sound-button svg { flex: none; }
+.sound-note { font-size: 12px; margin-bottom: 12px; }
+.sound-global { display: flex; align-items: center; gap: 8px; padding: 9px 11px; border-radius: 7px; background: var(--surface); }
+.sound-global input { margin: 0; width: auto; accent-color: var(--accent); }
+.sound-roles { max-height: min(48dvh, 380px); overflow-y: auto; margin-top: 6px; }
+.sound-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(130px, 48%); gap: 12px; align-items: center; padding: 10px 2px; }
+.sound-row + .sound-row { border-top: 1px solid var(--line); }
+.sound-row label { display: grid; gap: 2px; font-weight: 550; }
+.sound-row small { font-weight: 400; }
+.sound-row select { width: 100%; min-width: 0; }
+dialog:has(.sound-settings) { max-height: calc(100dvh - 26px); overflow-y: auto; }
 .field { margin: 8px 0; }
 .field > label { display: block; color: var(--ink2); margin-bottom: 3px; }
 .opt { display: flex; align-items: center; gap: 8px; background: var(--surface); border-radius: 7px; padding: 6px 9px; margin: 4px 0; }
 .opt.cur { background: var(--accent-wash); }
 .opt .grow { min-width: 0; overflow-wrap: anywhere; }
 .model-source { display: block; }
+.backup-editor { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
+.backup-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.backup-heading h3 { margin: 0; flex: none; }
+.backup-actions { display: flex; align-items: center; flex: none; gap: 7px; margin-top: 0; margin-left: 0; }
+.backup-list { display: grid; gap: 7px; max-height: 280px; overflow-y: auto; }
+.backup-card { border: 1px solid var(--line); border-radius: 8px; padding: 8px; min-width: 0; }
+.backup-card.active { border-color: var(--ink2); }
+.backup-controls { display: grid; grid-template-columns: 15px minmax(0, 1fr) minmax(84px, 132px) auto auto auto; align-items: center; gap: 5px; }
+.backup-controls select { width: 100%; min-width: 0; padding: 5px 4px; font-size: 12px; }
+.backup-number { color: var(--ink2); font-size: 11px; }
+.backup-test-status { color: var(--ink2); font-size: 11px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.backup-test-status.passed { color: #28734a; }
+.backup-test-status.failed { color: #b54c3b; }
+.backup-card .sm { white-space: nowrap; padding: 4px 6px; font-size: 11px; }
+.backup-card .backup-remove { display: inline-grid; place-items: center; width: 26px; height: 26px; padding: 0; font-size: 19px; line-height: 1; }
+dialog:has(.backup-editor) { width: min(572px, calc(100vw - 26px)); max-height: calc(100dvh - 26px); overflow-y: auto; }
+@media (max-width: 430px) {
+  .backup-controls { grid-template-columns: 12px minmax(0, 1fr) minmax(68px, 104px) auto auto auto; gap: 3px; }
+  .backup-card .sm { padding: 4px; font-size: 10px; }
+}
 
 /* Let Milestones and Messages set the desktop height, regardless of worker count. */
 @media (min-width: 880.01px) {
@@ -477,7 +517,6 @@ dialog .acts { justify-content: flex-end; margin-top: 12px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; }
 }
-
 .team-card .section-head { gap: 5px; }
 #status-panel { position: fixed; inset: 12vh auto auto 5vw; z-index: 24; margin: 0; width: min(76ch, 90vw); max-height: 78vh; max-height: 78dvh; padding: 0; font-size: 14px; line-height: 1.65; }
 #status-panel[open] { display: flex; flex-direction: column; overflow: hidden; }
@@ -501,6 +540,48 @@ dialog .acts { justify-content: flex-end; margin-top: 12px; }
 .sound-row small { font-weight: 400; }
 .sound-row select { width: 100%; min-width: 0; }
 dialog:has(.sound-settings) { max-height: calc(100dvh - 26px); overflow-y: auto; }
+
+.effort-picker { margin: 8px 0; }
+.effort-picker-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.effort-picker-controls { display: flex; flex: 0 1 170px; min-width: 120px; align-items: center; }
+.effort-picker-controls select { min-width: 0; flex: 1; }
+.effort-unvalidated, .effort-unvalidated option { color: var(--mute); opacity: .65; }
+.effort-validation, .effort-probe-status { margin: 3px 0 6px; }
+/* The model choice and its effort share a row; the probe status sits under them, right-aligned. */
+.switch-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(96px, 148px); gap: 8px; align-items: start; }
+.switch-row .field { margin: 0; min-width: 0; }
+.switch-effort-select select { width: 100%; }
+.switch-probe { display: flex; justify-content: flex-end; margin: 4px 0 8px; }
+.switch-probe .effort-probe-line { justify-content: flex-end; margin: 0; flex: 0 1 auto; }
+.backup-effort-control { min-width: 0; }
+.backup-effort-control select { width: 100%; }
+.backup-order { display: flex; gap: 2px; }
+.backup-card .backup-order button { padding: 3px 4px; min-width: 22px; }
+.backup-apply { display: flex; align-items: center; flex-wrap: nowrap; gap: 6px; min-width: 0; margin: 0 0 0 auto; }
+.backup-apply > span { flex: 0 0 48px; color: var(--ink2); font-size: 12px; }
+.backup-apply-confirm { flex: none; min-width: 28px; padding: 3px 7px; white-space: nowrap; }
+.backup-target-picker { position: relative; flex: 0 1 168px; min-width: 112px; height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); }
+.backup-target-picker:hover { border-color: var(--edge); }
+.backup-target-picker > summary { display: flex; align-items: center; height: 24px; font-size: 12px; color: var(--ink2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; list-style: none; }
+.backup-target-picker > summary::-webkit-details-marker { display: none; }
+.backup-target-picker > summary::before { content: ""; flex: none; width: 0; height: 0; margin-right: 6px; border-left: 7px solid var(--ink2); border-top: 5px solid transparent; border-bottom: 5px solid transparent; transition: transform .15s ease; }
+.backup-target-picker[open] > summary::before { transform: rotate(90deg); }
+.backup-target-picker[open] { border-color: var(--edge); }
+/* Float the role list so opening it never changes the size of the dialog or the cards below. */
+.backup-target-options { position: absolute; z-index: 12; top: calc(100% + 4px); left: -1px; min-width: calc(100% + 2px); width: max-content; max-width: 420px; max-height: 220px; overflow-y: auto; padding: 6px 8px; background: var(--panel); border: 1px solid var(--edge); border-radius: 8px; box-shadow: var(--shadow); }
+.backup-target-options .chk { display: flex; margin: 4px 0; white-space: nowrap; }
+.effort-probe-line { flex: 1 1 220px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; margin: 0; }
+.effort-probe-line .effort-validation { margin: 0; min-width: 0; }
+.effort-validation.validated { color: var(--accent); }
+.effort-validation.failed { color: var(--danger); }
+.effort-probe-link { flex-shrink: 0; font-size: 12px; white-space: nowrap; }
+/* Effort and connection status share one compact, right-aligned line under each backup. */
+.backup-status-row { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: baseline; gap: 4px 14px; margin-top: 6px; }
+.backup-effort-status { min-width: 0; }
+.backup-effort-status .effort-probe-line { justify-content: flex-end; }
+.backup-status-row .effort-probe-line { flex: 0 1 auto; justify-content: flex-end; }
+.backup-test-group { display: flex; align-items: baseline; gap: 8px; }
+.backup-test-status { white-space: nowrap; }
 
 /* Task flow keeps the dashboard's quiet green palette, with space for branches to breathe. */
 #taskflow { position: fixed; inset: 0; z-index: 40; background: var(--page); }

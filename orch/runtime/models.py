@@ -11,10 +11,13 @@ other `ANTHROPIC_…`): the address and the keys of a listed model come from the
 from __future__ import annotations
 
 import copy
+import json
 import os
 import re
 import secrets
+import shlex
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -22,8 +25,8 @@ import yaml
 
 from .. import config
 from .contracts import (Action, Adapter, Agent, AgentSpec, ChooseModel, Choice, Clock, CommandReply, ErrorClass, Event,
-                        Lifecycle, ModelInfo, ModelReported, ProcessExited, QueueModel, Refusal, SaveChoice, SmokeResult, Snapshot,
-                        StartSwitch, Switch, SwitchReason, SwitchStep, TextKey, TextRef, TurnEnded, TurnStatus)
+                        Lifecycle, ModelInfo, ModelReported, ProcessExited, QueueModel, Refusal, Role, SaveChoice, SmokeResult, Snapshot,
+                        StartSwitch, Switch, SwitchReason, SwitchStep, TextKey, TextRef, TurnEnded, TurnStatus, _bare_url)
 
 # fixed levels of the CLIs that list none per model (docs/probes); Codex and OpenCode list them, Qwen has none (MOD-2)
 FIXED_EFFORTS: Dict[str, List[str]] = {
@@ -32,7 +35,7 @@ FIXED_EFFORTS: Dict[str, List[str]] = {
     "qoder": ["auto", "none", "low", "medium", "high", "xhigh", "max", "ultracode"],
     "qwen": [],
 }
-_AGY_LEVEL = re.compile(r"-(low|medium|high|xhigh|max)$")
+_AGY_LEVEL = re.compile(r"-(none|minimal|low|medium|high|xhigh|max|ultra)$")
 _KEY_VARS = re.compile(r"_(BASE_URL|AUTH_TOKEN|API_KEY|TOKEN|MODEL)$")
 
 SMOKE_TEXT = "Reply with the single word OK."
@@ -42,23 +45,53 @@ SMOKE_WAIT = 180.0  # seconds
 # ------------------------------------------------------------------------------------------------ choices
 
 
-def codex_endpoint(env: Dict[str, str]) -> str:
-    """The configured provider and URL, used only as input to the connection fingerprint."""
+def codex_route(env: Dict[str, str], args: Any = None, *, inherited: bool = False) -> Tuple[str, str]:
+    """The Codex provider and sanitized URL, with app-server overrides applied in order."""
     try:
         import tomllib
     except ImportError:  # Python 3.9 and 3.10
         import tomli as tomllib
-    home = Path(env.get("CODEX_HOME") or Path.home() / ".codex")
+
+    argv = shlex.split(args) if isinstance(args, str) else list(args or [])
+    overrides = []
+    for i, arg in enumerate(argv):
+        if arg in ("-c", "--config") and i + 1 < len(argv):
+            overrides.append(str(argv[i + 1]))
+        elif isinstance(arg, str) and arg.startswith("--config="):
+            overrides.append(arg.removeprefix("--config="))
+        elif isinstance(arg, str) and arg.startswith("-c"):
+            overrides.append(arg[2:])
+
+    routing = []
+    for item in overrides:
+        key, _, value = item.partition("=")
+        key = key.strip()
+        if key not in ("model_provider", "openai_base_url", "model_providers") and not key.startswith("model_providers."):
+            continue
+        try:
+            routing.append(tomllib.loads(item))
+        except ValueError:
+            # The Codex CLI treats unquoted scalar overrides as strings.
+            if key in ("model_provider", "openai_base_url") or key.endswith(".base_url"):
+                routing.append(tomllib.loads(f"{key} = {json.dumps(value.strip())}"))
+
+    base_url = env.get("OPENAI_BASE_URL", "")
+    if not (routing or base_url or env.get("CODEX_HOME") or inherited):
+        return "", ""
+    home = Path(env.get("CODEX_HOME") or os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
     try:
         with (home / "config.toml").open("rb") as f:
             cfg = tomllib.load(f)
     except (OSError, ValueError):
-        return ""
-    provider = cfg.get("model_provider", "openai")
+        cfg = {}
+    for override in routing:
+        cfg = config._deep_merge(cfg, override)
+    provider = str(cfg.get("model_provider") or "openai")
     providers = cfg.get("model_providers")
-    selected = providers.get(provider) if isinstance(providers, dict) and isinstance(provider, str) else None
-    endpoint = selected.get("base_url", "") if isinstance(selected, dict) else cfg.get("openai_base_url", "")
-    return f"{provider} {endpoint}"
+    selected = providers.get(provider) if isinstance(providers, dict) else None
+    endpoint = selected.get("base_url") if isinstance(selected, dict) else None
+    endpoint = endpoint or (cfg.get("openai_base_url") or base_url if provider == "openai" else "")
+    return provider, _bare_url(str(endpoint)).rstrip("/")
 
 
 def choices(settings: Dict[str, Any], agent_yaml: Dict[str, Any]) -> List[Choice]:
@@ -68,7 +101,10 @@ def choices(settings: Dict[str, Any], agent_yaml: Dict[str, Any]) -> List[Choice
     main = _listed(models, str(y["model"]), y, True) if y.get("model") else _inline(y)
     out = [main]
     for bid in config.backup_ids(y):
-        out.append(_listed(models, bid, y, False, main.backend))
+        backup = _listed(models, bid, y, False, main.backend)
+        if bid in (y.get("backup_efforts") or {}):
+            backup.effort = str(y["backup_efforts"][bid])
+        out.append(backup)
     if y.get("fallback") and len(out) == 1:
         primary = {"backend": main.backend, "backend_options": _with_model(main), "env": main.env, "retries": 0}
         for f in config._build_fallback(y["fallback"], primary, "fallback"):
@@ -100,17 +136,26 @@ def _resolve_choice(choice: Choice, settings: Dict[str, Any], agent_yaml: Dict[s
     c: Optional[Choice] = None
     if choice.model_id in models:
         c = _listed(models, choice.model_id, y, not choice.name, known[0].backend if known else "")
-        if c.session_key != choice.session_key or c.backend != choice.backend:
+        if c.session_key != _with_saved_route(choice, c).session_key:
             c = None  # the list changed: a session is reopened where it is (REC-8)
     if c is None:
         own = _inline(y)
         same = own.backend == choice.backend and not y.get("model")
         env = own.env if same and own.session_key == choice.session_key else {**_own_env(y), **choice.env}
         c = Choice(choice.backend, choice.provider, choice.model, options=own.options if same else dict(choice.options),
-                   env=dict(env))  # its own options (an executable, a permission mode) stay; keys are only in env
+                   env=dict(env), endpoint=choice.endpoint)  # its own options (an executable, a permission mode) stay; keys are only in env
     c.provider, c.model, c.effort = choice.provider or c.provider, choice.model or c.model, choice.effort
     c.model_id, c.name = choice.model_id, choice.name
     return c
+
+
+def _with_saved_route(choice: Choice, configured: Optional[Choice]) -> Choice:
+    """Fill in routing fields absent from older snapshots of the same model ID."""
+    if (configured is None or choice.endpoint
+            or (choice.provider and choice.provider != configured.provider)
+            or choice.session_key != replace(configured, endpoint="").session_key):
+        return choice
+    return replace(choice, provider=configured.provider, endpoint=configured.endpoint)
 
 
 def _listed(models: Dict[str, Dict[str, Any]], mid: str, y: Dict[str, Any], main: bool, main_backend: str = "") -> Choice:
@@ -142,18 +187,21 @@ def _choice(backend: str, options: Dict[str, Any], env: Dict[str, str], model_id
     """Model, effort and provider are fields of their own; `options` holds the rest."""
     opts = {k: v for k, v in options.items() if v is not None}
     model, effort, provider = str(opts.pop("model", "") or ""), str(opts.pop("effort", "") or ""), ""
+    endpoint = ""
     if backend == "opencode":  # provider/model#variant
         model, _, variant = model.partition("#")
         provider, _, rest = model.partition("/")
         provider, model = (provider, rest) if rest else ("", model)
         effort = effort or variant
-    return Choice(backend, provider, model, effort, model_id, opts, dict(env))
+    elif backend == "codex":
+        provider, endpoint = codex_route(env, opts.get("app_server_args"))
+    return Choice(backend, provider, model, effort, model_id, opts, dict(env), endpoint=endpoint)
 
 
 def _with_model(c: Choice) -> Dict[str, Any]:
     out = dict(c.options)
     if c.model:
-        out["model"] = f"{c.provider}/{c.model}" if c.provider else c.model
+        out["model"] = f"{c.provider}/{c.model}" if c.backend == "opencode" and c.provider else c.model
     if c.effort:
         out["effort"] = c.effort
     return out
@@ -173,8 +221,9 @@ def catalog(settings: Dict[str, Any], listed: Dict[str, List[ModelInfo]]) -> Lis
         else:
             efforts = list(info.efforts) if info else []
         default = c.effort or (info.default_effort if info else "")
-        out.append(ModelInfo(mid, c.backend, c.provider, c.model, mid, efforts, default if efforts else ""))
-    return out
+        label = e.get("label", mid)
+        out.append(ModelInfo(mid, c.backend, c.provider, c.model, label, efforts, default if efforts else ""))
+    return sorted(out, key=lambda item: (item.label.casefold(), item.id))
 
 
 # ------------------------------------------------------------------------------------------------ the module
@@ -205,22 +254,33 @@ class _Module:
             return _refuse(cmd, Refusal.UNKNOWN)
         if not a.is_open:
             return _refuse(cmd, Refusal.DELETED if a.lifecycle == Lifecycle.DELETED else Refusal.CLOSED)
+        if a.role == Role.AUDITOR and snap.run.audit_running:
+            return [CommandReply(cmd.id, False, data={"why": "wait for the running audit to finish"})]
         if cmd.cancel_queued:
             return [QueueModel(a.id), CommandReply(cmd.id)]
         target = self.target(snap, a, cmd)
         if target is None:
             return _refuse(cmd, Refusal.UNKNOWN)
+        if cmd.fresh_session and not (cmd.force and cmd.confirmed):
+            return [CommandReply(cmd.id, False, TextRef(TextKey.ASK_FORCE_SWITCH, {
+                "agent": a.id, "jobs": [j.label or j.id for j in snap.running_jobs(a.id)], "new_session": True}),
+                ({"label": "Start fresh", "set": {"force": True, "confirmed": True}},))]
         sw = a.switch
-        if sw is not None and (sw.step in (SwitchStep.OPENING, SwitchStep.CONFIRMING)
+        if sw is not None and not cmd.fresh_session and (sw.step in (SwitchStep.OPENING, SwitchStep.CONFIRMING)
                                or sw.step == SwitchStep.HANDOVER and sw.handover_by != a.id):
             # The in-flight session owns its first answer. A later choice is applied at a turn boundary.
             queued = None if target.same(sw.target) else target
             return [QueueModel(a.id, queued), CommandReply(cmd.id, data={"queued": queued is not None})]
         clear = [QueueModel(a.id)] if a.queued_model else []
+        current = _with_saved_route(a.choice, self.models.get(a.choice.model_id))
         new = a.sessions.get(target.session_key)
+        if new is None and current.session_key == target.session_key:
+            new = a.session
+        if cmd.fresh_session:
+            new = None
         s = Switch(a.id, target, SwitchReason.USER, cmd.force, created=snap.now, step_at=snap.now, command_id=cmd.id,
                    old=a.session, new=new, new_session=new is None and a.session is not None)
-        if target.same(a.choice) and same_model(target, a.actual_model):
+        if not cmd.fresh_session and a.role != Role.AUDITOR and target.same(current) and same_model(target, a.actual_model):
             if sw is None:
                 return clear + [CommandReply(cmd.id)] if clear else _refuse(cmd, Refusal.ALREADY)
             return clear + [StartSwitch(s, cancel=True), CommandReply(cmd.id)]
@@ -241,11 +301,13 @@ class _Module:
         if base is None:
             return None
         c = copy.deepcopy(base)
+        info = next((m for m in snap.catalog if m.id == cmd.model_id), None)
         if cmd.effort:
-            info = next((m for m in snap.catalog if m.id == cmd.model_id), None)
             if info is not None and cmd.effort not in info.efforts:
                 return None
             c.effort = cmd.effort
+        elif info is not None and (info.effort_validated or info.effort_probed) and c.effort not in info.efforts:
+            c.effort = info.default_effort
         return c
 
     def save(self, snap: Snapshot, ev: SmokeResult) -> List[Action]:
@@ -315,12 +377,35 @@ def same_model(choice: Choice, reported: str) -> bool:
     """Whether the reported model is the one asked for. Aliases: Claude's names ("opus" for claude-opus-5-5, also the
     ones its env redirects), a date at the end, the provider in front, Antigravity's level at the end, letter case."""
     want, got = _plain(choice.model), _plain(reported)
+    if choice.backend == "claude":
+        want, got = _claude_model(want), _claude_model(got)
+        # Verified Ark public aliases and their versioned deployment identities.
+        aliases = {
+            "deepseek-v4-1-flash-1214": "deepseek-v4.1-flash-1214",
+            "deepseek-v4-1-flash-1214-261214": "deepseek-v4.1-flash-1214",
+            "deepseek-v4-1-flash-261017": "deepseek-v4.1-flash",
+            "glm-5-4-261123": "glm-5.4",
+            "glm-5.3-flashx": "glm-5.3-flash",
+            "glm-5-3-flash-260828": "glm-5.3-flash",
+            "doubao-seed-2-0-mini-260428": "doubao-seed-2.0-mini",
+            "doubao-seed-2-1-lite-260915": "doubao-seed-2.1-lite",
+            "deepseek-v4-flash-ga-260731": "deepseek-v4-flash",
+        }
+        want, got = aliases.get(want, want), aliases.get(got, got)
+        if want == "ark-code-latest" and got == "auto":
+            return True
+        identities = set(aliases.values()) | {"glm-5.3"}
+        if want in identities and got in identities:
+            return want == got
+    if choice.backend == "agy" and choice.effort and _AGY_LEVEL.search(want):
+        return got == f"{_AGY_LEVEL.sub('', want)}-{choice.effort.lower()}"
     if not want or not got or want in ("default", "auto") or want == got:
         return True
     if re.fullmatch(re.escape(want) + r"-(\d{8}|\d{4}-\d{2}-\d{2}|latest)", got):
         return True
     if choice.backend == "agy":
-        return bool(choice.effort) and got == f"{want}-{choice.effort.lower()}"
+        base = _AGY_LEVEL.sub("", want)
+        return bool(choice.effort) and got == f"{base}-{choice.effort.lower()}"
     if choice.backend == "qoder":
         # Qoder's selector displays model names while its stream reports internal IDs.
         return {"gfmodel": "glm-5.3-flash", "qmodel_latest": "qwen4-max"}.get(got) == want
@@ -328,10 +413,20 @@ def same_model(choice: Choice, reported: str) -> bool:
         full = f"{choice.provider.lower()}/{want}" if choice.provider else want
         return got == full or full.endswith("/" + got)
     if choice.backend == "claude":
-        if any(k.startswith("ANTHROPIC_") and k.endswith("MODEL") and _plain(v) == got for k, v in choice.env.items()):
+        if any(k.startswith("ANTHROPIC_") and k.endswith("MODEL") and _claude_model(v) == got for k, v in choice.env.items()):
             return True
         return f"-{want}-" in f"-{got}-" or (want == "opusplan" and ("opus" in got or "sonnet" in got))
     return False
+
+
+def _claude_model(model: str) -> str:
+    """Compare CC Switch route aliases with the upstream Claude Code model identity."""
+    model = _plain(model)
+    if model.startswith("ccs-claude-") and "--" in model:
+        model = model.partition("--")[2]
+    if model.startswith("anthropic/"):
+        model = model[len("anthropic/"):]
+    return re.sub(r"^(claude-(?:opus|sonnet|haiku)-\d+)\.(\d+)(?=-|$)", r"\1-\2", model)
 
 
 def _plain(model: str) -> str:
@@ -346,6 +441,26 @@ def save_choice(agent_yaml: Path, choice: Choice) -> None:
     """MOD-3: the choice replaces the old model and effort lines; everything else in the file stays as written."""
     path = Path(agent_yaml).resolve()
     _write(path, with_choice(path.read_text(encoding="utf-8"), choice.model_id, choice.effort))
+
+
+def with_backups(text: str, backups: Sequence[Dict[str, str]]) -> str:
+    """Edit only the ordered backups and their effort overrides, preserving the main model and comments."""
+    expected = yaml.safe_load(text) or {}
+    for key in ("backup", "backup2", "backup_efforts", "fallback"):
+        text = _remove(text, [key])
+        expected.pop(key, None)
+    if backups:
+        ids = [b["model_id"] for b in backups]
+        text = _set(text, "backup", ", ".join(ids))
+        expected["backup"] = ", ".join(ids)
+        efforts = {b["model_id"]: b["effort"] for b in backups if "effort" in b}
+        for mid, effort in efforts.items():
+            text = _set_child(text, "backup_efforts", mid, effort)
+        if efforts:
+            expected["backup_efforts"] = efforts
+    if yaml.safe_load(text) != expected:
+        raise config.ConfigError("agent.yaml could not be edited safely")
+    return text
 
 
 def with_choice(text: str, model_id: str, effort: str = "", backups: Sequence[str] = (),

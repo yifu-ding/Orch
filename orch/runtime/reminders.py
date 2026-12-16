@@ -8,9 +8,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .contracts import (Agent, AgentStatus, DiscussionPhase, Gate, Message, Role, Snapshot, SwitchStep, TextKey, redact,
+from .contracts import (Agent, AgentStatus, DiscussionPhase, Gate, Message, MilestoneStatus, Role, Snapshot, SwitchStep, TextKey, redact,
                         TextRef)
 from .routing import turn_output_path
+from .job_descriptions import language as job_language
 
 PROMPTS = Path(__file__).with_name("prompts")
 
@@ -90,6 +91,9 @@ def lines(snap: Snapshot, message: Message, rng: Any) -> Tuple[List[TextRef], Di
         pass  # a critic sees its review request only: no state of the team
     elif agent.role == Role.WORKER:
         out.append(TextRef(TextKey.REM_SEARCH_LIMIT))
+        language = job_language(snap)
+        out.append(TextRef(TextKey.REM_JOB_DESCRIPTION))
+        given["job_description"] = language
         if due[TextKey.REM_ASK_AND_END]:
             out.append(TextRef(TextKey.REM_ASK_AND_END))
     else:
@@ -158,6 +162,14 @@ def _manager(snap: Snapshot, message: Message, seen: Dict[str, str], out: List[T
 
 def _checklist(snap: Snapshot, seen: Dict[str, str], out: List[TextRef], given: Dict[str, str]) -> None:
     """The manager's task board (the milestone's checklist file), once per session and again when it moves."""
+    active = [m for m in snap.milestones if m.status == MilestoneStatus.CURRENT]
+    if len(active) > 1:
+        paths = "\n".join(f"{m.id}: {m.checklist_path}" for m in active)
+        if seen.get("checklist") != paths:
+            for m in active:
+                out.append(TextRef(TextKey.REM_CHECKLIST, {"path": m.checklist_path}))
+            given["checklist"] = paths
+        return
     path = snap.checklist.path or (snap.milestone.checklist_path if snap.milestone else "")
     if path and seen.get("checklist") != path:
         out.append(TextRef(TextKey.REM_CHECKLIST, {"path": path}))

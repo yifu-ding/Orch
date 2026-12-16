@@ -205,6 +205,45 @@ class TestBoardButtons(unittest.TestCase):
         expect(card.get_by_text("Input sent", exact=False)).to_have_count(0)
         expect(card.locator(".agent-state")).to_have_attribute("title", "Idle")
 
+    def test_reload_settings_waits_for_reply_and_shows_the_result(self):
+        button = self.page.get_by_role("button", name="Reload settings")
+        button.click()
+        expect(button).to_be_disabled()
+        self.assertEqual(self.page.evaluate("requests.at(-1).type"), "ReloadSettings")
+        self.page.evaluate("reply({ok:true, shown:'Reloaded 2 project models.'})")
+        expect(self.page.get_by_text("Reloaded 2 project models.")).to_be_visible()
+        expect(button).to_be_enabled()
+
+    def test_job_explanation_is_gray_text_beneath_id_and_above_command(self):
+        self.page.evaluate("""() => {
+          snapshot.jobs['worker-1/j7'].command = 'ssh gpu29 python train.py';
+          snapshot.jobs['worker-1/j7'].description = '在 GPU1 上训练 BF16 对照组；<img src=x> 是说明文字。';
+          snapshot.rev += 1;
+          events.dispatchEvent(new MessageEvent('state', {data:'{}'}));
+        }""")
+        self.page.get_by_role('button', name='Open Worker 1 details', exact=True).click()
+        block = self.page.locator('.job-detail').filter(has_text='worker-1/j7')
+        line = block.locator('.job-description')
+        expect(line).to_have_class('detail-hint job-description')
+        expect(line).to_contain_text('在 GPU1 上训练 BF16 对照组；<img src=x> 是说明文字。')
+        expect(line.locator('img')).to_have_count(0)
+        self.assertEqual(line.evaluate('(el) => el.previousElementSibling.textContent.startsWith("Job ID:")'), True)
+        self.assertEqual(line.evaluate('(el) => el.nextElementSibling.tagName'), 'PRE')
+
+    def test_remote_completion_remains_visible_while_ssh_is_still_open(self):
+        self.page.evaluate("""() => {
+          Object.assign(snapshot.jobs['worker-1/j7'], {state:'ended', exit_code:0, woke:true,
+            receipt:{host:'H20', path:'/run/r.json', token:'one', status:'completed', exit_code:0,
+              checked_at:snapshot.now, transport_running:true}});
+          snapshot.rev += 1;
+          events.dispatchEvent(new MessageEvent('state', {data:'{}'}));
+        }""")
+        self.page.get_by_role('button', name='Open Worker 1 details', exact=True).click()
+        block = self.page.locator('.job-detail').filter(has_text='worker-1/j7')
+        expect(block.locator('.job-receipt')).to_contain_text('Remote task finished (exit 0)')
+        expect(block.locator('.job-receipt')).to_contain_text('SSH command still listed')
+        expect(block.locator('.job-receipt')).to_contain_text('H20:/run/r.json')
+
     def test_pending_milestone_can_start_alongside_current_ones(self):
         self.page.evaluate("""() => {
           snapshot.milestones = [

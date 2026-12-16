@@ -30,8 +30,8 @@ from urllib.parse import parse_qs, urlparse
 
 from ..boards import digest as text_digest
 from ..recorder import read_json
-from .contracts import (CONTRACT_VERSION, AgentStatus, Agent, CriticTell, Lifecycle, Message, MessageStatus, Milestone, Role, RunInfo, SideChat,
-                        Snapshot, TextRef, UserCommand, from_dict, public_state, redact, reply_json, to_dict)
+from .contracts import (CONTRACT_VERSION, AgentStatus, Agent, CriticTell, Lifecycle, Message, MessageStatus, Milestone, ReloadSettings, Role, RunInfo, SideChat,
+                        Snapshot, TestModelConnection, TextRef, UserCommand, from_dict, public_state, redact, reply_json, to_dict)
 from . import reports
 from . import report_history
 from .golden import read_board
@@ -293,9 +293,16 @@ class Board:
         except (ValueError, TypeError, KeyError, AttributeError) as e:
             return 400, {"ok": False, "error": str(e)[:200] or "bad command"}
         try:
+            if isinstance(cmd, TestModelConnection):
+                return 200, self.runtime.test_model_connection(cmd)
             reply = getattr(self.runtime, "submit_dashboard", self.runtime.submit)(cmd)
         except Exception:
             return 500, {"ok": False, "error": "the command failed"}
+        if isinstance(cmd, ReloadSettings) and reply.get("ok") and not reply.get("queued"):
+            with self._lock:
+                self._at = 0
+                if self._compact_cache:
+                    self._compact_cache["until"] = 0
         if reply.get("text") and not reply.get("shown"):
             reply["shown"] = self._say(reply["text"])
         return 200, reply
@@ -884,7 +891,7 @@ def _handler(board: Board, preview_host: str = ""):
             if not self.allowed():
                 return self.js({"error": "forbidden"}, 403)
             route = urlparse(self.path).path
-            if route not in ("/api/command", "/api/reports"):
+            if route not in ("/api/command", "/api/effort-probe", "/api/connection-test", "/api/reports"):
                 return self.js({"error": "not found"}, 404)
             if not (self.headers.get("Content-Type") or "").lower().startswith("application/json"):
                 return self.js({"ok": False, "error": "send application/json"}, 415)
@@ -905,6 +912,29 @@ def _handler(board: Board, preview_host: str = ""):
                     body = reports.request_command(read(), body)
                 except (ValueError, OSError):
                     return self.js({"ok": False, "shown": "The report changed or is unavailable. Refresh and try again."}, 409)
+            if route == "/api/effort-probe":
+                if not isinstance(body, dict) or not isinstance(body.get("model_id"), str):
+                    return self.js({"ok": False, "error": "model_id required"}, 400)
+                if not hasattr(board.runtime, "start_effort_probe"):
+                    return self.js({"ok": False, "shown": "Effort probing requires a running controller."}, 409)
+                reply = board.runtime.start_effort_probe(body["model_id"])
+                with board._lock:
+                    board._at = 0
+                    if board._compact_cache:
+                        board._compact_cache["until"] = 0
+                return self.js(reply)
+            if route == "/api/connection-test":
+                if not isinstance(body, dict) or not all(isinstance(body.get(k), str) for k in ("agent", "model_id")):
+                    return self.js({"ok": False, "error": "agent and model_id required"}, 400)
+                if not hasattr(board.runtime, "start_connection_test"):
+                    return self.js({"ok": False, "shown": "Connection tests require a running controller."}, 409)
+                reply = board.runtime.start_connection_test(body["agent"], body["model_id"],
+                                                           str(body.get("effort") or ""))
+                with board._lock:
+                    board._at = 0
+                    if board._compact_cache:
+                        board._compact_cache["until"] = 0
+                return self.js(reply)
             self.js(*board.command(body)[::-1])
 
         def events(self) -> None:

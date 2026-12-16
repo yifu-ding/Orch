@@ -381,6 +381,7 @@ class TextKey(_Str):
     REM_WORKER_LINE = "rem_worker_line"  # one per worker: status, assignment, unanswered report, idle since, failed
     REM_WORKERS = "rem_workers"  # how many are available; split only independent parts (WRK-9)
     REM_JOB_UPDATE = "rem_job_update"  # critic receiving an intermediate worker report
+    REM_JOB_DESCRIPTION = "rem_job_description"
     REM_UNWATCHED = "rem_unwatched"
     REM_GOLDEN_USE = "rem_golden_use"
     REM_GOLDEN_PATH = "rem_golden_path"  # new or compacted session, or the board changed (PRM-5)
@@ -486,6 +487,7 @@ TEXT_VALUES: Dict[TextKey, Tuple[str, ...]] = {
     #   pair: {id, status, open_report} of the worker's own critic, or {}
     TextKey.REM_WORKERS: ("workers",),
     TextKey.REM_JOB_UPDATE: ("worker",),
+    TextKey.REM_JOB_DESCRIPTION: (),
     TextKey.REM_UNWATCHED: ("workers",),
     TextKey.REM_GOLDEN_USE: (),
     TextKey.REM_GOLDEN_PATH: ("path",),
@@ -552,19 +554,23 @@ class TextRef:
 class Choice:
     """One way to run an agent (backend + provider + model + effort), main or backup. Made by models.resolve."""
     backend: str = ""
-    provider: str = ""  # OpenCode; not part of the session key
+    provider: str = ""  # OpenCode provider or explicit Codex provider
     model: str = ""
     effort: str = ""
     model_id: str = ""  # its id in .orch/settings.yaml, if from there
     options: Dict[str, Any] = field(default_factory=dict)
     env: Dict[str, str] = field(default_factory=dict)  # may hold keys: see `_stored`
     name: str = ""  # a backup's name (REC, MOD-3); "" for the main choice
+    endpoint: str = ""  # effective route, without credentials or query parameters
 
     @property
     def session_key(self) -> str:
         """Choices with the same key are expected to continue one session (as today's Variant.session_key, but without
         the user, password and query of an address)."""
-        return "|".join([self.backend] + sorted(f"{k}={v}" for k, v in self._urls().items()))
+        parts = [self.backend]
+        if self.endpoint:
+            parts.append(f"endpoint={_bare_url(self.endpoint)}")
+        return "|".join(parts + sorted(f"{k}={v}" for k, v in self._urls().items()))
 
     def _urls(self) -> Dict[str, str]:
         return {k: _bare_url(v) for k, v in self.env.items() if k.endswith("_BASE_URL") and v}
@@ -582,7 +588,7 @@ class Choice:
         """As saved: no options, and of env only the addresses the session key needs, so never a key (MOD-1). Before
         starting a choice the engine calls models.resolve, which fills both in again."""
         d = {f.name: getattr(self, f.name) for f in fields(self)}
-        d["options"], d["env"] = {}, self._urls()
+        d["options"], d["env"], d["endpoint"] = {}, self._urls(), _bare_url(self.endpoint)
         return d
 
     def public(self) -> Dict[str, Any]:
@@ -601,6 +607,16 @@ class ModelInfo:
     label: str = ""
     efforts: List[str] = field(default_factory=list)  # empty: hide the choice (MOD-2)
     default_effort: str = ""
+    effort_validated: bool = False
+    effort_source: str = ""
+    base_model: str = ""  # display only; Choice.model retains the CLI's exact identifier
+    effort_probed: bool = False
+    effort_note: str = ""
+    effort_results: List[Dict[str, Any]] = field(default_factory=list)
+    connection_tested: bool = False
+    connection_ok: bool = False
+    connection_detail: str = ""
+    connection_checked_at: float = 0.0
 
 
 @dataclass
@@ -649,6 +665,22 @@ class Caps:
 
 
 @dataclass
+class JobReceipt:
+    """A remote completion file bound to one job; probe results survive coordinator restarts."""
+    host: str
+    path: str
+    token: str = ""
+    started_after: float = 0.0  # legacy receipts: must finish after this job started
+    checked_at: float = 0.0
+    status: str = "pending"  # pending, waiting, unreachable, invalid, completed
+    error: str = ""
+    exit_code: Optional[int] = None
+    finished: float = 0.0
+    transport_running: Optional[bool] = None  # the CLI still lists the local SSH command
+    detached: bool = False  # remote-job owns the process; it is absent from the agent CLI's job list
+
+
+@dataclass
 class Job:
     """A background job. [fact] unless marked."""
     id: str  # "<agent>/<the CLI's id>" (base.job_id)
@@ -665,6 +697,8 @@ class Job:
     last_progress: float = 0.0  # last sign of progress, where the CLI shows one
     reported: bool = False  # [supervisor] no progress was reported (JOB-6)
     command: str = ""  # full command when the CLI exposes it, for the dashboard
+    description: str = ""  # a sentence in the user's language, separate from the command
+    receipt: Optional[JobReceipt] = None
 
     @property
     def open(self) -> bool:
@@ -1068,7 +1102,7 @@ class Terminal:
 
 @dataclass
 class Watch:
-    """What the monitor last said about a worker (REC-10). [supervisor]"""
+    """What the monitor last said about an agent (REC-10). [supervisor]"""
     worker: str
     checked_at: float = 0.0
     asked: str = ""  # message id of the check under way; at most one for all workers
@@ -1077,6 +1111,9 @@ class Watch:
     reported_at: float = 0.0
     failures: int = 0  # in a row; 2: the critic is told
     told_unwatched: bool = False
+    issue_key: str = ""  # persisted gray-card episode; independent of controller uptime
+    issue_since: float = 0.0
+    issue_checked: bool = False
 
 
 @dataclass
@@ -1205,6 +1242,7 @@ class Snapshot:
         loose = [c for c in self.by_role(Role.CRITIC) if not _paired_name(self, c.id)]
         free = [w.id for w in self.by_role(Role.WORKER) if not w.worker_only and f"critic-{w.id}" not in self.agents]
         return loose[free.index(worker)] if worker in free and free.index(worker) < len(loose) else None
+
 
     def worker_of(self, critic: str) -> Optional[Agent]:
         """The worker a critic reviews."""
@@ -1390,7 +1428,7 @@ class TurnStarted(AgentEvent):
     /compact, and foreground tasks yield no turn or job event.
     Store: while a turn is open: only its message_ids join it, with their Message.jobs (they get woke). Else a new Turn:
     started_by = `message_ids`, or else the messages received and not taken; and those taken while no turn was open. They become delivered, taken, answered.
-    Turn.jobs = Message.jobs of these, and, if caps.wakes_itself, every ended job of the agent not yet woke; they get
+    Turn.jobs = Message.jobs of these, and, if caps.wakes_itself, every ended native job not yet woke; they get
     woke. retry keeps."""
     message_ids: Tuple[str, ...] = ()  # where the CLI tells
     cli_turn_id: str = ""
@@ -1517,6 +1555,12 @@ class JobsChecked(EngineEvent):
     were read. Store: adds missing jobs, takes over ended states. A job recorded as running and not in `jobs` is left
     to the supervisor (MarkLost)."""
     jobs: Tuple[Job, ...] = ()
+
+
+@dataclass(frozen=True)
+class JobReceiptChecked(EngineEvent):
+    job_id: str = ""
+    receipt: Optional[JobReceipt] = None
 
 
 @dataclass(frozen=True)
@@ -1697,6 +1741,29 @@ class ChooseModel(UserCommand):
     force: bool = False
     confirmed: bool = False
     cancel_queued: bool = False
+    fresh_session: bool = False
+
+
+@dataclass(frozen=True)
+class SaveBackups(UserCommand):
+    """Persist ordered backup models and efforts without testing or switching the active model."""
+    backups: List[Dict[str, str]] = field(default_factory=list)
+    base: List[Dict[str, str]] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class CopyBackups(UserCommand):
+    """Copy the displayed backup list to explicitly selected agents after confirmation."""
+    targets: List[str] = field(default_factory=list)
+    backups: List[Dict[str, str]] = field(default_factory=list)
+    bases: Dict[str, List[Dict[str, str]]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class TestModelConnection(UserCommand):
+    """An explicit, isolated connection test; never changes the agent or its saved configuration."""
+    model_id: str = ""
+    effort: str = ""
 
 
 @dataclass(frozen=True)
@@ -1806,6 +1873,32 @@ class SendToCritic(UserCommand):
 # handled by the engine itself, no module decides
 
 @dataclass(frozen=True)
+class DescribeJob(UserCommand):
+    """Add or correct a job's explanation without touching its process."""
+    job_id: str = ""
+    description: str = ""
+
+
+@dataclass(frozen=True)
+class WatchJobReceipt(UserCommand):
+    """Bind an existing job to a remote JSON completion file, without changing its process."""
+    job_id: str = ""
+    host: str = ""
+    path: str = ""
+    token: str = ""
+
+
+@dataclass(frozen=True)
+class RegisterRemoteJob(UserCommand):
+    """Register before the remote-job launcher starts SSH; completion uses the receipt watcher."""
+    host: str = ""
+    path: str = ""
+    token: str = ""
+    description: str = ""
+    command: str = ""
+
+
+@dataclass(frozen=True)
 class StopAgents(UserCommand):
     """REC-9. agents empty: all. Store: stopped_by_user, their running jobs stopped_by_user. Engine: HoldAgent STOPPED,
     stop the CLIs."""
@@ -1834,6 +1927,11 @@ class StopOrch(UserCommand):
 @dataclass(frozen=True)
 class UpdateOrch(UserCommand):
     pass
+
+
+@dataclass(frozen=True)
+class ReloadSettings(UserCommand):
+    """Reload project models and agent choices in the running Orch."""
 
 
 @dataclass(frozen=True)
@@ -2082,6 +2180,26 @@ class PrepareInsertion(Action):
     turn_id: str = ""
     rendered: str = ""
     given: Dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class SetJobDescription(Action):
+    emitters: ClassVar[Tuple[str, ...]] = ("engine",)
+    job_id: str = ""
+    description: str = ""
+
+
+@dataclass(frozen=True)
+class SetJobReceipt(Action):
+    emitters: ClassVar[Tuple[str, ...]] = ("engine",)
+    job_id: str = ""
+    receipt: Optional[JobReceipt] = None
+
+
+@dataclass(frozen=True)
+class AddRemoteJob(Action):
+    emitters: ClassVar[Tuple[str, ...]] = ("engine",)
+    job: Optional[Job] = None
 
 
 @dataclass(frozen=True)
@@ -2551,10 +2669,17 @@ def _load(tp: Any, v: Any) -> Any:
 #        messages.<id>: without `rendered`
 #        version = CONTRACT_VERSION, rev (added by J: changes with every change)
 # POST /api/command  {"type": "WorkerClose", "id": "...", "agent": "worker-2", ...}   one UserCommand (to_dict form)
+# POST /api/effort-probe {"model_id": "..."}    start background discovery; {ok, job?, shown?}; never switches agents
+# POST /api/connection-test {"agent": "...", "model_id": "...", "effort": "..."}   start a background connection test;
+#        {ok, job?, shown?}; the result is saved by route and survives closing the dialog
+# GET  /api/state includes effort_probes[model_id]: {id, model_id, status, shown, started_at, finished_at?}
+# GET  /api/state includes connection_tests[model_id]: the same fields; catalog entries carry
+#        connection_tested, connection_ok, connection_detail and connection_checked_at
 #        -> 200 reply_json(); 400 {"ok": false, "error": "..."} for an unknown type or bad fields
 # GET  /api/side-chat?agent=                   private branch messages and status
 # GET  /api/messages?before=<seq>&limit=&q=&agent=   {"messages": [Message without rendered], "more": bool}
 # GET  /api/message?id=                        {"message": Message with rendered}
+# GET  /api/team-status                       {text}: current worker and critic status.md
 # GET  /api/turn?id=                           today's turn file (old runs too)
 # GET  /api/live?agent=&from=<n>               {"items": [{"n", "at", "k": "text"|"tool", "s"}], "next": n}: the lines of
 #                                              <run_dir>/live/<agent>.jsonl, which the engine writes. New lines also
@@ -2564,6 +2689,9 @@ def _load(tp: Any, v: Any) -> Any:
 # GET  /api/golden | /api/audit_notes          {"text", "digest", "path"}
 # GET  /api/team-status                         {"text"}: the current run's status.md
 # GET  /api/checklist?milestone=ID            a Checklist: that milestone's, done ones too, as on disk now
+# GET  /api/reports?run=ID                   report status and workspace-relative path by milestone, request prompt
+# GET  /api/report?run=ID&milestone=ID       report markdown and digest, or an embedded image with &image=REFERENCE
+# POST /api/reports                          {run, milestone, request, id}: generate, or add action=revise and base=digest
 # GET  /api/audit                              {"report", "running"}: report = the reply part of the newest audit, redacted
 # GET  /api/runs                               {"runs": [{"id", "project", "status", "started", "old": bool}]}
 # GET  /api/run?id=                            an old run, as today's board state (UI-6)

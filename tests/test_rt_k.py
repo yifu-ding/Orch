@@ -48,14 +48,14 @@ class TestPageFiles(unittest.TestCase):
         listed = set(re.findall(r"^# (?:GET|POST)\s+/api/(\w+)", src, re.M))
         listed |= set(re.findall(r"/api/(\w+)", src[src.index("# GET  /api/state"):src.index("def public_state")]))
         self.assertTrue({"state", "command", "events", "messages", "live", "run", "runs"} <= listed, listed)
-        used = set(re.findall(r"""["'`]/?api/(\w+)""", read("app.js") + read("logic.js") + read("index.html")))
+        used = set(re.findall(r"""["'`]/?api/(\w+)""", all_text()))
         self.assertTrue(used, "the page uses no API")
         self.assertEqual(used - listed, set())
 
-    CLI_ONLY = {"TerminalOpen", "TerminalClose", "CriticTell"}  # they come from `orch terminal`; the page shows its command
+    CLI_ONLY = {"TerminalOpen", "TerminalClose", "CriticTell", "RegisterRemoteJob"}  # terminal and remote-job CLI
     # SendToCritic is refused (a chat with a worker stays with the user); StopOrch has no button so it cannot be hit by
     # accident: Orch is closed from the terminal
-    NO_CONTROL = {"SendToCritic", "StopOrch"}
+    NO_CONTROL = {"SendToCritic", "StopOrch", "DescribeJob", "WatchJobReceipt", "TestModelConnection"}  # job metadata is registered through the API; connection tests use /api/connection-test
 
     def test_UI_3_every_user_command_has_a_control(self):
         js = read("app.js") + read("logic.js")
@@ -431,6 +431,16 @@ const ctx = {assert, $, clipboard, byText, click, lastPost, posts, gets, type, s
 
 SCENARIOS_JS = r"""
 global.SC = {
+  async addWorkerOnly({assert, $, click, byText, lastPost}) {
+    await click($('addworker'));
+    const role = $('dlg-b').all().find(e => e.tagName === 'SELECT' && e.attrs['aria-label'] === 'Agent role');
+    assert.ok(role.children.some(o => o.value === 'worker_only' || o.attrs.value === 'worker_only'));
+    role.value = 'worker_only';
+    await click(byText($('dlg-a'), 'Add agents'));
+    assert.equal(lastPost().type, 'WorkerAdd');
+    assert.equal(lastPost().role, 'worker');
+    assert.equal(lastPost().worker_only, true);
+  },
   async agentNotices({assert, $, click, byText, getState, refresh, store, posts}) {
     const state = getState(), a = state.agents['worker-1'];
     a.status = 'idle'; a.retry = null; a.switch = null;
@@ -994,6 +1004,41 @@ global.SC = {
     await click(byText($('dlg-a'), 'Ask'));
     assert.deepStrictEqual([lastPost().type, lastPost().text], ['ChangeMilestones', 'add a docs step']);
   },
+  async renamedModels({assert, $, click, byText, lastPost, getState, refresh, setReply}) {
+    const state = getState(), agent = state.agents['worker-1'];
+    const route = 'ccs-claude-agent-plan-my--deepseek-v4.1-flash';
+    Object.assign(agent.choice, {backend:'claude', model:route, model_id:'alpha', provider:''});
+    agent.actual_model = route;
+    const entry = state.catalog.find(m => m.id === 'alpha');
+    Object.assign(entry, {backend:'claude', model:route, label:'Old model name'});
+    const card = () => $('team').all().find(e => e.className.split(' ').includes('agent') && e.textContent.includes('Worker 1'));
+    const model = box => box.all().find(e => e.className === 'model-name');
+    await refresh();
+    assert.equal(model(card()).textContent, 'Old model name');
+    const choiceBefore = JSON.stringify(agent.choice), reportedBefore = agent.actual_model;
+    const renamed = 'deepseek-v4.1-flash（CNY 2/8 /1M，Ark my）';
+    setReply(body => {
+      if (body.type === 'ReloadSettings') entry.label = renamed;
+      return {ok:true};
+    });
+    await click($('reloadsettingsbtn'));
+    assert.equal(lastPost().type, 'ReloadSettings');
+    await refresh();
+    assert.equal(model(card()).textContent, renamed);
+    assert.equal(JSON.stringify(agent.choice), choiceBefore);
+    assert.equal(agent.actual_model, reportedBefore);
+    await click(byText(card(), '…'));
+    assert.equal(model($('dlg-b')).textContent, renamed);
+    assert.ok(model($('dlg-b')).attrs.title.includes(route));
+    entry.label = 'deepseek-v4.1-flash（最新版，Ark my）';
+    await refresh();
+    assert.equal(model(card()).textContent, entry.label);
+    assert.equal(model($('dlg-b')).textContent, entry.label);
+    agent.actual_model = 'deepseek-v4-1-flash-261017';
+    agent.reported_matches_choice = true;
+    await refresh();
+    assert.equal(model(card()).textContent, entry.label);
+  },
   async models({assert, $, click, byText, lastPost, type, getState, refresh}) {
     const agent = getState().agents['worker-1'];
     agent.status = 'idle';
@@ -1007,16 +1052,97 @@ global.SC = {
     await click(byText($('dlg-b'), 'Model'));
     assert.ok($('dlg').open); const body = $('dlg-b');
     assert.strictEqual(card.all().find(e => e.className === 'model-name').textContent, 'gmodel_latest');
-    assert.ok(body.textContent.includes('Selected model GLM-5.4') && body.textContent.includes('CLI reports gmodel_latest') && body.textContent.includes('Switch to'));
+    assert.ok(body.textContent.includes('Current model: GLM-5.4') && body.textContent.includes('CLI reports gmodel_latest') && body.textContent.includes('Switch to'));
     assert.ok(body.textContent.includes('Alpha') && body.textContent.includes('Backups'));
-    const sels = body.all().filter(e => e.tagName === 'SELECT'); assert.strictEqual(sels.length, 2, 'model and effort');
+    const sels = body.all().filter(e => e.tagName === 'SELECT'); assert.strictEqual(sels.length, 4, 'primary and backup each have model and effort');
     assert.strictEqual(sels[0].value, 'qoder.GLM-5.4');
     sels[0].value = 'beta'; sels[0].fire('change'); await new Promise(r => setTimeout(r, 5));
     const eff = body.all().filter(e => e.tagName === 'SELECT')[1]; eff.value = 'high'; eff.fire('change');
     await click(byText(body, 'Switch'));
     assert.deepStrictEqual([lastPost().type, lastPost().agent, lastPost().model_id, lastPost().effort], ['ChooseModel', 'worker-1', 'beta', 'high']);
-    await click(byText(body.all().find(e => e.className === 'opt' && e.textContent.includes('slow')), 'Use'));
+    await click(byText(body.all().find(e => e.className.startsWith('backup-card')), 'Use'));
     assert.deepStrictEqual([lastPost().type, lastPost().backup], ['ChooseModel', 'slow']);
+  },
+  async backupOrderCopyAndEffort({assert, $, click, byText, posts, getState, refresh, setReply}) {
+    const state = getState(), worker = state.agents['worker-1'];
+    worker.status = 'idle'; worker.choice.effort = 'high';
+    worker.choices = [worker.choice, {...worker.choice, model_id:'alpha', effort:'low'},
+      {...worker.choice, model_id:'beta', model:'b', effort:'high'}];
+    const levels = ['none','minimal','low','medium','high','xhigh','max','ultra'];
+    Object.assign(state.catalog.find(m => m.id === 'alpha'), {efforts:levels, effort_probed:true, effort_validated:false,
+      effort_note:'hidden explanation', effort_results:levels.map(level => ({level,status:'accepted'}))});
+    await refresh();
+    const card = $('team').all().find(e => e.className.split(' ').includes('agent') && e.textContent.includes('Worker 1'));
+    assert.strictEqual(card.all().find(e => e.className === 'agent-when').textContent, 'high');
+    await click(byText(card, '…')); await click(byText($('dlg-b'), 'Model'));
+    const body = $('dlg-b'), cards = () => body.all().filter(e => e.className.startsWith('backup-card'));
+    const heading = body.all().find(e => e.className === 'backup-heading');
+    const applyRow = body.all().find(e => e.className === 'backup-apply');
+    assert.ok(applyRow.textContent.includes('Apply to') && applyRow.textContent.includes('✓'));
+    assert.ok(applyRow.all().find(e => e.attrs['aria-label'] === 'Confirm apply backups'));
+    assert.ok(byText(heading, 'Save') && byText(heading, '+ Add'));
+    assert.ok(!cards()[0].all().some(e => e.tagName === 'LABEL' && e.textContent === 'Effort'));
+    assert.ok(cards()[0].all().find(e => e.attrs.title === 'Move backup up').disabled);
+    assert.ok(cards()[1].all().find(e => e.attrs.title === 'Move backup down').disabled);
+    await click(cards()[0].all().find(e => e.attrs.title === 'Move backup down'));
+    assert.deepStrictEqual(cards().map(c => c.all().find(e => e.tagName === 'SELECT').value), ['beta','alpha']);
+    assert.strictEqual(posts.length, 0);
+    const checks = body.all().filter(e => e.tagName === 'INPUT' && (e.attrs['aria-label'] || '').startsWith('Apply backups to '));
+    const check = checks.find(e => e.attrs['aria-label'] === 'Apply backups to Manager');
+    assert.ok(check); check.checked = true; check.fire('change');
+    assert.strictEqual(posts.length, 0, 'checking a role does not apply anything');
+    setReply(b => ({ok:true,shown:'Backups applied.',data:{backups:b.backups}}));
+    await click(body.all().find(e => e.attrs['aria-label'] === 'Confirm apply backups'));
+    const copy = posts.find(b => b.type === 'CopyBackups');
+    assert.deepStrictEqual(copy.targets, ['manager']);
+    assert.deepStrictEqual(copy.backups, [{model_id:'beta',effort:'high'},{model_id:'alpha',effort:'low'}]);
+    assert.ok(!posts.some(b => b.type === 'ChooseModel' || b.type === 'SaveBackups'));
+    const line = () => cards()[1].all().find(e => e.className === 'effort-probe-line');
+    assert.ok(!line().textContent.includes('hidden explanation') && !line().textContent.includes('Probe results'));
+    assert.ok(line().textContent.includes('Effort levels have been validated'));
+    assert.strictEqual(line().all().find(e => e.tagName === 'BUTTON').textContent, 'Probe again');
+    assert.deepStrictEqual(cards()[1].all().find(e => e.attrs['aria-label'] === 'Backup effort 2').children.map(e => e.value), levels);
+    state.effort_probes = {alpha:{status:'running',shown:'ignored'}}; await refresh();
+    const running = line();
+    assert.ok(running.textContent.includes('Probing in the background. You can close this window.'));
+    assert.ok(!running.textContent.includes('Effort levels are not validated'));
+    assert.ok(running.textContent.includes('Probing in the background. You can close this window.'));
+    assert.strictEqual(running.all().find(e => e.tagName === 'BUTTON').textContent, 'Probing…');
+    assert.ok(running.all().find(e => e.tagName === 'BUTTON').className.includes('link'));
+  },
+  async backupEditing({assert, $, click, byText, posts, getState, refresh, setReply, settle}) {
+    getState().agents['worker-1'].status = 'idle';
+    await refresh();
+    const card = $('team').all().find(e => e.className.split(' ').includes('agent') && e.textContent.includes('Worker 1'));
+    await click(byText(card, '…')); await click(byText($('dlg-b'), 'Model'));
+    const body = $('dlg-b'), cards = () => body.all().filter(e => e.className.startsWith('backup-card'));
+    const select = (label, value) => { const e = body.all().find(e => e.attrs['aria-label'] === label); e.value = value; e.fire('change'); };
+    assert.strictEqual(posts.length, 0, 'opening never tests connections');
+    select('Backup model 1', 'alpha'); await settle();
+    select('Backup effort 1', 'high'); await settle();
+    await click(byText(body, '+ Add'));
+    assert.strictEqual(cards().length, 2);
+    select('Backup model 2', 'beta'); await settle();
+    select('Backup effort 2', 'low'); await settle();
+    assert.strictEqual(posts.length, 0, 'editing never tests connections');
+    setReply(b => b.type === 'SaveBackups' ? {ok:true, data:{backups:b.backups || []}} :
+      {ok:true, job:{id:'t1', model_id:'beta', status:'running', shown:'Testing in the background. You can close this window.'}});
+    await click(byText(cards()[1], 'Test connection'));
+    assert.strictEqual(posts.at(-1).model_id, 'beta');
+    assert.ok(cards()[1].textContent.includes('Testing…'), 'the test runs in the controller, not the dialog');
+    assert.ok(!byText(body, 'Save').disabled, 'a running test does not prevent saving');
+    getState().connection_tests = {beta:{status:'failed',shown:'No credit'}}; await refresh();
+    assert.ok(cards()[1].textContent.includes('Failed · No credit'));
+    assert.ok(byText(cards()[1], 'Test again'), 'a tested model offers another test');
+    assert.ok(!cards()[0].textContent.includes('Failed'), 'only the tested backup shows a result');
+    await click(byText(body, 'Save'));
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(posts.at(-1).backups)),
+      [{model_id:'alpha',effort:'high'}, {model_id:'beta',effort:'low'}]);
+    assert.strictEqual(posts.filter(b => b.agent === 'worker-1' && b.model_id === 'beta' && !b.type).length, 1);
+    await click(byText(cards()[0], '×'));
+    await click(byText(cards()[0], '×'));
+    await click(byText(body, 'Save'));
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(posts.at(-1).backups)), []);
   },
   async switchPending({assert, $, click, byText, lastPost, getState, refresh}) {
     const card = $('team').all().filter(e => e.className.split(' ').includes('agent')).find(c => c.textContent.includes('Worker 1'));
@@ -1498,6 +1624,27 @@ class TestSmoke(unittest.TestCase):
         self.assertIn("waiting", d["agents"]["worker-1"])
         self.assertNotIn("rendered", next(iter(d["messages"].values())))
 
+    def test_fullscreen_talk_keeps_live_team_switching_and_drafts(self):
+        self.run_scenario("fullscreenTalk")
+
+    def test_model_notices_can_be_dismissed_without_hiding_new_events(self):
+        self.run_scenario("agentNotices")
+
+    def test_fullscreen_status_switches_with_talk_and_preserves_drafts(self):
+        self.run_scenario("statusInFullscreen")
+
+    def test_status_agent_picker_jumps_without_switching_chats(self):
+        self.run_scenario("statusJump")
+
+    def test_add_worker_only_sends_the_independent_worker_flag(self):
+        self.run_scenario("addWorkerOnly")
+
+    def test_unread_counts_are_per_agent_and_status_does_not_mark_read(self):
+        self.run_scenario("perAgentUnread")
+
+    def test_long_failures_turn_gray_and_recover_without_affecting_jobs(self):
+        self.run_scenario("agentAttention")
+
     def test_UI_1_status_board(self):
         self.run_scenario("board")
 
@@ -1597,6 +1744,15 @@ class TestSmoke(unittest.TestCase):
 
     def test_long_failures_turn_gray_and_recover_without_affecting_jobs(self):
         self.run_scenario("agentAttention")
+
+    def test_reload_settings_renames_cards_and_open_details_without_switching(self):
+        self.run_scenario("renamedModels")
+
+    def test_edit_and_test_backup_models_independently(self):
+        self.run_scenario("backupEditing")
+
+    def test_backup_order_copy_confirmation_and_compact_effort_display(self):
+        self.run_scenario("backupOrderCopyAndEffort")
 
     def test_UI_3_pending_switch(self):
         def m(d):

@@ -580,6 +580,10 @@ class _Decide:
             if sw.reason == SwitchReason.USER:
                 self.release(a, HoldReason.SWITCH)
             return self.step(sw, P)
+        if a.role == Role.AUDITOR:
+            # Audits open a fresh, short-lived process of their own. Select the next
+            # audit's model after its probe, without opening a persistent session.
+            return self.done(a, replace(sw, new_session=False, new=None))
         if (sw.reason == SwitchReason.USER and sw.new_session and not sw.forced and a.role in WORKING
                 and not (a.retry or a.failed_why)):
             mid = self.send(a.id, TextKey.HANDOVER_WRITE, {"agent": a.id}, bypass=(HoldReason.SWITCH,))

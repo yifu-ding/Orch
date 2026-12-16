@@ -39,7 +39,7 @@ RETRY_WAITS = [60.0, 120.0, 240.0]
 # B8: the project's model list: `.orch/settings.yaml` (a project folder) or `models:` at the top of a config file
 SETTINGS_FILES = ("settings.yaml", "settings.yml", "settings.json")
 SETTINGS_KEYS = ("models", "retry_waits", "fallback_cooldown", "runtime", "agy_dangerously_skip_permissions")
-MODEL_KEYS = ("backend", "backend_options", "env", "retries")  # a model is shown by its id
+MODEL_KEYS = ("backend", "backend_options", "env", "retries", "label")  # a model is shown by its id
 
 # B5: a turn that progress checks watch (a worker's, in managed mode) may run long; only this high limit stops it
 CHECK_EVERY = 20.0  # minutes between quick checks of a worker's turn or job
@@ -250,7 +250,7 @@ def _build_fallback(raw: Any, primary: Dict[str, Any], where: str) -> List[Dict[
 
 
 def parse_models(raw: Any, where: str = "models") -> Dict[str, Dict[str, Any]]:
-    """The project's model list: id -> {backend, backend_options, env, retries?}. `$VARS` in env values are
+    """The project's model list: id -> {backend, backend_options, env, retries?, label?}. `$VARS` in env values are
     expanded, so a key can stay in the shell's environment (`ANTHROPIC_AUTH_TOKEN: ${GLM_KEY}`)."""
     if raw is None:
         return {}
@@ -276,6 +276,11 @@ def parse_models(raw: Any, where: str = "models") -> Dict[str, Dict[str, Any]]:
                              "env": {str(k): os.path.expandvars(str(v)) for k, v in env.items() if v is not None}}
         if entry.get("retries") is not None:
             m["retries"] = int(entry["retries"])
+        if entry.get("label") is not None:
+            label = entry["label"]
+            if not isinstance(label, str) or not label.strip():
+                raise ConfigError(f"{w}: label must be a non-empty string")
+            m["label"] = label.strip()
         out[str(mid)] = m
     return out
 
@@ -312,7 +317,10 @@ def _resolve_models(merged: Dict[str, Any], own: Dict[str, Any], defaults: Dict[
         return merged
     if bids and merged.get("fallback") is not None:
         raise ConfigError(f"{where}: give backups either as `backup` ids or as `fallback`, not both")
-    out = {k: v for k, v in merged.items() if k not in ("model", "backup", "backup2")}
+    efforts = merged.get("backup_efforts") or {}
+    if not isinstance(efforts, dict) or set(efforts) - set(bids):
+        raise ConfigError(f"{where}: backup_efforts must name configured backups")
+    out = {k: v for k, v in merged.items() if k not in ("model", "backup", "backup2", "backup_efforts")}
     own_opts = dict(own.get("backend_options") or {})
     own_env = {str(k): str(v) for k, v in (own.get("env") or {}).items()}
     def_opts = {k: v for k, v in (defaults.get("backend_options") or {}).items() if k != "model"}
@@ -343,6 +351,8 @@ def _resolve_models(merged: Dict[str, Any], own: Dict[str, Any], defaults: Dict[
                              "env": {**def_env, **own_env, **e["env"]}, "model_id": str(bid),
                              "retries": int(e.get("retries", out.get("retries", 0)) or 0)}
         f["label"] = str(bid)  # shown on the board and in the records by its id
+        if bid in efforts:
+            f["backend_options"]["effort"] = str(efforts[bid])
         backups.append(f)
     if backups:
         out["fallback"] = backups

@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Union
 
 from . import reminders
+from .job_descriptions import instructions as job_instructions
+from .remote_jobs import instructions as receipt_instructions
 from .contracts import (USER, AgentStatus, ErrorClass, FailCause, Health, Message, MilestoneStatus, Problem,
                         Refusal, Rendered, Role, Snapshot, SwitchReason, TextKey, TextRef)
 from .reminders import PROMPTS, given_to, writing_rules
@@ -42,7 +44,7 @@ WHY = {
     FailCause.NO_ANSWER: "it did not answer", FailCause.FROZEN: "it stopped responding",
     ErrorClass.TRANSIENT: "its provider kept failing", ErrorClass.BILLING: "a billing problem",
     ErrorClass.MISSING_CLI: "its program is missing", ErrorClass.SESSION_LOST: "its conversation could not be continued",
-    ErrorClass.OTHER: "an unknown error", "unreadable": "its answer could not be read", SwitchReason.USER: "chosen by hand", SwitchReason.BACKUP: "its model failed",
+    ErrorClass.OTHER: "an unknown error", "unreadable": "the monitor's reply did not contain a readable health status", SwitchReason.USER: "chosen by hand", SwitchReason.BACKUP: "its model failed",
     SwitchReason.RETURN: "its usual model works again",
 }
 HEALTH = {Health.HEALTHY: "healthy", Health.QUIET: "quiet", Health.OFF_TRACK: "off track", Health.STOPPED: "stopped"}
@@ -214,8 +216,15 @@ def _job_wakeup(t: _Text) -> str:
     done = [f"`{j.get('job')}`" + ("" if j.get("exit_code") is None else f" (exit code {j['exit_code']})")
             for j in t.get("jobs") or []]
     one = len(done) < 2
-    return (f"Your background {'job has' if one else 'jobs have'} ended: {', '.join(done)}. Check the result and "
-            "continue.")
+    message = (f"Your background {'job has' if one else 'jobs have'} ended: {', '.join(done)}. Check the result and "
+               "continue.")
+    for j in t.get("jobs") or []:
+        if j.get("receipt"):
+            message += f"\nRemote completion verified from `{j['receipt']}`."
+            if j.get("transport_running"):
+                message += " The local SSH command is still listed, but the remote work has finished."
+            message += " Continue the task; if you already handled this result, keep your current work. Do not rerun it."
+    return message
 
 
 def _many(t: _Text) -> bool:
@@ -350,8 +359,14 @@ def _monitor_check(t: _Text) -> str:
         out.append(t.fill("Its task: {assignment}"))
     if t.get("live_file"):
         out.append(t.fill("Its program's output so far, as it is written: `{live_file}` (JSON lines, newest last)."))
-    out.append("Compare task progress with the previous check. If the only evidence is a live process, CPU time "
+    out.append("Check whether this agent is stalled or its provider is disconnected, using the latest output and "
+               "available CLI/provider errors. Do not interrupt its work or contact it directly. "
+               "Report healthy only with evidence of progress; otherwise classify the problem so Orch can notify the manager. "
+               "Compare task progress with the previous check. If the only evidence is a live process, CPU time "
                "or repeated tool heartbeats, report quiet and identify the last completed step.")
+    out.append("Reply in at most 3 lines. The first line must be exactly one of: healthy, quiet, off-track, stopped. "
+               "Do not add a heading before it. Then give the observed evidence. "
+               "Waiting for a job alone does not determine health; use progress since the previous check.")
     return "\n\n".join(out)
 
 
@@ -516,6 +531,7 @@ TEXTS: Dict[str, Union[str, Callable[[_Text], str]]] = {
     K.REM_WORKER_LINE: _worker_line,
     K.REM_WORKERS: _workers,
     K.REM_JOB_UPDATE: "Reply to {worker} only if it needs an answer or a change of direction.",
+    K.REM_JOB_DESCRIPTION: lambda t: job_instructions(t.snap) + "\n" + receipt_instructions(t.snap, t.reader),
     K.REM_UNWATCHED: lambda t: t.fill("Nobody watches the runs of {workers}; look yourself when one takes longer than ")
                      + f"{round(t.snap.settings.frozen_after / 60)} minutes.",
     K.REM_GOLDEN_USE: _golden_use,
@@ -656,6 +672,8 @@ def system_prompt(snap: Snapshot, agent: str, backend: Optional[str] = None) -> 
               else "The golden board",
               "checklist": _checklist_place(snap),
               "critic_file_rule": CRITIC_FILE_RULE,
+              "job_description": job_instructions(snap),
+              "job_receipt": receipt_instructions(snap, agent, brief=True),
               "job_line": JOB_LINES.get(backend if backend is not None else a.choice.backend,
                                         "Use your program's own background option to start one.")}
     parts = [_prompt(f"{a.role.value}.md", values), _prompt(f"protocol/{a.role.value}.md", values)]

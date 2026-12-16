@@ -431,6 +431,21 @@ class TestRetry(unittest.TestCase):
 
 
 class TestSwitch(unittest.TestCase):
+    def test_auditor_probe_selects_without_opening_a_persistent_session(self):
+        for ok in (True, False):
+            a = agent("auditor", sessions={}, session_key="", proc=None)
+            a.switch = Switch(a.id, CODEX, step=SwitchStep.TESTING)
+            w = World(snapshot(a))
+            acts = w.ev(SmokeResult, a.id, choice=CODEX, ok=ok, why="" if ok else "unrecognized_model")
+            self.assertIsNone(a.switch)
+            self.assertEqual(a.choice, CODEX if ok else CLAUDE)
+            self.assertIsNone(a.proc)
+            self.assertEqual(a.sessions, {})
+            self.assertFalse(any(isinstance(x, AdvanceSwitch) and x.switch.step in
+                                 (SwitchStep.OPENING, SwitchStep.CONFIRMING, SwitchStep.HANDOVER) for x in acts))
+            self.assertFalse(any(isinstance(x, Send) and x.message.recipient == a.id for x in acts))
+            assert_has(self, acts, ToUser, key=TextKey.NOTE_SWITCHED if ok else TextKey.SMOKE_FAILED)
+
     def user_switch(self, w: World, target: Choice, **kw: Any) -> List[Action]:
         return w.do(event(ChooseModel, w.s, W, backup=target.name, model_id=target.model_id if not target.name else "",
                           id=f"c{w.n}", **kw), models.module({}))

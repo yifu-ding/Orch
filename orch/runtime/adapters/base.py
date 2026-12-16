@@ -47,6 +47,7 @@ def job_id(agent: str, cli_id: object) -> str:
 
 
 _BILLING = re.compile(r"credit balance is too low|insufficient[_ ]quota|exceeded your current quota|billing|"
+                      r"exceeded (?:the |your )?(?:monthly|daily) (?:usage )?quota|"
                       r"payment required|purchase (more )?credits|account (has been |is )?(suspended|disabled|"
                       r"deactivated)", re.I)
 _MISSING = re.compile(r"executable not found|command not found|no such file or directory: '[^']*'$", re.I | re.M)

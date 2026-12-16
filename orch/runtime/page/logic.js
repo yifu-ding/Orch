@@ -263,7 +263,8 @@
     if (a.lifecycle === "closed" || a.status === "closed" || a.stopped_by_user ||
         a.holds?.includes("terminal")) return null;
     const jobs = Object.values(snap.jobs || {}).filter(j => j.agent === a.id);
-    if (a.status === "waiting_job" || jobs.some(j => j.state === "running") || a.tools?.length) return null;
+    if (a.status === "waiting_job" || jobs.some(j => j.state === "running" || j.receipt?.transport_running) ||
+        a.tools?.length) return null;
     const sw = a.switch, turn = snap.turns?.[a.id];
     if (a.status === "failed" || (a.retry && !a.retry.awaiting_reply && a.status !== "writing") || (sw?.error && a.status !== "writing"))
       return {kind: "connection", since: (sw?.error ? sw.step_at : turn?.status === "error" ? turn.ended : 0) || now};
@@ -411,7 +412,8 @@
   const reportLink = /\[Full report\]\(<rounds\/(r\d+)\/(t\d+-[\w-]+)\.output\.md>\)/;
   const localLink = /\[(?<label>[^\]\n]+)\]\((?:<(?<quoted>\/(?!\/)[^<>\n]+)>|(?<path>\/(?!\/)(?:[^()\s<>]|\([^()\s<>]*\))+))\)/g;
   const formula = /(?<math>\\\(.+?\\\)|\\\[.+?\\\]|(?<!\\)\$\$.+?\$\$|(?<![\\$])\$(?![\s$])(?:\\.|[^$\\])+?(?<!\s)\$(?![\d$]))/;
-  const inlineTokens = new RegExp([inline.source, fileLink.source, reportLink.source, localLink.source, formula.source].join("|"), "g");
+  const strike = /(?<del>~~[^~\s](?:[^~]*[^~\s])?~~)/;
+  const inlineTokens = new RegExp([inline.source, fileLink.source, reportLink.source, localLink.source, formula.source, strike.source].join("|"), "g");
   function spans(line) {
     const out = [];
     let i = 0;
@@ -426,6 +428,7 @@
         const n = display || tok.startsWith("\\(") ? 2 : 1;
         out.push({ t: "math", s: tok.slice(n, -n), raw: tok, display });
       }
+      else if (m.groups.del) out.push({ t: "del", children: spans(tok.slice(2, -2)) });
       else if (m[8]) out.push({ t: "report", turn: m[8] + "-" + m[9] });
       else {
         const boldLabel = /^\[\*\*[^*]+\*\*\]/.test(tok);
@@ -576,10 +579,17 @@
       ({...step, items: sorted(step.rows, order[step.key]).map(row => row.item)}))};
   }
 
+  // Initial plans live in the approval gate until accepted. Keep previews separate
+  // from executable milestones so displaying a proposal cannot start work.
+  function pendingPlan(state) {
+    if ((state?.milestones || []).length) return null;
+    return openGates(state?.gates).filter(g => g.kind === "plan" && g.new?.length).pop() || null;
+  }
+
   const api = {
     STATUS, GATE_KIND, MS_STATUS, NOTE_KEYS, plainName, agentName, clock, stamp, ago, duration, shownOf, messageSections, messageText,
     messageStatus, messageTone, isNotice, agentTags, preferredModel, preferredNotice, fallbackNotice, agentIssue, pairOf, switchStatus, jobStatus, workerActions, sortedMessages, mergeMessages, talkLog,
-    openGates, runState, answeredWaiting, gateAnswer, newId, backoff, applyChoice, efforts, markdown, preview, talkSoundUpdate, talkSoundFor,
+    openGates, runState, pendingPlan, answeredWaiting, gateAnswer, newId, backoff, applyChoice, efforts, markdown, preview, talkSoundUpdate, talkSoundFor,
     progress, checklistRows, orderedChecklist, LEVELS, MESSAGE_PAGE, LIST_PAGE, messageLevel, latest, pageQuery, shortModel, characterSize,
     messageException, awaitsAnswer, statusHint, groupReplies, activityTime,
   };

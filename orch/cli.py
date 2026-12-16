@@ -732,6 +732,11 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--version", action="version", version=f"orch {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
+    from .remote_job import add_arguments, cmd_remote_job
+    p = sub.add_parser("remote-job", help="launch a registered remote job with automatic completion records")
+    add_arguments(p)
+    p.set_defaults(func=cmd_remote_job)
+
     p = sub.add_parser("init", help="write an example config, or --project: a .orch folder for this project")
     p.add_argument("path", nargs="?", default="orch.yaml", help="config file, or the project root with --project")
     p.add_argument("--project", action="store_true", help="scaffold <path>/.orch with manager, critic, worker folders")

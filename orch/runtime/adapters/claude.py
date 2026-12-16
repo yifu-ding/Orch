@@ -234,6 +234,7 @@ class ClaudeAdapter(BaseAdapter):
         self._fg: Set[str] = set()
         self._tasks: Dict[str, Job] = {}
         self._cmds: Dict[str, str] = {}  # tool_use_id -> command
+        self._descriptions: Dict[str, str] = {}  # tool_use_id -> the worker's explanation
         self._stamps: Dict[str, float] = {}  # tool_use_id -> when the assistant called it
         self._ended_at: Dict[str, float] = {}
         self._qseen: Set[str] = set()  # Qwen: its jobs seen in the stream
@@ -691,7 +692,7 @@ class ClaudeAdapter(BaseAdapter):
         command = self._cmds.get(use, "")
         label = (command or e.get("description") or tid).replace("\n", " ")[:200]
         job = Job(job_id(self._agent, tid), self._agent, label, started=self._stamps.get(use) or self.clock.now(),
-                  command=command)
+                  command=command, description=self._descriptions.get(use) or str(e.get("description") or ""))
         self._tasks[job.id] = job
         return [self._ev(JobStarted, job=job)]
 
@@ -810,6 +811,7 @@ class ClaudeAdapter(BaseAdapter):
         i = block.get("input") if isinstance(block.get("input"), dict) else {}
         if i.get("command"):
             self._cmds[use] = str(i["command"])
+            self._descriptions[use] = str(i.get("description") or "")
 
     # --------------------------------------------------------------------------------------------- result
 
@@ -1092,6 +1094,7 @@ class QwenAdapter(ClaudeAdapter):
         return json.dumps({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}})
 
     def _tool_use(self, use: str, block: Dict[str, Any]) -> None:
+        super()._tool_use(use, block)
         i = block.get("input") if isinstance(block.get("input"), dict) else {}
         if block.get("name") == "run_shell_command" and i.get("is_background"):
             self._pending[use] = str(i.get("command", ""))
@@ -1104,7 +1107,8 @@ class QwenAdapter(ClaudeAdapter):
         jid = job_id(self._agent, m.group(1))
         command = self._pending.pop(use)
         job = Job(jid, self._agent, command.replace("\n", " ")[:200],
-                  started=self._stamps.get(use) or self.clock.now(), command=command)
+                  started=self._stamps.get(use) or self.clock.now(), command=command,
+                  description=self._descriptions.get(use, ""))
         self._qseen.add(jid)
         self._tasks[jid] = job
         return [self._ev(JobStarted, job=job)]

@@ -13,6 +13,55 @@ when several milestones are active. Automatic progression waits for all active m
 The dashboard's **Task flow ↗** page shows the milestone graph: edit connections, reorder stages, and rearrange each
 milestone's task board without touching what the critic has ticked.
 
+Worker **Details** shows a sentence explaining each background job beneath its ID. Workers write it in the user's
+language using the tool's `description` field, or a leading `# job: explanation` command comment when unavailable.
+For polling jobs the sentence includes the interval and exit condition. Explanations persist across restarts.
+
+For new remote background jobs, use the registered launcher:
+
+```sh
+orch remote-job --run-dir /absolute/current/orch/run --agent worker-1 \
+  --host H20 --cwd /absolute/project --receipt-dir /approved/data/path/orch-jobs \
+  --description 'Run one training step and save its result.' -- python3 train.py --steps 1
+```
+
+The launcher waits for Orch to acknowledge registration **before** starting SSH. It creates a unique token and
+remote directory, starts an independent Python supervisor, then returns the job ID, remote PID, receipt and log paths.
+The supervisor survives SSH disconnects, waits for the command to exit, and atomically writes `receipt.json` on
+success, failure, or a handled termination signal. Output goes to `output.log`. Python 3 is required on the remote host;
+the training script needs no changes. Worker prompts and round reminders include the exact launcher path, run and
+worker ID, so this also works from a development checkout outside the worker's working directory.
+
+Run the actual command in the foreground inside the wrapper: do not use `nohup`, `&`, or another detached launcher.
+For shell setup and pipelines, use `-- bash -lc '...'` and `set -o pipefail` where needed. Run the launcher itself in
+the foreground too; Orch already owns the background job. Choose an approved data directory for logs and receipts.
+Local launch records live under `<run>/remote-launches/<token>.json`. If SSH times out, launch is **unconfirmed**:
+the job stays registered, its completion is still checked, and the launcher never automatically retries or invents
+a completion result. Inspect the returned remote receipt/log before retrying. A machine crash or SIGKILL can prevent
+the supervisor from writing a receipt; the existing monitor remains responsible for these cases. Stopping the local
+launcher or worker does not stop this detached remote command; use the returned remote PID when stopping it explicitly.
+
+Remote jobs can finish even when their local SSH transport hangs. For existing custom launchers, manually register
+a completion file in the command:
+
+```sh
+# job: Train one step on H20 and save its result.
+# job-receipt: {"host":"H20","path":"/absolute/unique-run/receipt.json","token":"unique-job-token"}
+ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=3 H20 'python3 /absolute/unique-run/run.py'
+```
+
+The remote runner writes its receipt **after the work and cleanup finish**, including failure exits:
+`{"job_token":"unique-job-token","returncode":0,"finished":1796827242.63}`. Use a new token and directory for each job.
+Orch checks registered receipts every 60 seconds in bounded background threads. A matching completed receipt ends
+the logical job and wakes its worker once, even if the CLI still lists SSH as running. Details shows both facts and
+the last check/error. Missing, malformed, mismatched or unreachable receipts keep the job waiting. Orch does not
+terminate SSH or rerun the remote command.
+
+An existing job can be bound through `POST /api/command` with `type: WatchJobReceipt`, `id`, `job_id`, `host`, `path`
+and optional `token`. Legacy receipts without a token must have a numeric finish time after the job's start; their
+`returncode` or `exit_code` must be an integer. Bind only that job's known completion file. Bindings, results and
+wakeup receipts survive coordinator restarts.
+
 ```
             you ◀──── plan, rubric & milestone approvals, questions, pauses
              │
@@ -110,8 +159,7 @@ retry_waits: [60, 120, 240]     # seconds before each retry on the same model (u
 fallback_cooldown: 18000        # seconds (5 h) on a working backup before returning to the primary model
 ```
 
-- `models`: each entry accepts `backend`, `backend_options`, `env` (`$VARS` are expanded from your shell), and
-  `retries`.
+- `models`: each entry accepts `backend`, `backend_options`, `env` (`$VARS` are expanded from your shell), `retries`, and an optional dashboard `label`. In a running project, **Reload settings** reloads model definitions and agent model choices. Current sessions and jobs continue.
 - `retry_waits`: wait durations before retrying a transient API failure on the same model, before trying the
   agent's backups in order. Billing errors and missing CLIs skip straight to a backup that avoids them.
 - `fallback_cooldown`: how long an agent stays on a backup that succeeded before automatically returning to its main
@@ -248,6 +296,22 @@ Start the dashboard with `orch run --serve [--open]` or inspect saved runs any t
   `.orch/settings.yaml`, or switch to one of its backups. Orch smoke-tests the choice in a temporary session first,
   switches when the agent is idle (or forces a switch on request), updates `agent.yaml`, and either continues the
   session (when `backend` and `*_BASE_URL` match) or writes a short handover into a new session.
+  The same window edits the ordered backup list and each backup's effort. Add or remove entries and select
+  **Save** to persist them without changing the current session. **Test connection** runs only on click,
+  shows its result on that entry, and never prevents saving. Effort overrides are stored in `backup_efforts`.
+  **probe** discovers the selected model's effort levels. Until a successful probe, the full
+  list is gray and marked **Effort levels are not validated**. Validated models offer only discovered levels;
+  results persist per model and provider route in `.orch/effort-probes.yaml`, including across controller restarts.
+  Gemini effort suffixes are shown separately in the picker and reassembled for the CLI. Discovery reads model
+  metadata without generating text when available. Anthropic-compatible routes without effort metadata use small
+  parameter probes capped at one output token each; network, authentication, and quota failures do not validate
+  or erase capabilities. If a route accepts an invalid control value, Orch still tests every candidate and saves
+  an **Accepted / Rejected** table. These completed probes show selectable levels compatible with the CLI, while
+  explaining that successful requests do not confirm that the effort setting takes effect. Acceptance results
+  persist too; they are not labeled as verified capabilities.
+  Probes run in the controller's background and continue after closing the model window or refreshing the page.
+  Their progress and results appear when the window is reopened. Claude routes also inherit the Claude user,
+  project, local and explicitly selected settings, including CC Switch proxy addresses.
 - **Terminal take-over**: copies `orch terminal <project> <agent>` to open the agent's live session in your terminal
   with its model, effort, and system prompt. Orch holds incoming messages while the terminal is open, shows the
   waiting message count on the dashboard, and provides a take-back button. Taking over the manager or critic opens a

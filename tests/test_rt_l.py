@@ -52,6 +52,14 @@ class EngineTest(unittest.TestCase):
     def chat(self, engine, id, agent="worker-1"):
         return engine.submit(C.Chat(agent, self.clock.now(), id, text=id))
 
+    def test_audit_waits_for_its_model_probe(self):
+        _, auditor = self.cli("auditor")
+        engine = self.engine([auditor])
+        snap = engine.store.snapshot()
+        snap.agents[auditor.id].switch = C.Switch(auditor.id, CLAUDE, step=C.SwitchStep.TESTING)
+        self.assertIn("model is being changed", engine._audit(snap))
+        self.assertFalse(engine.store.snapshot().run.audit_running)
+
     def test_compact_worker_command(self):
         cli, worker = self.cli()
         engine = self.engine([worker])
@@ -334,6 +342,74 @@ class EngineTest(unittest.TestCase):
         engine = self.engine([agent("worker-1")], list_models=False,
                              models={"gpt": {"backend": "codex", "backend_options": {"model": "gpt-5.5", "effort": "high"}}})
         self.assertEqual([(m.id, m.backend, m.model) for m in engine.store.snapshot().catalog], [("gpt", "codex", "gpt-5.5")])
+
+    def test_resuming_reloads_configured_backups_without_switching_the_active_model(self):
+        initial = C.Choice("claude", model="model", model_id="main")
+        work = snapshot(agents={"worker-1": agent("worker-1", choice=initial)})
+        work.run.workspace = str(self.path)
+        file = self.path / ".orch" / "agents" / "worker-1" / "agent.yaml"
+        file.parent.mkdir(parents=True)
+        file.write_text("model: main\n")
+        settings = {"list_models": False, "models": {
+            "main": {"label": "z-provider/model", "backend_options": {"model": "model"}},
+            "backup": {"label": "a-provider/model", "backend_options": {"model": "model"},
+                       "env": {"ANTHROPIC_BASE_URL": "https://backup.test"}},
+        }}
+        first = Engine(self.path, self.clock, {}, settings, [])
+        first.start(work)
+        first.close()
+        file.write_text("model: main\nbackup: backup\n")
+        resumed = self.engine(modules=[], **settings)
+        saved = resumed.store.snapshot()
+        self.assertEqual([c.model_id for c in saved.agents["worker-1"].choices], ["main", "backup"])
+        self.assertEqual(saved.agents["worker-1"].choice, initial)
+        self.assertEqual([m.label for m in saved.catalog], ["a-provider/model", "z-provider/model"])
+
+    def test_reload_settings_updates_choices_and_keeps_the_current_session(self):
+        cli, worker = self.cli()
+        worker.choice = C.Choice("claude", model="main", model_id="main")
+        worker.choices = [worker.choice]
+        project = self.path / "project"
+        path = project / ".orch" / "agents" / worker.id / "agent.yaml"
+        path.parent.mkdir(parents=True)
+        path.write_text("model: main\n")
+        settings = {"list_models": False, "models": {"main": {"backend_options": {"model": "main"}}}}
+        snapshot_before = snapshot(worker)
+        snapshot_before.run.workspace = str(project)
+        engine = Engine(self.path, self.clock, self.factories, settings)
+        engine.start(snapshot_before)
+        self.addCleanup(engine.close)
+        cli.script(Reply("Ready", after=0))
+        self.assertTrue(self.chat(engine, "start session")["ok"])
+        engine.step()
+        ini = engine.store.snapshot().agents[worker.id]
+        self.assertIsNotNone(ini.proc)
+        self.assertIsNotNone(ini.session)
+        source = project / ".orch" / "settings.yaml"
+        source.write_text("models:\n  main:\n    backend_options: {model: main}\n"
+                          "  backup:\n    label: aaa/backup\n    backend_options: {model: backup}\n")
+        path.write_text("model: main\nbackup: backup\n")
+        board = Board(engine, self.path)
+        def send(kind, id, **kwargs):
+            status, reply = board.command({"type": kind, "id": id, "at": self.clock.now(), **kwargs})
+            self.assertEqual(status, 200)
+            return reply
+
+        self.assertEqual([m["id"] for m in board.dashboard_state()["catalog"]], ["main"])
+        self.assertTrue(send("ReloadSettings", "load")["ok"])
+        self.assertEqual([m["id"] for m in board.dashboard_state()["catalog"]], ["backup", "main"])
+        after = engine.store.snapshot()
+        self.assertEqual([m.label for m in after.catalog], ["aaa/backup", "main"])
+        self.assertEqual([c.model_id for c in after.agents[worker.id].choices], ["main", "backup"])
+        self.assertEqual(after.agents[worker.id].choice, ini.choice)
+        self.assertEqual(after.agents[worker.id].proc, ini.proc)
+        self.assertEqual(after.agents[worker.id].session, ini.session)
+        source.write_text("models: [\n")
+        self.assertFalse(send("ReloadSettings", "bad-yaml")["ok"])
+        source.write_text("models: {}\n")
+        self.assertFalse(send("ReloadSettings", "active-removal")["ok"])
+        self.assertEqual(engine.store.snapshot().catalog, after.catalog)
+        self.assertTrue(send("ChooseModel", "pick", agent=worker.id, model_id="backup")["ok"])
 
     def test_MSG_1_writing_capabilities(self):
         for while_writing in (True, False):
@@ -727,6 +803,18 @@ class EngineTest(unittest.TestCase):
             engine.step()
             self.assertEqual(len(seen), 1)
             self.assertTrue(seen[0].ok)
+
+    def test_display_recognizes_reported_deployment_alias_without_changing_it(self):
+        _, worker = self.cli()
+        worker.choice = C.Choice("claude", model="ccs-claude-agent-plan-my--deepseek-v4.1-flash")
+        worker.actual_model = "deepseek-v4-1-flash-261017"
+        engine = self.engine([worker], [])
+        shown = engine.dashboard_state()["agents"][worker.id]
+        self.assertTrue(shown["reported_matches_choice"])
+        self.assertEqual(shown["actual_model"], worker.actual_model)
+        engine._event(C.ModelReported(worker.id, self.clock.now(), uid="different-model", model="glm-5.4"))
+        shown = engine.dashboard_state()["agents"][worker.id]
+        self.assertFalse(shown["reported_matches_choice"])
 
 
 if __name__ == "__main__":

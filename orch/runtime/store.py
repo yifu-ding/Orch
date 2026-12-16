@@ -40,12 +40,14 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set,
 from ..recorder import Recorder
 from ..report import cost_basis, endpoint_host
 from .models import same_model
+from .job_descriptions import description as job_description
+from . import remote_jobs
 from .contracts import (
-    CONTRACT_VERSION, USER, InterruptTurn, Action, AddWorker, AdvanceSwitch, Agent, AgentEvent, AskManagerToCheck,
-    Assignment, CheckSwitchSession, Checklist, Clock, CloseGate, CloseTerminal, CommandReply, CountRound, Discarded,
+    CONTRACT_VERSION, USER, InterruptTurn, Action, AddWorker, AddRemoteJob, AdvanceSwitch, Agent, AgentEvent, AskManagerToCheck,
+    Assignment, CheckSwitchSession, Checklist, Choice, Clock, CloseGate, CloseTerminal, CommandReply, CountRound, Discarded,
     DiscussionPhase, Drop, DropReason, Ending, Event, FailAgent, Gate, GateKind, GoldenBoard, Hold, HoldAgent, HoldDecision, HoldReason, Intent,
-    IntentState, Job, JobEnded, JobNoticed, JobsChecked, JobStarted, JobState, MarkFailed, MarkLost, Message,
-    MessageStatus, Milestone, ModelChange, ModelReported, OpenGate, OpenTerminal, ProcessExited, ProcRef,
+    IntentState, Job, JobEnded, JobNoticed, JobsChecked, JobStarted, JobState, SetJobDescription, SetJobReceipt, JobReceiptChecked, MarkFailed, MarkLost, Message,
+    MessageStatus, Milestone, ModelChange, ModelInfo, ModelReported, OpenGate, OpenTerminal, ProcessExited, ProcRef,
     PrepareInsertion, QueueModel, Received, RecordDecision, RouteChanged, SwitchSessionChecked, CompactWorkerSession, RefreshSession, Reject, Release, ReleaseAgent, Reply, ReportJob, Resend, ResetSilence,
     RestartSession, Retry, Role, SaveChoice, Send, SendFailed, SessionChange, SessionChanged, SessionRef,
     AssignmentSummary, FixerSchedule, SetDiscussion, SetFinished, SetLifecycle, SetMilestones, SetWatch, Lifecycle, SmokeTest, Snapshot,
@@ -391,7 +393,8 @@ class _Change:
             self._carry(t, a.retry.turn)
         if a.caps.wakes_itself:
             self._learn(t, [j.id for j in self.s.jobs.values()
-                            if j.agent == a.id and j.state == JobState.ENDED and not j.woke])
+                            if j.agent == a.id and j.state == JobState.ENDED and not j.woke
+                            and not (j.receipt and j.receipt.detached)])
         if not t.triggers:
             t.triggers.append(Trigger.USER_CHAT if a.id in self.s.terminals else Trigger.JOB)
         t.draft = t.draft or a.id in self.s.discussions
@@ -556,7 +559,11 @@ class _Change:
     def _add_job(self, job: Job, agent: str, at: float) -> None:
         if job.id in self.s.jobs or job.id in self.store.old_jobs:
             return
-        j = replace(job, agent=job.agent or agent, started=job.started or at, command=redact(job.command))
+        j = replace(job, agent=job.agent or agent, started=job.started or at, command=redact(job.command),
+                    description=job_description(job.command, job.description),
+                    receipt=copy.deepcopy(job.receipt) if job.receipt else remote_jobs.from_command(job.command))
+        if j.receipt:
+            j.receipt.transport_running = j.state == JobState.RUNNING and not j.receipt.detached
         self.s.jobs[j.id] = j
         self.owned.add((id(self.s.jobs), j.id))
         if j.state != JobState.RUNNING:
@@ -568,6 +575,10 @@ class _Change:
 
     def _on_JobEnded(self, ev: JobEnded, a: Agent, at: float) -> None:
         j = self.job(ev.job_id)
+        if j and j.receipt:
+            j.receipt.transport_running = False
+            if j.receipt.status == "completed":
+                return  # the SSH exit cannot replace the verified remote result
         if j and j.state == JobState.RUNNING:
             self._ended(j, JobState.LOST if ev.lost else JobState.ENDED, at, ev.exit_code)
         elif j and not ev.lost:  # found lost, or seen in the list, before its event came
@@ -581,6 +592,10 @@ class _Change:
     def _on_JobsChecked(self, ev: JobsChecked, a: Optional[Agent], at: float) -> None:
         if a is None:
             return
+        listed = {j.id for j in ev.jobs}
+        for old in list(self.s.jobs.values()):
+            if old.agent == a.id and old.receipt and old.id not in listed:
+                self.job(old.id).receipt.transport_running = False
         for seen in ev.jobs:
             j = self.job(seen.id)
             if j is None:
@@ -592,12 +607,34 @@ class _Change:
                 j.woke, j.fallback_sent = False, False
             if not j.command and seen.command:
                 j.command = redact(seen.command)
+            if not j.description:
+                j.description = job_description(seen.command or j.command, seen.description)
+            if not j.receipt:
+                j.receipt = remote_jobs.from_command(seen.command or j.command)
+            if j.receipt:
+                j.receipt.transport_running = seen.state == JobState.RUNNING
             if seen.label and j.label in ("", j.id, j.id.split("/", 1)[-1]):
                 j.label = redact(seen.label)
             j.last_progress = max(j.last_progress, seen.last_progress)
             if (j.state == JobState.RUNNING and seen.state != JobState.RUNNING) or \
                     (j.state == JobState.LOST and seen.state == JobState.ENDED):
                 self._ended(j, seen.state, seen.ended or at, seen.exit_code)
+
+    def _on_JobReceiptChecked(self, ev: JobReceiptChecked, _a: Optional[Agent], at: float) -> None:
+        j = self.job(ev.job_id)
+        result = ev.receipt
+        if not j or not j.receipt or not result or j.receipt.status == "completed" \
+                or remote_jobs.binding(j.receipt) != remote_jobs.binding(result):
+            return
+        if result.status == "completed":
+            result = remote_jobs.validate(result, {"job_token": result.token, "returncode": result.exit_code,
+                                                   "finished": result.finished}, at)
+        j.receipt = replace(result, transport_running=j.receipt.transport_running, error=redact(result.error))
+        if result.status == "completed" and j.state in (JobState.RUNNING, JobState.LOST):
+            if j.state == JobState.LOST:
+                j.woke, j.fallback_sent = False, False
+            self._ended(j, JobState.ENDED, result.finished, result.exit_code)
+            j.ended = result.finished
 
     # commands
 
@@ -803,7 +840,8 @@ class _Change:
 
     def _do_StartSwitch(self, a: StartSwitch) -> None:
         g = self.agent(a.switch.agent)
-        if g is None or (g.switch and g.switch.step in OPENING):
+        fresh = a.switch.forced and a.switch.new_session and a.switch.new is None
+        if g is None or (g.switch and g.switch.step in OPENING and not fresh):
             return
         g.switch = None if a.cancel else replace(a.switch, created=a.switch.created or self.now,
                                              step_at=a.switch.step_at or self.now)
@@ -854,6 +892,26 @@ class _Change:
             g.failed_why = a.why or "failed"
 
     # workers and jobs
+
+    def _do_AddRemoteJob(self, a: AddRemoteJob) -> None:
+        if a.job:
+            self._add_job(a.job, a.job.agent, self.now)
+            job = self.job(a.job.id)
+            if job and job.receipt:
+                # The launcher returns after starting a detached remote supervisor.
+                job.receipt.transport_running = False
+
+    def _do_SetJobDescription(self, a: SetJobDescription) -> None:
+        job = self.job(a.job_id)
+        if job:
+            job.description = job_description("", a.description)
+
+    def _do_SetJobReceipt(self, a: SetJobReceipt) -> None:
+        job = self.job(a.job_id)
+        if job and a.receipt:
+            detached = bool(job.receipt and job.receipt.detached)
+            job.receipt = replace(a.receipt, detached=detached,
+                                  transport_running=job.state == JobState.RUNNING and not detached)
 
     def _do_AddWorker(self, a: AddWorker) -> None:
         if a.agent.id not in self.s.agents:  # ids are never reused
@@ -1273,6 +1331,13 @@ class Store:
                 setattr(c.s, k, [_take(x) for x in v] if isinstance(v, (list, tuple)) else
                         _take(v) if hasattr(v, "__dataclass_fields__") else v)
 
+    def configure_models(self, catalog: List[ModelInfo], choices: Dict[str, List[Choice]]) -> None:
+        """Publish the menu and configured choices together, keeping active sessions intact."""
+        with self._mutex, self._change() as c:
+            c.s.catalog = [_take(item) for item in catalog]
+            for aid, options in choices.items():
+                c.known(aid).choices = [_take(choice) for choice in options]
+
     def add_agent(self, agent: Agent) -> None:
         """An agent of the config; a known id stays as it is."""
         with self._mutex, self._change() as c:
@@ -1396,6 +1461,7 @@ class Store:
             out.append(m)
         out.sort(key=lambda m: m.seq)
         return out[-limit:] if limit else out, bool(limit) and len(out) > limit
+
 
     # --------------------------------------------------------------------------------------- writing
 

@@ -261,7 +261,7 @@
       const v = a[k];
       if (k === "class") e.className = v;
       else if (k === "on") Object.keys(v).forEach(ev => e.addEventListener(ev, v[ev]));
-      else if (k === "data") Object.keys(v).forEach(d => { e.dataset[d] = v[d]; });
+      else if (k === "data") Object.keys(v || {}).forEach(d => { e.dataset[d] = v[d]; });
       else if (k === "value") e.value = v;
       else if (v === true) e.setAttribute(k, "");
       else if (v !== false && v !== null && v !== undefined) e.setAttribute(k, String(v));
@@ -283,7 +283,7 @@
     return node;
   }
   function spanNodes(list) {
-    return list.map(s => s.t === "math" ? equation(s) : s.t === "code" ? h("code", {}, s.s) : (s.t === "b" || s.t === "i") ? h(s.t, {}, spanNodes(s.children))
+    return list.map(s => s.t === "math" ? equation(s) : s.t === "code" ? h("code", {}, s.s) : (s.t === "b" || s.t === "i" || s.t === "del") ? h(s.t, {}, spanNodes(s.children))
       : s.t === "report" ? h("button", { type: "button", class: "link", on: { click: () => showFullReport(s.turn) } }, "Full report")
       : s.t === "path" ? h("button", { type: "button", class: "link file-path", title: "Copy path " + (s.path || s.s),
         "aria-label": "Copy path " + s.s + (s.path ? " (" + s.path + ")" : ""), on: { click: () => copyPath(s.path || s.s) } }, s.s)
@@ -456,7 +456,7 @@
       if (reply.choices && reply.choices.length) {
         const c = await choose(reply);
         busy(btn, false);
-        return c ? submit(L.applyChoice(body, c, L.newId()), btn) : reply;
+        return c ? submit(L.applyChoice(body, c, L.newId()), btn, batch, endpoint) : reply;
       }
       if (batch) return reply; // The batch reports progress and refreshes the board once.
       if (reply.queued) toast("Sent to the Orch that runs this project.");
@@ -605,6 +605,7 @@
     const stopped = agentList().some(a => a.stopped_by_user && a.lifecycle === "open");
     const bits = (status, label) => h("span", { class: "state-label" }, h("span", { class: "dot status-" + status, "aria-hidden": "true" }), label);
     const viewing = !!(S.viewer && !S.viewer.orch_running);
+    $("reloadsettingsbtn").hidden = viewing;
     const state = L.runState(S);
     paint($("runstate"), JSON.stringify([S.finished, state.status, state.label, stopped, viewing]), () => [
       viewing ? h("span", { class: "state-label", title: "Shown with orch serve and no Orch runs it: it can be read; start it with orch run --resume to change it" },
@@ -616,6 +617,8 @@
     const vText = v && c ? `v${v} (${c})` : c || (v ? `v${v}` : "");
     if (ver) { ver.textContent = vText; ver.hidden = !vText; if (vText) ver.title = `Orch ${vText}`; }
     const nb = $("nightbtn"); nb.classList.toggle("on", !!S.night); nb.setAttribute("aria-pressed", S.night ? "true" : "false");
+    nb.textContent = S.night ? "🌙 Night mode" : "Night mode";
+    nb.setAttribute("aria-label", S.night ? "Night mode on" : "Night mode off");
     $("stopbtn").textContent = stopped ? "Start agents" : "Stop agents";
     $("stopbtn").dataset.mode = stopped ? "start" : "stop";
     $("stopbtn").classList.toggle("danger-text", !stopped);
@@ -702,8 +705,8 @@
     mdInto(box, blocks.filter((_, i) => keys[i] === null || latest.get(keys[i]) === i));
     return box;
   }
-  function gateCard(g) {
-    const key = "gate:" + g.id, box = h("div", { class: "gate" });
+  function gateCard(g, onAnswered) {
+    const key = "gate:" + g.id, box = h("div", { class: "gate", id: onAnswered ? "review-gate-" + g.id : "gate-" + g.id });
     for (const [sender, body] of g.context || []) {
       box.append(h("div", { class: "rec" }, h("div", { class: "k" }, "From " + nm(sender)), md(body)));
     }
@@ -722,7 +725,10 @@
     if (g.kind === "milestone_change") {
       box.append(h("div", { class: "side2" }, h("div", {}, h("h3", {}, "Now"), msList(g.old || [])), h("div", {}, h("h3", {}, "Proposed"), msList(g.new || []))));
     }
-    const send = (how, ev) => cmdGate(g, how, ev.currentTarget, key);
+    const send = async (how, ev) => {
+      const r = await cmdGate(g, how, ev.currentTarget, key);
+      if (r?.ok && onAnswered) onAnswered();
+    };
     if (g.options.length) {
       box.append(h("div", { class: "opts" }, g.options.map((o, i) => h("button", { type: "button", on: { click: ev => send({ option: i }, ev) } }, inlineCode(o)))));
     }
@@ -740,11 +746,18 @@
   async function cmdGate(g, how, btn, key) {
     const r = await submit(Object.assign(L.gateAnswer(g, how), { id: L.newId() }), btn);
     if (r && r.ok) clearDraft(key);
+    return r;
+  }
+  function reviewPlan() {
+    const proposal = L.pendingPlan(S);
+    if (!proposal) { toast("This plan is no longer awaiting approval."); return; }
+    modal("Review plan", close => gateCard(proposal, () => close(true)),
+      [{label: "Close", value: false}]);
   }
   function renderNeeds() {
     const open = L.openGates(S.gates), sec = $("needs");
     sec.hidden = !open.length;
-    paint(sec, JSON.stringify(open), () => open.length ? [h("h2", {}, "Needs you"), open.map(gateCard)] : []);
+    paint(sec, JSON.stringify(open), () => open.length ? [h("h2", {}, "Needs you"), open.map(g => gateCard(g))] : []);
   }
 
   // team
@@ -812,7 +825,8 @@
   }
   function activeJobs(id) {
     return Object.values(S.jobs || {}).filter(j => j.agent === id &&
-      (j.state === "running" || (j.state === "lost" && !j.woke && !j.stopped_by_user)))
+      (j.state === "running" || (j.state === "lost" && !j.woke && !j.stopped_by_user) ||
+       (j.receipt?.status === "completed" && j.receipt.transport_running)))
       .sort((x, y) => x.started - y.started);
   }
   function agentStatusDot(a, jobs) {
@@ -829,6 +843,18 @@
   function agentModel(a) {
     return a.actual_model || selectedModel(a);
   }
+  function choiceDisplay(c = {}) {
+    const entry = (S.catalog || []).find(m => c.model_id ? m.id === c.model_id :
+      c.model && m.backend === c.backend && m.model === c.model && (m.provider || "") === (c.provider || ""));
+    return (entry?.backend === "agy" ? modelOption(entry) : entry?.label) || L.shortModel(c.model || c.label || "").replace(/^ccs-claude-[\w-]+--/, "");
+  }
+  function agentModelDisplay(a) {
+    const c = a.choice || {}, reported = a.actual_model;
+    const bare = model => String(model || "").replace(/^ccs-claude-[\w-]+--/, "").replace(/\[1M\]$/, "");
+    if (a.reported_matches_choice === true || !reported || reported === selectedModel(a) || bare(reported) === bare(c.model))
+      return choiceDisplay(c);
+    return L.shortModel(reported).replace(/^ccs-claude-[\w-]+--/, "");
+  }
   function modelDescription(a) {
     const selected = selectedModel(a);
     if (!a.actual_model) return "Selected model: " + selected;
@@ -838,12 +864,16 @@
     return "Last reported by CLI: " + a.actual_model +
       (selected && a.actual_model !== selected && a.actual_model !== a.choice?.model ? " · Selected model: " + selected : "");
   }
+  function agentEffort(a) {
+    const choice = a.choice || {}, suffix = choice.backend === "agy" ? choice.model?.match(/-(none|minimal|low|medium|high|xhigh|max|ultra)$/)?.[1] : "";
+    return choice.effort || suffix || "Default";
+  }
   function retryNowButton(a) {
     return h("button", { type: "button", class: "sm", on: {
       click: act("RetryAgent", { agent: a.id, retry_until: a.retry.until }) } }, "Retry now");
   }
   function agentCard(a) {
-    const name = nm(a.id), role = ROLE[a.role] || "", status = agentSummaryState(a), model = agentModel(a);
+    const name = nm(a.id), role = ROLE[a.role] || "", status = agentSummaryState(a), model = agentModelDisplay(a);
     const jobs = activeJobs(a.id), job = jobs[jobs.length - 1];
     const opened = openAgents.has(a.id), panelId = "agent-summary-" + a.id;
     const panel = h("div", { class: "agent-body", id: panelId });
@@ -864,8 +894,9 @@
         h("span", { class: "agent-state", title: status }, status, lastActivity(a)),
         a.waiting ? h("span", { class: "agent-count", title: a.waiting + " message(s) wait for " + name }, String(a.waiting)) : null);
     const tags = agentTags(a), assignment = a.assignment?.line;
-    if (model) panel.append(h("div", { class: "agent-meta" },
-      h("span", { class: "model-name", title: modelDescription(a) }, L.shortModel(model))));
+    panel.append(h("div", { class: "agent-meta" },
+      model ? h("span", { class: "model-name", title: modelDescription(a) }, model) : null,
+      h("span", { class: "agent-when", title: "Effort", "aria-label": "Effort: " + agentEffort(a) }, agentEffort(a))));
     if (tags.length) panel.append(renderAgentTags(a, tags));
     if (assignment) panel.append(h("div", { class: "agent-line inline-assignment" },
       assignmentTag(), h("span", { class: "assignment-preview" }, assignment)));
@@ -900,7 +931,7 @@
     const t = nowSrv(), status = agentSummaryState(a), model = agentModel(a);
     const body = h("div");
     body.append(h("div", { class: "agent-meta" },
-      model ? h("span", { class: "model-name" }, modelDescription(a)) : null,
+      model ? h("span", { class: "model-name", title: modelDescription(a) }, agentModelDisplay(a)) : null,
       h("span", { class: "agent-when" }, status, activityTime(a) ? [" · ", lastActivity(a)] : null)));
     const tags = agentTags(a);
     if (tags.length) body.append(renderAgentTags(a, tags));
@@ -927,6 +958,15 @@
       h("h4", {}, "Job · ", h("span", { data: j.state === "running" ? { jobstart: j.started } : null }, L.jobStatus(j, t))),
       h("p", { class: "detail-hint" }, "Job ID: ", h("code", {}, j.id),
         j.started ? " · Started " + new Date(j.started * 1000).toLocaleString() : ""),
+      j.description ? h("p", { class: "detail-hint job-description" }, j.description) : null,
+      j.receipt ? h("p", { class: "detail-hint job-receipt" },
+        ({pending: "Remote completion check pending", waiting: "Waiting for remote completion receipt",
+          unreachable: "Remote completion check unavailable", invalid: "Remote receipt rejected",
+          completed: "Remote task finished (exit " + j.receipt.exit_code + ")"})[j.receipt.status] || j.receipt.status,
+        j.receipt.checked_at ? " · Checked " + new Date(j.receipt.checked_at * 1000).toLocaleString() : "",
+        j.receipt.transport_running ? " · SSH command still listed" : "",
+        h("br"), j.receipt.host + ":" + j.receipt.path,
+        j.receipt.error ? [h("br"), j.receipt.error] : null) : null,
       h("pre", {}, j.command || j.label || "No command recorded."),
       !j.command && j.label && j.label.length >= 160 ?
         h("p", { class: "detail-hint" }, "This job has only a saved preview; the original command may be longer.") : null)));
@@ -999,7 +1039,7 @@
     let close;
     const refresh = () => {
       const a = agents()[id], jobs = activeJobs(id), assignment = a && assignmentText(a);
-      paint(box, JSON.stringify([a, unread.get(id), assignment, jobs, listLimit("jobs:" + id), a && agentTags(a), a && agentHealth(a)]), () => a && a.lifecycle !== "deleted"
+      paint(box, JSON.stringify([a, S.catalog, unread.get(id), assignment, jobs, listLimit("jobs:" + id), a && agentTags(a), a && agentHealth(a)]), () => a && a.lifecycle !== "deleted"
         ? agentDetails(a, assignment, jobs, refresh, close) : h("p", {}, "This agent is no longer on the team."));
     };
     const result = await modal(nm(id) + " details", done => { close = done; refresh(); return box; },
@@ -1071,14 +1111,14 @@
     fb.title = folded ? "Show the team" : "Fold the team into a narrow strip";
     fb.setAttribute("aria-label", fb.title);
     fb.textContent = folded ? "‹" : "›";
-    const sig = JSON.stringify([folded, talkFullscreen, [...unread], $("talk").hidden ? null : who, list, S.jobs, t, list.map(a => [assignmentText(a), agentTags(a), agentHealth(a)])]);
+    const sig = JSON.stringify([folded, talkFullscreen, [...unread], $("talk").hidden ? null : who, list, S.catalog, S.jobs, t, list.map(a => [assignmentText(a), agentTags(a), agentHealth(a)])]);
     paint($("team"), sig, () => teamCards(list, agents(), folded ? railDot : agentCard));
     if (!list.length) $("team").textContent = "No agents yet.";
   }
 
   // progress: milestones and the current checklist
   const taskFlow = window.OrchTaskFlow?.create({h, md, logic: L, state: () => old ? null : S,
-    getJson, toast, confirmBox,
+    getJson, toast, confirmBox, reviewPlan,
     openReport: id => reports.open(id),
     saveFlow: fields => cmd("UpdateTaskFlow", fields),
     saveTasks: fields => cmd("UpdateTaskOrder", fields)});
@@ -1108,6 +1148,7 @@
   }
   function renderProgress() {
     const ms = S.milestones || [], ck = S.checklist || {};
+    const proposal = L.pendingPlan(S);
     const scrollLeft = ckRun === S.run.id ? ($("progress").querySelector(".ms")?.scrollLeft || 0) : 0;
     if (ckRun !== S.run.id) {
       ckRun = S.run.id;
@@ -1117,7 +1158,23 @@
     const shown = ms.find(m => m.id === ckPick) || cur || ms.filter(m => m.status === "done").pop() || null;
     const boards = S.checklists || {};
     const boardFor = m => boards[m.id] || (cur && m.id === cur.id ? ck : {});
-    paint($("progress"), JSON.stringify([ms, ck, boards, shown && shown.id, hideDone]), () => {
+    const proposedShown = proposal && (proposal.new.find(m => m.id === ckPick) || proposal.new[0]);
+    const pickProposed = m => { ckPick = m.id; renderProgress(); };
+    paint($("progress"), JSON.stringify([ms, proposal, proposedShown?.id, ck, boards, shown && shown.id, hideDone]), () => {
+      if (proposal) return [
+        h("div", { class: "row" }, h("strong", {}, proposal.new.length + " proposed milestones · Awaiting approval"),
+          h("button", { type: "button", "aria-haspopup": "dialog", on: { click: reviewPlan } }, "Review plan")),
+        h("p", { class: "mute small" }, "The plan is ready to review. Work starts after you approve it in Needs you."),
+        h("ol", { class: "ms" }, proposal.new.map((m, i) => h("li", {
+          class: "mscard ms-pending" + (m.id === proposedShown.id ? " picked" : ""),
+          tabindex: "0", role: "button", "aria-pressed": String(m.id === proposedShown.id),
+          title: "Show this milestone's content below", on: {
+            click: () => pickProposed(m), keydown: ev => {
+              if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); pickProposed(m); }
+            }}},
+          h("div", { class: "ms-top" }, h("span", { class: "ms-num" }, String(i + 1)), h("span", { class: "ms-status" }, "Awaiting approval")),
+          h("div", { class: "t" }, m.title)))),
+        h("div", {class: "ck-body proposed-content"}, h("h3", {}, proposedShown.title), md(proposedShown.text || ""))];
       if (!ms.length) return h("p", { class: "empty" }, "No milestones yet.");
       const [d, n] = L.progress(shown ? boardFor(shown) : ck);
       const pick = m => {
@@ -1728,6 +1785,7 @@
     $("talkfullscreen").setAttribute("aria-pressed", String(talkFullscreen));
     $("talkfullscreen").title = talkFullscreen ? "Close Talk and return to the board" : "Expand Talk and keep Team visible";
     $("talkclose").hidden = talkFullscreen;
+    // The Team sidebar stays interactive, so expanded Talk is not modal.
     $("talkwindow").setAttribute("aria-modal", String(!talkFullscreen));
     renderTeam();
     fitTalkInput();
@@ -2027,6 +2085,62 @@
     } finally { sendingTalk.delete(view || agent); renderTalk(); }
   }
 
+  // Model capabilities belong to a route, not to an agent or a browser tab.
+  const effortProbes = new Map();
+  // Connection tests also run in the controller; this map only bridges the moment after a click.
+  const connectionTests = new Map();
+  function modelOption(m) {
+    if (m.backend !== "agy") return m.label || m.model;
+    return (m.label || m.base_model || m.model).replace(/-(none|minimal|low|medium|high|xhigh|max|ultra)$/, "")
+      .replace(/\s*\((?:none|minimal|low|medium|high|xhigh|max|ultra)\)/ig, "");
+  }
+  function effortPicker(modelId, value, change, refresh, showLabel = true) {
+    const info = (S.catalog || []).find(m => m.id === modelId);
+    const valid = !!info?.effort_validated, probed = valid || !!info?.effort_probed, levels = info?.efforts || [];
+    const selected = levels.includes(value) ? value : levels.includes(info?.default_effort) ? info.default_effort : "";
+    const select = h("select", {"aria-label": "Effort", class: probed ? "" : "effort-unvalidated", disabled: !info || !levels.length},
+      selected ? null : h("option", {value: ""}, probed && !levels.length ? "No selectable effort levels" : "Default effort"),
+      levels.map(e => h("option", {value: e}, e)));
+    select.value = selected;
+    select.addEventListener("change", () => change(select.value));
+    const job = S.effort_probes?.[modelId], pending = effortProbes.get(modelId);
+    const probe = pending?.running ? pending : job ? {running: job.status === "running", ok: job.status === "succeeded", detail: job.shown} : pending;
+    // The button says where the user is in the probe cycle, not just what the action is.
+    const probeLabel = probe?.running ? "Probing…" : probed ? "Probe again" : "Probe";
+    const button = h("button", {type: "button", class: "link effort-probe-link", disabled: !info || !!probe?.running,
+      "aria-label": probed ? "Probe effort levels again" : "Probe effort levels",
+      title: "Reads model metadata first. If unavailable, asks the provider to validate effort values using requests capped at one output token.",
+      on: {click: async () => {
+        const pending = {running: true}; effortProbes.set(modelId, pending); refresh();
+        try {
+          const response = await fetch("api/effort-probe", {method: "POST", headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({model_id: modelId})});
+          const reply = await response.json();
+          if (reply.ok && reply.job) {
+            S.effort_probes = {...S.effort_probes, [modelId]: reply.job};
+            effortProbes.delete(modelId);
+          } else {
+            if (reply.ok && reply.catalog) S.catalog = reply.catalog;
+            effortProbes.set(modelId, {ok: !!reply.ok, detail: reply.shown || reply.error || "Could not probe effort levels."});
+          }
+        } catch (e) { effortProbes.set(modelId, {ok: false, detail: "Could not complete the effort probe. Try again."}); }
+        refresh(); loadState();
+      }}}, probeLabel);
+    // Two states only: probed (the accepted values are what the provider returned) or not probed.
+    const message = probe?.running ? "Probing in the background. You can close this window." :
+      probe && !probe.ok ? probe.detail :
+      !info ? "" :
+      probed ? "Effort levels have been validated" :
+      "Effort levels are not validated";
+    const tone = probe?.running ? "mute" : probe && !probe.ok ? "failed" : probed ? "validated" : "mute";
+    const statusLine = h("div", {class: "effort-probe-line"},
+      message ? h("span", {class: "small effort-validation " + tone, role: "status"}, message) : null, button);
+    const node = h("div", {class: "effort-picker field"}, showLabel ? h("label", {}, "Effort") : null,
+      h("div", {class: "effort-picker-row"},
+        h("div", {class: "effort-picker-controls"}, select), statusLine));
+    return {node, select, status: statusLine};
+  }
+
   // model window
   async function addWorker() {
     const trigger = $("addworker");
@@ -2038,14 +2152,15 @@
     const field = (label, control) => h("label", { class: "batch-field" }, label, control);
     function addRow() {
       const model = h("select", { "aria-label": "Model" }, h("option", { value: "" }, same),
-        cat.map(m => h("option", { value: m.id }, m.label || m.model)));
+        cat.map(m => h("option", { value: m.id }, modelOption(m))));
       const count = h("input", { type: "number", min: 1, max: Number.MAX_SAFE_INTEGER, step: 1, value: "1", required: true });
-      const effort = h("select", { "aria-label": "Effort" }), ef = field("Effort", effort);
+      let effort, row;
+      const ef = h("div");
       function updateEffort() {
-        const options = L.efforts(cat, model.value), def = cat.find(m => m.id === model.value)?.default_effort;
-        effort.replaceChildren(...options.map(e => h("option", { value: e }, e)));
-        if (def && options.includes(def)) effort.value = def;
-        ef.hidden = !options.length;
+        const picker = effortPicker(model.value, effort?.value || "", () => {}, updateEffort);
+        effort = picker.select;
+        if (row) row.effort = effort;
+        ef.replaceChildren(picker.node);
       }
       model.addEventListener("change", updateEffort);
       updateEffort();
@@ -2053,7 +2168,7 @@
         rows.splice(rows.indexOf(row), 1); el.remove(); rows[0].remove.hidden = rows.length === 1;
       } } }, "Remove");
       const el = h("div", { class: "worker-batch" }, field("Model", model), field("Count", count), ef, remove);
-      const row = { model, count, effort, remove };
+      row = { model, count, effort, remove, updateEffort };
       rows.push(row); list.append(el);
       rows[0].remove.hidden = rows.length === 1;
       if (rows.length > 1) model.focus();
@@ -2068,7 +2183,10 @@
       valid: () => rows.every(({ count }) => {
         if (Number.isSafeInteger(Number(count.value)) && Number(count.value) > 0) return true;
         count.focus(); count.reportValidity(); return false;
-      }) }, { label: "Cancel", value: "" }]);
+      }) }, { label: "Cancel", value: "" }], () => rows.forEach(row => {
+        const stamp = JSON.stringify([S.catalog, S.effort_probes]);
+        if (row.effortStamp !== stamp) { row.effortStamp = stamp; row.updateEffort(); }
+      }));
     if (result !== "add") return;
     const total = rows.reduce((n, r) => n + Number(r.count.value), 0);
     let sent = 0, queued = false;
@@ -2092,16 +2210,35 @@
     } finally { trigger.textContent = "Add agent"; busy(trigger, false); loadState(); }
   }
   function openModel(id) {
+    let backupRows = null, backupBase = [], backupDirty = false, backupRev = 0, rowId = 0, savingBackups = false;
+    let applyingBackups = false, applyTargetsOpen = false, applyMessage = "", targetPickerEl = null;
+    const applyTargets = new Set();
+    const saveBackups = async () => {
+      if (savingBackups || applyingBackups || backupRows.some(r => !r.model_id)) return null;
+      savingBackups = true; backupRev++; refresh();
+      try {
+        const r = await cmd("SaveBackups", {agent: id, base: backupBase,
+          backups: backupRows.map(({model_id, effort}) => ({model_id, effort}))});
+        if (r?.ok) { backupBase = r.data.backups; backupDirty = false; }
+        return r;
+      } finally { savingBackups = false; backupRev++; refresh(); }
+    };
     const build = () => {
       const a = S.agents[id]; if (!a) return h("p", {}, "This agent is gone.");
       const k = "model:" + id + ":", cat = S.catalog || [];
       const current = agentModel(a);
-      const matches = c => [c.model, [c.provider, c.model].filter(Boolean).join("/")].includes(current);
+      const matches = c => {
+        const model = c.backend === "agy" && c.effort ? c.model.replace(/-(none|minimal|low|medium|high|xhigh|max|ultra)$/, "") + "-" + c.effort : c.model;
+        return [model, [c.provider, model].filter(Boolean).join("/")].includes(current);
+      };
       const queueOnly = a.switch && (["opening", "confirming"].includes(a.switch.step) ||
         a.switch.step === "handover" && a.switch.handover_by !== a.id);
       const selected = queueOnly && a.actual_model && matches(a.switch.target) ? a.switch.target : a.choice;
       const confirmed = !a.actual_model || matches(selected);
-      const body = [h("p", {}, h("b", {}, "Selected model "), selectedModel(a))];
+      const body = [h("p", {title: selectedModel(a)}, h("b", {}, "Current model: "), choiceDisplay(selected),
+        selected.effort ? h("span", {class: "small mute"}, " · " + selected.effort) : null)];
+      if (a.role === "auditor") body.push(h("p", { class: "mute small" },
+        "Each audit uses a fresh session. The selected model is tested before it applies to the next audit."));
       if (a.can_retry_now) body.push(retryNowButton(a));
       if (a.actual_model && !matches(a.choice))
         body.push(h("p", {}, h("b", {}, "CLI reports "), a.actual_model));
@@ -2122,13 +2259,14 @@
         const candidates = cat.filter(m => m.backend === target.backend && m.model === target.model &&
           (m.provider || "") === (target.provider || ""));
         const defaultId = target.model_id || (candidates.length === 1 ? candidates[0].id : "");
-        const options = [["", "Choose a model"], ...cat.map(m => [m.id, m.label || m.model])];
+        const options = [["", "Choose a model"], ...cat.map(m => [m.id, modelOption(m)])];
         const msel = draftSelect(k + "model", options, defaultId);
-        const effWrap = h("div", { class: "field" });
+        const effHolder = h("div", {class: "switch-effort-select"});
+        const probeWrap = h("div", {class: "switch-probe"});
         const submit = h("button", { type: "button", class: "pri", on: { click: async ev => {
           if (!msel.value) return;
           const r = await cmd("ChooseModel", {agent: id, model_id: msel.value,
-            effort: effWrap.querySelector("select")?.value || "", force: !queueOnly && !!drafts[k + "force"]}, ev.currentTarget);
+            effort: effHolder.querySelector("select")?.value || "", force: !queueOnly && !!drafts[k + "force"]}, ev.currentTarget);
           if (r?.ok) {
             ["model", "effort", "force"].forEach(x => delete drafts[k + x]);
             saveDrafts(); refresh();
@@ -2136,35 +2274,159 @@
         } } }, queueOnly ? (a.queued_model ? "Replace queued switch" : "Queue switch") : "Switch");
         const fillEff = () => {
           submit.disabled = !msel.value;
-          const ef = L.efforts(cat, msel.value);
           const effort = (msel.value === defaultId && target.effort) || cat.find(m => m.id === msel.value)?.default_effort;
-          effWrap.replaceChildren(...flat(ef.length ? [h("label", {}, "Effort"), draftSelect(k + "effort", ef.map(e => [e, e]), effort)] : []));
+          const picker = effortPicker(msel.value, drafts[k + "effort"] ?? effort, value => {
+            drafts[k + "effort"] = value; saveDrafts();
+          }, () => { backupRev++; refresh(); }, false);
+          effHolder.replaceChildren(picker.select);
+          probeWrap.replaceChildren(picker.status);
         };
         msel.addEventListener("change", () => { delete drafts[k + "effort"]; fillEff(); });
         fillEff();
-        body.push(h("div", { class: "field" }, h("label", {}, "Switch to"), msel), effWrap,
-          queueOnly ? null : h("div", { class: "field" }, draftCheck(k + "force", "Switch now (current work and jobs stop)")), submit);
+        // The model is the wide choice; effort is short, so they share one row and the probe status sits under it.
+        body.push(h("div", {class: "switch-row"},
+          h("div", {class: "field switch-model"}, h("label", {}, "Switch to"), msel),
+          h("div", {class: "field switch-effort"}, h("label", {}, "Effort"), effHolder)),
+          probeWrap,
+          queueOnly || a.role === "auditor" ? null : h("div", {class: "field" }, draftCheck(k + "force", "Switch now (current work and jobs stop)")), submit);
       } else body.push(h("p", { class: "mute" }, "No models are listed yet."));
-      if (a.choices.length > 1 || a.choice.name) {
-        body.push(h("h3", { style: "margin-top:14px" }, "Backups"));
-        const activeOption = confirmed ? a.choices.find(c =>
-          ["backend", "provider", "model", "effort", "name"].every(key => (c[key] || "") === (selected[key] || ""))) :
-          a.choices.find(c => c.backend === selected.backend && matches(c));
-        a.choices.forEach(c => {
-          const cur = c === activeOption;
-          const name = c.label || L.shortModel(c.model), source = [c.backend, c.provider].filter(Boolean).join(" / ");
-          body.push(h("div", { class: "opt" + (cur ? " cur" : "") },
-            h("span", { class: "grow", title: c.model }, c.name ? name : "Main · " + name, source ? h("small", { class: "mute model-source" }, source) : null),
-            cur && !(queueOnly && !matches(a.switch.target)) ? h("span", { class: "mute small" }, a.actual_model ? "in use" : "selected") :
-            h("button", { type: "button", class: "sm", on: { click: ev => cmd("ChooseModel", { agent: id, backup: c.name || "", model_id: "", force: !queueOnly && !!drafts[k + "force"] }, ev.currentTarget) } }, queueOnly ? "Queue" : "Use")));
-        });
+      if (backupRows === null) {
+        backupBase = (a.choices || []).slice(1).map(c => ({model_id: c.model_id, effort: c.effort || ""}));
+        backupRows = backupBase.map(c => ({...c, key: ++rowId, test: null}));
       }
+      const backupList = h("div", {class: "backup-list"});
+      const markDirty = () => { backupDirty = true; save.disabled = savingBackups || applyingBackups || backupRows.some(r => !r.model_id); };
+      const add = h("button", {type: "button", class: "sm", disabled: applyingBackups || savingBackups, on: {click: () => {
+        backupRows.push({key: ++rowId, model_id: "", effort: "", test: null});
+        backupDirty = true; backupRev++; refresh();
+      }}}, "+ Add");
+      const save = h("button", {type: "button", class: "sm pri", disabled: !backupDirty || savingBackups || applyingBackups || backupRows.some(r => !r.model_id),
+        on: {click: saveBackups}}, savingBackups ? "Saving…" : "Save");
+      backupRows.forEach((row, index) => {
+        const model = h("select", {"aria-label": "Backup model " + (index + 1), disabled: applyingBackups || savingBackups},
+          h("option", {value: ""}, "Choose a model"), cat.map(m => h("option", {value: m.id}, modelOption(m))));
+        model.value = row.model_id;
+        const effortWrap = h("div", {class: "backup-effort-control"});
+        const probeWrap = h("div", {class: "backup-effort-status"});
+        const fill = () => {
+          const picker = effortPicker(row.model_id, row.effort, value => {
+            row.effort = value; markDirty(); backupRev++; refresh();
+          }, () => { backupRev++; refresh(); }, false);
+          picker.select.setAttribute("aria-label", "Backup effort " + (index + 1));
+          if (applyingBackups || savingBackups) picker.select.disabled = true;
+          if (row.effort !== picker.select.value) {
+            const info = cat.find(m => m.id === row.model_id);
+            if (row.effort && (info?.effort_validated || info?.effort_probed)) { backupDirty = true; save.disabled = false; }
+            row.effort = picker.select.value;
+          }
+          effortWrap.replaceChildren(picker.select);
+          probeWrap.replaceChildren(picker.status);
+        };
+        fill();
+        const active = selected.model_id === row.model_id && (selected.effort || "") === row.effort;
+        const use = h("button", {type: "button", class: "sm", disabled: !row.model_id || active || savingBackups,
+          on: {click: async ev => {
+            if (backupDirty && !(await saveBackups())?.ok) return;
+            await cmd("ChooseModel", {agent: id, backup: row.model_id}, ev.currentTarget);
+          }}}, active ? "In use" : queueOnly ? "Queue" : "Use");
+        const saved = cat.find(m => m.id === row.model_id);
+        const pendingTest = connectionTests.get(row.model_id), jobTest = S.connection_tests?.[row.model_id];
+        const conn = pendingTest?.running ? pendingTest : jobTest
+          ? {running: jobTest.status === "running", ok: jobTest.status === "succeeded", detail: jobTest.shown} : pendingTest;
+        const connTested = (!!conn && !conn.running) || !!saved?.connection_tested;
+        const status = h("span", {class: "backup-test-status " + (conn?.running ? "pending" : conn ? (conn.ok ? "passed" : "failed") : saved?.connection_tested ? (saved.connection_ok ? "passed" : "failed") : ""),
+          role: "status", title: conn?.detail || saved?.connection_detail || ""},
+          conn?.running ? "Testing…" : conn && !conn.ok ? "Failed · " + conn.detail :
+          saved?.connection_tested ? (saved.connection_ok ? "Connected" : "Failed · " + saved.connection_detail) : "Not tested");
+        const test = h("button", {type: "button", class: "sm", disabled: !row.model_id || !!conn?.running,
+          on: {click: async () => {
+            const testedModel = row.model_id, testedEffort = row.effort;
+            const pending = {running: true}; connectionTests.set(testedModel, pending); backupRev++; refresh();
+            try {
+              const response = await fetch("api/connection-test", {method: "POST", headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({agent: id, model_id: testedModel, effort: testedEffort})});
+              const reply = await response.json();
+              if (reply.ok && reply.job) {
+                S.connection_tests = {...S.connection_tests, [testedModel]: reply.job};
+                connectionTests.delete(testedModel);
+              } else {
+                connectionTests.set(testedModel, {ok: false, detail: reply.shown || reply.error || "Could not start the connection test."});
+              }
+            } catch (e) { connectionTests.set(testedModel, {ok: false, detail: "Could not start the connection test."}); }
+            backupRev++; refresh(); loadState();
+          }}}, conn?.running ? "Testing…" : connTested ? "Test again" : "Test connection");
+        model.addEventListener("change", () => { row.model_id = model.value; row.effort = "";
+          fill(); markDirty(); backupRev++; refresh(); });
+        const remove = h("button", {type: "button", class: "sm quiet backup-remove", title: "Remove backup", "aria-label": "Remove backup " + (index + 1), on: {click: () => {
+          backupRows = backupRows.filter(r => r !== row); backupDirty = true; backupRev++; refresh();
+        }}}, h("span", {"aria-hidden": "true"}, "×"));
+        remove.disabled = applyingBackups || savingBackups;
+        const move = delta => {
+          const at = backupRows.indexOf(row), to = at + delta;
+          if (to < 0 || to >= backupRows.length || applyingBackups || savingBackups) return;
+          [backupRows[at], backupRows[to]] = [backupRows[to], backupRows[at]];
+          backupDirty = true; backupRev++; refresh();
+        };
+        const order = h("div", {class: "backup-order"},
+          h("button", {type: "button", class: "sm quiet", title: "Move backup up", "aria-label": "Move backup " + (index + 1) + " up",
+            disabled: index === 0 || applyingBackups || savingBackups, on: {click: () => move(-1)}}, "↑"),
+          h("button", {type: "button", class: "sm quiet", title: "Move backup down", "aria-label": "Move backup " + (index + 1) + " down",
+            disabled: index === backupRows.length - 1 || applyingBackups || savingBackups, on: {click: () => move(1)}}, "↓"));
+        backupList.append(h("div", {class: "backup-card" + (active ? " active" : "")},
+          h("div", {class: "backup-controls"}, h("span", {class: "backup-number", title: "Fallback order"}, String(index + 1)), model, effortWrap, order, use, remove),
+          h("div", {class: "backup-status-row"}, probeWrap, h("div", {class: "backup-test-group"}, status, test))));
+      });
+      if (!backupRows.length) backupList.append(h("p", {class: "mute small"}, "No backup models. Add one to enable fallback."));
+      const targets = Object.values(S.agents).filter(other => other.id !== id && other.lifecycle !== "deleted");
+      for (const aid of applyTargets) if (!targets.some(other => other.id === aid)) applyTargets.delete(aid);
+      const confirmApply = h("button", {type: "button", class: "sm pri backup-apply-confirm",
+        title: applyingBackups ? "Applying…" : "Confirm", "aria-label": applyingBackups ? "Applying backups" : "Confirm apply backups", "aria-busy": String(applyingBackups),
+        disabled: !applyTargets.size || applyingBackups || savingBackups || backupRows.some(r => !r.model_id),
+        on: {click: async () => {
+          if (!applyTargets.size || applyingBackups || savingBackups || backupRows.some(r => !r.model_id)) return;
+          const selected = [...applyTargets], bases = Object.fromEntries(selected.map(aid => [aid,
+            (S.agents[aid].choices || []).slice(1).map(c => ({model_id: c.model_id, effort: c.effort || ""}))]));
+          const backups = backupRows.map(({model_id, effort}) => ({model_id, effort}));
+          applyingBackups = true; applyMessage = ""; backupRev++; refresh();
+          try {
+            const reply = await cmd("CopyBackups", {agent: id, targets: selected, backups, bases});
+            applyMessage = reply?.shown || reply?.error || "Could not apply backups.";
+            if (reply?.ok) { applyTargets.clear(); applyTargetsOpen = false; }
+          } finally { applyingBackups = false; backupRev++; refresh(); }
+        }}}, h("span", {"aria-hidden": "true"}, applyingBackups ? "…" : "✓"));
+      const targetSummary = h("summary", {}, applyTargets.size ? applyTargets.size + " selected" : "Select roles");
+      const targetPicker = h("details", {class: "backup-target-picker", open: applyTargetsOpen}, targetSummary,
+        h("div", {class: "backup-target-options"}, targets.map(other => {
+          const check = h("input", {type: "checkbox", checked: applyTargets.has(other.id), disabled: applyingBackups || savingBackups,
+            "aria-label": "Apply backups to " + nm(other.id), on: {change: ev => {
+              if (ev.target.checked) applyTargets.add(other.id); else applyTargets.delete(other.id);
+              targetSummary.textContent = applyTargets.size ? applyTargets.size + " selected" : "Select roles";
+              confirmApply.disabled = !applyTargets.size || applyingBackups || savingBackups || backupRows.some(r => !r.model_id);
+            }}});
+          return h("label", {class: "chk"}, check, nm(other.id));
+        })));
+      targetPicker.addEventListener("toggle", () => { applyTargetsOpen = targetPicker.open; });
+      targetPickerEl = targetPicker;
+      body.push(h("section", {class: "backup-editor", "aria-label": "Backup models"},
+        h("div", {class: "backup-heading"}, h("h3", {}, "Backups"),
+          h("div", {class: "row backup-actions"}, add, save),
+          h("div", {class: "backup-apply"}, h("span", {}, "Apply to"), targetPicker, confirmApply)),
+        backupList,
+        applyMessage ? h("p", {class: "small mute", role: "status"}, applyMessage) : null));
       return body;
     };
     const holder = h("div");
-    const refresh = () => paint(holder, JSON.stringify([S.agents[id], S.catalog, !!S.terminals?.[id],
+    const refresh = () => paint(holder, JSON.stringify([S.agents[id], S.catalog, S.effort_probes, S.connection_tests, !!S.terminals?.[id], backupRev,
       dismissedNotice(S.agents[id] || {id}, "preferred")]), build);
-    modal("Model of " + nm(id), holder, [{ label: "Close", value: true }], refresh);
+    // The role list floats over the backup cards; a click anywhere else closes it without reflowing the dialog.
+    const closeTargets = ev => {
+      if (targetPickerEl?.open && !targetPickerEl.contains(ev.target)) {
+        targetPickerEl.open = false; applyTargetsOpen = false;
+      }
+    };
+    document.addEventListener("pointerdown", closeTargets, true);
+    modal("Model of " + nm(id), holder, [{ label: "Close", value: true }], refresh)
+      .finally(() => document.removeEventListener("pointerdown", closeTargets, true));
     refresh();
   }
 
@@ -2195,9 +2457,20 @@
       : [h("p", { class: "mute small" }, "The manager keeps the rules and decisions every agent works by. Your edit goes to all agents."),
         goldText.text ? md(goldText.text) : h("p", { class: "empty" }, "Empty."),
         h("button", { type: "button", class: "sm", on: { click: () => { goldEdit = true; renderSide(); } } }, "Edit")]);
-    paint($("audit"), JSON.stringify([auditText, auditNotes, notesEdit, listLimit("audits")]), () => {
-      if (!auditText) return h("p", { class: "mute" }, "Loading...");
-      return [h("div", { class: "acts" }, h("button", { type: "button", class: "sm", disabled: !!auditText.running, on: { click: act("AuditRun", {}) } }, auditText.running ? "Audit is running" : "Run audit")),
+    const auditor = Object.values(S?.agents || {}).find(a => a.role === "auditor") ||
+      Object.values(S?.agents || {}).find(a => a.role === "critic");
+    const auditing = !!(S?.run?.audit_running || auditText?.running);
+    paint($("audit"), JSON.stringify([auditText, auditNotes, notesEdit, auditor, S.catalog, auditing, listLimit("audits")]), () => {
+      const controls = h("div", { class: "acts" },
+        h("button", { type: "button", class: "sm", disabled: auditing || !!auditor?.switch,
+          on: { click: act("AuditRun", {}) } }, auditing ? "Audit is running" : "Run audit"),
+        auditor ? h("span", { class: "model-name", title: modelDescription(auditor) },
+          choiceDisplay(auditor.choice)) : null,
+        h("button", { type: "button", class: "sm", disabled: !auditor || auditing,
+          title: auditing ? "Wait for the running audit to finish" : "Choose the model for audits",
+          on: { click: () => openModel(auditor.id) } }, "Model"));
+      if (!auditText) return [controls, h("p", { class: "mute" }, "Loading...")];
+      return [controls,
         auditText.report ? md(auditText.report) : h("p", { class: "empty" }, "No audit yet."),
         (auditText.records || []).slice(1, listLimit("audits")).map(a => fold(
           "audit:" + a.id, "Audit from " + L.stamp(a.at, nowSrv()),
@@ -2390,6 +2663,7 @@
       finally { soundNightPending = false; syncTalkSound(); btn.textContent = "Night mode"; renderHeader(); }
     });
     $("stopbtn").addEventListener("click", stopStart);
+    $("reloadsettingsbtn").addEventListener("click", act("ReloadSettings", {}));
     $("updatebtn").addEventListener("click", updateOrch);
     $("runsbtn").addEventListener("click", runs);
     $("addworker").addEventListener("click", addWorker);
