@@ -401,6 +401,7 @@ def _take_update(a: argparse.Namespace, engines: List[Any], port: Optional[int])
 
     config = str(Path(a.config).resolve())
     started = _STARTED_HEAD or update.head()
+    tell("Checking for updates…", state="checking")
     res = update.apply(config)
     if not res.get("ok"):
         tell(f"⬆ update not done: {res.get('error')}", state="failed", error=res.get("error"))

@@ -406,6 +406,10 @@
         h("span", { class: "dot status-closed", "aria-hidden": "true" }), S.finished ? "Finished · saved run, not running" : "Saved run, not running")
       : bits(state.status, state.label),
       stopped ? bits("failed", "Agents stopped") : null]);
+    const ver = $("orchver");
+    const v = S.update?.version || S.run?.version || "", c = S.update?.commit || "";
+    const vText = v && c ? `v${v} (${c})` : c || (v ? `v${v}` : "");
+    if (ver) { ver.textContent = vText; ver.hidden = !vText; if (vText) ver.title = `Orch ${vText}`; }
     const nb = $("nightbtn"); nb.classList.toggle("on", !!S.night); nb.setAttribute("aria-pressed", S.night ? "true" : "false");
     $("stopbtn").textContent = stopped ? "Start agents" : "Stop agents";
     $("stopbtn").dataset.mode = stopped ? "start" : "stop";
@@ -415,6 +419,29 @@
 
   // Notices stay in the timeline. Toast fresh ones once, including just-finished runs.
   const seenNotices = new Set();
+  let lastUpdateKey = null, dismissedUpdateKey = "", awaitingRestart = false;
+  function updateNotice() {
+    const u = S.update, st = u && u.status;
+    if (!st || !st.state) return null;
+    if (st.state === "restarting" && st.new && u.commit && u.commit === st.new) {
+      if (awaitingRestart) { awaitingRestart = false; toast("Orch updated to " + st.new + "."); }
+      return null;
+    }
+    const key = [st.ts || st.at || "", st.state, st.message || st.error || ""].join("|");
+    const fresh = st.ts ? (nowSrv() - st.ts < 60) : false;
+    if (lastUpdateKey === null) {
+      lastUpdateKey = key;
+      if (fresh && st.message) toast(st.message);
+    } else if (key !== lastUpdateKey) {
+      lastUpdateKey = key;
+      dismissedUpdateKey = "";
+      if (st.message) toast(st.message);
+    }
+    if (st.state === "restarting") awaitingRestart = true;
+    if (st.state === "checking" || st.state === "restarting") return { key, cls: "banner info terminal-banner", text: st.message || "Updating Orch…", dismiss: false };
+    if (st.state === "failed" && dismissedUpdateKey !== key) return { key, cls: "banner note terminal-banner", text: st.message || ("Update failed: " + (st.error || "unknown error")), dismiss: true };
+    return null;
+  }
   function renderNotices() {
     const notes = messages().filter(L.isNotice);
     notes.forEach(m => {
@@ -424,7 +451,10 @@
     });
     const terms = Object.keys(S.terminals || {});
     const migration = notes.find(m => m.text.key === "note_migrated");
-    paint($("notices"), JSON.stringify([terms.map(a => [a, (agents()[a] || {}).waiting]), migration && migration.id]), () => [
+    const upd = updateNotice();
+    paint($("notices"), JSON.stringify([terms.map(a => [a, (agents()[a] || {}).waiting]), migration && migration.id, upd && [upd.key, upd.cls, upd.text]]), () => [
+      upd ? h("div", { class: upd.cls }, h("div", { class: "t" }, upd.text),
+        upd.dismiss ? h("button", { type: "button", class: "link", on: { click: () => { dismissedUpdateKey = upd.key; renderNotices(); } } }, "Dismiss") : null) : null,
       terms.map(a => h("div", { class: "banner info terminal-banner" }, h("div", { class: "t" },
         "A terminal is open on " + nm(a) + ". " + ((agents()[a] || {}).waiting || 0) + " message(s) are waiting for it."),
         h("button", { type: "button", class: "link", on: { click: act("TerminalTakeBack", { agent: a }) } }, "Take back"))),
@@ -1920,7 +1950,12 @@
 
   // other dialogs
   async function updateOrch() {
-    if (await confirmBox("Update Orch?", "Orch takes in the new version and restarts. The agents carry on.", "Update")) cmd("UpdateOrch", {});
+    const v = S?.update?.version || S?.run?.version || "", c = S?.update?.commit || "";
+    const cur = v && c ? ` (currently v${v} · ${c})` : c ? ` (currently ${c})` : "";
+    if (await confirmBox("Update Orch?", `Orch takes in the new version and restarts${cur}. The agents carry on.`, "Update")) {
+      const r = await cmd("UpdateOrch", {}, $("updatebtn"));
+      if (r && r.ok) toast("Checking for updates…");
+    }
   }
   async function changeMilestones() {
     const t = draft("changems", "textarea", { rows: 5, "aria-label": "What should change", placeholder: "What should change in the milestones?" });

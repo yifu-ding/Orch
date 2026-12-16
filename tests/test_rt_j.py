@@ -99,6 +99,21 @@ class TestServer(unittest.TestCase):
         time.sleep(B.STATE_TTL + 0.05)
         self.assertGreater(call(self.port, "GET", "/api/state")[1]["rev"], r1)
 
+    def test_update_info_and_status_in_state(self):
+        from orch import update
+        s, st = call(self.port, "GET", "/api/state?view=board")
+        self.assertEqual(s, 200)
+        self.assertIn("version", st["update"])
+        self.assertIn("commit", st["update"])
+        r1 = st["rev"]
+        update.write_status(self.board.run_dir, {"state": "failed", "message": "update not done: dirty"})
+        time.sleep(B.STATE_TTL + 0.05)
+        s2, st2 = call(self.port, "GET", "/api/state?view=board")
+        self.assertEqual(s2, 200)
+        self.assertGreater(st2["rev"], r1)
+        self.assertEqual(st2["update"]["status"]["state"], "failed")
+        self.assertEqual(st2["update"]["status"]["message"], "update not done: dirty")
+
     def test_J4_rev_ignores_the_now_field(self):
         """J4: rev hashes the state without `now`, so a new clock alone does not change it."""
         r1 = call(self.port, "GET", "/api/state")[1]["rev"]

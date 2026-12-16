@@ -570,7 +570,10 @@ global.SC = {
     await new Promise(r => setTimeout(r, 20)); await settle();
     assert.ok($('lost').hidden, 'a reconnect that works in time shows nothing');
   },
-  async header({assert, $, byText, click, lastPost, posts, getState, setReply}) {
+  async header({assert, $, byText, click, lastPost, posts, getState, setState, refresh, setReply}) {
+    const s0 = getState(); s0.update = {version: '0.1.0', commit: 'abc1234'}; setState(s0); await refresh();
+    assert.strictEqual($('orchver').textContent, 'v0.1.0 (abc1234)');
+    assert.strictEqual($('orchver').hidden, false);
     setReply(() => ({ok:true, confirmed:{run:getState().run.id, at:getState().now + 1, night:true}}));
     await click($('nightbtn')); assert.deepStrictEqual([lastPost().type, lastPost().on], ['SetNight', true]);
     assert.strictEqual($('nightbtn').attrs['aria-pressed'], 'true');
@@ -580,6 +583,11 @@ global.SC = {
     await click($('stopbtn')); assert.ok($('dlg').open);
     await click(byText($('dlg-a'), 'Stop agents')); assert.deepStrictEqual([lastPost().type, lastPost().agents], ['StopAgents', []]);
     await click($('updatebtn')); await click(byText($('dlg-a'), 'Update')); assert.strictEqual(lastPost().type, 'UpdateOrch');
+    const s1 = getState(); s1.update = {version: '0.1.0', commit: 'abc1234', status: {state: 'failed', message: 'update not done: dirty', ts: s1.now}};
+    setState(s1); await refresh();
+    assert.ok($('notices').textContent.includes('update not done: dirty'));
+    await click(byText($('notices'), 'Dismiss'));
+    assert.ok(!$('notices').textContent.includes('update not done: dirty'));
     assert.ok(!$('header-actions').textContent.includes('Close'));   // no Close Orch on the page: too easy to hit
   },
   async addWorkerModel({assert, $, byText, click, lastPost}) {

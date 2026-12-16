@@ -163,6 +163,21 @@ def _message_level(m: Message, roles: Dict[str, str]) -> str:
     return "critic" if "critic" in parties else "you"
 
 
+_STARTED_COMMIT: Optional[str] = None
+
+
+def _update_info(run_dir: Path) -> Dict[str, Any]:
+    global _STARTED_COMMIT
+    from .. import __version__, update
+    if _STARTED_COMMIT is None:
+        _STARTED_COMMIT = (update.head() or "")[:7]
+    info: Dict[str, Any] = {"version": __version__, "commit": _STARTED_COMMIT}
+    status = update.read_status(run_dir)
+    if status:
+        info["status"] = status
+    return info
+
+
 def _owner(m: Message) -> str:
     """Whose line a message is on the page: its writer; Orch's messages count toward the one they went to."""
     return m.recipient if m.sender == "orch" else m.sender
@@ -198,6 +213,7 @@ class Board:
             if self._state is None or time.monotonic() - self._at >= STATE_TTL:
                 try:
                     st = self.shown(self.runtime.state())
+                    st["update"] = _update_info(self.run_dir)
                 except Exception:  # the engine is busy or stopping: show the last state
                     if self._state is None:
                         raise
@@ -220,6 +236,7 @@ class Board:
                 return cache["state"]
             try:
                 st = self.shown(read())
+                st["update"] = _update_info(self.run_dir)
             except Exception:
                 if not cache:
                     raise
@@ -610,6 +627,7 @@ class Viewer:
         if not out.get("catalog") and snap.run.workspace:
             out["catalog"] = to_dict(self.catalog(Path(snap.run.workspace)))
         out["viewer"] = {"orch_running": self.orch_running()}
+        out["update"] = _update_info(self.run_dir)
         return out
 
     def catalog(self, workspace: Path) -> List[Any]:

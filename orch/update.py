@@ -69,8 +69,9 @@ def request(run_dir: Path) -> None:
 
 
 def write_status(run_dir: Path, status: Dict[str, Any]) -> None:
-    (Path(run_dir) / STATUS).write_text(json.dumps({**status, "at": time.strftime("%Y-%m-%dT%H:%M:%S")}),
-                                        encoding="utf-8")
+    (Path(run_dir) / STATUS).write_text(
+        json.dumps({**status, "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "ts": time.time()}),
+        encoding="utf-8")
 
 
 def read_status(run_dir: Optional[Path]) -> Dict[str, Any]:
