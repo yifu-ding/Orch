@@ -299,6 +299,13 @@
     const rank = { question: 0, plan: 1, milestone: 1, milestone_change: 1, pause: 2, operational: 3 };
     return g.sort((a, b) => (rank[a.kind] - rank[b.kind]) || (a.opened - b.opened));
   }
+  // headline state of a live run: open gates suppress silence nudges just like paused
+  function runState(snap) {
+    if (snap && snap.finished) return { status: "finished", label: "Finished" };
+    if (snap && snap.paused) return { status: "waiting_job", label: "Paused" };
+    if (openGates(snap && snap.gates).length) return { status: "waiting_job", label: "Needs you" };
+    return { status: "writing static", label: "Running" };
+  }
   // answered, but the answer waits for the other gates (GATE-4)
   function answeredWaiting(gates) {
     return Object.keys(gates || {}).map(k => gates[k]).filter(x => x.closed && !x.withdrawn && !x.sent_in && x.answer);
@@ -487,7 +494,7 @@
   const api = {
     STATUS, GATE_KIND, MS_STATUS, NOTE_KEYS, plainName, agentName, clock, stamp, ago, duration, shownOf, messageSections, messageText,
     messageStatus, messageTone, isNotice, agentTags, pairOf, switchStatus, jobStatus, workerActions, sortedMessages, mergeMessages, talkLog,
-    openGates, answeredWaiting, gateAnswer, newId, backoff, applyChoice, efforts, markdown, preview,
+    openGates, runState, answeredWaiting, gateAnswer, newId, backoff, applyChoice, efforts, markdown, preview,
     progress, LEVELS, MESSAGE_PAGE, LIST_PAGE, messageLevel, latest, pageQuery, shortModel, characterSize,
     messageException, awaitsAnswer, statusHint, groupReplies, activityTime,
   };

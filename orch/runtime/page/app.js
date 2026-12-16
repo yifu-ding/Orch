@@ -400,10 +400,11 @@
     const stopped = agentList().some(a => a.stopped_by_user && a.lifecycle === "open");
     const bits = (status, label) => h("span", { class: "state-label" }, h("span", { class: "dot status-" + status, "aria-hidden": "true" }), label);
     const viewing = !!(S.viewer && !S.viewer.orch_running);
-    paint($("runstate"), JSON.stringify([S.finished, S.paused, stopped, viewing]), () => [
+    const state = L.runState(S);
+    paint($("runstate"), JSON.stringify([S.finished, state.status, state.label, stopped, viewing]), () => [
       viewing ? h("span", { class: "state-label", title: "Shown with orch serve and no Orch runs it: it can be read; start it with orch run --resume to change it" },
         h("span", { class: "dot status-closed", "aria-hidden": "true" }), S.finished ? "Finished · saved run, not running" : "Saved run, not running")
-      : S.finished ? bits("finished", "Finished") : S.paused ? bits("waiting_job", "Paused") : bits("writing static", "Running"),
+      : bits(state.status, state.label),
       stopped ? bits("failed", "Agents stopped") : null]);
     const nb = $("nightbtn"); nb.classList.toggle("on", !!S.night); nb.setAttribute("aria-pressed", S.night ? "true" : "false");
     $("stopbtn").textContent = stopped ? "Start agents" : "Stop agents";

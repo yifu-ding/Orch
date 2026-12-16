@@ -487,7 +487,8 @@ TEXTS: Dict[str, Union[str, Callable[[_Text], str]]] = {
     K.MILESTONE_START: _milestone_start,
     K.SILENCE_CHECK: "Nothing is going on: nobody works, no job runs and no message waits. Find out why, from your task "
                      "board, the last reports, the files and the state of the agents and their jobs, and write the "
-                     "workers or critics what to do so that the work goes on. Ask me only if it really needs me.",
+                     "workers or critics what to do so that the work goes on. Ask me only if it really needs me; if "
+                     "work or the team should wait for me, use <pause>what I need to do</pause>.",
     K.REVIEW_RUBRIC_MISSING: "This milestone has no rubric yet. Set one first, then score against it and decide.",
     K.REVIEW_SCORE_LOW: "Your score of {score} out of 5 is below the pass score of {pass_score}, so the milestone is not "
                         "accepted. Write the workers what to fix.",

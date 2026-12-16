@@ -166,9 +166,9 @@ class TestTexts(unittest.TestCase):
 
     def test_SIL_3_silence_check(self):
         out = texts.words(C.TextRef(TextKey.SILENCE_CHECK, {}), snapshot())
-        for part in ("Find out why", "the state of the agents and their jobs", "write the workers", "Ask me only"):
+        for part in ("Find out why", "the state of the agents and their jobs", "write the workers", "Ask me only",
+                     "<pause>what I need to do</pause>"):
             self.assertIn(part, out)
-        self.assertNotIn("pause", out)  # Orch pauses the work itself after the last check
 
 
     def test_REC_10_the_monitor_sees_the_live_file_and_no_checklist(self):

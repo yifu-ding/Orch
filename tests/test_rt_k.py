@@ -146,6 +146,10 @@ const T = {
                 c: {id: 'c', kind: 'plan', opened: 0, closed: 5, answer: {text: 'x'}, sent_in: '', withdrawn: false}};
     assert.deepStrictEqual(L.openGates(gs).map(g => g.id), ['b', 'a']);
     assert.deepStrictEqual(L.answeredWaiting(gs).map(g => g.id), ['c']);
+    assert.strictEqual(L.runState({finished: true, paused: true, gates: gs}).label, 'Finished');
+    assert.strictEqual(L.runState({finished: false, paused: true, gates: gs}).label, 'Paused');
+    assert.strictEqual(L.runState({finished: false, paused: false, gates: {b: gs.b}}).label, 'Needs you');
+    assert.strictEqual(L.runState({finished: false, paused: false, gates: {c: gs.c}}).label, 'Running');
   },
   choice() {
     const b = L.applyChoice({type: 'WorkerClose', id: 'one', agent: 'worker-1'}, {label: 'x', set: {jobs: 'stop'}}, 'two');
