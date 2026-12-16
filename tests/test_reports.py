@@ -14,6 +14,8 @@ from rt_helpers import RunInfo, milestone, snapshot
 from test_rt_j import call, make
 from orch.runtime import reports, report_history
 
+REQUEST_TEXT = "请让负责这项工作的 worker 按当前进度汇总已有结果，用 report/SKILL.md 写中文报告。"
+
 try:
     from playwright.sync_api import sync_playwright, expect
 except ImportError:
@@ -92,6 +94,29 @@ class TestReports(unittest.TestCase):
         self.assertGreater(receipt["m4"]["report"]["generated_at"], 0)
         self.assertEqual(self.post(id="report2")[0], 409)
         self.assertEqual(len(self.rt.got), 1)
+
+    def test_request_text_uses_the_owner_sentence_for_generate_and_update(self):
+        self.assertEqual(reports.REQUEST, REQUEST_TEXT)
+        board = self.taskboard()
+        self.assertEqual(self.get("/api/reports?run=run1")[1]["request"], REQUEST_TEXT)
+        self.assertEqual(self.post(request=REQUEST_TEXT)[0], 200)
+        command, = self.rt.got
+        self.assertEqual(command.agent, "manager")
+        self.assertIn(REQUEST_TEXT, command.text)
+        self.assertIn("reports/run1/m4.md", command.text)
+        with patch.object(report_history.time, "time", return_value=100):
+            report_history.record(self.root, "run1", "m8", "subpages/Pilot-report.md", "checklist.md")
+        board.write_text(board.read_text().replace("[ ]", "[x]"))
+        latest = self.get(self.url)[1]
+        self.assertTrue(latest["update_available"])
+        self.assertEqual(self.post(milestone="m8", action="update", base=latest["digest"],
+                                  request=REQUEST_TEXT, id="update1")[0], 200)
+        update_command = self.rt.got[-1]
+        self.assertEqual(update_command.agent, "manager")
+        self.assertIn(REQUEST_TEXT, update_command.text)
+        for part in ("corresponding worker", "do not create a new Markdown file", "report/SKILL.md",
+                     "orch.runtime.report_history"):
+            self.assertIn(part, update_command.text)
 
     def test_partial_report_does_not_start_or_finish_work(self):
         for key in ("m7", "m9"):
@@ -250,40 +275,59 @@ const sandbox = {window: win, document: doc, URLSearchParams, console,
   clearInterval: id => intervals.delete(id)};
 vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync(path.join(dir, 'reports.js'), 'utf8'), sandbox);
+const REQUEST = __REQUEST_TEXT__;
 let fresh = {generated_at: 100, update_available: false, update_reason: 'Up to date'};
 const requests = [], state = {run: {id: 'run1'}, agents: {manager: {id: 'manager', role: 'manager'}},
-  milestones: [{id: 'm1', title: 'Results', status: 'current'}]};
+  milestones: [{id: 'm1', title: 'Results', status: 'current'}, {id: 'm2', title: 'Next', status: 'pending'},
+    {id: 'm3', title: 'Blocked', status: 'pending'}]};
 const reports = win.OrchReports.create({h, state: () => state, toast: text => assert.fail(text), md: x => x,
-  getJson: async url => url.startsWith('api/reports?') ? {items: {m1: {status: 'ready'}}, request: 'Write'}
+  getJson: async url => url.startsWith('api/reports?')
+    ? {items: {m1: {status: 'ready'}, m2: {status: 'missing'}, m3: {status: 'blocked'}}, request: REQUEST}
     : url.includes('freshness=1') ? fresh : {...fresh, path: 'reports/run1/m1.md', text: '# Results', digest: 'abc'},
   sendRequest: async fields => {requests.push(fields); return {ok: true};}});
 const settle = async () => {for (let i=0; i<15; i++) await new Promise(r => setImmediate(r));};
 const button = name => doc.body.all().find(el => el.tagName === 'BUTTON' && el.textContent === name);
 (async () => {
   reports.open('m1'); await settle();
-  const update = button('Update Report'), ask = button('Ask for changes');
+  const update = button('Already latest'), ask = button('Ask for changes');
   assert.ok(update && ask); assert.equal(update.disabled, true);
   assert.equal(update.className.includes('report-ask'), true);
   assert.ok(update.parent.children.indexOf(update) < update.parent.children.indexOf(ask));
   fresh = {...fresh, update_available: true};
   for (const tick of intervals.values()) await tick();
   assert.equal(update.disabled, false);
+  assert.equal(update.textContent, 'Update Report');
   update.fire('click'); await settle();
   assert.equal(requests.length, 1); assert.equal(requests[0].action, 'update');
+  assert.equal(requests[0].request, REQUEST);
   assert.equal(requests[0].base, 'abc'); assert.equal(requests[0].milestone, 'm1');
   assert.equal(update.disabled, true);
+  assert.equal(update.textContent, 'Update requested');
   fresh = {...fresh, generated_at: 200, update_available: false};
   for (const tick of intervals.values()) await tick();
   assert.equal(update.disabled, true);
+  assert.equal(update.textContent, 'Already latest');
   fresh = {...fresh, update_available: true};
   for (const tick of intervals.values()) await tick();
   assert.equal(update.disabled, false);
+  assert.equal(update.textContent, 'Update Report');
   button('Close').fire('click'); assert.equal(intervals.size, 0);
+  for (const id of ['m2', 'm3']) {
+    reports.open(id); await settle();
+    const missing = button('No report yet');
+    assert.ok(missing); assert.equal(missing.disabled, true);
+    assert.equal(missing.className.includes('report-ask'), true);
+    if (id === 'm2') {
+      const input = doc.body.all().find(el => el.tagName === 'TEXTAREA');
+      assert.equal(input.value, REQUEST);
+    }
+    button('Close').fire('click'); assert.equal(intervals.size, 0);
+  }
 })().catch(error => {console.error(error); process.exitCode = 1;});
 """
         with tempfile.TemporaryDirectory() as tmp:
             script_path = Path(tmp) / "reports-ui.js"
-            script_path.write_text(script)
+            script_path.write_text(script.replace("__REQUEST_TEXT__", json.dumps(REQUEST_TEXT, ensure_ascii=False)))
             fixture = Path(tmp) / "fixture.json"
             fixture.write_text("{}")
             result = subprocess.run([shutil.which("node"), str(script_path), str(PAGE), str(fixture)],
@@ -295,18 +339,30 @@ const button = name => doc.body.all().find(el => el.tagName === 'BUTTON' && el.t
         board = self.taskboard()
         report_history.record(self.root, "run1", "m8", "subpages/Pilot-report.md", "checklist.md")
         page = self.open_reader()
-        update = page.get_by_role("button", name="Update Report", exact=True)
+        update = page.locator(".report-update")
         expect(update).to_be_disabled()
+        expect(update).to_have_text("Already latest")
         self.path.write_text("# User edits")
         page.get_by_role("button", name="Refresh", exact=True).click()
         expect(update).to_be_disabled()
+        expect(update).to_have_text("Already latest")
         board.write_text(board.read_text().replace("[ ]", "[x]"))
         expect(update).to_be_enabled(timeout=8000)
+        expect(update).to_have_text("Update Report")
         update.click()
         expect(page.locator(".report-update-feedback")).to_contain_text("Update requested")
         expect(update).to_be_disabled()
+        expect(update).to_have_text("Update requested")
         self.assertEqual(len(self.rt.got), 1)
+        self.assertEqual(self.rt.got[0].agent, "manager")
         self.assertIn("corresponding worker", self.rt.got[0].text)
+        self.assertIn(REQUEST_TEXT, self.rt.got[0].text)
+        report_history.record(self.root, "run1", "m8", "subpages/Pilot-report.md", "checklist.md")
+        expect(update).to_have_text("Already latest", timeout=8000)
+        expect(update).to_be_disabled()
+        page.locator('.report-item[data-id="m7"]').click()
+        expect(update).to_be_disabled()
+        expect(update).to_have_text("No report yet")
 
     def open_reader(self):
         driver = sync_playwright().start()
@@ -410,6 +466,11 @@ Right
             page.locator(".report-picker").select_option(key)
             expect(generate).to_be_visible()
             expect(page.locator(".report-empty")).to_contain_text(f"reports/run1/{key}.md")
+            update = page.locator(".report-update")
+            expect(update).to_have_count(1)
+            expect(update).to_be_disabled()
+            expect(update).to_have_text("No report yet")
+            expect(page.get_by_label("Request to manager")).to_have_value(reports.REQUEST)
         self.assertFalse(self.rt.got)
         page.get_by_label("Request to manager").fill("Write in English.")
         generate.click()

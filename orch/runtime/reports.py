@@ -19,7 +19,7 @@ MAX_IMAGE = 20 << 20
 IMAGE_TYPES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif")
 EMBED = re.compile(r"!\[\[([^\]\n|]+)(?:\|[^\]\n]*)?\]\]|!\[[^\]\n]*\]\((<[^>\n]+>|[^)\n]+)\)")
 REPORT_SUFFIX = re.compile(r"[-_ ](?:实验报告|报告|report)\.md$", re.I)
-REQUEST = "Ask the worker responsible for this milestone to summarize the results so far and write the report with the report skill."
+REQUEST = "请让负责这项工作的 worker 按当前进度汇总已有结果，用 report/SKILL.md 写中文报告。"
 
 
 def _inside(root: Path, path: Path) -> Path:

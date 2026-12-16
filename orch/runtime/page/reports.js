@@ -4,7 +4,7 @@
   function create({h, md, state, getJson, toast, sendRequest}) {
     let dialog, run, selected, entries, prompt, list, pick, reader, count, epoch = 0, signature;
     let timer, refreshUpdate;
-    const sent = new Set(), drafts = new Map();
+    const sent = new Set(), drafts = new Map(), updateBases = new Map();
     const isOpen = () => !!dialog?.open;
     const milestones = () => (state()?.milestones || []).filter(item => item.status !== "dropped");
     const revision = () => JSON.stringify(milestones().map(item => [item.id, item.title, item.status]));
@@ -70,6 +70,9 @@
     function missing(item, entry) {
       const key = run + "/" + item.id;
       const box = h("div", {class: "report-empty"}, h("h2", {}, item.title));
+      box.append(h("div", {class: "report-meta"}, button("No report yet", () => {},
+        "report-ask report-update", {disabled: true,
+          title: "Generate or open a readable report before requesting an update."})));
       if (entry?.status !== "missing") {
         box.append(message("No unique, readable report path. Check the project’s report files."));
       } else if (sent.has(key)) {
@@ -122,10 +125,17 @@
         const feedback = h("p", {role: "status", class: "report-update-feedback mute"});
         let busy = false, checking = false;
         const updateKey = fresh => run + "/" + id + "/update/" + fresh.generated_at;
+        const currentKey = updateKey(report);
+        if (sent.has(currentKey) && updateBases.get(currentKey) !== report.digest) {
+          sent.delete(currentKey);
+          updateBases.delete(currentKey);
+        }
         const setUpdate = fresh => {
           report.generated_at = fresh.generated_at;
-          update.disabled = busy || !fresh.update_available || sent.has(updateKey(fresh));
-          update.title = sent.has(updateKey(fresh)) ? "Update requested; waiting for the worker." : fresh.update_reason;
+          const pending = busy || sent.has(updateKey(fresh));
+          update.disabled = pending || !fresh.update_available;
+          update.textContent = pending ? "Update requested" : fresh.update_available ? "Update Report" : "Already latest";
+          update.title = pending ? "Update requested; waiting for the worker." : fresh.update_reason || "";
         };
         const update = button("Update Report", async () => {
           if (update.disabled) return;
@@ -133,13 +143,15 @@
           update.disabled = true;
           const key = updateKey(report);
           try {
-            if (await request(item, {value: "Update the report with newly completed rubric results."}, update,
+            if (await request(item, {value: prompt}, update,
               feedback, {action: "update", base: report.digest})) {
               sent.add(key);
+              updateBases.set(key, report.digest);
               feedback.textContent = "Update requested. Refresh after the worker finishes.";
             }
           } finally {
             busy = false;
+            setUpdate(report);
             await refreshUpdate?.();
           }
         }, "report-ask report-update");
