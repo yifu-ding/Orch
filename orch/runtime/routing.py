@@ -160,7 +160,7 @@ def _worker(snap: Snapshot, out: _Out, agent: Agent, turn) -> None:
     it cut, with the path of the whole reply; a reply while a job runs is only recorded (the worker is woken when the job
     ends and reports then)."""
     text, manager = turn.reply.text, snap.manager
-    if _user_chat_only(turn):
+    if _user_chat_only(turn) or snap.run.side_chat:
         m = out.message(agent.id, USER, text, trigger=Trigger(agent.role.value), turn=turn.id)
         out.add(ToUser, m)
     elif manager is not None:

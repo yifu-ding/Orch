@@ -270,6 +270,26 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual([m["body"] for m in data["messages"]], ["a question", "private answer"])
 
+    def test_side_chat_delivers_reply_after_background_job(self):
+        from orch.runtime import routing
+        worker = C.Agent("manager", C.Role.WORKER)
+        turn = C.Turn(
+            id="r001-t01-manager",
+            agent="manager",
+            status=C.TurnStatus.OK,
+            triggers=(C.Trigger.USER_CHAT, C.Trigger.JOB),
+            reply=C.Reply(text="answer after job", untagged="answer after job"),
+            ending=C.Ending.FINAL,
+        )
+        snap = C.Snapshot(
+            run=C.RunInfo(id="run-side-manager", side_chat=True, side_role=C.Role.MANAGER),
+            agents={"manager": worker},
+            turns={"manager": turn},
+        )
+        actions = routing.decide(snap, C.TurnEnded("manager", self.clock.now(), "ev-1", C.TurnStatus.OK, "answer after job"))
+        to_user = [a for a in actions if isinstance(a, C.ToUser)]
+        self.assertEqual([a.message.body for a in to_user], ["answer after job"])
+
     def test_fixer_timer_survives_restart_and_quiet_result_stays_private(self):
         cli, fixer = self.cli("fixer-1")
         engine = self.engine([fixer])
