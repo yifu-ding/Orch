@@ -427,11 +427,22 @@ class Engine:
             except OSError:
                 pass
 
+    def _live_cli_outputs(self) -> set[str]:
+        with self._lock:
+            if self._closed:
+                return set()
+            snap = self.store.snapshot()
+            return {
+                os.path.abspath(a.proc.output_file)
+                for a in snap.agents.values()
+                if a.proc and a.proc.output_file
+            }
+
     def _sweep_cli_streams(self) -> None:
         """Housekeeping in its own thread: once a day the output of CLIs that ended a day ago is compressed."""
         while True:
             try:
-                archive_cli_streams(self.run_dir, self.CLI_STREAM_KEEP_S)
+                archive_cli_streams(self.run_dir, self.CLI_STREAM_KEEP_S, self._live_cli_outputs())
             except Exception as exc:  # never a reason to stop
                 LOG.warning("Could not archive CLI streams: %s", exc)
             if self._sweep_stop.wait(self.CLI_STREAM_KEEP_S):
@@ -1408,29 +1419,68 @@ class Engine:
                 temp.unlink(missing_ok=True)
 
 
-def archive_cli_streams(run_dir: Path, keep_s: float) -> int:
+def _pid_alive(pid: Any) -> bool:
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _state_live_outputs(run_dir: Path) -> set[str]:
+    """Read live proc.output_file paths from state.json for CLIs whose PID is still running."""
+    try:
+        data = json.loads((Path(run_dir) / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    agents = (((data or {}).get("runtime") or {}).get("snap") or {}).get("agents") or {}
+    out: set[str] = set()
+    for a in agents.values():
+        proc = (a or {}).get("proc") if isinstance(a, dict) else None
+        if isinstance(proc, dict) and proc.get("output_file") and _pid_alive(proc.get("pid")):
+            out.add(os.path.abspath(str(proc["output_file"])))
+    return out
+
+
+def archive_cli_streams(run_dir: Path, keep_s: float, active_files: Optional[Iterable[str]] = None) -> int:
     """cli/<agent>/out-N.jsonl and err-N.txt of starts whose last write is older than keep_s go to
-    cli/<agent>/archive/ as .gz. The file of a CLI that still runs stays: pid.json names it. The next start numbers
-    its files by counting out-*.jsonl in the agent's folder, so the old ones must leave it. Returns how many went."""
+    cli/<agent>/archive/ as .gz. The file of a CLI that still runs stays: active_files / state.json, pid.json,
+    and plain-text pid files (used by agy) protect live streams. The next start numbers its files by counting
+    out-*.jsonl in the agent's folder, so the old ones must leave it. Returns how many went."""
     cutoff = time.time() - keep_s
     root = Path(run_dir) / "cli"
+    protected = (
+        {os.path.abspath(str(p)) for p in active_files if p}
+        if active_files is not None
+        else _state_live_outputs(run_dir)
+    )
     done = 0
     for folder in sorted(p for p in root.glob("*") if p.is_dir()) if root.is_dir() else []:
         try:
             meta = json.loads((folder / "pid.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             meta = {}
-        alive = False
-        if isinstance(meta.get("pid"), int):
-            try:
-                os.kill(meta["pid"], 0)
-                alive = True
-            except OSError:
-                alive = False
+        alive = _pid_alive(meta.get("pid"))
         current = os.path.basename(str(meta.get("out") or ""))
-        for out in sorted(folder.glob("out-*.jsonl")):
+        outs = sorted(folder.glob("out-*.jsonl"))
+        # Fallback for adapters (e.g. agy) that write a plain-text `pid` file instead of `pid.json`.
+        if not alive and outs and not any(os.path.abspath(str(o)) in protected for o in outs):
             try:
-                if out.stat().st_mtime >= cutoff or (alive and out.name == current):
+                first_line = (folder / "pid").read_text(encoding="utf-8").splitlines()[0].strip()
+                if _pid_alive(int(first_line)):
+                    alive = True
+                    current = max(outs, key=lambda p: p.stat().st_mtime).name
+            except (OSError, ValueError, IndexError):
+                pass
+        for out in outs:
+            try:
+                if (
+                    out.stat().st_mtime >= cutoff
+                    or os.path.abspath(str(out)) in protected
+                    or (alive and out.name == current)
+                ):
                     continue
                 (folder / "archive").mkdir(exist_ok=True)
                 err = folder / (out.name.replace("out-", "err-", 1)[:-len(".jsonl")] + ".txt")
