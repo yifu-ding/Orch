@@ -378,6 +378,9 @@ button.level-toggle { color: var(--level); display: inline-flex; align-items: ce
 .cm .w { font-size: 11px; color: var(--mute); margin: 0 4px 3px; }
 .cm.note .b { border-left: 3px solid var(--accent); }
 .badge { margin-left: 5px; background: var(--panel); color: var(--accent); border-radius: 8px; padding: 0 5px; font-size: 11px; }
+/* Faint rule marking where the user last read this conversation. */
+.lastread { position: relative; height: 1px; margin: 10px 2px 9px; background: var(--line); }
+.lastread span { position: absolute; top: -5px; left: 50%; transform: translateX(-50%); padding: 0 8px; background: var(--page); color: var(--mute); font-size: 10px; line-height: 1; }
 
 /* Expanded Talk and the live Team share the viewport; each scrolls independently. */
 :root[data-talk-fullscreen="true"] { --talk-team-width: clamp(285px, 28vw, 360px); overflow: hidden; }

@@ -25,6 +25,7 @@
   let talkView = "chat", talkNavigation = 0, statusGeneration = 0, statusTimer;
   let statusJump = "", statusJumpPending = false;
   const unread = new Map();
+  const lastRead = new Map();
   let inboxKey = "", seenInbox;
   let modalRefresh = null, statusTalkPosition = null;
   let goldText = null, auditText = null, auditNotes = null, goldEdit = false, notesEdit = false, lastSide = 0;
@@ -1864,6 +1865,8 @@
     $("sidechat").setAttribute("aria-pressed", String(!!sideView));
     $("sidechat").textContent = sideView ? "Main chat" : "Side chat";
     $("talkacts").hidden = $("talkinfo").hidden = !!sideView || talkView === "status";
+    const freshWho = force || $("talklog")._who !== who;   // just opened, or another agent
+    if (freshWho) lastRead.set(who, seenInbox ? (seenInbox.agents[who] ?? seenInbox.baseline ?? 0) : 0);
     renderBadge();
     if ($("talk").hidden) return;
     if (sideView) { renderPrivateTalk(sideView); return; }
@@ -1879,7 +1882,7 @@
     const { rows: log, remaining } = paged ? {rows: all, remaining: talkPage.more} : L.latest(all, listLimit(talkKey));
     const current = writing.get(who);
     const live = current && !all.some(m => m.sender === who && m.turn === current.turn) ? current : null;
-    const sig = JSON.stringify([log.map(m => [m.id, m.status, m.drop]), remaining, paged && !!talkPage.error, paged && !talkPage.version, who, !!disc, disc && disc.phase, live?.id, live?.model]);
+    const sig = JSON.stringify([log.map(m => [m.id, m.status, m.drop]), remaining, paged && !!talkPage.error, paged && !talkPage.version, who, !!disc, disc && disc.phase, live?.id, live?.model, lastRead.get(who) ?? 0]);
     const box = $("talklog"), near = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
     const changed = paint(box, sig, () => log.length || live || (paged && talkPage.error) ? [paged ?
       (remaining || talkPage.error ? h("button", {type: "button", class: "link more-list", on: {click: () => {
@@ -1888,17 +1891,23 @@
       const height = box.scrollHeight, top = box.scrollTop;
       renderTalk();
       box.scrollTop = top + box.scrollHeight - height;
-    }), log.map(m => {
-      const me = m.sender === "user";
-      return h("div", { class: "cm" + (me ? " me" : "") + (L.isNotice(m) ? " note" : "") },
-        h("div", { class: "w" }, (me ? "You" : m.team_names?.[m.sender] || L.agentName({[m.sender]: {...agents()[m.sender], team_name: ""}}, m.sender)) + " - " + L.stamp(m.created, nowSrv()) + (me ? " - " + L.messageStatus(m) : "")),
-        h("div", { class: "b" }, messageContent(m)));
-    }), live ? writingRow(live, live.talkView) : null] : h("p", { class: "empty" }, paged && talkPage.busy ? "Loading…" : "Nothing yet. Write below."));
+    }), (() => {
+      const out = [], boundary = lastRead.get(who) ?? 0;
+      let split = false;
+      for (const m of log) {
+        if (!split && (m.seq ?? 0) > boundary) { split = true; out.push(h("div", { class: "lastread", role: "separator", "aria-label": "Last read" }, h("span", {}, "last read"))); }
+        const me = m.sender === "user";
+        out.push(h("div", { class: "cm" + (me ? " me" : "") + (L.isNotice(m) ? " note" : "") },
+          h("div", { class: "w" }, (me ? "You" : m.team_names?.[m.sender] || L.agentName({[m.sender]: {...agents()[m.sender], team_name: ""}}, m.sender)) + " - " + L.stamp(m.created, nowSrv()) + (me ? " - " + L.messageStatus(m) : "")),
+          h("div", { class: "b" }, messageContent(m))));
+      }
+      return out;
+    })(), live ? writingRow(live, live.talkView) : null] : h("p", { class: "empty" }, paged && talkPage.busy ? "Loading…" : "Nothing yet. Write below."));
     if (force && live && !changed) {
       live.talkView.paintInput();
       live.talkView.paint();
     }
-    const fresh = force || box._who !== who;   // just opened, or another agent: start at the newest
+    const fresh = freshWho;   // just opened, or another agent: start at the newest
     box._who = who;
     if (changed && (near || fresh)) box.scrollTop = box.scrollHeight;
     if (fresh) {
