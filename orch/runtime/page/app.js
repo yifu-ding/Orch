@@ -1833,7 +1833,8 @@
       const before = older ? view.rows[0]?.seq : 0;
       const page = await getJson("api/messages?" + new URLSearchParams({talk: view.who, limit: L.LIST_PAGE, before}));
       if (talkPage !== view) return;
-      const head = page.messages;
+      // Orch posts live in their own conversation only; an older server may still fold them into the manager's page.
+      const head = page.messages.filter(m => view.who === "orch" || m.sender !== "orch");
       const overlap = view.rows.findIndex(m => m.id === head[0]?.id);
       if (older) {
         view.rows = [...head, ...view.rows]; view.more = page.more;
