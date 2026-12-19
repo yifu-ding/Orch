@@ -1892,15 +1892,16 @@
       renderTalk();
       box.scrollTop = top + box.scrollHeight - height;
     }), (() => {
-      const out = [], boundary = lastRead.get(who) ?? 0;
+      const out = [], boundary = lastRead.get(who) ?? 0, divider = h("div", { class: "lastread", role: "separator", "aria-label": "last read" }, h("span", {}, "last read"));
       let split = false;
       for (const m of log) {
-        if (!split && (m.seq ?? 0) > boundary) { split = true; out.push(h("div", { class: "lastread", role: "separator", "aria-label": "Last read" }, h("span", {}, "last read"))); }
+        if (!split && (m.seq ?? 0) > boundary) { split = true; out.push(divider); }
         const me = m.sender === "user";
         out.push(h("div", { class: "cm" + (me ? " me" : "") + (L.isNotice(m) ? " note" : "") },
           h("div", { class: "w" }, (me ? "You" : m.team_names?.[m.sender] || L.agentName({[m.sender]: {...agents()[m.sender], team_name: ""}}, m.sender)) + " - " + L.stamp(m.created, nowSrv()) + (me ? " - " + L.messageStatus(m) : "")),
           h("div", { class: "b" }, messageContent(m))));
       }
+      if (!split && log.length) out.push(divider);   // everything read: the marker sits at the end
       return out;
     })(), live ? writingRow(live, live.talkView) : null] : h("p", { class: "empty" }, paged && talkPage.busy ? "Loading…" : "Nothing yet. Write below."));
     if (force && live && !changed) {
