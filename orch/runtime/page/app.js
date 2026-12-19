@@ -1665,7 +1665,7 @@
 
   // the talk panel
   function talkable() {
-    return agentList().filter(a => a.role !== "monitor" && a.lifecycle === "open").map(a => a.id);
+    return agentList().filter(a => a.role !== "monitor" && a.lifecycle === "open").map(a => a.id).concat("orch");
   }
   function openTalk(id) {
     const returning = talkView === "status" && (!id || id === who);
@@ -1862,6 +1862,10 @@
     if (sideView && sideView.agent !== who) sideView = null;
     const key = draftKey();
     if (force || $("talkin").dataset.who !== key) { $("talkin").dataset.who = key; $("talkin").value = drafts[key] || ""; fitTalkInput(); }
+    const isOrch = who === "orch";
+    $("sidechat").hidden = isOrch;
+    $("talkin").disabled = isOrch;
+    $("talkin").placeholder = isOrch ? "Orch posts here. Pick an agent to reply." : "Write here. Enter sends, Shift+Enter adds a line.";
     $("sidechat").setAttribute("aria-pressed", String(!!sideView));
     $("sidechat").textContent = sideView ? "Main chat" : "Side chat";
     $("talkacts").hidden = $("talkinfo").hidden = !!sideView || talkView === "status";
@@ -1871,13 +1875,12 @@
     if ($("talk").hidden) return;
     if (sideView) { renderPrivateTalk(sideView); return; }
     const a = S.agents[who] || {}, disc = S.discussions[who];
-    const mgrId = Object.values(S.agents).find(x => x.role === "manager");
     const paged = !!S.message_version;
     if (paged && (talkPage?.who !== who || talkPage.run !== S.run.id)) {
       talkPage = {who, run: S.run.id, rows: [], more: false, limit: L.LIST_PAGE};
     }
     if (paged && talkPage.version !== S.message_version && !talkPage.error) fetchTalk(talkPage);
-    const all = paged ? talkPage.rows : L.talkLog(messages(), who, mgrId && mgrId.id);
+    const all = paged ? talkPage.rows : L.talkLog(messages(), who);
     const talkKey = "talk-history:" + who;
     const { rows: log, remaining } = paged ? {rows: all, remaining: talkPage.more} : L.latest(all, listLimit(talkKey));
     const current = writing.get(who);
@@ -1979,7 +1982,7 @@
   async function sendTalk() {
     const agent = who, input = $("talkin"), value = input.value, text = value.trim();
     const view = sideView, key = draftKey();
-    if (!text || closingTalk || (view && !view.opened) || sendingTalk.has(view || agent)) return;
+    if (!text || closingTalk || agent === "orch" || (view && !view.opened) || sendingTalk.has(view || agent)) return;
     const previous = latestSeq();
     sendingTalk.add(view || agent);
     renderTalk();

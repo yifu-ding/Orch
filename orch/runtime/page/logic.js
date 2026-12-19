@@ -320,11 +320,10 @@
   }
 
   // messages of a talk with one agent: both directions; notices belong to the manager's talk
-  function talkLog(messages, agentId, managerId) {
+  function talkLog(messages, agentId) {
     return messages.filter(m =>
       (m.sender === "user" && m.recipient === agentId) ||
-      (m.sender === agentId && m.recipient === "user") ||
-      (agentId === managerId && m.sender === "orch" && m.recipient === "user"));
+      (m.sender === agentId && m.recipient === "user"));
   }
 
   // Silence only replies whose turn was triggered exclusively by Orch patrols.

@@ -347,7 +347,7 @@ class Board:
                     break
                 rows.extend(sorted((m for m in batch if
                                     (m.sender == "user" and m.recipient == talk) or
-                                    (m.recipient == "user" and (m.sender == talk or (manager and m.sender == "orch")))),
+                                    (m.recipient == "user" and m.sender == talk)),
                                    key=lambda m: -m.seq))
                 cursor = min(m.seq for m in batch)
             return {"messages": [self._message_row(m) for m in reversed(rows[:limit])], "more": len(rows) > limit}
