@@ -1892,7 +1892,7 @@
       renderTalk();
       box.scrollTop = top + box.scrollHeight - height;
     }), (() => {
-      const out = [], boundary = lastRead.get(who) ?? 0, divider = h("div", { class: "lastread", role: "separator", "aria-label": "last read" }, h("span", {}, "last read"));
+      const out = [], boundary = lastRead.get(who) ?? 0, divider = h("div", { class: "lastread", role: "separator", "aria-label": "Last read" }, h("span", {}, "Last read"));
       let split = false;
       for (const m of log) {
         if (!split && (m.seq ?? 0) > boundary) { split = true; out.push(divider); }
