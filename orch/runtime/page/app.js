@@ -21,7 +21,12 @@
   let receipts = []; // Committed changes newer than the last server snapshot.
   const applyingTalk = new Map(), sendingTalk = new Set(), acknowledgedTalk = new Map();
   let who = "manager";          // the talk panel's recipient
-  let seenSeq = null, modalRefresh = null;
+  let talkFullscreen = false;
+  let talkView = "chat", talkNavigation = 0, statusGeneration = 0, statusTimer;
+  let statusJump = "", statusJumpPending = false;
+  const unread = new Map();
+  let inboxKey = "", seenInbox;
+  let modalRefresh = null, statusTalkPosition = null;
   let goldText = null, auditText = null, auditNotes = null, goldEdit = false, notesEdit = false, lastSide = 0;
 
   // ---------------------------------------------------------------------------------------------- small tools
@@ -29,6 +34,203 @@
     get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
     set(k, v) { try { window.localStorage.setItem(k, v); } catch (e) { /* no storage: fine */ } },
   };
+  const noticeDismissals = new Map(), agentIssues = new Map();
+  function agentStorageKey(a, kind) {
+    return "orch-" + kind + ":" + JSON.stringify([S.run.workspace, S.run.id, a.id]);
+  }
+  function agentTags(a) {
+    return L.agentTags(a, S, dismissedNotice(a, "fallback"), dismissedNotice(a, "preferred"));
+  }
+  function dismissedNotice(a, kind) {
+    const key = agentStorageKey(a, kind + "-dismissed");
+    return noticeDismissals.get(key) || store.get(key) || "";
+  }
+  function noticeContent(a, notice, kind) {
+    return [notice.text, h("button", {type: "button", class: "dismiss-notice",
+      title: "Dismiss this " + kind + " notice", "aria-label": "Dismiss this " + kind + " notice", on: {click: () => {
+        const key = agentStorageKey(a, kind + "-dismissed");
+        noticeDismissals.set(key, notice.key); store.set(key, notice.key); render();
+      }}}, "×")];
+  }
+  function renderAgentTags(a, tags) {
+    const notices = [["fallback", L.fallbackNotice(a)], ["preferred", L.preferredNotice(a)]];
+    return h("div", {class: "agent-line tags"}, tags.map((text, i) => {
+      const match = notices.find(([, notice]) => notice?.text === text);
+      return [i ? " · " : "", match ? noticeContent(a, match[1], match[0]) : text];
+    }));
+  }
+  function agentHealth(a) {
+    const issue = L.agentIssue(a, S, nowSrv()), key = agentStorageKey(a, "issue-since");
+    if (!issue) {
+      if (agentIssues.has(key) || store.get(key)) { agentIssues.delete(key); store.set(key, ""); }
+      return null;
+    }
+    const route = JSON.stringify([a.choice?.backend, a.choice?.provider, a.choice?.model_id, a.choice?.model]);
+    let prior = agentIssues.get(key);
+    if (!prior) { try { prior = JSON.parse(store.get(key) || "null"); } catch {} }
+    const since = prior?.route === route && prior.kind === issue.kind ? Math.min(prior.since, issue.since) : issue.since;
+    const record = {route, kind: issue.kind, since};
+    if (JSON.stringify(prior) !== JSON.stringify(record)) store.set(key, JSON.stringify(record));
+    agentIssues.set(key, record);
+    if (nowSrv() - since < (issue.kind === "connection" ? 300 : 600)) return null;
+    return {text: (issue.kind === "connection" ? "Connection issue for " : "No response for ") + L.duration(nowSrv() - since)};
+  }
+  const soundOptions = [
+    ["responseReceived1", "Digital reply"], ["warning", "Warning pulse"], ["terminalBell", "Terminal bell"],
+    ["error", "Low alert"], ["foldedAreas", "Fold sweep"], ["diffLineInserted", "Bright chime"],
+  ];
+  const talkSounds = soundOptions.map(([id]) => id);
+  let agentSounds = (() => {
+    try {
+      const value = JSON.parse(store.get("orch-agent-sounds") || "{}");
+      return Object.fromEntries(Object.entries(value || {}).filter(([, id]) => id === "mute" || talkSounds.includes(id)));
+    } catch { return {}; }
+  })();
+  let soundContext, soundCursor, lastSound = -Infinity, soundNight = null, soundEpoch = 0;
+  let soundMuted = store.get("orch-sound-muted") === "true", soundNightPending = false;
+  const soundBuffers = new Map(), soundSources = new Set();
+  const talkSoundMuted = () => soundMuted || soundNightPending || !S || !!S.night;
+  function silenceTalkSound() {
+    soundEpoch++;
+    for (const source of soundSources) { try { source.stop(); } catch {} }
+    soundSources.clear();
+  }
+  function renderSoundButton() {
+    const button = $("mutebtn");
+    const members = soundAgents();
+    const muted = talkSoundMuted() || !members.some(a => configuredSound(a.id));
+    for (const [id, hidden] of [["sound-slash", !muted], ["sound-waves", muted]]) {
+      if (hidden) $(id).setAttribute("hidden", ""); else $(id).removeAttribute("hidden");
+    }
+    button.classList.toggle("on", !muted);
+    button.title = "Notification sounds · " + (muted ? "Muted" : "On");
+    button.setAttribute("aria-label", button.title);
+  }
+  function soundAgents() {
+    const rank = {manager: 0, worker: 1, critic: 2, fixer: 3, monitor: 4};
+    return Object.values(S?.agents || {}).filter(a => a.lifecycle !== "deleted" && !["user", "orch"].includes(a.id))
+      .sort((a, b) => (rank[a.role] ?? 9) - (rank[b.role] ?? 9) ||
+        L.agentName(S.agents, a.id).localeCompare(L.agentName(S.agents, b.id), undefined, {numeric: true}));
+  }
+  function configuredSound(id, choices = agentSounds) {
+    return L.talkSoundFor({sender: id, recipient: "user"}, S?.agents, {}, choices);
+  }
+  async function openSoundSettings() {
+    if (!S) return;
+    const draft = {...agentSounds};
+    const members = soundAgents();
+    const all = h("input", {type: "checkbox", checked: soundMuted});
+    const note = h("p", {class: "mute sound-note", role: "status"},
+      S.night ? "Night mode is on. Sounds and previews are paused." : "Choose a sound to hear it. Changes apply only after Save.");
+    const rows = members.map(a => {
+      const name = L.agentName(S.agents, a.id);
+      const select = h("select", {id: "sound-for-" + a.id, "aria-label": "Sound for " + name},
+        h("option", {value: "mute"}, "Mute"), soundOptions.map(([id, label]) => h("option", {value: id}, label)));
+      select.value = configuredSound(a.id, draft) || "mute";
+      draft[a.id] = select.value;
+      select.addEventListener("change", () => {
+        draft[a.id] = select.value;
+        silenceTalkSound();
+        if (select.value !== "mute") { armTalkSound(); playTalkSound(select.value, {preview: true}); }
+      });
+      return h("div", {class: "sound-row"}, h("label", {for: select.id},
+        h("span", {}, name), h("small", {class: "mute"}, L.plainName(a.role || a.id))), select);
+    });
+    const body = h("div", {class: "sound-settings"}, note,
+      h("label", {class: "sound-global"}, all, h("span", {}, "Mute all")),
+      h("div", {class: "sound-roles"}, rows.length ? rows : h("p", {class: "mute"}, "No roles in this run.")));
+    const saved = await modal("Notification sounds", body,
+      [{label: "Cancel", value: false}, {label: "Save", value: true, cls: "pri"}]);
+    silenceTalkSound();
+    if (saved === true) {
+      agentSounds = draft;
+      soundMuted = all.checked;
+      store.set("orch-agent-sounds", JSON.stringify(agentSounds));
+      store.set("orch-sound-muted", String(soundMuted));
+      renderSoundButton();
+    }
+  }
+  function syncTalkSound() {
+    if (soundNight && !S.night) {
+      soundMuted = false;
+      store.set("orch-sound-muted", "false");
+    }
+    soundNight = !!S.night;
+    if (soundNightPending || S.night) silenceTalkSound();
+    renderSoundButton();
+  }
+  function armTalkSound() {
+    // A gesture may unlock audio while muted; it never plays a sound itself.
+    try {
+      const Context = window.AudioContext || window.webkitAudioContext;
+      if (!Context) return;
+      soundContext ||= new Context();
+      if (soundContext.state === "suspended") soundContext.resume().catch(() => {});
+    } catch { /* Sound support must never interrupt the board. */ }
+  }
+  function soundBuffer(id) {
+    if (!soundBuffers.has(id)) {
+      const pending = fetch("sounds/" + id + ".mp3").then(r => {
+        if (!r.ok) throw new Error("Sound unavailable");
+        return r.arrayBuffer();
+      }).then(data => soundContext.decodeAudioData(data));
+      soundBuffers.set(id, pending);
+      pending.catch(() => soundBuffers.delete(id));
+    }
+    return soundBuffers.get(id);
+  }
+  async function playTalkSound(id, {preview = false} = {}) {
+    const epoch = soundEpoch;
+    const blocked = () => preview ? (!S || !!S.night || soundNightPending) : talkSoundMuted();
+    if (!talkSounds.includes(id) || blocked() || old || !soundContext) return;
+    if (preview && soundContext.state === "suspended") {
+      try { await soundContext.resume(); } catch { return; }
+    }
+    if (epoch !== soundEpoch || soundContext.state !== "running") return;
+    if (!preview && Date.now() - lastSound < 800) return;
+    if (!preview) lastSound = Date.now();
+    try {
+      const buffer = await soundBuffer(id);
+      if (epoch !== soundEpoch || blocked() || old) return;
+      const source = soundContext.createBufferSource(), gain = soundContext.createGain();
+      source.buffer = buffer; gain.gain.value = 0.5;
+      source.connect(gain); gain.connect(soundContext.destination);
+      soundSources.add(source);
+      source.onended = () => { soundSources.delete(source); source.disconnect(); gain.disconnect(); };
+      source.start();
+    } catch { /* Missing audio must never interrupt incoming messages. */ }
+  }
+  async function notifyTalk(state, previous) {
+    if (talkSoundMuted() || old) return;
+    const epoch = soundEpoch, incoming = [];
+    let before = (state.latest_seq || soundCursor.seq) + 1;
+    // Compact snapshots contain seqs, not message roles. Read only the new inbox pages.
+    while (true) {
+      const data = await getJson("api/messages?" + new URLSearchParams({agent: "user", before, limit: 100}));
+      if (epoch !== soundEpoch || talkSoundMuted() || old || S.run.id !== state.run.id) return;
+      const rows = data.messages || [];
+      incoming.push(...rows.filter(m => m.seq > previous.seq && m.seq < before));
+      const earliest = rows.reduce((n, m) => Math.min(n, m.seq), before);
+      if (!data.more || !rows.length || earliest <= previous.seq || earliest >= before) break;
+      before = earliest;
+    }
+    let context = state.messages;
+    if (incoming.some(m => m.turn && (state.agents?.[m.sender]?.role || m.sender) === "manager")) {
+      // The compact board omits turn inputs. Full message metadata links each
+      // input's reply_turn to the manager output's turn; no text matching needed.
+      try {
+        const full = await getJson("api/state");
+        if (full.run.id !== state.run.id) return;
+        context = full.messages;
+      } catch { /* Unknown provenance keeps ordinary notifications audible. */ }
+    }
+    if (epoch !== soundEpoch || talkSoundMuted() || old || S.run.id !== state.run.id) return;
+    // Prioritize messages needing attention, then the newest audible arrival.
+    incoming.sort((a, b) => Number(!!b.needs_answer || state.agents?.[b.sender]?.role === "critic" || /^critic(?:-\d+)?$/.test(b.sender)) -
+      Number(!!a.needs_answer || state.agents?.[a.sender]?.role === "critic" || /^critic(?:-\d+)?$/.test(a.sender)) || b.seq - a.seq);
+    const id = incoming.map(m => L.talkSoundFor(m, state.agents, context, agentSounds)).find(Boolean);
+    if (id) await playTalkSound(id);
+  }
   // agents whose lines are hidden; new agents show
   let hiddenWho = new Set((() => { try { return JSON.parse(store.get("orch-message-hidden") || "[]"); } catch (e) { return []; } })());
   let drafts = {};
@@ -60,7 +262,7 @@
       const v = a[k];
       if (k === "class") e.className = v;
       else if (k === "on") Object.keys(v).forEach(ev => e.addEventListener(ev, v[ev]));
-      else if (k === "data") Object.keys(v).forEach(d => { e.dataset[d] = v[d]; });
+      else if (k === "data") Object.keys(v || {}).forEach(d => { e.dataset[d] = v[d]; });
       else if (k === "value") e.value = v;
       else if (v === true) e.setAttribute(k, "");
       else if (v !== false && v !== null && v !== undefined) e.setAttribute(k, String(v));
@@ -71,7 +273,8 @@
 
   // the text of a user or an agent as small Markdown, built as nodes
   function spanNodes(list) {
-    return list.map(s => s.t === "code" ? h("code", {}, s.s) : (s.t === "b" || s.t === "i") ? h(s.t, {}, spanNodes(s.children))
+    return list.map(s => s.t === "code" ? h("code", {}, s.s) : (s.t === "b" || s.t === "i" || s.t === "del") ? h(s.t, {}, spanNodes(s.children))
+      : s.t === "report" ? h("button", { type: "button", class: "link", on: { click: () => showFullReport(s.turn) } }, "Full report")
       : s.t === "path" ? h("button", { type: "button", class: "link file-path", title: "Copy path",
         "aria-label": "Copy path " + s.s, on: { click: () => copyPath(s.s) } }, s.s)
       : s.t === "a" ? h("a", { href: s.href, target: "_blank", rel: "noopener noreferrer" }, s.s) : s.s);
@@ -95,17 +298,17 @@
       toast("Path copied");
     } catch (e) { toast("Could not copy the path."); }
   }
-  function md(text) {
+  function md(text, documentHeadings = false) {
     const box = h("div", { class: "md" });
-    mdInto(box, L.markdown(text));
+    mdInto(box, L.markdown(text), documentHeadings);
     return box;
   }
-  function mdInto(box, blocks) {
+  function mdInto(box, blocks, documentHeadings) {
     blocks.forEach(b => {
       if (b.t === "code") box.append(h("pre", {}, b.s));
       else if (b.t === "hr") box.append(h("hr"));
-      else if (b.t === "quote") { const q = h("blockquote"); mdInto(q, b.blocks); box.append(q); }
-      else if (b.t === "h") box.append(h("h4", {}, spanNodes(b.c)));
+      else if (b.t === "quote") { const q = h("blockquote"); mdInto(q, b.blocks, documentHeadings); box.append(q); }
+      else if (b.t === "h") box.append(h(documentHeadings ? "h" + b.level : "h4", {}, spanNodes(b.c)));
       else if (b.t === "ul" || b.t === "ol") box.append(h(b.t, {}, b.items.map(i => h("li", {}, spanNodes(i)))));
       else if (b.t === "table") {
         const cell = (tag, c, k) => h(tag, b.align[k] ? { style: "text-align:" + b.align[k] } : {}, spanNodes(c));
@@ -220,13 +423,13 @@
   }
 
   // ------------------------------------------------------------------------------------------------ commands
-  async function submit(body, btn, batch = false) {
+  async function submit(body, btn, batch = false, endpoint = "api/command") {
     busy(btn, true);
     try {
       let reply = null;
       for (let i = 0; i < 4 && !reply; i++) {   // the same id each time: a repeated command does nothing
         try {
-          const r = await fetch("api/command", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+          const r = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
           const j = await r.json().catch(() => ({}));
           if (r.status >= 500 && i < 3) { await sleep(L.backoff(i)); continue; }
           reply = r.ok || j.ok !== undefined ? j : { ok: false, shown: j.error || "Orch did not accept that." };
@@ -236,7 +439,7 @@
       if (reply.choices && reply.choices.length) {
         const c = await choose(reply);
         busy(btn, false);
-        return c ? submit(L.applyChoice(body, c, L.newId()), btn) : reply;
+        return c ? submit(L.applyChoice(body, c, L.newId()), btn, batch, endpoint) : reply;
       }
       if (batch) return reply; // The batch reports progress and refreshes the board once.
       if (reply.queued) toast("Sent to the Orch that runs this project.");
@@ -300,7 +503,11 @@
     loading = true;
     try {
       const j = await getJson("api/state?view=board");
+      const previousSound = soundCursor;
+      soundCursor = L.talkSoundUpdate(soundCursor, j);
       S = j;
+      syncTalkSound();
+      if (soundCursor.notify && !old) notifyTalk(j, previousSound).catch(() => {});
       receipts = receipts.filter(r => r.run === j.run.id && r.at > j.now);
       receipts.forEach(applyReceipt);
       for (const [agent, change] of discussionChanges) {
@@ -367,10 +574,10 @@
   function render() {
     if (!S) return;
     $("oldnote").hidden = true;
-    ["header-actions", "message-filters", "resources", "changems", "addworker", "notices"].forEach(id => { $(id).hidden = false; });
+    ["header-actions", "message-filters", "resources", "changems", "openreports", "teamstatus", "addworker", "notices"].forEach(id => { $(id).hidden = false; });
     syncWriting();
     renderHeader(); renderNotices(); renderNeeds(); renderTeam(); renderProgress(); renderMessages();
-    renderTalk(); renderSide();
+    renderTalk(); renderSide(); taskFlow?.update(); reports?.update();
     if (modalRefresh) modalRefresh();
   }
 
@@ -380,12 +587,16 @@
     const stopped = agentList().some(a => a.stopped_by_user && a.lifecycle === "open");
     const bits = (status, label) => h("span", { class: "state-label" }, h("span", { class: "dot status-" + status, "aria-hidden": "true" }), label);
     const viewing = !!(S.viewer && !S.viewer.orch_running);
+    $("reloadsettingsbtn").hidden = viewing;
     paint($("runstate"), JSON.stringify([S.finished, S.paused, stopped, viewing]), () => [
       viewing ? h("span", { class: "state-label", title: "Shown with orch serve and no Orch runs it: it can be read; start it with orch run --resume to change it" },
         h("span", { class: "dot status-closed", "aria-hidden": "true" }), S.finished ? "Finished · saved run, not running" : "Saved run, not running")
       : S.finished ? bits("finished", "Finished") : S.paused ? bits("waiting_job", "Paused") : bits("writing static", "Running"),
       stopped ? bits("failed", "Agents stopped") : null]);
+    renderSoundButton();
     const nb = $("nightbtn"); nb.classList.toggle("on", !!S.night); nb.setAttribute("aria-pressed", S.night ? "true" : "false");
+    nb.textContent = S.night ? "🌙 Night mode" : "Night mode";
+    nb.setAttribute("aria-label", S.night ? "Night mode on" : "Night mode off");
     $("stopbtn").textContent = stopped ? "Start agents" : "Stop agents";
     $("stopbtn").dataset.mode = stopped ? "start" : "stop";
     $("stopbtn").classList.toggle("danger-text", !stopped);
@@ -425,7 +636,7 @@
         if (first?.t !== "text") return item;
         const title = first.s.split(/\s+[—–-]\s+|:\s+/, 1)[0].trimEnd();
         if (!titles.has(title)) return item;
-        return [{ t: "b", s: title }, { t: "text", s: first.s.slice(title.length) }, ...rest];
+        return [{ t: "b", children: [{ t: "text", s: title }] }, { t: "text", s: first.s.slice(title.length) }, ...rest];
       });
     }
     mdInto(box, blocks);
@@ -446,8 +657,8 @@
     mdInto(box, blocks.filter((_, i) => keys[i] === null || latest.get(keys[i]) === i));
     return box;
   }
-  function gateCard(g) {
-    const key = "gate:" + g.id, box = h("div", { class: "gate" });
+  function gateCard(g, onAnswered) {
+    const key = "gate:" + g.id, box = h("div", { class: "gate", id: onAnswered ? "review-gate-" + g.id : "gate-" + g.id });
     for (const [sender, body] of g.context || []) {
       box.append(h("div", { class: "rec" }, h("div", { class: "k" }, "From " + nm(sender)), md(body)));
     }
@@ -466,7 +677,10 @@
     if (g.kind === "milestone_change") {
       box.append(h("div", { class: "side2" }, h("div", {}, h("h3", {}, "Now"), msList(g.old || [])), h("div", {}, h("h3", {}, "Proposed"), msList(g.new || []))));
     }
-    const send = (how, ev) => cmdGate(g, how, ev.currentTarget, key);
+    const send = async (how, ev) => {
+      const r = await cmdGate(g, how, ev.currentTarget, key);
+      if (r?.ok && onAnswered) onAnswered();
+    };
     if (g.options.length) {
       box.append(h("div", { class: "opts" }, g.options.map((o, i) => h("button", { type: "button", on: { click: ev => send({ option: i }, ev) } }, inlineCode(o)))));
     }
@@ -484,11 +698,18 @@
   async function cmdGate(g, how, btn, key) {
     const r = await submit(Object.assign(L.gateAnswer(g, how), { id: L.newId() }), btn);
     if (r && r.ok) clearDraft(key);
+    return r;
+  }
+  function reviewPlan() {
+    const proposal = L.pendingPlan(S);
+    if (!proposal) { toast("This plan is no longer awaiting approval."); return; }
+    modal("Review plan", close => gateCard(proposal, () => close(true)),
+      [{label: "Close", value: false}]);
   }
   function renderNeeds() {
     const open = L.openGates(S.gates), sec = $("needs");
     sec.hidden = !open.length;
-    paint(sec, JSON.stringify(open), () => open.length ? [h("h2", {}, "Needs you"), open.map(gateCard)] : []);
+    paint(sec, JSON.stringify(open), () => open.length ? [h("h2", {}, "Needs you"), open.map(g => gateCard(g))] : []);
   }
 
   // team
@@ -512,6 +733,8 @@
     const switching = L.switchStatus(a, S);
     if (a.status === "closed") return "Closed";
     if (a.stopped_by_user) return "Stopped";
+    const health = agentHealth(a);
+    if (health) return health.text;
     if (a.retry?.repair_stage === "probe" && !switching) return "Testing repaired connection";
     if (a.retry?.repair_stage === "session" && a.status !== "writing" && !switching) return "Waiting for saved session";
     if (a.status === "writing" && a.actual_model && (!switching || a.switch?.step === "confirming"))
@@ -525,7 +748,8 @@
     if (a.retry?.cli_resume && a.proc && a.waiting) return "Waiting for saved session reply";
     if (a.retry && !a.retry.cli_resume) return a.retry.awaiting_reply ? "Waiting for reply" : "Waiting to retry";
     if (a.holds?.includes("turn")) return "Compacting";
-    return a.compacted_at ? "Compacted" : "Idle";
+    if (a.compacted_at) return "Compacted";
+    return a.waiting ? "Idle" : "no queuing job";
   }
   function activityTime(a) {
     if (a.holds?.includes("turn") && a.status === "idle") return 0;
@@ -549,7 +773,8 @@
   }
   function activeJobs(id) {
     return Object.values(S.jobs || {}).filter(j => j.agent === id &&
-      (j.state === "running" || (j.state === "lost" && !j.woke && !j.stopped_by_user)))
+      (j.state === "running" || (j.state === "lost" && !j.woke && !j.stopped_by_user) ||
+       (j.receipt?.status === "completed" && j.receipt.transport_running)))
       .sort((x, y) => x.started - y.started);
   }
   function agentStatusDot(a, jobs) {
@@ -564,18 +789,34 @@
   function agentModel(a) {
     return a.actual_model || selectedModel(a);
   }
+  function choiceDisplay(c = {}) {
+    const entry = (S.catalog || []).find(m => c.model_id ? m.id === c.model_id :
+      c.model && m.backend === c.backend && m.model === c.model && (m.provider || "") === (c.provider || ""));
+    return (entry?.backend === "agy" ? modelOption(entry) : entry?.label) || L.shortModel(c.model || c.label || "").replace(/^ccs-claude-[\w-]+--/, "");
+  }
+  function agentModelDisplay(a) {
+    const c = a.choice || {}, reported = a.actual_model;
+    const bare = model => String(model || "").replace(/^ccs-claude-[\w-]+--/, "").replace(/\[1M\]$/, "");
+    if (a.reported_matches_choice === true || !reported || reported === selectedModel(a) || bare(reported) === bare(c.model))
+      return choiceDisplay(c);
+    return L.shortModel(reported).replace(/^ccs-claude-[\w-]+--/, "");
+  }
   function modelDescription(a) {
     const selected = selectedModel(a);
     if (!a.actual_model) return "Selected model: " + selected;
     return "Last reported by CLI: " + a.actual_model +
       (selected && a.actual_model !== selected && a.actual_model !== a.choice?.model ? " · Selected model: " + selected : "");
   }
+  function agentEffort(a) {
+    const choice = a.choice || {}, suffix = choice.backend === "agy" ? choice.model?.match(/-(none|minimal|low|medium|high|xhigh|max|ultra)$/)?.[1] : "";
+    return choice.effort || suffix || "Default";
+  }
   function retryNowButton(a) {
     return h("button", { type: "button", class: "sm", on: {
       click: act("RetryAgent", { agent: a.id, retry_until: a.retry.until }) } }, "Retry now");
   }
   function agentCard(a) {
-    const name = nm(a.id), role = ROLE[a.role] || "", status = agentSummaryState(a), model = agentModel(a);
+    const name = nm(a.id), role = ROLE[a.role] || "", status = agentSummaryState(a), model = agentModelDisplay(a);
     const jobs = activeJobs(a.id), job = jobs[jobs.length - 1];
     const opened = openAgents.has(a.id), panelId = "agent-summary-" + a.id;
     const panel = h("div", { class: "agent-body", id: panelId });
@@ -595,17 +836,22 @@
         !name.toLowerCase().startsWith(role.toLowerCase()) ? h("span", { class: "agent-role" }, role) : null,
         h("span", { class: "agent-state", title: status }, status, lastActivity(a)),
         a.waiting ? h("span", { class: "agent-count", title: a.waiting + " message(s) wait for " + name }, String(a.waiting)) : null);
-    const tags = L.agentTags(a, S), assignment = a.assignment?.line;
+    const tags = agentTags(a), assignment = a.assignment?.line;
     panel.append(h("div", { class: "agent-meta" },
-      model ? h("span", { class: "model-name", title: modelDescription(a) }, L.shortModel(model)) : null,
-      h("span", { class: "agent-when" }, status)));
-    if (tags.length) panel.append(h("div", { class: "agent-line tags" }, tags.join(" · ")));
+      model ? h("span", { class: "model-name", title: modelDescription(a) }, model) : null,
+      h("span", { class: "agent-when", title: "Effort", "aria-label": "Effort: " + agentEffort(a) }, agentEffort(a))));
+    if (tags.length) panel.append(renderAgentTags(a, tags));
     if (assignment) panel.append(h("div", { class: "agent-line inline-assignment" },
       assignmentTag(), h("span", { class: "assignment-preview" }, assignment)));
     if (a.status === "failed" && a.failed_why) panel.append(h("div", { class: "agent-line danger-text" }, a.failed_why));
     panel.append(agentActions(a));
-    return h("div", { class: "agent status-row-" + a.status + (a.status === "closed" ? " closed" : "") },
+    return h("div", { class: "agent status-row-" + a.status + (a.status === "closed" ? " closed" : "") +
+      (agentHealth(a) ? " agent-attention" : "") },
       fold,
+      talkFullscreen && a.role !== "monitor" && a.lifecycle === "open" ? h("button", {
+        type: "button", class: "link agent-quick-talk", title: "Talk to " + name,
+        "aria-label": "Talk to " + name, on: {click: () => openTalk(a.id)} }, "Talk",
+        unread.get(a.id) ? h("span", {class: "badge"}, String(unread.get(a.id))) : null) : null,
       a.can_retry_now ? h("div", { class: "agent-retry" }, retryNowButton(a)) : null,
       a.queued_model ? h("div", { class: "agent-job-preview" },
         (a.queued_model.model || a.queued_model.label) + " queued after the current turn") : null,
@@ -619,10 +865,10 @@
     const t = nowSrv(), status = agentSummaryState(a), model = agentModel(a);
     const body = h("div");
     body.append(h("div", { class: "agent-meta" },
-      model ? h("span", { class: "model-name" }, modelDescription(a)) : null,
+      model ? h("span", { class: "model-name", title: modelDescription(a) }, agentModelDisplay(a)) : null,
       h("span", { class: "agent-when" }, status, activityTime(a) ? [" · ", lastActivity(a)] : null)));
-    const tags = L.agentTags(a, S);
-    if (tags.length) body.append(h("div", { class: "agent-line tags" }, tags.join(" · ")));
+    const tags = agentTags(a);
+    if (tags.length) body.append(renderAgentTags(a, tags));
     if (assignment) body.append(h("div", { class: "agent-line assignment" },
       assignmentTag(), md(assignment)));
     if (a.status === "failed" && a.failed_why) body.append(h("div", { class: "agent-line danger-text" }, a.failed_why));
@@ -635,6 +881,15 @@
       h("h4", {}, "Job · ", h("span", { data: j.state === "running" ? { jobstart: j.started } : null }, L.jobStatus(j, t))),
       h("p", { class: "detail-hint" }, "Job ID: ", h("code", {}, j.id),
         j.started ? " · Started " + new Date(j.started * 1000).toLocaleString() : ""),
+      j.description ? h("p", { class: "detail-hint job-description" }, j.description) : null,
+      j.receipt ? h("p", { class: "detail-hint job-receipt" },
+        ({pending: "Remote completion check pending", waiting: "Waiting for remote completion receipt",
+          unreachable: "Remote completion check unavailable", invalid: "Remote receipt rejected",
+          completed: "Remote task finished (exit " + j.receipt.exit_code + ")"})[j.receipt.status] || j.receipt.status,
+        j.receipt.checked_at ? " · Checked " + new Date(j.receipt.checked_at * 1000).toLocaleString() : "",
+        j.receipt.transport_running ? " · SSH command still listed" : "",
+        h("br"), j.receipt.host + ":" + j.receipt.path,
+        j.receipt.error ? [h("br"), j.receipt.error] : null) : null,
       h("pre", {}, j.command || j.label || "No command recorded."),
       !j.command && j.label && j.label.length >= 160 ?
         h("p", { class: "detail-hint" }, "This job has only a saved preview; the original command may be longer.") : null)));
@@ -669,7 +924,8 @@
       controls.append(h("button", { type: "button", class: "link", on: {
         click: act("RetryAgent", { agent: a.id, repaired: true }) } }, "Test repaired connection"));
     if (a.role !== "monitor" && a.lifecycle === "open") controls.append(h("button", { type: "button", class: "link", title: "Talk to " + name,
-      on: { click: () => close ? close("talk") : openTalk(a.id) } }, "Talk"));
+      on: { click: () => close ? close("talk") : openTalk(a.id) } }, "Talk",
+      unread.get(a.id) ? h("span", {class: "badge"}, String(unread.get(a.id))) : null));
     controls.append(h("button", { type: "button", class: "link", title: "Choose the model for " + name,
       on: { click: () => close ? close("model") : openModel(a.id) } }, "Model"));
     if (close) {  // only the details dialog supplies a close callback
@@ -681,14 +937,16 @@
         } } }, "Compact"));
     }
     if (a.role !== "monitor" && a.lifecycle === "open") controls.append(terminalLink(a));
-    if (["worker", "fixer"].includes(a.role)) L.workerActions(a).forEach(type => controls.append(h("button", { type: "button",
+    if (["worker", "fixer", "critic"].includes(a.role)) L.workerActions(a).forEach(type => controls.append(h("button", { type: "button",
       class: type === "WorkerDelete" ? "link danger-link" : "link",
       title: { WorkerClose: "Close this worker and keep its session", WorkerReopen: "Reopen this worker in its saved session", WorkerDelete: "Move this agent to Trash" }[type],
       on: { click: ev => workerAct(type, a, ev.currentTarget) } },
       { WorkerClose: "Close", WorkerReopen: "Reopen worker", WorkerDelete: "Delete" }[type])));
     if (a.lifecycle === "open") controls.append(a.stopped_by_user
-      ? h("button", { type: "button", class: "link", title: "Resume this agent in its saved session", on: { click: act("StartAgents", { agents: [a.id] }) } }, "Start")
+      ? h("button", { type: "button", class: "link", title: "Reopen this agent in its saved session; an unfinished turn goes on", on: { click: act("StartAgents", { agents: [a.id] }) } }, "Start")
       : h("button", { type: "button", class: "link danger-link", title: "Stop this agent and its jobs", on: { click: act("StopAgents", { agents: [a.id] }) } }, "Stop"));
+    if (a.lifecycle === "open" && a.stopped_by_user)
+      controls.append(h("button", { type: "button", class: "link", title: "Reopen this agent in its saved session without a prompt; it stays idle until you write to it", on: { click: act("ResumeAgents", { agents: [a.id] }) } }, "Resume"));
     return controls;
   }
   async function openAgent(id) {
@@ -696,7 +954,7 @@
     let close;
     const refresh = () => {
       const a = agents()[id], jobs = activeJobs(id), assignment = a && assignmentText(a);
-      paint(box, JSON.stringify([a, assignment, jobs, listLimit("jobs:" + id), a && L.agentTags(a, S)]), () => a && a.lifecycle !== "deleted"
+      paint(box, JSON.stringify([a, S.catalog, assignment, jobs, listLimit("jobs:" + id), a && agentTags(a), a && agentHealth(a)]), () => a && a.lifecycle !== "deleted"
         ? agentDetails(a, assignment, jobs, refresh, close) : h("p", {}, "This agent is no longer on the team."));
     };
     const result = await modal(nm(id) + " details", done => { close = done; refresh(); return box; },
@@ -707,7 +965,7 @@
   function railDot(a) {
     const at = activityTime(a);
     const name = nm(a.id), st = agentSummaryState(a) + (at ? " · " + activityAge(at, nowSrv()) : "");
-    return h("button", { type: "button", class: "rail-agent", title: name + ": " + st, "aria-label": name + ": " + st,
+    return h("button", { type: "button", class: "rail-agent" + (agentHealth(a) ? " agent-attention" : ""), title: name + ": " + st, "aria-label": name + ": " + st,
       "aria-haspopup": "dialog", on: { click: () => openAgent(a.id) } },
       agentStatusDot(a, activeJobs(a.id)), h("span", { class: "rail-initial" }, railLabel(a)));
   }
@@ -757,21 +1015,30 @@
   }
   function renderTeam() {
     const list = agentList(), t = Math.floor(nowSrv() / 60);
-    $("workspace").classList.toggle("team-folded", teamFolded);
+    const folded = teamFolded && !talkFullscreen;
+    $("workspace").classList.toggle("team-folded", folded);
     syncTeamCardsButton(list);
     const fb = $("teamfold");
-    fb.setAttribute("aria-expanded", teamFolded ? "false" : "true");
-    fb.title = teamFolded ? "Show the team" : "Fold the team into a narrow strip";
+    fb.hidden = talkFullscreen;
+    fb.setAttribute("aria-expanded", folded ? "false" : "true");
+    fb.title = folded ? "Show the team" : "Fold the team into a narrow strip";
     fb.setAttribute("aria-label", fb.title);
-    fb.textContent = teamFolded ? "‹" : "›";
-    const sig = JSON.stringify([teamFolded, list, S.jobs, t, teamFolded ? [] : list.map(a => [assignmentText(a), L.agentTags(a, S)])]);
-    paint($("team"), sig, () => teamCards(list, agents(), teamFolded ? railDot : agentCard));
+    fb.textContent = folded ? "‹" : "›";
+    const sig = JSON.stringify([folded, talkFullscreen, list, S.catalog, S.jobs, t, [...unread], list.map(a => [assignmentText(a), agentTags(a), agentHealth(a)])]);
+    paint($("team"), sig, () => teamCards(list, agents(), folded ? railDot : agentCard));
     if (!list.length) $("team").textContent = "No agents yet.";
   }
 
   // progress: milestones and the current checklist
+  const taskFlow = window.OrchTaskFlow?.create({h, md, logic: L, state: () => old ? null : S,
+    getJson, toast, confirmBox, reviewPlan,
+    openReport: id => reports.open(id),
+    saveFlow: fields => cmd("UpdateTaskFlow", fields),
+    saveTasks: fields => cmd("UpdateTaskOrder", fields)});
   // the checklist shown under the milestones: the current one's, or the one picked on a card
-  let ckPick = null, hideDone = store.get("orch-hide-done") === "1";
+  let ckPick = null, ckRun = null, hideDone = store.get("orch-hide-done") === "1";
+  const reports = window.OrchReports?.create({h, md, getJson, toast, state: () => old ? null : S,
+    sendRequest: (fields, button) => submit({id: L.newId(), ...fields}, button, false, "api/reports")});
   function checklistList(ck) {
     if (ck.error === "missing") return h("p", { class: "mute" }, "The manager has not written the task board yet.");
     if (ck.error) return h("p", { class: "mute" }, "The task board cannot be read.");
@@ -786,29 +1053,66 @@
   let msOpen = store.get("orch-msdetails-open") === "1";
   function foldBox(cls, open, store_key, title, note, setOpen) {
     const box = h("details", { class: "ck-box " + cls, open }, h("summary", { class: "ck-head" }, h("h3", {}, title), note ? h("span", { class: "mute small" }, note) : null));
-    box.addEventListener("toggle", () => { setOpen(box.open); store.set(store_key, box.open ? "1" : "0"); });
+    box.addEventListener("toggle", () => {
+      if (!box.isConnected) return;
+      setOpen(box.open); store.set(store_key, box.open ? "1" : "0");
+    });
     return box;
   }
   function renderProgress() {
     const ms = S.milestones || [], ck = S.checklist || {};
+    const proposal = L.pendingPlan(S);
+    const scrollLeft = ckRun === S.run.id ? ($("progress").querySelector(".ms")?.scrollLeft || 0) : 0;
+    if (ckRun !== S.run.id) {
+      ckRun = S.run.id;
+      ckPick = store.get("orch-checklist-pick:" + ckRun);
+    }
     const cur = ms.find(m => m.status === "current");
     const shown = ms.find(m => m.id === ckPick) || cur || ms.filter(m => m.status === "done").pop() || null;
-    paint($("progress"), JSON.stringify([ms, ck, shown && shown.id, hideDone]), () => {
+    const boards = S.checklists || {};
+    const boardFor = m => boards[m.id] || (cur && m.id === cur.id ? ck : {});
+    const proposedShown = proposal && (proposal.new.find(m => m.id === ckPick) || proposal.new[0]);
+    const pickProposed = m => { ckPick = m.id; renderProgress(); };
+    paint($("progress"), JSON.stringify([ms, proposal, proposedShown?.id, ck, boards, shown && shown.id, hideDone]), () => {
+      if (proposal) return [
+        h("div", { class: "row" }, h("strong", {}, proposal.new.length + " proposed milestones · Awaiting approval"),
+          h("button", { type: "button", "aria-haspopup": "dialog", on: { click: reviewPlan } }, "Review plan")),
+        h("p", { class: "mute small" }, "The plan is ready to review. Work starts after you approve it in Needs you."),
+        h("ol", { class: "ms" }, proposal.new.map((m, i) => h("li", {
+          class: "mscard ms-pending" + (m.id === proposedShown.id ? " picked" : ""),
+          tabindex: "0", role: "button", "aria-pressed": String(m.id === proposedShown.id),
+          title: "Show this milestone's content below", on: {
+            click: () => pickProposed(m), keydown: ev => {
+              if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); pickProposed(m); }
+            }}},
+          h("div", { class: "ms-top" }, h("span", { class: "ms-num" }, String(i + 1)), h("span", { class: "ms-status" }, "Awaiting approval")),
+          h("div", { class: "t" }, m.title)))),
+        h("div", {class: "ck-body proposed-content"}, h("h3", {}, proposedShown.title), md(proposedShown.text || ""))];
       if (!ms.length) return h("p", { class: "empty" }, "No milestones yet.");
-      const [d, n] = L.progress(ck);
-      const pick = m => { ckPick = m.id; renderProgress(); };
-      const out = [h("ol", { class: "ms" }, ms.map((m, i) => h("li", { class: "mscard ms-" + m.status + (shown && shown.id === m.id ? " picked" : ""),
+      const [d, n] = L.progress(shown ? boardFor(shown) : ck);
+      const pick = m => {
+        ckPick = m.id;
+        ckOpen = true;
+        store.set("orch-checklist-pick:" + ckRun, m.id);
+        store.set("orch-checklist-open", "1");
+        renderProgress();
+      };
+      const out = [h("ol", { class: "ms" }, ms.map((m, i) => {
+        const [done, total] = L.progress(boardFor(m));
+        return h("li", { class: "mscard ms-" + m.status + (shown && shown.id === m.id ? " picked" : ""),
           tabindex: "0", role: "button", "aria-pressed": shown && shown.id === m.id ? "true" : "false", title: "Show this milestone's details and task board below",
           on: { click: ev => { if (!ev.target.closest("button")) pick(m); }, keydown: ev => { if ((ev.key === "Enter" || ev.key === " ") && ev.target === ev.currentTarget) { ev.preventDefault(); pick(m); } } } },
           h("div", { class: "ms-top" }, h("span", { class: "ms-num", "aria-hidden": "true" }, m.status === "done" ? "✓" : String(i + 1)),
             h("span", { class: "ms-status" }, L.MS_STATUS[m.status] || ""),
             h("span", { class: "grow" }),
+            m.status === "pending" ? h("button", { type: "button", class: "link ms-start", title: "Start alongside the active milestones",
+              on: { click: act("StartMilestone", { milestone_id: m.id }) } }, "Start") : null,
             m.status === "done" ? h("button", { type: "button", class: "link ms-reopen", title: "Open this milestone again",
               on: { click: act("ReopenMilestone", { milestone_id: m.id }) } }, "Reopen") : null,
             m.score !== null && m.score !== undefined && m.status === "done" ? h("span", { class: "ms-score", title: "Score out of 5" }, m.score + " / 5") : null),
           h("div", { class: "t" }, m.title),
-          m.status === "current" && n ? [h("div", { class: "bar" }, h("i", { style: "width:" + Math.round(100 * d / n) + "%" })), h("div", { class: "mute small" }, d + " of " + n + " done")] : null,
-          null)))];
+          m.status === "current" && total ? [h("div", { class: "bar" }, h("i", { style: "width:" + Math.round(100 * done / total) + "%" })), h("div", { class: "mute small" }, done + " of " + total + " done")] : null,
+          null); }))];
       if (shown) {
         if (shown.text || (shown.rubric || []).length) {
           const box = foldBox("ms-details", msOpen, "orch-msdetails-open", "Details", shown.title, v => { msOpen = v; });
@@ -816,23 +1120,26 @@
             (shown.rubric || []).length ? [h("div", { class: "ms-sub" }, "Rubric"), h("ul", {}, shown.rubric.map(r => h("li", {}, r)))] : null));
           out.push(box);
         }
-        const box = foldBox("ck-list", ckOpen, "orch-checklist-open", "Task board",
+        const box = foldBox("ck-list", ckOpen, "orch-checklist-open", "Task board · Milestone " + (ms.indexOf(shown) + 1),
           shown.title + (shown.status === "current" && n ? " · " + d + " of " + n + " done" : ""), v => { ckOpen = v; });
         box.querySelector("summary").append(h("label", {class: "notes-switch"}, h("input", {type: "checkbox", checked: hideDone,
           on: {change: ev => { hideDone = ev.target.checked; store.set("orch-hide-done", hideDone ? "1" : "0"); renderProgress(); }}}),
           "Hide finished tasks"));
-        if (shown.status === "current") box.append(checklistList(ck));
+        if (shown.status === "current" && (boards[shown.id] || shown.id === (cur && cur.id))) box.append(checklistList(L.orderedChecklist(boardFor(shown), shown.task_order)));
         else if (shown.checklist_path) {
           const holder = h("div", {}, h("p", { class: "mute" }, "Loading…"));
           box.append(holder);
           cached("api/checklist?milestone=" + encodeURIComponent(shown.id))
-            .then(c => holder.replaceChildren(checklistList(c)))
+            .then(c => holder.replaceChildren(checklistList(L.orderedChecklist(c, shown.task_order))))
             .catch(() => holder.replaceChildren(h("p", { class: "mute" }, "Could not load this checklist.")));
         } else box.append(h("p", { class: "mute" }, "No task board yet."));
         out.push(box);
       }
       return out;
     });
+    // Card selection and task-board updates rebuild the strip along with its details.
+    const strip = $("progress").querySelector(".ms");
+    if (strip) strip.scrollLeft = scrollLeft;
   }
 
 
@@ -1360,17 +1667,41 @@
     return agentList().filter(a => a.role !== "monitor" && a.lifecycle === "open").map(a => a.id);
   }
   function openTalk(id) {
+    const returning = talkView === "status" && (!id || id === who);
+    talkNavigation++;
+    if ($("status-panel").open) $("status-panel").close();
+    setTalkView("chat");
     if (id) who = id;
     $("talk").hidden = false;
     $("talkbtn").setAttribute("aria-expanded", "true");
-    renderTalk(true);
+    renderTalk(!returning);
     markSeen();
     $("talkin").focus();
+  }
+  function setTalkFullscreen(on) {
+    const log = $("talklog"), scrollTop = log.scrollTop, nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 48;
+    if (!on && talkView === "status") setTalkView("chat");
+    talkFullscreen = !!on;
+    document.documentElement.dataset.talkFullscreen = String(talkFullscreen);
+    $("teamstatus").setAttribute("aria-haspopup", talkFullscreen ? "false" : "dialog");
+    if (talkFullscreen && $("status-panel").open) {
+      $("status-panel").close(); setTalkView("status"); refreshStatusBoard();
+    }
+    $("talkfullscreen").textContent = talkFullscreen ? "Exit Full Screen" : "Full Screen";
+    $("talkfullscreen").setAttribute("aria-pressed", String(talkFullscreen));
+    $("talkfullscreen").title = talkFullscreen ? "Close Talk and return to the board" : "Expand Talk and keep Team visible";
+    $("talkclose").hidden = talkFullscreen;
+    // The Team sidebar stays interactive, so expanded Talk is not modal.
+    $("talkwindow").setAttribute("aria-modal", String(!talkFullscreen));
+    renderTeam();
+    fitTalkInput();
+    log.scrollTop = nearBottom ? log.scrollHeight : scrollTop;
   }
   async function closeTalk() {
     if (closingTalk) return;
     closingTalk = true;
     busy($("talkclose"), true);
+    busy($("talkfullscreen"), true);
     try {
       for (const view of panelSideChats.values()) {
         await view.ready;
@@ -1379,22 +1710,48 @@
         if (!reply.closed) toast("Restart Orch to enable ending side chats when Talk closes.");
         forgetSide(view);
       }
+      setTalkView("chat");
+      if (talkFullscreen) setTalkFullscreen(false);
       $("talk").hidden = true;
       $("talkbtn").setAttribute("aria-expanded", "false");
       $("talkbtn").focus();
     } finally {
       closingTalk = false;
       busy($("talkclose"), false);
+      busy($("talkfullscreen"), false);
       renderTalk();
     }
   }
   function latestSeq() { return S.latest_seq ?? messages().at(-1)?.seq ?? 0; }
-  function markSeen() { if (S) { seenSeq = latestSeq(); store.set("orch-seen", String(seenSeq)); } renderBadge(); }
+  function markSeen() { renderBadge(); }
   function renderBadge() {
     if (!S) return;
-    if (seenSeq === null) { const v = store.get("orch-seen"); seenSeq = v !== null ? Number(v) : latestSeq(); }
-    const n = S.inbox_seqs ? S.inbox_seqs.filter(seq => seq > seenSeq).length : messages().filter(m => m.recipient === "user" && m.seq > seenSeq && m.sender !== "orch").length;
-    paint($("talkbadge"), String(n) + $("talk").hidden, () => n && $("talk").hidden ? h("span", { class: "badge" }, String(n)) : []);
+    const key = "orch-seen:" + JSON.stringify([S.run.workspace, S.run.id]);
+    if (inboxKey !== key) {
+      inboxKey = key;
+      const legacy = Number(store.get("orch-seen"));
+      seenInbox = {baseline: store.get("orch-seen") !== null && legacy <= latestSeq() ? legacy : latestSeq(), agents: {}};
+      try { seenInbox = JSON.parse(store.get(key)) || seenInbox; } catch {}
+      store.set(key, JSON.stringify(seenInbox));
+    }
+    const inbox = S.inbox_by_agent || Object.create(null);
+    if (!S.inbox_by_agent) for (const m of messages())
+      if (m.recipient === "user" && m.sender !== "orch") (inbox[m.sender] ||= []).push(m.seq);
+    const loaded = !S.message_version || (talkPage?.who === who && talkPage.run === S.run.id &&
+      talkPage.version === S.message_version && !talkPage.error);
+    unread.clear();
+    let total = 0;
+    for (const [id, seqs] of Object.entries(inbox)) {
+      const fresh = seqs.filter(seq => seq > (seenInbox.agents[id] ?? seenInbox.baseline));
+      if (!fresh.length) continue;
+      if (!$("talk").hidden && talkView === "chat" && !sideView && loaded && id === who && !document.hidden) {
+        seenInbox.agents[id] = latestSeq(); store.set(key, JSON.stringify(seenInbox));
+      } else { unread.set(id, fresh.length); total += fresh.length; }
+    }
+    paint($("talkbadge"), String(total), () => total ? h("span", {class: "badge"}, String(total)) : []);
+    const baseTitle = ($("title").textContent || "Orch board");
+    document.title = (total ? `(${total}) ` : "") + baseTitle + " - Orch board";
+    renderTeam();
   }
   let talkPage, sideView, closingTalk = false;
   const panelSideChats = new Map();
@@ -1406,7 +1763,7 @@
     if (sideView === view) sideView = null;
   }
   async function refreshSide(view = sideView) {
-    if (!view || view !== sideView || !view.opened || view.loading || closingTalk || $("talk").hidden) return;
+    if (!view || view !== sideView || !view.opened || view.loading || closingTalk || $("talk").hidden || talkView !== "chat") return;
     view.loading = true;
     try {
       const data = await getJson("api/side-chat?" + new URLSearchParams({agent: view.agent, opening: view.opening, limit: view.limit}));
@@ -1415,6 +1772,12 @@
         renderTalk();
         return;
       }
+      const previous = new Set(view.rows.map(m => m.id));
+      const tail = view.rows.at(-1)?.id;
+      const tailIndex = data.messages.findIndex(m => m.id === tail);
+      const fresh = tail ? data.messages.slice(tailIndex >= 0 ? tailIndex + 1 : data.messages.length) : data.messages;
+      const reply = fresh.find(m => !previous.has(m.id) && L.talkSoundFor({...m, recipient: "user"}, S?.agents, {}, agentSounds));
+      if (reply) playTalkSound(L.talkSoundFor({...reply, recipient: "user"}, S?.agents, {}, agentSounds));
       view.rows = data.messages;
       view.more = data.more;
       view.status = data.status;
@@ -1453,7 +1816,7 @@
         h("div", {class: "b"}, md(m.body))))] :
       h("p", {class: "empty"}, "Private side chat. Write below."));
     if (changed && near) log.scrollTop = log.scrollHeight;
-    $("talk-h").textContent = "Side chat with";
+    $("talk-h").textContent = talkView === "status" ? "Jump to" : "Side chat with";
     $("talkstatus").textContent = view.status || "";
     busy($("talksend"), !view.opened || closingTalk || sendingTalk.has(view));
   }
@@ -1494,14 +1857,13 @@
   function renderTalk(force) {
     const ids = talkable();
     if (ids.indexOf(who) < 0) who = ids[0] || "manager";
-    paint($("talkwho"), JSON.stringify(ids.map(nm)), () => ids.map(i => h("option", { value: i }, nm(i))));
-    if ($("talkwho").value !== who) $("talkwho").value = who;
+    renderTalkPicker();
     if (sideView && sideView.agent !== who) sideView = null;
     const key = draftKey();
     if (force || $("talkin").dataset.who !== key) { $("talkin").dataset.who = key; $("talkin").value = drafts[key] || ""; fitTalkInput(); }
     $("sidechat").setAttribute("aria-pressed", String(!!sideView));
     $("sidechat").textContent = sideView ? "Main chat" : "Side chat";
-    $("talkacts").hidden = $("talkinfo").hidden = !!sideView;
+    $("talkacts").hidden = $("talkinfo").hidden = !!sideView || talkView === "status";
     renderBadge();
     if ($("talk").hidden) return;
     if (sideView) { renderPrivateTalk(sideView); return; }
@@ -1539,8 +1901,13 @@
     const fresh = force || box._who !== who;   // just opened, or another agent: start at the newest
     box._who = who;
     if (changed && (near || fresh)) box.scrollTop = box.scrollHeight;
-    if (fresh) setTimeout(() => { box.scrollTop = box.scrollHeight; }, 0);   // again once the window is laid out
-    $("talk-h").textContent = "Talk to";
+    if (fresh) {
+      const navigation = talkNavigation, agent = who;
+      setTimeout(() => {
+        if (talkView === "chat" && who === agent && navigation === talkNavigation) box.scrollTop = box.scrollHeight;
+      }, 0);   // again once the window is laid out, unless the user changed views
+    }
+    $("talk-h").textContent = talkView === "status" ? "Jump to" : "Talk to";
     if (applyingTalk.has(who) && (!disc || disc.started !== applyingTalk.get(who) || disc.phase !== "open")) applyingTalk.delete(who);
     const applying = applyingTalk.has(who) || disc?.phase === "applying";
     const changing = discussionChanges.has(who);
@@ -1617,6 +1984,62 @@
     } finally { sendingTalk.delete(view || agent); renderTalk(); }
   }
 
+  // Model capabilities belong to a route, not to an agent or a browser tab.
+  const effortProbes = new Map();
+  // Connection tests also run in the controller; this map only bridges the moment after a click.
+  const connectionTests = new Map();
+  function modelOption(m) {
+    if (m.backend !== "agy") return m.label || m.model;
+    return (m.label || m.base_model || m.model).replace(/-(none|minimal|low|medium|high|xhigh|max|ultra)$/, "")
+      .replace(/\s*\((?:none|minimal|low|medium|high|xhigh|max|ultra)\)/ig, "");
+  }
+  function effortPicker(modelId, value, change, refresh, showLabel = true) {
+    const info = (S.catalog || []).find(m => m.id === modelId);
+    const valid = !!info?.effort_validated, probed = valid || !!info?.effort_probed, levels = info?.efforts || [];
+    const selected = levels.includes(value) ? value : levels.includes(info?.default_effort) ? info.default_effort : "";
+    const select = h("select", {"aria-label": "Effort", class: probed ? "" : "effort-unvalidated", disabled: !info || !levels.length},
+      selected ? null : h("option", {value: ""}, probed && !levels.length ? "No selectable effort levels" : "Default effort"),
+      levels.map(e => h("option", {value: e}, e)));
+    select.value = selected;
+    select.addEventListener("change", () => change(select.value));
+    const job = S.effort_probes?.[modelId], pending = effortProbes.get(modelId);
+    const probe = pending?.running ? pending : job ? {running: job.status === "running", ok: job.status === "succeeded", detail: job.shown} : pending;
+    // The button says where the user is in the probe cycle, not just what the action is.
+    const probeLabel = probe?.running ? "Probing…" : probed ? "Probe again" : "Probe";
+    const button = h("button", {type: "button", class: "link effort-probe-link", disabled: !info || !!probe?.running,
+      "aria-label": probed ? "Probe effort levels again" : "Probe effort levels",
+      title: "Reads model metadata first. If unavailable, asks the provider to validate effort values using requests capped at one output token.",
+      on: {click: async () => {
+        const pending = {running: true}; effortProbes.set(modelId, pending); refresh();
+        try {
+          const response = await fetch("api/effort-probe", {method: "POST", headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({model_id: modelId})});
+          const reply = await response.json();
+          if (reply.ok && reply.job) {
+            S.effort_probes = {...S.effort_probes, [modelId]: reply.job};
+            effortProbes.delete(modelId);
+          } else {
+            if (reply.ok && reply.catalog) S.catalog = reply.catalog;
+            effortProbes.set(modelId, {ok: !!reply.ok, detail: reply.shown || reply.error || "Could not probe effort levels."});
+          }
+        } catch (e) { effortProbes.set(modelId, {ok: false, detail: "Could not complete the effort probe. Try again."}); }
+        refresh(); loadState();
+      }}}, probeLabel);
+    // Two states only: probed (the accepted values are what the provider returned) or not probed.
+    const message = probe?.running ? "Probing in the background. You can close this window." :
+      probe && !probe.ok ? probe.detail :
+      !info ? "" :
+      probed ? "Effort levels have been validated" :
+      "Effort levels are not validated";
+    const tone = probe?.running ? "mute" : probe && !probe.ok ? "failed" : probed ? "validated" : "mute";
+    const statusLine = h("div", {class: "effort-probe-line"},
+      message ? h("span", {class: "small effort-validation " + tone, role: "status"}, message) : null, button);
+    const node = h("div", {class: "effort-picker field"}, showLabel ? h("label", {}, "Effort") : null,
+      h("div", {class: "effort-picker-row"},
+        h("div", {class: "effort-picker-controls"}, select), statusLine));
+    return {node, select, status: statusLine};
+  }
+
   // model window
   async function addWorker() {
     const trigger = $("addworker");
@@ -1628,14 +2051,15 @@
     const field = (label, control) => h("label", { class: "batch-field" }, label, control);
     function addRow() {
       const model = h("select", { "aria-label": "Model" }, h("option", { value: "" }, same),
-        cat.map(m => h("option", { value: m.id }, m.label || m.model)));
+        cat.map(m => h("option", { value: m.id }, modelOption(m))));
       const count = h("input", { type: "number", min: 1, max: Number.MAX_SAFE_INTEGER, step: 1, value: "1", required: true });
-      const effort = h("select", { "aria-label": "Effort" }), ef = field("Effort", effort);
+      let effort, row;
+      const ef = h("div");
       function updateEffort() {
-        const options = L.efforts(cat, model.value), def = cat.find(m => m.id === model.value)?.default_effort;
-        effort.replaceChildren(...options.map(e => h("option", { value: e }, e)));
-        if (def && options.includes(def)) effort.value = def;
-        ef.hidden = !options.length;
+        const picker = effortPicker(model.value, effort?.value || "", () => {}, updateEffort);
+        effort = picker.select;
+        if (row) row.effort = effort;
+        ef.replaceChildren(picker.node);
       }
       model.addEventListener("change", updateEffort);
       updateEffort();
@@ -1643,7 +2067,7 @@
         rows.splice(rows.indexOf(row), 1); el.remove(); rows[0].remove.hidden = rows.length === 1;
       } } }, "Remove");
       const el = h("div", { class: "worker-batch" }, field("Model", model), field("Count", count), ef, remove);
-      const row = { model, count, effort, remove };
+      row = { model, count, effort, remove, updateEffort };
       rows.push(row); list.append(el);
       rows[0].remove.hidden = rows.length === 1;
       if (rows.length > 1) model.focus();
@@ -1651,13 +2075,17 @@
     addRow();
     const more = h("button", { type: "button", class: "link", on: { click: addRow } }, "Add another batch");
     const role = h("select", {"aria-label": "Agent role"},
-      h("option", {value: "worker"}, "Worker with critic"), h("option", {value: "fixer"}, "Fixer"));
+      h("option", {value: "worker"}, "Worker with critic"),
+      h("option", {value: "worker_only"}, "Worker only"), h("option", {value: "fixer"}, "Fixer"));
     const body = h("div", {}, field("Role", role), list, more);
     const result = await modal("Add agents", body, [{ label: "Add agents", value: "add", cls: "pri",
       valid: () => rows.every(({ count }) => {
         if (Number.isSafeInteger(Number(count.value)) && Number(count.value) > 0) return true;
         count.focus(); count.reportValidity(); return false;
-      }) }, { label: "Cancel", value: "" }]);
+      }) }, { label: "Cancel", value: "" }], () => rows.forEach(row => {
+        const stamp = JSON.stringify([S.catalog, S.effort_probes]);
+        if (row.effortStamp !== stamp) { row.effortStamp = stamp; row.updateEffort(); }
+      }));
     if (result !== "add") return;
     const total = rows.reduce((n, r) => n + Number(r.count.value), 0);
     let sent = 0, queued = false;
@@ -1666,7 +2094,8 @@
       for (const { model, count, effort } of rows) {
         for (let i = 0; i < Number(count.value); i++) {
           trigger.textContent = "Adding " + (sent + 1) + " of " + total + "…";
-          const reply = await submit({ type: "WorkerAdd", id: L.newId(), role: role.value || "worker", like: like?.id || "",
+          const reply = await submit({ type: "WorkerAdd", id: L.newId(), role: role.value === "fixer" ? "fixer" : "worker",
+          ...(role.value === "worker_only" ? {worker_only: true} : {}), like: like?.id || "",
             model_id: model.value, effort: model.value && effort.children.length ? effort.value : "" }, null, true);
           if (!reply?.ok) {
             toast(sent + " of " + total + " requests accepted. " +
@@ -1680,22 +2109,41 @@
     } finally { trigger.textContent = "Add agent"; busy(trigger, false); loadState(); }
   }
   function openModel(id) {
+    let backupRows = null, backupBase = [], backupDirty = false, backupRev = 0, rowId = 0, savingBackups = false;
+    let applyingBackups = false, applyTargetsOpen = false, applyMessage = "", targetPickerEl = null;
+    const applyTargets = new Set();
+    const saveBackups = async () => {
+      if (savingBackups || applyingBackups || backupRows.some(r => !r.model_id)) return null;
+      savingBackups = true; backupRev++; refresh();
+      try {
+        const r = await cmd("SaveBackups", {agent: id, base: backupBase,
+          backups: backupRows.map(({model_id, effort}) => ({model_id, effort}))});
+        if (r?.ok) { backupBase = r.data.backups; backupDirty = false; }
+        return r;
+      } finally { savingBackups = false; backupRev++; refresh(); }
+    };
     const build = () => {
       const a = S.agents[id]; if (!a) return h("p", {}, "This agent is gone.");
       const k = "model:" + id + ":", cat = S.catalog || [];
       const current = agentModel(a);
-      const matches = c => [c.model, [c.provider, c.model].filter(Boolean).join("/")].includes(current);
+      const matches = c => {
+        const model = c.backend === "agy" && c.effort ? c.model.replace(/-(none|minimal|low|medium|high|xhigh|max|ultra)$/, "") + "-" + c.effort : c.model;
+        return [model, [c.provider, model].filter(Boolean).join("/")].includes(current);
+      };
       const queueOnly = a.switch && (["opening", "confirming"].includes(a.switch.step) ||
         a.switch.step === "handover" && a.switch.handover_by !== a.id);
       const selected = queueOnly && a.actual_model && matches(a.switch.target) ? a.switch.target : a.choice;
       const confirmed = !a.actual_model || matches(selected);
-      const body = [h("p", {}, h("b", {}, "Selected model "), selectedModel(a))];
+      const body = [h("p", {title: selectedModel(a)}, h("b", {}, "Current model: "), choiceDisplay(selected),
+        selected.effort ? h("span", {class: "small mute"}, " · " + selected.effort) : null)];
+      if (a.role === "auditor") body.push(h("p", { class: "mute small" },
+        "Each audit uses a fresh session. The selected model is tested before it applies to the next audit."));
       if (a.can_retry_now) body.push(retryNowButton(a));
       if (a.actual_model && !matches(a.choice))
         body.push(h("p", {}, h("b", {}, "CLI reports "), a.actual_model));
-      const preferred = a.choices?.[0];
-      if (preferred && (preferred.model_id !== a.choice.model_id || a.choice.name))
-        body.push(h("p", {}, "Preferred model: " + (preferred.model || preferred.label)));
+      const preferred = L.preferredNotice(a);
+      if (preferred && preferred.key !== dismissedNotice(a, "preferred"))
+        body.push(h("p", {}, noticeContent(a, preferred, "preferred")));
       if (a.switch) {
         const status = L.switchStatus(a, S);
         body.push(h("div", { class: "banner note switch-note" }, h("div", { class: "t" }, status + ": " + (a.switch.target.label || "the new model") +
@@ -1710,13 +2158,14 @@
         const candidates = cat.filter(m => m.backend === target.backend && m.model === target.model &&
           (m.provider || "") === (target.provider || ""));
         const defaultId = target.model_id || (candidates.length === 1 ? candidates[0].id : "");
-        const options = [["", "Choose a model"], ...cat.map(m => [m.id, m.label || m.model])];
+        const options = [["", "Choose a model"], ...cat.map(m => [m.id, modelOption(m)])];
         const msel = draftSelect(k + "model", options, defaultId);
-        const effWrap = h("div", { class: "field" });
+        const effHolder = h("div", {class: "switch-effort-select"});
+        const probeWrap = h("div", {class: "switch-probe"});
         const submit = h("button", { type: "button", class: "pri", on: { click: async ev => {
           if (!msel.value) return;
           const r = await cmd("ChooseModel", {agent: id, model_id: msel.value,
-            effort: effWrap.querySelector("select")?.value || "", force: !queueOnly && !!drafts[k + "force"]}, ev.currentTarget);
+            effort: effHolder.querySelector("select")?.value || "", force: !queueOnly && !!drafts[k + "force"]}, ev.currentTarget);
           if (r?.ok) {
             ["model", "effort", "force"].forEach(x => delete drafts[k + x]);
             saveDrafts(); refresh();
@@ -1724,34 +2173,159 @@
         } } }, queueOnly ? (a.queued_model ? "Replace queued switch" : "Queue switch") : "Switch");
         const fillEff = () => {
           submit.disabled = !msel.value;
-          const ef = L.efforts(cat, msel.value);
           const effort = (msel.value === defaultId && target.effort) || cat.find(m => m.id === msel.value)?.default_effort;
-          effWrap.replaceChildren(...flat(ef.length ? [h("label", {}, "Effort"), draftSelect(k + "effort", ef.map(e => [e, e]), effort)] : []));
+          const picker = effortPicker(msel.value, drafts[k + "effort"] ?? effort, value => {
+            drafts[k + "effort"] = value; saveDrafts();
+          }, () => { backupRev++; refresh(); }, false);
+          effHolder.replaceChildren(picker.select);
+          probeWrap.replaceChildren(picker.status);
         };
         msel.addEventListener("change", () => { delete drafts[k + "effort"]; fillEff(); });
         fillEff();
-        body.push(h("div", { class: "field" }, h("label", {}, "Switch to"), msel), effWrap,
-          queueOnly ? null : h("div", { class: "field" }, draftCheck(k + "force", "Switch now (current work and jobs stop)")), submit);
+        // The model is the wide choice; effort is short, so they share one row and the probe status sits under it.
+        body.push(h("div", {class: "switch-row"},
+          h("div", {class: "field switch-model"}, h("label", {}, "Switch to"), msel),
+          h("div", {class: "field switch-effort"}, h("label", {}, "Effort"), effHolder)),
+          probeWrap,
+          queueOnly || a.role === "auditor" ? null : h("div", {class: "field" }, draftCheck(k + "force", "Switch now (current work and jobs stop)")), submit);
       } else body.push(h("p", { class: "mute" }, "No models are listed yet."));
-      if (a.choices.length > 1 || a.choice.name) {
-        body.push(h("h3", { style: "margin-top:14px" }, "Backups"));
-        const activeOption = confirmed ? a.choices.find(c =>
-          ["backend", "provider", "model", "effort", "name"].every(key => (c[key] || "") === (selected[key] || ""))) :
-          a.choices.find(c => c.backend === selected.backend && matches(c));
-        a.choices.forEach(c => {
-          const cur = c === activeOption;
-          const name = c.label || L.shortModel(c.model), source = [c.backend, c.provider].filter(Boolean).join(" / ");
-          body.push(h("div", { class: "opt" + (cur ? " cur" : "") },
-            h("span", { class: "grow", title: c.model }, c.name ? name : "Main · " + name, source ? h("small", { class: "mute model-source" }, source) : null),
-            cur && !(queueOnly && !matches(a.switch.target)) ? h("span", { class: "mute small" }, a.actual_model ? "in use" : "selected") :
-            h("button", { type: "button", class: "sm", on: { click: ev => cmd("ChooseModel", { agent: id, backup: c.name || "", model_id: "", force: !queueOnly && !!drafts[k + "force"] }, ev.currentTarget) } }, queueOnly ? "Queue" : "Use")));
-        });
+      if (backupRows === null) {
+        backupBase = (a.choices || []).slice(1).map(c => ({model_id: c.model_id, effort: c.effort || ""}));
+        backupRows = backupBase.map(c => ({...c, key: ++rowId, test: null}));
       }
+      const backupList = h("div", {class: "backup-list"});
+      const markDirty = () => { backupDirty = true; save.disabled = savingBackups || applyingBackups || backupRows.some(r => !r.model_id); };
+      const add = h("button", {type: "button", class: "sm", disabled: applyingBackups || savingBackups, on: {click: () => {
+        backupRows.push({key: ++rowId, model_id: "", effort: "", test: null});
+        backupDirty = true; backupRev++; refresh();
+      }}}, "+ Add");
+      const save = h("button", {type: "button", class: "sm pri", disabled: !backupDirty || savingBackups || applyingBackups || backupRows.some(r => !r.model_id),
+        on: {click: saveBackups}}, savingBackups ? "Saving…" : "Save");
+      backupRows.forEach((row, index) => {
+        const model = h("select", {"aria-label": "Backup model " + (index + 1), disabled: applyingBackups || savingBackups},
+          h("option", {value: ""}, "Choose a model"), cat.map(m => h("option", {value: m.id}, modelOption(m))));
+        model.value = row.model_id;
+        const effortWrap = h("div", {class: "backup-effort-control"});
+        const probeWrap = h("div", {class: "backup-effort-status"});
+        const fill = () => {
+          const picker = effortPicker(row.model_id, row.effort, value => {
+            row.effort = value; markDirty(); backupRev++; refresh();
+          }, () => { backupRev++; refresh(); }, false);
+          picker.select.setAttribute("aria-label", "Backup effort " + (index + 1));
+          if (applyingBackups || savingBackups) picker.select.disabled = true;
+          if (row.effort !== picker.select.value) {
+            const info = cat.find(m => m.id === row.model_id);
+            if (row.effort && (info?.effort_validated || info?.effort_probed)) { backupDirty = true; save.disabled = false; }
+            row.effort = picker.select.value;
+          }
+          effortWrap.replaceChildren(picker.select);
+          probeWrap.replaceChildren(picker.status);
+        };
+        fill();
+        const active = selected.model_id === row.model_id && (selected.effort || "") === row.effort;
+        const use = h("button", {type: "button", class: "sm", disabled: !row.model_id || active || savingBackups,
+          on: {click: async ev => {
+            if (backupDirty && !(await saveBackups())?.ok) return;
+            await cmd("ChooseModel", {agent: id, backup: row.model_id}, ev.currentTarget);
+          }}}, active ? "In use" : queueOnly ? "Queue" : "Use");
+        const saved = cat.find(m => m.id === row.model_id);
+        const pendingTest = connectionTests.get(row.model_id), jobTest = S.connection_tests?.[row.model_id];
+        const conn = pendingTest?.running ? pendingTest : jobTest
+          ? {running: jobTest.status === "running", ok: jobTest.status === "succeeded", detail: jobTest.shown} : pendingTest;
+        const connTested = (!!conn && !conn.running) || !!saved?.connection_tested;
+        const status = h("span", {class: "backup-test-status " + (conn?.running ? "pending" : conn ? (conn.ok ? "passed" : "failed") : saved?.connection_tested ? (saved.connection_ok ? "passed" : "failed") : ""),
+          role: "status", title: conn?.detail || saved?.connection_detail || ""},
+          conn?.running ? "Testing…" : conn && !conn.ok ? "Failed · " + conn.detail :
+          saved?.connection_tested ? (saved.connection_ok ? "Connected" : "Failed · " + saved.connection_detail) : "Not tested");
+        const test = h("button", {type: "button", class: "sm", disabled: !row.model_id || !!conn?.running,
+          on: {click: async () => {
+            const testedModel = row.model_id, testedEffort = row.effort;
+            const pending = {running: true}; connectionTests.set(testedModel, pending); backupRev++; refresh();
+            try {
+              const response = await fetch("api/connection-test", {method: "POST", headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({agent: id, model_id: testedModel, effort: testedEffort})});
+              const reply = await response.json();
+              if (reply.ok && reply.job) {
+                S.connection_tests = {...S.connection_tests, [testedModel]: reply.job};
+                connectionTests.delete(testedModel);
+              } else {
+                connectionTests.set(testedModel, {ok: false, detail: reply.shown || reply.error || "Could not start the connection test."});
+              }
+            } catch (e) { connectionTests.set(testedModel, {ok: false, detail: "Could not start the connection test."}); }
+            backupRev++; refresh(); loadState();
+          }}}, conn?.running ? "Testing…" : connTested ? "Test again" : "Test connection");
+        model.addEventListener("change", () => { row.model_id = model.value; row.effort = "";
+          fill(); markDirty(); backupRev++; refresh(); });
+        const remove = h("button", {type: "button", class: "sm quiet backup-remove", title: "Remove backup", "aria-label": "Remove backup " + (index + 1), on: {click: () => {
+          backupRows = backupRows.filter(r => r !== row); backupDirty = true; backupRev++; refresh();
+        }}}, h("span", {"aria-hidden": "true"}, "×"));
+        remove.disabled = applyingBackups || savingBackups;
+        const move = delta => {
+          const at = backupRows.indexOf(row), to = at + delta;
+          if (to < 0 || to >= backupRows.length || applyingBackups || savingBackups) return;
+          [backupRows[at], backupRows[to]] = [backupRows[to], backupRows[at]];
+          backupDirty = true; backupRev++; refresh();
+        };
+        const order = h("div", {class: "backup-order"},
+          h("button", {type: "button", class: "sm quiet", title: "Move backup up", "aria-label": "Move backup " + (index + 1) + " up",
+            disabled: index === 0 || applyingBackups || savingBackups, on: {click: () => move(-1)}}, "↑"),
+          h("button", {type: "button", class: "sm quiet", title: "Move backup down", "aria-label": "Move backup " + (index + 1) + " down",
+            disabled: index === backupRows.length - 1 || applyingBackups || savingBackups, on: {click: () => move(1)}}, "↓"));
+        backupList.append(h("div", {class: "backup-card" + (active ? " active" : "")},
+          h("div", {class: "backup-controls"}, h("span", {class: "backup-number", title: "Fallback order"}, String(index + 1)), model, effortWrap, order, use, remove),
+          h("div", {class: "backup-status-row"}, probeWrap, h("div", {class: "backup-test-group"}, status, test))));
+      });
+      if (!backupRows.length) backupList.append(h("p", {class: "mute small"}, "No backup models. Add one to enable fallback."));
+      const targets = Object.values(S.agents).filter(other => other.id !== id && other.lifecycle !== "deleted");
+      for (const aid of applyTargets) if (!targets.some(other => other.id === aid)) applyTargets.delete(aid);
+      const confirmApply = h("button", {type: "button", class: "sm pri backup-apply-confirm",
+        title: applyingBackups ? "Applying…" : "Confirm", "aria-label": applyingBackups ? "Applying backups" : "Confirm apply backups", "aria-busy": String(applyingBackups),
+        disabled: !applyTargets.size || applyingBackups || savingBackups || backupRows.some(r => !r.model_id),
+        on: {click: async () => {
+          if (!applyTargets.size || applyingBackups || savingBackups || backupRows.some(r => !r.model_id)) return;
+          const selected = [...applyTargets], bases = Object.fromEntries(selected.map(aid => [aid,
+            (S.agents[aid].choices || []).slice(1).map(c => ({model_id: c.model_id, effort: c.effort || ""}))]));
+          const backups = backupRows.map(({model_id, effort}) => ({model_id, effort}));
+          applyingBackups = true; applyMessage = ""; backupRev++; refresh();
+          try {
+            const reply = await cmd("CopyBackups", {agent: id, targets: selected, backups, bases});
+            applyMessage = reply?.shown || reply?.error || "Could not apply backups.";
+            if (reply?.ok) { applyTargets.clear(); applyTargetsOpen = false; }
+          } finally { applyingBackups = false; backupRev++; refresh(); }
+        }}}, h("span", {"aria-hidden": "true"}, applyingBackups ? "…" : "✓"));
+      const targetSummary = h("summary", {}, applyTargets.size ? applyTargets.size + " selected" : "Select roles");
+      const targetPicker = h("details", {class: "backup-target-picker", open: applyTargetsOpen}, targetSummary,
+        h("div", {class: "backup-target-options"}, targets.map(other => {
+          const check = h("input", {type: "checkbox", checked: applyTargets.has(other.id), disabled: applyingBackups || savingBackups,
+            "aria-label": "Apply backups to " + nm(other.id), on: {change: ev => {
+              if (ev.target.checked) applyTargets.add(other.id); else applyTargets.delete(other.id);
+              targetSummary.textContent = applyTargets.size ? applyTargets.size + " selected" : "Select roles";
+              confirmApply.disabled = !applyTargets.size || applyingBackups || savingBackups || backupRows.some(r => !r.model_id);
+            }}});
+          return h("label", {class: "chk"}, check, nm(other.id));
+        })));
+      targetPicker.addEventListener("toggle", () => { applyTargetsOpen = targetPicker.open; });
+      targetPickerEl = targetPicker;
+      body.push(h("section", {class: "backup-editor", "aria-label": "Backup models"},
+        h("div", {class: "backup-heading"}, h("h3", {}, "Backups"),
+          h("div", {class: "row backup-actions"}, add, save),
+          h("div", {class: "backup-apply"}, h("span", {}, "Apply to"), targetPicker, confirmApply)),
+        backupList,
+        applyMessage ? h("p", {class: "small mute", role: "status"}, applyMessage) : null));
       return body;
     };
     const holder = h("div");
-    const refresh = () => paint(holder, JSON.stringify([S.agents[id], S.catalog, !!S.terminals?.[id]]), build);
-    modal("Model of " + nm(id), holder, [{ label: "Close", value: true }], refresh);
+    const refresh = () => paint(holder, JSON.stringify([S.agents[id], S.catalog, S.effort_probes, S.connection_tests, !!S.terminals?.[id], backupRev,
+      dismissedNotice(S.agents[id] || {id}, "preferred")]), build);
+    // The role list floats over the backup cards; a click anywhere else closes it without reflowing the dialog.
+    const closeTargets = ev => {
+      if (targetPickerEl?.open && !targetPickerEl.contains(ev.target)) {
+        targetPickerEl.open = false; applyTargetsOpen = false;
+      }
+    };
+    document.addEventListener("pointerdown", closeTargets, true);
+    modal("Model of " + nm(id), holder, [{ label: "Close", value: true }], refresh)
+      .finally(() => document.removeEventListener("pointerdown", closeTargets, true));
     refresh();
   }
 
@@ -1782,9 +2356,20 @@
       : [h("p", { class: "mute small" }, "The manager keeps the rules and decisions every agent works by. Your edit goes to all agents."),
         goldText.text ? md(goldText.text) : h("p", { class: "empty" }, "Empty."),
         h("button", { type: "button", class: "sm", on: { click: () => { goldEdit = true; renderSide(); } } }, "Edit")]);
-    paint($("audit"), JSON.stringify([auditText, auditNotes, notesEdit, listLimit("audits")]), () => {
-      if (!auditText) return h("p", { class: "mute" }, "Loading...");
-      return [h("div", { class: "acts" }, h("button", { type: "button", class: "sm", disabled: !!auditText.running, on: { click: act("AuditRun", {}) } }, auditText.running ? "Audit is running" : "Run audit")),
+    const auditor = Object.values(S?.agents || {}).find(a => a.role === "auditor") ||
+      Object.values(S?.agents || {}).find(a => a.role === "critic");
+    const auditing = !!(S?.run?.audit_running || auditText?.running);
+    paint($("audit"), JSON.stringify([auditText, auditNotes, notesEdit, auditor, S.catalog, auditing, listLimit("audits")]), () => {
+      const controls = h("div", { class: "acts" },
+        h("button", { type: "button", class: "sm", disabled: auditing || !!auditor?.switch,
+          on: { click: act("AuditRun", {}) } }, auditing ? "Audit is running" : "Run audit"),
+        auditor ? h("span", { class: "model-name", title: modelDescription(auditor) },
+          choiceDisplay(auditor.choice)) : null,
+        h("button", { type: "button", class: "sm", disabled: !auditor || auditing,
+          title: auditing ? "Wait for the running audit to finish" : "Choose the model for audits",
+          on: { click: () => openModel(auditor.id) } }, "Model"));
+      if (!auditText) return [controls, h("p", { class: "mute" }, "Loading...")];
+      return [controls,
         auditText.report ? md(auditText.report) : h("p", { class: "empty" }, "No audit yet."),
         (auditText.records || []).slice(1, listLimit("audits")).map(a => fold(
           "audit:" + a.id, "Audit from " + L.stamp(a.at, nowSrv()),
@@ -1847,7 +2432,7 @@
         render(); loadTimeline();
       } } }, "Back to the current run"));
     $("needs").hidden = true;
-    ["header-actions", "message-filters", "resources", "changems", "addworker", "teamcards", "notices", "message-pages"].forEach(id => { $(id).hidden = true; });
+    ["header-actions", "message-filters", "resources", "changems", "openreports", "teamstatus", "addworker", "teamcards", "notices", "message-pages"].forEach(id => { $(id).hidden = true; });
     $("title").textContent = r.project || "Earlier run";
     $("runstate").textContent = "Read only";
     const snapshotAgents = j.agents && !Array.isArray(j.agents);
@@ -1914,19 +2499,42 @@
   }
 
   function wire() {
+    $("openreports").addEventListener("click", () => reports?.open(ckPick));
+    $("opentaskflow").addEventListener("click", () => taskFlow?.open());
+    $("mutebtn").addEventListener("click", openSoundSettings);
+    document.addEventListener("pointerdown", armTalkSound);
+    document.addEventListener("keydown", armTalkSound);
     wireTalkResize();
     window.addEventListener("resize", fitTalkInput);
     for (const d of [$("dlg"), $("dlg2")]) dismissOnBackdrop(d, () => d.close());
-    dismissOnBackdrop($("talk"), closeTalk);
-    $("talkbtn").addEventListener("click", () => openTalk());
+    dismissOnBackdrop($("talk"), () => { if (!talkFullscreen) closeTalk(); });
+    $("talkbtn").addEventListener("click", () => {
+      openTalk(Object.values(agents()).find(a => a.role === "manager")?.id || "manager");
+      setTalkFullscreen(true);
+    });
     $("talkclose").addEventListener("click", closeTalk);
+    $("talkfullscreen").addEventListener("click", () => {
+      if (closingTalk || $("talk").hidden) return;
+      if (talkFullscreen) closeTalk(); else setTalkFullscreen(true);
+    });
     $("sidechat").addEventListener("click", toggleSide);
     setInterval(() => refreshSide(), 2000);
     $("talksend").addEventListener("click", sendTalk);
-    $("talkwho").addEventListener("change", e => { who = e.target.value; renderTalk(true); markSeen(); });
+    $("talkwho").addEventListener("change", e => {
+      if (talkView === "status") {
+        statusJump = e.target.value; statusJumpPending = !!statusJump; jumpToStatus();
+      } else openTalk(e.target.value);
+    });
+    document.addEventListener("visibilitychange", renderBadge);
     $("talkin").addEventListener("input", e => { drafts[draftKey()] = e.target.value; fitTalkInput(); saveDrafts(); });
     $("talkin").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendTalk(); } });
-    document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("talk").hidden && !$("dlg").open && !$("dlg2").open) closeTalk(); });
+    document.addEventListener("keydown", e => {
+      if (e.key === "Escape" && !$("talk").hidden && !$("dlg").open && !$("dlg2").open && !$("status-panel").open && !reports?.isOpen()) {
+        if (talkFullscreen) closeTalk();
+        else if (talkView === "status") openTalk(who);
+        else closeTalk();
+      }
+    });
     document.addEventListener("click", e => document.querySelectorAll("details.menu[open]").forEach(menu => {
       if (!menu.contains(e.target)) menu.open = false;
     }));
@@ -1942,18 +2550,33 @@
       if (!S || btn.disabled) return;
       const on = !S.night;
       btn.textContent = on ? "Turning on…" : "Turning off…";
+      soundNightPending = on;
+      if (on) silenceTalkSound();
+      renderSoundButton();
       try { await cmd("SetNight", { on }, btn); }
-      finally { btn.textContent = "Night mode"; }
+      finally { soundNightPending = false; syncTalkSound(); renderHeader(); }
     });
     $("stopbtn").addEventListener("click", stopStart);
+    $("reloadsettingsbtn").addEventListener("click", act("ReloadSettings", {}));
     $("updatebtn").addEventListener("click", updateOrch);
     $("runsbtn").addEventListener("click", runs);
     $("addworker").addEventListener("click", addWorker);
+    $("teamstatus").addEventListener("click", () => {
+      if (talkFullscreen && !$("talk").hidden) {
+        if (talkView === "status") { openTalk(who); return; }
+        if ($("status-panel").open) $("status-panel").close();
+        setTalkView("status"); refreshStatusBoard();
+      } else if ($("status-panel").open) $("status-panel").close(); else openStatusBoard();
+    });
+    $("status-close").addEventListener("click", () => $("status-panel").close());
+    $("status-panel").addEventListener("keydown", e => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); $("status-panel").close(); }
+    });
     $("teamcards").addEventListener("click", toggleTeamCards);
     $("trash").addEventListener("click", () => {
       const box = h("div");
       function refresh() {
-        const deleted = Object.values(agents()).filter(a => ["worker", "fixer"].includes(a.role) && a.lifecycle === "deleted");
+        const deleted = Object.values(agents()).filter(a => (["worker", "fixer"].includes(a.role) || a.detached) && a.lifecycle === "deleted");
         paint(box, JSON.stringify(deleted.map(a => a.id)), () => deleted.length ? deleted.map(a =>
           h("div", {class: "row"}, nm(a.id), h("button", {class: "link", type: "button",
             on: {click: act("WorkerRestore", {agent: a.id})}}, "Restore"))) : h("p", {}, "Trash is empty."));
@@ -1981,6 +2604,113 @@
     }, 15000);
     setInterval(loadState, 20000);
     window.addEventListener("online", () => { connect(); loadState(); });
+  }
+
+  async function showFullReport(turn) {
+    try {
+      const data = await getJson("api/turn?id=" + encodeURIComponent(turn));
+      modal("Full report", md(data.output || ""), [{ label: "Close", value: "" }]);
+    } catch (e) { toast("Could not load the full report."); }
+  }
+
+  function renderTalkPicker() {
+    const status = talkView === "status";
+    const ids = status ? agentList().filter(a => ["worker", "critic"].includes(a.role) && a.lifecycle === "open").map(a => a.id) : talkable();
+    const select = $("talkwho");
+    paint(select, JSON.stringify([status, ids.map(id => [id, nm(id)])]), () => [
+      status ? h("option", {value: ""}, "Choose an agent") : null,
+      ids.map(id => h("option", {value: id}, nm(id))),
+    ]);
+    if (status && statusJump && !ids.includes(statusJump)) { statusJump = ""; statusJumpPending = false; }
+    select.value = status ? statusJump : who;
+    select.hidden = false;
+    select.setAttribute("aria-label", status ? "Jump to agent status" : "Who to talk to");
+  }
+  function statusHeading(id) {
+    const a = agents()[id];
+    if (!a) return null;
+    const normalize = text => String(text || "").trim().toLowerCase().replace(/[\s_]+/g, "-");
+    const headings = Array.from($("talk-status-content").querySelectorAll("h2"));
+    for (const name of [a.team_name, a.id, nm(id)]) {
+      if (!name) continue;
+      const heading = headings.find(node => normalize(node.textContent) === normalize(name));
+      if (heading) return heading;
+    }
+    return null;
+  }
+  function jumpToStatus() {
+    if (talkView !== "status" || !statusJump) return;
+    const content = $("talk-status-content"), heading = statusHeading(statusJump);
+    if (!heading) return; // A selection made while loading is applied when the status arrives.
+    content.querySelectorAll("h2").forEach(node => node.classList.remove("status-jump-target"));
+    heading.classList.add("status-jump-target");
+    content.scrollTop = Math.max(0, content.scrollTop + heading.getBoundingClientRect().top - content.getBoundingClientRect().top - 8);
+    statusJumpPending = false;
+  }
+  function setTalkView(view) {
+    if (view === "status" && talkView !== "status") {
+      talkNavigation++;
+      const log = $("talklog");
+      statusTalkPosition = {who, top: log.scrollTop, near: log.scrollHeight - log.scrollTop - log.clientHeight < 48};
+    }
+    talkView = view;
+    const status = view === "status";
+    $("talkwindow").dataset.view = view;
+    $("talk-h").textContent = status ? "Jump to" : "Talk to";
+    for (const id of ["sidechat", "talkacts", "talkinfo", "talklog", "talkstatus", "talk-compose"])
+      $(id).hidden = status;
+    renderTalkPicker();
+    $("talk-status-view").hidden = !status;
+    $("teamstatus").setAttribute("aria-expanded", String(status || $("status-panel").open));
+    $("teamstatus").textContent = status ? "Talk" : "Status";
+    $("teamstatus").title = status ? "Return to the conversation" : "Open the team status board";
+    if (!status && !$("status-panel").open) { statusGeneration++; clearTimeout(statusTimer); }
+    if (!status && statusTalkPosition) {
+      const log = $("talklog");
+      if (statusTalkPosition.who === who) log.scrollTop = statusTalkPosition.near ? log.scrollHeight : statusTalkPosition.top;
+      statusTalkPosition = null;
+    }
+    if (status) $("talk-status-content").focus();
+  }
+  function openStatusBoard() {
+    const panel = $("status-panel"), button = $("teamstatus");
+    panel.show();
+    button.setAttribute("aria-expanded", "true");
+    panel.addEventListener("close", () => {
+      button.setAttribute("aria-expanded", String(talkView === "status"));
+      if (talkView !== "status") { statusGeneration++; clearTimeout(statusTimer); }
+      button.focus();
+    }, {once: true});
+    refreshStatusBoard();
+  }
+  function refreshStatusBoard() {
+    clearTimeout(statusTimer);
+    const generation = ++statusGeneration;
+    const embedded = talkView === "status" && !$("talk").hidden;
+    const content = $(embedded ? "talk-status-content" : "status-content");
+    const notice = $(embedded ? "talk-status-notice" : "status-notice");
+    const active = () => generation === statusGeneration &&
+      (embedded ? talkView === "status" && !$("talk").hidden : $("status-panel").open);
+    if (!content.childElementCount) notice.textContent = "Loading…";
+    async function refresh() {
+      try {
+        const {text} = await getJson("api/team-status");
+        if (!active()) return;
+        const top = content.scrollTop;
+        const changed = paint(content, text, () => md(text.replace(/^# Team status\s*\n/, ""), true));
+        if (changed) content.scrollTop = top;
+        if (embedded) {
+          renderTalkPicker();
+          if (statusJumpPending) jumpToStatus();
+          else if (statusJump) statusHeading(statusJump)?.classList.add("status-jump-target");
+        }
+        notice.textContent = "";
+      } catch (e) {
+        if (active()) notice.textContent = "Could not load the team status. Retrying…";
+      }
+      if (active()) statusTimer = setTimeout(refresh, 5000);
+    }
+    refresh();
   }
 
   wire();
