@@ -1905,7 +1905,8 @@
         if (!split && (m.seq ?? 0) > boundary) { split = true; out.push(divider); }
         const me = m.sender === "user";
         out.push(h("div", { class: "cm" + (me ? " me" : "") + (L.isNotice(m) ? " note" : "") },
-          h("div", { class: "w" }, (me ? "You" : m.team_names?.[m.sender] || L.agentName({[m.sender]: {...agents()[m.sender], team_name: ""}}, m.sender)) + " - " + L.stamp(m.created, nowSrv()) + (me ? " - " + L.messageStatus(m) : "")),
+          h("div", { class: "w" }, (me ? "You" : m.team_names?.[m.sender] || L.agentName({[m.sender]: {...agents()[m.sender], team_name: ""}}, m.sender)) + " - " + L.stamp(m.created, nowSrv()) +
+            (me && (m.drop || m.status === "failed" || (m.status === "waiting" && m.holds?.length)) ? " - " + L.messageStatus(m) : "")),
           h("div", { class: "b" }, messageContent(m))));
       }
       if (!split && log.length) out.push(divider);   // everything read: the marker sits at the end
