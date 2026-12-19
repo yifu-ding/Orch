@@ -393,6 +393,22 @@ button.level-toggle { color: var(--level); display: inline-flex; align-items: ce
 .agent-quick-talk { grid-column: 2; grid-row: 1; font-size: 12px; }
 :root[data-talk-fullscreen="true"] .agent:has(.agent-quick-talk) .agent-details-button { grid-column: 3; }
 :root[data-talk-fullscreen="true"] #trash { flex: none; }
+/* Open questions (every gate kind) float above Full Screen so they stay visible and answerable. */
+:root[data-talk-fullscreen="true"] #needs {
+  position: fixed;
+  z-index: 30;
+  top: 12px;
+  left: calc((100vw - var(--talk-team-width)) / 2);
+  transform: translateX(-50%);
+  width: min(760px, calc(100vw - var(--talk-team-width) - 28px));
+  max-height: min(62vh, 640px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  box-shadow: var(--shadow), inset 3px 0 0 var(--accent);
+}
 
 @media (max-width: 700px) {
   :root[data-talk-fullscreen="true"] { --talk-team-width: clamp(145px, 34vw, 220px); }
@@ -400,6 +416,7 @@ button.level-toggle { color: var(--level); display: inline-flex; align-items: ce
   :root[data-talk-fullscreen="true"] .talk-top { gap: 5px; }
   :root[data-talk-fullscreen="true"] #talkwho { flex: 1; min-width: 70px; }
   :root[data-talk-fullscreen="true"] .team-card { padding: 10px 5px; }
+  :root[data-talk-fullscreen="true"] #needs { top: 8px; width: calc(100vw - var(--talk-team-width) - 20px); max-height: 72vh; }
   :root[data-talk-fullscreen="true"] .team-card :is(#teamcards, #addworker, #trash) { display: none; }
   :root[data-talk-fullscreen="true"] .agent { padding: 3px 4px; column-gap: 4px; }
   :root[data-talk-fullscreen="true"] .agent-sum { flex-wrap: wrap; gap: 3px; }
