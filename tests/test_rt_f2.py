@@ -115,6 +115,8 @@ class World:
                     a.switch = sw
             elif isinstance(x, MarkFailed):
                 a.failed_why = x.why
+            elif isinstance(x, ClearFailed):
+                a.failed_why = ""
             elif isinstance(x, OpenGate):
                 s.gates[x.gate.id] = replace(x.gate, closed=0.0)
             elif isinstance(x, CloseGate):
@@ -156,6 +158,27 @@ def fail_five_times(test: Any, w: World) -> None:
 
 
 class TestRetry(unittest.TestCase):
+    def test_running_turn_clears_consumed_no_answer_retry_without_interrupting_it(self):
+        for who in (W, "critic", "manager"):
+            snap = snapshot(agent(who, status="writing", retry=RetryState(
+                attempt=1, until=T0 - 1, why="no_answer", awaiting_reply=True)),
+                turn(who, id="running-reply", status="running"))
+            acts = decide(module(), snap, tick(snap))
+            cleared = assert_has(self, acts, Retry, agent=who)
+            self.assertIsNone(cleared.state)
+            assert_none(self, acts, RestartSession)
+            assert_none(self, acts, StartSwitch)
+
+    def test_running_turn_does_not_clear_unrelated_or_held_recovery(self):
+        for changes in ({"turn": "previous-turn"}, {"cli_resume": True}, {"why": "network failure"}):
+            r = RetryState(attempt=1, until=T0 - 1, why="no_answer", awaiting_reply=True)
+            snap = snapshot(agent(W, status="writing", retry=replace(r, **changes)),
+                            turn(W, id="running-reply", status="running"))
+            assert_none(self, decide(module(), snap, tick(snap)), Retry)
+        snap.agents[W].retry = r
+        snap.agents[W].holds = [HoldReason.TERMINAL]
+        assert_none(self, decide(module(), snap, tick(snap)), Retry)
+
     def test_failed_turn_followed_by_cli_exit_keeps_retry_budget(self):
         w = world()
         w.a().caps = replace(w.a().caps, reconnects=True)
@@ -249,6 +272,31 @@ class TestRetry(unittest.TestCase):
         assert_has(self, acts, ReleaseAgent, reason=HoldReason.SEND_FAILED)
         assert_none(self, acts, Send)
 
+    def test_expired_manual_retry_without_a_turn_clears_the_failed_state(self):
+        w = world()
+        w.end()
+        w.a().failed_why = "executable not found: claude"
+        w.a().holds.append(HoldReason.SEND_FAILED)
+        w.a().retry = RetryState(turn="r001-t00-worker-1")
+        w.do(RetryAgent(W, w.s.now, id="recover"))
+        self.assertTrue(w.a().retry.awaiting_reply)
+        self.assertEqual(w.a().failed_why, "executable not found: claude")
+        acts = w.later(w.a().retry.until - w.s.now + 1)
+        assert_has(self, acts, ClearFailed, agent=W)
+        self.assertIsNone(assert_has(self, acts, Retry, agent=W).state)
+        self.assertEqual(w.a().failed_why, "")
+        self.assertNotIn(HoldReason.SEND_FAILED, w.a().holds)
+
+    def test_restart_heals_a_failed_agent_left_without_holds_or_retry(self):
+        w = world()
+        w.a().failed_why = "executable not found: claude"
+        acts = w.do(OrchStarted("", w.s.now))
+        assert_has(self, acts, ClearFailed, agent=W)
+        self.assertEqual(w.a().failed_why, "")
+        w.a().failed_why = "executable not found: claude"
+        w.a().holds.append(HoldReason.SEND_FAILED)
+        assert_none(self, w.do(OrchStarted("", w.s.now)), ClearFailed)
+
     def test_manual_retry_continues_failed_turn_once_on_current_model(self):
         w = world(choices=[CLAUDE])
         w.message("m1")
@@ -310,11 +358,36 @@ class TestRetry(unittest.TestCase):
         assert_has(self, acts, ReleaseAgent, reason=HoldReason.SEND_FAILED)
         assert_none(self, acts, Send)  # the message itself goes again
 
+    def test_REC_1_a_cli_retry_limit_goes_straight_to_the_backup(self):
+        w = world()
+        acts = w.end(error="transient", detail="exceeded retry limit, last status: 429 Too Many Requests")
+        assert_none(self, acts, Retry, state__until=w.s.now + 60)
+        self.assertEqual(assert_has(self, acts, StartSwitch).switch.target.name, "codex backup")
+
+    def test_REC_1_a_cli_retry_limit_without_a_backup_still_waits(self):
+        w = world(choices=[CLAUDE])
+        acts = w.end(error="transient", detail="exceeded retry limit, last status: 429 Too Many Requests")
+        self.assertEqual(assert_has(self, acts, Retry).state.until, w.s.now + 60)
+        assert_none(self, acts, StartSwitch)
+
     def test_REC_2_billing_goes_straight_to_a_backup_that_avoids_it(self):
         w = world(choices=[CLAUDE, SONNET, CODEX])
         acts = w.end(error="billing")
         assert_none(self, acts, Retry, state__until=w.s.now + 60)
-        self.assertEqual(assert_has(self, acts, StartSwitch).switch.target.name, "codex backup")  # sonnet: same account
+        # BUG-065: local-router choices (no provider) are separate relays, so sonnet is tried too; a paid
+        # account's choices (a provider set) still collapse into one, see test below.
+        self.assertEqual(assert_has(self, acts, StartSwitch, switch__reason=SwitchReason.BACKUP).switch.target.name,
+                         "sonnet")
+
+    def test_REC_2_billing_skips_the_rest_of_one_paid_account(self):
+        cch = Choice(backend="codex", model="gpt", model_id="gpt-cch", provider="cch", endpoint="https://x/v1")
+        cch2 = Choice(backend="codex", model="gpt-5", model_id="gpt5-cch", provider="cch", endpoint="https://x/v1")
+        other = Choice(backend="codex", model="m", model_id="m-cch2", provider="cch", endpoint="https://y/v1")
+        w = world(choices=[cch, cch2, other])
+        w.a().choice = cch
+        acts = w.end(error="billing")
+        self.assertEqual(assert_has(self, acts, StartSwitch, switch__reason=SwitchReason.BACKUP).switch.target.model_id,
+                         "m-cch2")  # the second account, not the failed one's twin
 
     def test_REC_2_missing_cli_skips_the_same_backend(self):
         w = world(choices=[CLAUDE, SONNET])
@@ -410,6 +483,21 @@ class TestRetry(unittest.TestCase):
 
 
 class TestSwitch(unittest.TestCase):
+    def test_auditor_probe_selects_without_opening_a_persistent_session(self):
+        for ok in (True, False):
+            a = agent("auditor", sessions={}, session_key="", proc=None)
+            a.switch = Switch(a.id, CODEX, step=SwitchStep.TESTING)
+            w = World(snapshot(a))
+            acts = w.ev(SmokeResult, a.id, choice=CODEX, ok=ok, why="" if ok else "unrecognized_model")
+            self.assertIsNone(a.switch)
+            self.assertEqual(a.choice, CODEX if ok else CLAUDE)
+            self.assertIsNone(a.proc)
+            self.assertEqual(a.sessions, {})
+            self.assertFalse(any(isinstance(x, AdvanceSwitch) and x.switch.step in
+                                 (SwitchStep.OPENING, SwitchStep.CONFIRMING, SwitchStep.HANDOVER) for x in acts))
+            self.assertFalse(any(isinstance(x, Send) and x.message.recipient == a.id for x in acts))
+            assert_has(self, acts, ToUser, key=TextKey.NOTE_SWITCHED if ok else TextKey.SMOKE_FAILED)
+
     def user_switch(self, w: World, target: Choice, **kw: Any) -> List[Action]:
         return w.do(event(ChooseModel, w.s, W, backup=target.name, model_id=target.model_id if not target.name else "",
                           id=f"c{w.n}", **kw), models.module({}))
@@ -746,6 +834,56 @@ class TestRestart(unittest.TestCase):
         before = self.outcome(w)
         w.ev(SessionChanged, session_id=w.a().switch.new.session_id, change="new")
         self.assertEqual(self.outcome(w), before)
+
+
+class TestREC6cCooldowns(unittest.TestCase):
+    """BUG-065: tried labels were permanent, and one 402 hid every other local-router choice forever."""
+
+    ZENMUX = Choice(backend="claude", model="flash", model_id="flash-zenmux")
+    ARK = Choice(backend="claude", model="flash-ark", model_id="flash-ark")
+
+    def test_billing_does_not_skip_the_other_local_router_choices(self):
+        w = world(choices=[self.ZENMUX, self.ARK])
+        w.a().choice = self.ZENMUX
+        acts = w.end(error="billing")
+        sw = assert_has(self, acts, StartSwitch, switch__reason=SwitchReason.BACKUP).switch
+        self.assertTrue(sw.target.same(self.ARK))
+        assert_none(self, acts, MarkFailed)
+
+    def test_a_choice_returns_after_its_cooldown(self):
+        w = world(choices=[self.ZENMUX, self.ARK])
+        w.a().choice = self.ZENMUX
+        w.a().retry = RetryState(1, 0.0, ErrorClass.BILLING, "402", "", [self.ARK.label], [w.s.now - 3600])
+        acts = w.end(error="billing")
+        sw = assert_has(self, acts, StartSwitch, switch__reason=SwitchReason.BACKUP).switch
+        self.assertTrue(sw.target.same(self.ARK))  # its 30-minute cooldown has passed: offered again
+
+    def test_a_choice_within_its_cooldown_stays_out_and_the_failed_agent_keeps_its_next_probe(self):
+        w = world(choices=[self.ZENMUX, self.ARK])
+        w.a().choice = self.ZENMUX
+        w.a().retry = RetryState(1, 0.0, ErrorClass.BILLING, "402", "", [self.ARK.label], [w.s.now - 60])
+        acts = w.end(error="billing")
+        assert_has(self, acts, MarkFailed)
+        r = w.a().retry
+        self.assertIsNotNone(r)
+        self.assertEqual(r.until, w.s.now + 1740)  # the earliest failed choice's remaining cooldown
+        self.assertEqual(r.tried, [self.ARK.label, self.ZENMUX.label])
+        self.assertEqual(r.tried_at[1], w.s.now)
+
+    def test_a_failed_choice_is_offered_again_when_its_cooldown_passes(self):
+        """REC-6 end to end: failed -> probes -> one works -> the agent comes back."""
+        w = world(choices=[self.ZENMUX, self.ARK])
+        w.a().choice = self.ZENMUX
+        w.a().retry = RetryState(1, 0.0, ErrorClass.BILLING, "402", "", [self.ARK.label], [w.s.now - 60])
+        w.end(error="billing")
+        acts = w.later(1800)
+        self.assertEqual(len(find(acts, SmokeTest, agent=W)), 2)  # REC-6 still probes a failed agent's choices
+        acts = smoke(w, ok=False, choice=self.ARK, error="billing", why="still no credit")
+        at = w.a().retry.tried_at[w.a().retry.tried.index(self.ARK.label)]
+        self.assertEqual(at, w.s.now)  # the failed probe restarts the cooldown
+        acts = smoke(w, ok=True, choice=self.ARK)
+        sw = assert_has(self, acts, StartSwitch, switch__reason=SwitchReason.BACKUP).switch
+        self.assertTrue(sw.target.same(self.ARK))
 
 
 if __name__ == "__main__":

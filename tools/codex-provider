@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""Start Codex for an Orch model without switching the global login."""
+import json
+import os
+from pathlib import Path
+import sys
+
+account = os.environ.pop("ORCH_CODEX_ACCOUNT", "")
+codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
+active_auth = codex_home / "auth.json"
+saved_cch_auth = Path.home() / ".codex/account-switch/cch/auth.json"
+
+
+def read_auth(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+active = read_auth(active_auth)
+if account == "cch":
+    saved = read_auth(saved_cch_auth)
+    key = saved.get("OPENAI_API_KEY")
+    if active.get("OPENAI_API_KEY") and not active.get("tokens"):
+        key = active["OPENAI_API_KEY"]
+    if not key:
+        sys.exit("CCH API key is missing from codex-account.")
+    os.environ["ORCH_CCH_API_KEY"] = key
+elif account == "openai":
+    if not active.get("tokens"):
+        sys.exit("OpenAI needs the active ChatGPT login. Select Google in codex-account.")
+    os.environ.pop("OPENAI_API_KEY", None)
+else:
+    sys.exit("ORCH_CODEX_ACCOUNT must be openai or cch.")
+
+os.execvp("codex", ["codex", *sys.argv[1:]])

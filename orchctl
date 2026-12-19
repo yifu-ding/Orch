@@ -1,0 +1,14 @@
+#!/bin/sh
+# Run Orch from THIS checkout (the dev branch), no matter which directory the caller is in.
+# This script stays as the controller's parent process, so `ps` shows a command line that
+# names this checkout: a maintenance agent restarting the controller copies this command
+# and lands back on the dev branch, not on another checkout. Killing this script stops the
+# controller (SIGTERM is forwarded). The venv is borrowed from the commit repo for deps only.
+cd "$(dirname "$0")" || exit 1
+export PYTHONPATH="$PWD"
+PY=/Users/yifuding/LocalFiles/codes/Orch/.venv/bin/python
+"$PY" -u -m orch "$@" &
+PID=$!
+trap 'kill -TERM "$PID" 2>/dev/null; wait "$PID"' TERM INT
+wait "$PID"
+exit $?

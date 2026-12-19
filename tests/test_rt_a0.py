@@ -427,6 +427,10 @@ class TestMock(unittest.TestCase):
 
     def test_classify_error(self):
         for text, want in (("Your credit balance is too low", "billing"), ("executable not found: claude", "missing_cli"),
+                           ("API Error: Request rejected (429) · You have exceeded the monthly usage quota. "
+                            "It will reset at 2026-12-26 23:59:59 +0800 CST.", "billing"),
+                           ("429: You have exceeded your daily quota", "billing"),
+                           ("429: Too many requests, retry after 30 seconds", "transient"),
                            ("API Error: 529 overloaded", "transient"), ("odd", "other")):
             self.assertEqual(classify_error(text), want)
 

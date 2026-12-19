@@ -185,7 +185,7 @@ class BoardChecklist(unittest.TestCase):
 
             class R:
                 def state(self):
-                    return {"run": {"workspace": d}, "milestones": [
+                    return {"run": {"id": "saved", "workspace": d}, "milestones": [
                         {"id": "m1", "status": "done", "checklist_path": "ck.md"}, {"id": "m2", "checklist_path": ""}]}
             b = Board(R(), Path(d))
             c = b.checklist("m1")
@@ -215,7 +215,14 @@ class ViewerCatalog(unittest.TestCase):
         from orch.runtime.board import Viewer
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / ".orch").mkdir()
-            (Path(d) / ".orch" / "settings.yaml").write_text(
-                "models:\n  gpt:\n    backend: codex\n    backend_options: {model: gpt-5.5, effort: high}\n")
-            self.assertEqual([m.id for m in Viewer(Path(d)).catalog(Path(d))], ["gpt"])
-            self.assertEqual(Viewer(Path(d)).catalog(Path(d) / "nowhere"), [])
+            from unittest.mock import patch
+            from orch.config import ConfigError
+            (Path(d) / ".orch" / "settings.yaml").write_text("models: [broken")
+            shared = Path(d) / "settings.yaml"
+            shared.write_text("models: {gpt: {backend: codex, backend_options: {model: gpt-5.5}}}")
+            with patch("orch.config.SETTINGS_PATH", shared):
+                for workspace in (Path(d), Path(d) / "nowhere"):
+                    self.assertEqual([m.id for m in Viewer(Path(d)).catalog(workspace)], ["gpt"])
+                shared.unlink()
+                with self.assertRaises(ConfigError):
+                    Viewer(Path(d)).catalog(Path(d))

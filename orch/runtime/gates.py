@@ -36,7 +36,7 @@ def _manager_reply(snap: Snapshot, ev: TurnEnded, prior: Sequence[Action]) -> Li
             or turn.status != TurnStatus.OK or snap.drafting(ev.agent)):
         return []
     reply, acts, n = turn.reply, [], 0
-    ms = snap.milestone
+    ms = snap.review_milestone(reply)
     opened = 0
     context = []
     if reply.questions and not snap.night:

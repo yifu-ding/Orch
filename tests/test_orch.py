@@ -283,7 +283,7 @@ class TestProjectFolder(unittest.TestCase):
         for f in (".gitignore", "agents/manager/agent.yaml", "agents/manager/goal.md", "agents/worker/agent.yaml"):
             self.assertTrue((d / f).is_file(), f)
         self.assertFalse(list(d.rglob("preference.md")) + list(d.rglob("system_prompt.md")))  # DEL: no copies
-        self.assertEqual([p.name for p in d.glob("*.yaml")], ["settings.yaml"])  # MOD-4: the model list
+        self.assertFalse(list(d.glob("settings.*")))
         self.assertFalse(list(d.rglob("task.md")))
         cfg = load_config(str(self.tmp))  # the project root finds .orch/agents
         mon = cfg.monitors[0]
@@ -295,8 +295,8 @@ class TestProjectFolder(unittest.TestCase):
         self.assertEqual([(a.name, a.role) for a in mon.agents], [("manager", "manager"), ("critic", "verifier"), ("worker", "worker"),
                                                                 ("auditor", "auditor"), ("monitor", "monitor")])
         mo = mon.agent("monitor")  # B5: a small read-only watcher; reports only to the critic
-        self.assertEqual((mo.backend, mo.backend_options["model"]), ("opencode", "alibaba-token-plan-cn/qwen3.8-flash"))
-        self.assertEqual([f["backend_options"]["model"] for f in mo.fallback], ["zenmux/deepseek/deepseek-v4.1-flash"])
+        self.assertEqual((mo.backend, mo.backend_options["model"]), ("claude", "ccs-claude-qianwenai--qwen3.8-flash[1M]"))
+        self.assertEqual(mo.fallback, [])
         self.assertIn("Edit", mo.backend_options["disallowed_tools"])
         self.assertIn("You check for me how a worker's run is going", mo.current_system_prompt())
         self.assertNotRegex(mo.current_system_prompt().lower().replace("`.orch/`", ""), r"manager|orch\b")
@@ -324,10 +324,14 @@ class TestProjectFolder(unittest.TestCase):
             text = re.sub(r"(?m)^backend: \w+", "backend: mock", text)
             y.write_text(text + extra)
         import yaml
-        st = yaml.safe_load((d / "settings.yaml").read_text())  # MOD-4: agents name models of settings.yaml
-        st["models"] = {k: {"backend": "mock", "backend_options": {}} for k in st["models"]}
-        (d / "settings.yaml").write_text(yaml.safe_dump(st))
-        self.assertTrue(all(a.backend == "mock" for a in load_config(str(self.tmp)).monitors[0].agents))
+        from unittest.mock import patch
+        from orch.config import project_settings
+        shared = self.tmp / "settings.yaml"
+        st = project_settings()
+        st["models"] = {k: {"backend": "mock"} for k in st["models"]}
+        shared.write_text(yaml.safe_dump(st))
+        with patch("orch.config.SETTINGS_PATH", shared):
+            self.assertTrue(all(a.backend == "mock" for a in load_config(str(self.tmp)).monitors[0].agents))
 
 
 class TestMessageRoutes(unittest.TestCase):

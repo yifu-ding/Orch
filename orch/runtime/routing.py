@@ -122,6 +122,10 @@ def decide(snap: Snapshot, event: Event, prior: Sequence[Action] = ()) -> List[A
 # --------------------------------------------------------------------------------------------------- replies
 
 
+def _user_chat_only(turn) -> bool:
+    return set(turn.triggers) == {Trigger.USER_CHAT} and TextKey.DISCUSSION_APPLY not in turn.keys
+
+
 def _reply(snap: Snapshot, ev: TurnEnded) -> List[Action]:
     agent, turn = snap.agents.get(ev.agent), snap.turns.get(ev.agent)
     if (agent is None or turn is None or turn.reply is None or turn.status != TurnStatus.OK
@@ -140,9 +144,10 @@ def _reply(snap: Snapshot, ev: TurnEnded) -> List[Action]:
         if text and text != "<silent/>":
             out.add(ToUser, out.message(agent.id, USER, text, turn=turn.id))
         return out.actions
-    if agent.role == Role.CRITIC and not snap.drafting(agent.id) and not set(turn.triggers) == {Trigger.USER_CHAT}:
+    if agent.role == Role.CRITIC and not snap.drafting(agent.id):
         _worker(snap, out, agent, turn)  # a critic reports to the manager as a worker does
-        _broken(snap, out, agent, turn, list(turn.reply.broken))
+        if not _user_chat_only(turn):
+            _broken(snap, out, agent, turn, list(turn.reply.broken))
     elif agent.role == Role.WORKER:
         _worker(snap, out, agent, turn)
     else:
@@ -155,8 +160,8 @@ def _worker(snap: Snapshot, out: _Out, agent: Agent, turn) -> None:
     it cut, with the path of the whole reply; a reply while a job runs is only recorded (the worker is woken when the job
     ends and reports then)."""
     text, manager = turn.reply.text, snap.manager
-    if set(turn.triggers) == {Trigger.USER_CHAT}:
-        m = out.message(agent.id, USER, text, trigger=Trigger.WORKER, turn=turn.id)
+    if _user_chat_only(turn):
+        m = out.message(agent.id, USER, text, trigger=Trigger(agent.role.value), turn=turn.id)
         out.add(ToUser, m)
     elif manager is not None:
         if turn.ending == Ending.INTERMEDIATE:

@@ -1,7 +1,7 @@
 """Supervisor (SIL-1..5, MSG-5, JOB-2, 5..8, REC-10): everything that is decided from time and state. Pure.
 
-Timers follow "Timers" in contracts.py. They run on Tick; a run's own start (`orch_started`) limits all of them, so
-nothing counts time from before this Orch began. Lost jobs are found when the engine reports JobsChecked.
+Timers follow "Timers" in contracts.py. They run on Tick. Frozen turns retain their saved activity time across
+controller restarts; other timers use `orch_started` as a lower bound. Lost jobs are found on JobsChecked.
 """
 from __future__ import annotations
 
@@ -15,6 +15,8 @@ from .contracts import (
     TurnStatus, USER, Watch, WakeWorker, new_id)
 
 NAME = "supervisor"
+_GRAY_RECHECK_AFTER = 10 * 60
+_MONITOR_RETRY_AFTER = 15.0
 _WORKER_REPLIES = (TextKey.WORKER_FINAL, TextKey.WORKER_INTERMEDIATE)  # a chat's reply stays with the user
 
 
@@ -46,6 +48,30 @@ def _free(snap: Snapshot, a: Agent, switching_ok: bool = False, *, job_wakeup: b
     retry_blocks = a.retry and not (job_wakeup and a.retry.cli_resume and a.proc)
     return (a.is_open and not (a.failed_why or retry_blocks or (a.switch and not switching_ok) or a.holds
                                or a.stopped_by_user) and not _writing(snap, a))
+
+
+def _card_issue(s: Snapshot, a: Agent) -> tuple[str, float, float]:
+    """Match page/logic.js agentIssue and app.js gray-card delays, without needing an open browser."""
+    if not a.is_open or a.stopped_by_user or HoldReason.TERMINAL in a.holds:
+        return "", 0.0, 0.0
+    sw, turn = a.switch, s.turns.get(a.id)
+    connection = (a.status == AgentStatus.FAILED
+                  or a.retry and not a.retry.awaiting_reply and a.status != AgentStatus.WRITING
+                  or sw and (sw.error or sw.step in (SwitchStep.TESTING, SwitchStep.OPENING, SwitchStep.CONFIRMING))
+                  and a.status != AgentStatus.WRITING)
+    if connection:
+        since = (sw.step_at or sw.created) if sw else (turn.ended if turn and turn.status == TurnStatus.ERROR else 0.0)
+        return f"connection:{a.choice}", since, 300.0
+    # Job records may outlive their CLI. Explicit connection trouble takes priority.
+    if not a.retry and (a.status == AgentStatus.WAITING_JOB or a.tools
+            or any(j.agent == a.id and (j.state == JobState.RUNNING
+                   or j.receipt and j.receipt.transport_running) for j in s.jobs.values())):
+        return "", 0.0, 0.0
+    if a.status == AgentStatus.WRITING or a.retry and a.retry.awaiting_reply:
+        since = max(a.last_output, a.writing_since, turn.started if turn else 0.0)
+        if since:
+            return f"unresponsive:{since}", since, 600.0
+    return "", 0.0, 0.0
 
 
 def _reachable(snap: Snapshot, name: str) -> Optional[Agent]:
@@ -80,7 +106,7 @@ def _lost(snap: Snapshot, ev: JobsChecked) -> List[Action]:
     """JOB-7: a job recorded as running that the CLI's record no longer has ended without a result."""
     listed = {j.id for j in ev.jobs}
     return [MarkLost(j.id) for j in snap.jobs.values() if j.agent == ev.agent and j.state == JobState.RUNNING
-            and j.id not in listed]
+            and j.id not in listed and not (j.receipt and j.receipt.detached)]
 
 
 def _monitor_reply(snap: Snapshot, ev: TurnEnded) -> List[Action]:
@@ -103,15 +129,20 @@ def _monitor_reply(snap: Snapshot, ev: TurnEnded) -> List[Action]:
     if health is None:
         out.actions.append(SetWatch(_watch_failed(snap, out, mon, w, "unreadable" if turn.reply else "error")))
         return out.actions
-    nw = replace(w, asked="", checked_at=ev.at, health=health, failures=0, told_unwatched=False)
+    nw = replace(w, asked="", checked_at=ev.at, health=health, failures=0, told_unwatched=False,
+                 issue_checked=bool(w.issue_key))
     lead = snap.manager  # who runs the worker (docs/pairs.md)
     if health == Health.HEALTHY:
         nw = replace(nw, reported=Health.HEALTHY)
-    elif lead and (w.reported != health or ev.at - w.reported_at >= snap.settings.report_every):
+    elif lead and (w.reported != health or ev.at - w.reported_at >= (
+            _GRAY_RECHECK_AFTER if w.issue_key else snap.settings.report_every)):
         worker = snap.agents.get(w.worker)
         minutes = int((ev.at - worker.last_output) // 60) if worker and worker.last_output else 0
         out.add(Tell, lead.id, TextKey.MONITOR_REPORT, {"worker": w.worker, "health": health, "minutes": minutes},
-                needs_answer=False, body=turn.reply.text)
+                needs_answer=False, body=turn.reply.text + (
+                    "\n\nThe agent remains unresponsive after a previous check. Assign another available agent "
+                    "to independently investigate the cause and report the evidence; follow up until it recovers."
+                    if w.issue_key and w.issue_checked else ""))
         nw = replace(nw, reported=health, reported_at=ev.at)
     out.actions.append(SetWatch(nw))
     return out.actions
@@ -193,15 +224,25 @@ class _Timers:
         s = self.snap
         for a in s.agents.values():
             holds = [h for h in a.holds if h != HoldReason.TURN]
-            if (a.role not in (Role.MANAGER, Role.CRITIC, Role.WORKER) or not a.is_open or a.status != AgentStatus.WRITING
+            if (a.role not in (Role.MANAGER, Role.CRITIC, Role.WORKER, Role.FIXER) or not a.is_open
+                    or a.status != AgentStatus.WRITING
                     or a.tools or s.running_jobs(a.id) or a.failed_why or holds or a.stopped_by_user
                     or (a.switch and a.switch.step in (SwitchStep.TESTING, SwitchStep.OPENING))):
                 continue
-            quiet = self.now - self.base(a.last_output, a.frozen_restart, a.retry.until if a.retry else 0.0)
+            # A controller reload is not agent activity. Preserve the saved silence interval, including the
+            # once-per-turn recovery marker. A retry already accepted as a running turn is not a new wait.
+            waiting_until = a.retry.until if a.retry and not a.retry.awaiting_reply else 0.0
+            activity = max((t for t in (a.last_output or a.writing_since, a.frozen_restart, waiting_until) if t),
+                           default=self.start)
+            quiet = self.now - activity
             if quiet < s.settings.frozen_after:
                 continue
             if not a.frozen_restart:
                 self.out.actions.append(RestartSession(a.id, True))
+                lead = s.manager
+                if lead and lead.is_open and a.role in (Role.WORKER, Role.CRITIC, Role.FIXER):  # a fixer too: the manager dispatched it
+                    self.out.add(Tell, lead.id, TextKey.AGENT_STALLED,
+                                 {"agent": a.id, "minutes": int(quiet // 60)}, needs_answer=False)
             elif a.role == Role.WORKER:
                 self.out.actions.append(FailAgent(a.id, FailCause.FROZEN))
             else:
@@ -220,12 +261,17 @@ class _Timers:
                        and not (j.woke or j.stopped_by_user or j.fallback_sent)]
             if w.caps.wakes_itself:  # it should wake by itself: give it a minute
                 waiting = [j for j in waiting
-                           if self.now - self.base(j.ended, w.idle_since) >= s.settings.wakeup_after]
+                           if j.receipt and j.receipt.status == "completed"
+                           or self.now - self.base(j.ended, w.idle_since) >= s.settings.wakeup_after]
             for key, state in ((TextKey.JOB_WAKEUP, JobState.ENDED), (TextKey.JOB_LOST, JobState.LOST)):
                 group = [j for j in waiting if j.state == state]
                 if not group:
                     continue
-                m = self.out.message(w.id, key, {"jobs": [{"job": j.label or j.id, "exit_code": j.exit_code}
+                m = self.out.message(w.id, key, {"jobs": [{"job": j.description or j.label or j.id,
+                                                          "exit_code": j.exit_code,
+                                                          **({"receipt": f"{j.receipt.host}:{j.receipt.path}",
+                                                              "transport_running": j.receipt.transport_running}
+                                                             if j.receipt and j.receipt.status == "completed" else {})}
                                                           for j in group]}, Trigger.JOB)
                 self.out.actions.append(WakeWorker(message=m, job_ids=tuple(j.id for j in group)))
                 if w.caps.wakes_itself:  # the fallback is not the normal way here (JOB-5): the user sees it
@@ -256,15 +302,42 @@ class _Timers:
             m = s.messages.get(w.asked) if w.asked else None
             if w.asked and (m is None or m.drop is not None or m.status == MessageStatus.FAILED):
                 marks[w.worker] = _watch_failed(s, self.out, mon, w, "no_answer") if mon else replace(w, asked="")
+        urgent = []
+        retries = []
+        for a in s.agents.values() if mon else ():
+            if a.role == Role.MONITOR:
+                continue
+            watch = marks.get(a.id) or s.watch.get(a.id, Watch(a.id))
+            key, since, delay = _card_issue(s, a)
+            if key != watch.issue_key:
+                watch = replace(watch, issue_key=key, issue_since=(since or self.now) if key else 0.0,
+                                issue_checked=False)
+                marks[a.id] = watch
+            if (watch.failures == 1 and not watch.asked and a.is_open and not a.stopped_by_user
+                    and self.now - watch.checked_at >= _MONITOR_RETRY_AFTER):
+                retries.append(a)
+            if (key and self.now - watch.issue_since >= delay
+                    and (not watch.issue_checked or self.now - watch.checked_at >= _GRAY_RECHECK_AFTER)
+                    and (not watch.failures or self.now - watch.checked_at >= _GRAY_RECHECK_AFTER)):
+                urgent.append(a)
+        # Check the least recently inspected gray agent first so recurring checks cannot starve others.
+        urgent.sort(key=lambda a: (marks.get(a.id) or s.watch.get(a.id, Watch(a.id))).checked_at)
         under_way = any(w.asked in s.messages and s.messages[w.asked].open for w in s.watch.values() if w.asked)
         if mon is not None and mon.is_open and not under_way and not _writing(s, mon) and not any(
                 m.open and m.recipient == mon.id for m in s.messages.values()):
-            for w in s.workers:
-                if w.failed_why or w.stopped_by_user or w.id in marks and marks[w.id].asked:
+            retry_ids = {a.id for a in retries}
+            urgent_ids = {a.id for a in urgent}
+            priority_ids = retry_ids | urgent_ids
+            for w in retries + [a for a in urgent if a.id not in retry_ids] + [
+                    a for a in s.workers if a.id not in priority_ids]:
+                is_urgent = w.id in urgent_ids
+                is_retry = w.id in retry_ids
+                if ((w.failed_why and not (is_urgent or is_retry)) or w.stopped_by_user or not w.is_open
+                        or w.id in marks and marks[w.id].asked):
                     continue
                 watch = marks.get(w.id) or s.watch.get(w.id, Watch(w.id))
                 working = _writing(s, w) or s.open_jobs(w.id)
-                if not working or self.now - self.base(watch.checked_at, w.writing_since) < s.settings.check_every:
+                if not (is_urgent or is_retry) and (not working or self.now - self.base(watch.checked_at, w.writing_since) < s.settings.check_every):
                     continue
                 if mon.failed_why or not _free(s, mon):  # nobody can check: that is a failed check
                     if mon.failed_why:
@@ -274,7 +347,11 @@ class _Timers:
                 m = self.out.add(Send, mon.id, TextKey.MONITOR_CHECK, {
                     "worker": w.id, "status": w.status, "minutes": minutes,
                     "assignment": w.assignment.line if w.assignment else "",
-                    "live_file": f"{s.run.run_dir}/live/{w.id}.jsonl"}, trigger=Trigger.MONITOR)
+                    "live_file": f"{s.run.run_dir}/live/{w.id}.jsonl"}, trigger=Trigger.MONITOR,
+                    body=("The previous check failed or did not return a readable health status. Check this agent "
+                          "again now using fresh evidence. Your first line must be exactly one of: "
+                          "healthy, quiet, off-track, stopped. Follow it with the evidence."
+                          if is_retry else ""))
                 marks[w.id] = replace(watch, asked=m.id, checked_at=self.now)
                 break
         self.out.actions += [SetWatch(w) for w in marks.values()]

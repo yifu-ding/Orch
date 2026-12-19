@@ -121,7 +121,7 @@ def backup_prompts(project: Union[str, Path], log: Any = None) -> List[str]:
                     print(msg, file=sys.stderr)
         if "system_prompt" in raw:
             inline = str(raw.get("system_prompt") or "").strip()
-            if inline and inline not in defaults and not bak.exists():
+            if inline and not is_orch_prompt(role, inline) and not bak.exists():
                 bak.write_text(inline + "\n", encoding="utf-8")
                 rel = f"agents/{d.name}/system_prompt.md.bak"
                 moved.append(rel)
@@ -131,78 +131,6 @@ def backup_prompts(project: Union[str, Path], log: Any = None) -> List[str]:
                 else:
                     print(msg, file=sys.stderr)
     return moved
-
-
-def write_settings(project: Union[str, Path]) -> Dict[str, Any]:
-    """MOD-4: write .orch/settings.yaml from the agents' backend/model/effort lines, keep every old file,
-    update agent.yaml files to refer to settings.yaml by model id (saving the original lines/files), and
-    record the old files in .orch/migration.json."""
-    orch_dir = _orch_dir(project)
-    agents_dir = orch_dir / "agents"
-    if not agents_dir.is_dir():
-        raise MigrationError(f"no agents folder in {orch_dir}")
-
-    sp = config.settings_path(orch_dir)
-    settings_text = sp.read_text(encoding="utf-8") if sp and sp.is_file() else ""
-    settings_data = (yaml.safe_load(settings_text) or {}) if settings_text.strip() else {}
-    sp = sp or (orch_dir / "settings.yaml")
-
-    agents_text: Dict[str, str] = {}
-    agents_yaml: Dict[str, Dict[str, Any]] = {}
-    for d in sorted(agents_dir.iterdir()):
-        ay = d / "agent.yaml"
-        if ay.is_file():
-            txt = ay.read_text(encoding="utf-8")
-            agents_text[d.name] = txt
-            agents_yaml[d.name] = yaml.safe_load(txt) or {}
-
-    added, refs = models.list_models(settings_data, agents_yaml)
-    new_settings_text = models.with_models(settings_text, added)
-    if not new_settings_text.strip():
-        new_settings_text = "models: {}\n"
-    models._write(sp, new_settings_text)
-
-    mig_path = orch_dir / "migration.json"
-    prev_mig = read_json(mig_path, {}) or {}
-    originals: Dict[str, str] = dict(prev_mig.get("originals") or {})
-    old_files: List[str] = list(prev_mig.get("files") or [])
-
-    def record_file(rel: str) -> None:
-        if rel not in old_files:
-            old_files.append(rel)
-
-    for name, ref in refs.items():
-        rel = f"agents/{name}/agent.yaml"
-        ay = orch_dir / rel
-        if rel not in originals:
-            originals[rel] = agents_text[name]
-        bak = orch_dir / f"agents/{name}/agent.yaml.bak"
-        if not bak.exists():
-            models._write(bak, agents_text[name])
-        updated = models.with_choice(agents_text[name], **ref)
-        models._write(ay, updated)
-        record_file(rel)
-
-    for rel_moved in backup_prompts(orch_dir):
-        record_file(rel_moved)
-
-    for d in sorted(agents_dir.iterdir()):
-        if not d.is_dir():
-            continue
-        for fname in ("preference.md", "system_prompt.md.bak", "system_prompt.md"):
-            cand = d / fname
-            if not cand.is_file():
-                continue
-            if fname == "system_prompt.md":
-                raw = agents_yaml.get(d.name) or {}
-                role = config.ROLE_ALIASES.get(str(raw.get("role", "worker")), str(raw.get("role", "worker")))
-                if role == "worker":
-                    continue
-            record_file(f"agents/{d.name}/{fname}")
-
-    data = {"files": old_files, "originals": originals, "refs": refs}
-    write_json(mig_path, data)
-    return data
 
 
 def confirm(project: Union[str, Path], date: Optional[str] = None) -> Path:
@@ -218,27 +146,8 @@ def confirm(project: Union[str, Path], date: Optional[str] = None) -> Path:
     originals: Dict[str, str] = dict(mig.get("originals") or {})
     files: List[str] = list(mig.get("files") or [])
 
-    sp = config.settings_path(orch_dir)
-    settings_data = (yaml.safe_load(sp.read_text(encoding="utf-8")) or {}) if sp and sp.is_file() else {}
-    agents_dir = orch_dir / "agents"
-    if agents_dir.is_dir():
-        current_yaml = {}
-        current_text = {}
-        for d in sorted(agents_dir.iterdir()):
-            ay = d / "agent.yaml"
-            if ay.is_file():
-                current_text[d.name] = ay.read_text(encoding="utf-8")
-                current_yaml[d.name] = yaml.safe_load(current_text[d.name]) or {}
-        added, refs = models.list_models(settings_data, current_yaml)
-        if added and sp:
-            models._write(sp, models.with_models(sp.read_text(encoding="utf-8"), added))
-        for name, ref in refs.items():
-            rel = f"agents/{name}/agent.yaml"
-            originals.setdefault(rel, current_text[name])
-            models._write(orch_dir / rel, models.with_choice(current_text[name], **ref))
-            if rel not in files:
-                files.append(rel)
-
+    # Only archive the records from the original migration. Never convert new agents
+    # or add entries to the checkout's shared catalog during confirmation.
     for rel, old_text in originals.items():
         dest = backup_dir / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -337,8 +246,8 @@ def build_snapshot(
     )
     rt_settings = Settings(
         round_limit=mon.max_rounds or 5000,
-        retry_waits=list(settings.get("retry_waits") or config.RETRY_WAITS),
-        return_after=float(settings.get("fallback_cooldown", 18000.0) or 18000.0),
+        retry_waits=list(settings.get("retry_waits", config.RETRY_WAITS)),
+        return_after=float(settings.get("fallback_cooldown", 18000.0)),
         golden_limit=mon.controller.golden_limit or 8000,
         pass_score=mon.controller.min_score if mon.controller.min_score is not None else 4.5,
         writing=mon.controller.writing,

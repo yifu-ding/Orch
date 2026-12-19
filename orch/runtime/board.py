@@ -5,8 +5,8 @@ It decides nothing. The API is the one at the end of contracts.py. Standard libr
     board = Board(runtime, run_dir, words=lambda ref: ..., runs_root=...)
     server, url = serve(board, host="127.0.0.1", port=8765)
 
-Safety: a non-loopback bind is the user's choice (as before: no password); only files of the page folder and a few
-known files of the run folder are ever read; nothing that holds an environment or a key is put into a reply; a
+Safety: a non-loopback bind is the user's choice (as before: no password); only page assets, milestone reports,
+their local images and known run files are read; nothing that holds an environment or a key is put into a reply; a
 request is small, a client that is slow or gone only ends its own thread.
 """
 from __future__ import annotations
@@ -29,11 +29,14 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
 from ..boards import digest as text_digest
+from ..config import ConfigError, project_settings
 from ..recorder import read_json
-from .contracts import (CONTRACT_VERSION, AgentStatus, Agent, CriticTell, Lifecycle, Message, MessageStatus, Role, RunInfo, SideChat,
-                        Snapshot, TextRef, UserCommand, from_dict, public_state, redact, reply_json, to_dict)
+from .contracts import (CONTRACT_VERSION, AgentStatus, Agent, CriticTell, Lifecycle, Message, MessageStatus, Milestone, ReloadSettings, Role, RunInfo, SideChat,
+                        Snapshot, TestModelConnection, TextRef, UserCommand, from_dict, public_state, redact, reply_json, to_dict)
 from .golden import read_board
-from .milestones import read_checklist
+from .milestones import read_checklist, flow_revision
+from . import reports
+from . import report_history
 from .store import command_reply_path
 
 PAGE_DIR = Path(__file__).with_name("page")
@@ -197,7 +200,9 @@ class Board:
         with self._lock:
             if self._state is None or time.monotonic() - self._at >= STATE_TTL:
                 try:
-                    st = self.shown(self.runtime.state())
+                    st = self._checklists(self.shown(self.runtime.state()))
+                except ConfigError:
+                    raise
                 except Exception:  # the engine is busy or stopping: show the last state
                     if self._state is None:
                         raise
@@ -219,7 +224,9 @@ class Board:
             if cache and time.monotonic() < cache["until"]:
                 return cache["state"]
             try:
-                st = self.shown(read())
+                st = self._checklists(self.shown(read()))
+            except ConfigError:
+                raise
             except Exception:
                 if not cache:
                     raise
@@ -230,6 +237,22 @@ class Board:
             st["rev"] = (cache["state"]["rev"] if cache else 0) + (cache.get("digest") != digest)
             cache.update(state=st, digest=digest, until=time.monotonic() + STATE_TTL)
             return st
+
+    def _checklists(self, st: Dict[str, Any]) -> Dict[str, Any]:
+        """Read every active task board so progress updates independently on each lane."""
+        try:
+            report_history.observe(st)
+        except (OSError, ValueError):
+            pass  # Report tracking must not interrupt the task board or live conversations.
+        active = [m for m in st.get("milestones", []) if m.get("status") == "current"]
+        boards = {}
+        for m in active:
+            p = m.get("checklist_path") or ""
+            f = Path(st.get("run", {}).get("workspace") or "", p)
+            boards[m["id"]] = to_dict(read_checklist(p, _read(f) if p and f.is_file() else None))
+        st["checklists"] = boards
+        st["task_flow_revision"] = flow_revision([from_dict(Milestone, m) for m in st.get("milestones", [])])
+        return st
 
     def shown(self, obj: Any) -> Any:
         """Adds `shown` (the rendered words) to every TextRef in obj, in place."""
@@ -258,9 +281,16 @@ class Board:
         except (ValueError, TypeError, KeyError, AttributeError) as e:
             return 400, {"ok": False, "error": str(e)[:200] or "bad command"}
         try:
+            if isinstance(cmd, TestModelConnection):
+                return 200, self.runtime.test_model_connection(cmd)
             reply = getattr(self.runtime, "submit_dashboard", self.runtime.submit)(cmd)
         except Exception:
             return 500, {"ok": False, "error": "the command failed"}
+        if isinstance(cmd, ReloadSettings) and reply.get("ok") and not reply.get("queued"):
+            with self._lock:
+                self._at = 0
+                if self._compact_cache:
+                    self._compact_cache["until"] = 0
         if reply.get("text") and not reply.get("shown"):
             reply["shown"] = self._say(reply["text"])
         return 200, reply
@@ -308,10 +338,11 @@ class Board:
         if talk:
             agents = self.dashboard_state().get("agents", {})
             manager = agents.get(talk, {}).get("role") == "manager"
+            query_agent = "user" if manager else talk
             rows, more = [], True
             cursor = before
             while more and len(rows) <= limit:
-                batch, more = self.runtime.messages(before=cursor, limit=100, agent="user")
+                batch, more = self.runtime.messages(before=cursor, limit=5000, agent=query_agent)
                 if not batch:
                     break
                 rows.extend(sorted((m for m in batch if
@@ -333,7 +364,7 @@ class Board:
         matches = []
         cursor = 0
         while levels:
-            batch, more = self.runtime.messages(before=cursor, limit=500, q=search, agent=agent)
+            batch, more = self.runtime.messages(before=cursor, limit=5000, q=search, agent=agent)
             for m in batch:
                 if _message_level(m, roles) not in levels or _owner(m) in hidden:
                     continue
@@ -602,20 +633,15 @@ class Viewer:
     def state(self, *, dashboard: bool = False) -> Dict[str, Any]:
         snap = self.snapshot()
         out = public_state(snap, dashboard=dashboard)
-        if not out.get("catalog") and snap.run.workspace:
+        if not out.get("catalog"):
             out["catalog"] = to_dict(self.catalog(Path(snap.run.workspace)))
         out["viewer"] = {"orch_running": self.orch_running()}
         return out
 
     def catalog(self, workspace: Path) -> List[Any]:
-        """A run saved before Orch kept its model list: the models of the project's settings file now."""
-        import yaml
+        """Use the shared catalog for runs predating saved model menus."""
         from .models import catalog
-        try:
-            settings = yaml.safe_load((workspace / ".orch" / "settings.yaml").read_text(encoding="utf-8")) or {}
-            return catalog({"models": settings.get("models")}, {}) if isinstance(settings, dict) else []
-        except Exception:
-            return []
+        return catalog(project_settings(), {})
 
     def orch_running(self) -> bool:
         """Whether an Orch holds this run: the pid its run lock names is alive. Read only, so it never takes the lock
@@ -665,10 +691,10 @@ class Viewer:
         self.snapshot()
         if self._store is not None:
             return self._store.messages(before, limit, q, agent)
-        ms = [m for m in sorted(self._snap.messages.values(), key=lambda m: -m.seq)
+        ms = [m for m in sorted(self._snap.messages.values(), key=lambda m: m.seq)
               if (not before or m.seq < before) and (not q or q.lower() in m.body.lower())
               and (not agent or agent in (m.sender, m.recipient))]
-        return ms[:limit], len(ms) > limit
+        return (ms[-limit:] if limit else ms), bool(limit) and len(ms) > limit
 
 
 def _live_item(line: str) -> Optional[Dict[str, Any]]:
@@ -769,6 +795,10 @@ def _handler(board: Board, preview_host: str = ""):
                 api = u.path[5:]
                 if api == "state":
                     self.js(board.dashboard_state() if one("view") == "board" else board.state())
+                elif api == "team-status":
+                    path = board.run_dir / "status.md"
+                    text = _read(path) if not path.is_symlink() else ""
+                    self.js({"text": text} if text else {"error": "not found"}, 200 if text else 404)
                 elif api == "side-chat":
                     status, data = board.side_chat(one("agent"), one("limit"), one("opening"))
                     self.js(data, status)
@@ -788,6 +818,21 @@ def _handler(board: Board, preview_host: str = ""):
                     self.events()
                 elif api == "golden":
                     self.js(board.golden())
+                elif api in ("reports", "report"):
+                    try:
+                        entries = reports.catalog(board.dashboard_state(), one("run"))
+                        if api == "reports":
+                            return self.js({"items": {key: item.metadata() for key, item in entries.items()},
+                                            "request": reports.REQUEST})
+                        report = entries[one("milestone")]
+                        if one("image"):
+                            return self.send(200, *report.image(one("image")))
+                        if one("freshness") == "1":
+                            return self.js(report_history.freshness(report.root, report.run, report.milestone,
+                                                                    report.metadata()["path"], report.checklist))
+                        self.js(report.document())
+                    except (KeyError, ValueError, OSError):
+                        self.js({"error": "Report or image unavailable"}, 404)
                 elif api == "checklist":
                     c = board.checklist(one("milestone"))
                     self.js(c, 404 if c.get("error") == "not found" else 200)
@@ -803,6 +848,8 @@ def _handler(board: Board, preview_host: str = ""):
                     self.js(r, 404 if "error" in r else 200)
                 else:
                     self.js({"error": "not found"}, 404)
+            except ConfigError as exc:
+                self.js({"error": redact(str(exc))}, 500)
             except ValueError:
                 self.js({"error": "bad request"}, 400)
             except (BrokenPipeError, ConnectionError, TimeoutError, OSError):
@@ -824,7 +871,8 @@ def _handler(board: Board, preview_host: str = ""):
         def do_POST(self) -> None:
             if not self.allowed():
                 return self.js({"error": "forbidden"}, 403)
-            if urlparse(self.path).path != "/api/command":
+            route = urlparse(self.path).path
+            if route not in ("/api/command", "/api/effort-probe", "/api/connection-test", "/api/reports"):
                 return self.js({"error": "not found"}, 404)
             if not (self.headers.get("Content-Type") or "").lower().startswith("application/json"):
                 return self.js({"ok": False, "error": "send application/json"}, 415)
@@ -839,6 +887,35 @@ def _handler(board: Board, preview_host: str = ""):
                 body = json.loads(self.rfile.read(n) or b"{}")
             except (ValueError, UnicodeDecodeError):
                 return self.js({"ok": False, "error": "bad json"}, 400)
+            if route == "/api/reports":
+                try:
+                    read = getattr(board.runtime, "dashboard_state", board.runtime.state)
+                    body = reports.request_command(read(), body)
+                except (ValueError, OSError):
+                    return self.js({"ok": False, "shown": "The report changed or is unavailable. Refresh and try again."}, 409)
+            if route == "/api/effort-probe":
+                if not isinstance(body, dict) or not isinstance(body.get("model_id"), str):
+                    return self.js({"ok": False, "error": "model_id required"}, 400)
+                if not hasattr(board.runtime, "start_effort_probe"):
+                    return self.js({"ok": False, "shown": "Effort probing requires a running controller."}, 409)
+                reply = board.runtime.start_effort_probe(body["model_id"])
+                with board._lock:
+                    board._at = 0
+                    if board._compact_cache:
+                        board._compact_cache["until"] = 0
+                return self.js(reply)
+            if route == "/api/connection-test":
+                if not isinstance(body, dict) or not all(isinstance(body.get(k), str) for k in ("agent", "model_id")):
+                    return self.js({"ok": False, "error": "agent and model_id required"}, 400)
+                if not hasattr(board.runtime, "start_connection_test"):
+                    return self.js({"ok": False, "shown": "Connection tests require a running controller."}, 409)
+                reply = board.runtime.start_connection_test(body["agent"], body["model_id"],
+                                                           str(body.get("effort") or ""))
+                with board._lock:
+                    board._at = 0
+                    if board._compact_cache:
+                        board._compact_cache["until"] = 0
+                return self.js(reply)
             self.js(*board.command(body)[::-1])
 
         def events(self) -> None:

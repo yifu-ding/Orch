@@ -1,35 +1,10 @@
 # Orch config — one managed team in a single file.
 # Paths are relative to this file; ~ and $VARS are expanded.
-# For a project folder (.orch/settings.yaml + .orch/agents/*/agent.yaml), run: orch init . --project
+# For a project folder (.orch/agents/*/agent.yaml), run: orch init . --project
 
 output_dir: ./orch-runs
 
-models:
-  opus:
-    backend: claude
-    backend_options:
-      model: opus
-      effort: medium
-      permission_mode: auto
-  codex-sol:
-    backend: codex
-    backend_options:
-      model: gpt-6.2-sol
-      effort: medium
-  sonnet:
-    backend: claude
-    backend_options:
-      model: sonnet
-      effort: medium
-      permission_mode: auto
-  qwen-max:
-    backend: opencode
-    backend_options:
-      model: alibaba-token-plan-cn/qwen4-max-preview
-
-retry_waits: [60, 120, 240]
-fallback_cooldown: 18000
-
+# Model IDs come from settings.yaml in the Orch checkout.
 monitors:
   - name: api-feature
     workspace: ..
@@ -51,18 +26,15 @@ monitors:
       - name: manager
         role: manager
         description: Owns the milestones, the tasks and their rubrics; runs each worker-critic pair; reports to me.
-        model: opus
-        backup: codex-sol
+        model: claude-opus-5-5-zenmux
 
       - name: critic
         role: critic
         description: Checks its worker's results against the task's rubric (each further worker gets a critic like it).
-        model: codex-sol
-        backup: sonnet
+        model: gpt-6.2-sol-openai
 
       - name: worker
         role: worker
         description: Does the work in the repository.
-        model: sonnet
-        backup: qwen-max
+        model: claude-sonnet-5-5-zenmux
         fresh_session: compact

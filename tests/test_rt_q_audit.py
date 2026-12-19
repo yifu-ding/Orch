@@ -1,5 +1,6 @@
 """Q: the audit of the new runtime (AUD-1…4, UI-4)."""
 import json
+import sys
 import tempfile
 import time
 import unittest
@@ -7,8 +8,9 @@ from dataclasses import replace
 from pathlib import Path
 
 from rt_e2e_helpers import CRITIC, MANAGER, RuntimeCase
-from rt_helpers import C, T0, gate, job, message, snapshot
+from rt_helpers import C, T0, FakeClock, gate, job, message, snapshot
 from orch.runtime import audit
+from orch.runtime.adapters.claude import ClaudeAdapter
 from orch.runtime.adapters.mock import MockCLI, Reply
 
 VERSIONS = ["Orch test"]
@@ -155,6 +157,57 @@ class Facts(unittest.TestCase):
         empty = self.snap()
         rec = audit.run_audit(self.run, empty, [], FakeAdapter("x"), spec(), versions=VERSIONS)
         self.assertEqual(rec["status"], "empty")
+
+    def test_each_audit_uses_its_own_process_directory(self):
+        adapters = [FakeAdapter('Nothing new.'), FakeAdapter('Nothing new.')]
+        for index, ad in enumerate(adapters):
+            s = replace(self.snap(message(f'xm{index}', created=T0 + index)), now=T0 + index)
+            record = audit.run_audit(self.run, s, list(s.messages.values()), ad, spec(), versions=VERSIONS)
+            self.assertEqual(record['status'], 'ok')
+            self.assertEqual(record['process_dir'], ad.spec.run_dir)
+            self.assertTrue(Path(ad.spec.run_dir).is_relative_to(self.run / 'audits'))
+        self.assertNotEqual(adapters[0].spec.run_dir, adapters[1].spec.run_dir)
+
+    def test_failed_partial_start_still_stops_the_auditor(self):
+        class PartialStart(FakeAdapter):
+            def start(self, spec, session):
+                super().start(spec, session)
+                raise RuntimeError('failed after creating the process')
+
+        s = self.snap(message('xm1'))
+        adapter = PartialStart('')
+        result = audit.run_audit(self.run, s, list(s.messages.values()), adapter, spec(), versions=VERSIONS)
+        self.assertEqual(result['status'], 'error')
+        self.assertTrue(adapter.stopped)
+
+    def test_audit_does_not_replace_a_live_team_auditor_process(self):
+        # ClaudeAdapter.start replaces an existing CLI sharing run_dir/cli/agent.
+        # A dedicated auditor may already be attached to the coordinator there.
+        fake = self.run / 'fake_cli.py'
+        fake.write_text(f'#!{sys.executable}\n' + '''import json,sys
+sid=sys.argv[sys.argv.index('--session-id')+1]
+for line in sys.stdin:
+ json.loads(line)
+ print(json.dumps({'type':'system','subtype':'init','session_id':sid,'model':'haiku'}),flush=True)
+ print(json.dumps({'type':'result','subtype':'success','session_id':sid,'is_error':False,
+                   'result':'Nothing new.'}),flush=True)
+''')
+        fake.chmod(0o755)
+        choice = C.Choice('claude', model='haiku', options={'executable': str(fake)})
+        source = C.AgentSpec('auditor', C.Role.AUDITOR, choice, str(self.run), 'Audit.', str(self.run))
+        clock = FakeClock(T0)
+        live, one_shot = ClaudeAdapter(clock), ClaudeAdapter(clock)
+        self.addCleanup(live.stop)
+        self.addCleanup(one_shot.stop)
+        live.start(source, None)
+        pid = live.proc.pid
+        s = self.snap(message('xm1'))
+        result = audit.run_audit(self.run, s, list(s.messages.values()), one_shot, source,
+                                 timeout=5, versions=VERSIONS)
+        self.assertEqual(result['status'], 'ok', result.get('reply'))
+        self.assertTrue(live._alive(), 'the audit killed the coordinator-owned auditor CLI')
+        self.assertEqual(live.proc.pid, pid)
+        self.assertNotEqual(one_shot._dir, live._dir)
 
     def test_the_prompt_is_the_new_one(self):
         text = (audit.Path(audit.__file__).parent / "prompts" / "auditor.md").read_text()

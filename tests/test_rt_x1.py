@@ -136,6 +136,15 @@ class TestClaudeStream(Feed):
         self.assertEqual(of(ev, ModelReported)[0].model, HAIKU)
         self.assertFalse(of(ev, JobStarted))  # a foreground tool is no job
 
+    def test_MSG_6_a_completed_command_proves_delivery_without_an_echo(self):
+        """BUG-066: a message folded into the running turn of another process is completed without a replay echo.
+        The completed lifecycle alone must end its doubt, so a new process does not send the same text again."""
+        ad = self.feed([init(), queued(A1, "completed")])
+        ad._note(A1, "try", "go")  # written to the pipe, no word since
+        self.assertIsNone(ad.arrived(A1))
+        self.assertEqual(kinds(list(ad.events())), ["ModelReported", "ProcessExited"])
+        self.assertIs(ad.arrived(A1), True)
+
     def test_MSG_1_message_during_text_becomes_the_next_turn(self):
         """Sample 1a, case B: queued at once, echoed only after the result: it starts a turn of its own."""
         ad, ev = self.read([

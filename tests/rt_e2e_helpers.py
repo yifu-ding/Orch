@@ -32,7 +32,8 @@ class MockBackend(MockAdapter):
         self.smoke_replies = smoke_replies
 
     def start(self, spec, session):
-        if Path(spec.run_dir) == self.run_dir:
+        if (Path(spec.run_dir) == self.run_dir or
+                Path(spec.run_dir).parent == self.run_dir / "audits" / "processes"):
             self.cli = self.processes[spec.agent]
         else:
             replies = self.smoke_replies[spec.choice.backend]

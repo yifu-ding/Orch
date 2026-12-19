@@ -11,11 +11,14 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+import yaml
 
 from . import reminders as R
 from .templates import DEFAULT_TEMPLATES, RETIRED_TEMPLATES
@@ -34,12 +37,12 @@ HOT_AGENT_FIELDS = ("backend", "backend_options", "env", "timeout", "retries", "
 RUN_PROMPT_VARS = ("golden_board", "checklist_files")
 
 # B8: a failed turn (provider error, overload, rate limit, crash) is retried on the same model after each of these
-# waits (seconds), then the backups take over in order. `retry_waits` in the project settings or an agent's YAML.
+# waits (seconds), then the backups take over in order. `retry_waits` in the shared settings or an agent's YAML.
 RETRY_WAITS = [60.0, 120.0, 240.0]
-# B8: the project's model list: `.orch/settings.yaml` (a project folder) or `models:` at the top of a config file
-SETTINGS_FILES = ("settings.yaml", "settings.yml", "settings.json")
-SETTINGS_KEYS = ("models", "retry_waits", "fallback_cooldown", "runtime")
-MODEL_KEYS = ("backend", "backend_options", "env", "retries")  # a model is shown by its id
+# Resolve once against the imported checkout, never the process cwd or a workspace.
+SETTINGS_PATH = Path(__file__).resolve().parent.parent / "settings.yaml"
+SETTINGS_KEYS = ("models", "model_aliases", "retry_waits", "fallback_cooldown", "runtime")
+MODEL_KEYS = ("backend", "backend_options", "env", "retries", "label")
 
 # B5: a turn that progress checks watch (a worker's, in managed mode) may run long; only this high limit stops it
 CHECK_EVERY = 20.0  # minutes between quick checks of a worker's turn or job
@@ -60,7 +63,7 @@ class Variant:
     options: Dict[str, Any]
     env: Dict[str, str]
     retries: int
-    model_id: str = ""  # its id in the project's model list, if it came from there
+    model_id: str = ""  # its id in the shared model list, if it came from there
 
     @property
     def session_key(self) -> str:
@@ -112,7 +115,7 @@ class AgentConfig:
     # B7: orch asks the CLI to compact this agent's session between steps of the critic's plan (never mid-task);
     # compaction otherwise stays the CLI's own (e.g. Claude Code's auto-compact, `--autocompact` in extra_args)
     compact_between_steps: bool = False
-    # B8: `model: <id>` from the project's model list (the primary's id; backups carry theirs in `fallback`), and the
+    # B8: `model: <id>` from the shared model list (the primary's id; backups carry theirs in `fallback`), and the
     # waits before each retry of the same model
     model_id: str = ""
     retry_waits: List[float] = field(default_factory=lambda: list(RETRY_WAITS))
@@ -250,7 +253,7 @@ def _build_fallback(raw: Any, primary: Dict[str, Any], where: str) -> List[Dict[
 
 
 def parse_models(raw: Any, where: str = "models") -> Dict[str, Dict[str, Any]]:
-    """The project's model list: id -> {backend, backend_options, env, retries?}. `$VARS` in env values are
+    """The shared model list: id -> {backend, backend_options, env, retries?, label?}. `$VARS` in env values are
     expanded, so a key can stay in the shell's environment (`ANTHROPIC_AUTH_TOKEN: ${GLM_KEY}`)."""
     if raw is None:
         return {}
@@ -276,6 +279,11 @@ def parse_models(raw: Any, where: str = "models") -> Dict[str, Dict[str, Any]]:
                              "env": {str(k): os.path.expandvars(str(v)) for k, v in env.items() if v is not None}}
         if entry.get("retries") is not None:
             m["retries"] = int(entry["retries"])
+        if entry.get("label") is not None:
+            label = entry["label"]
+            if not isinstance(label, str) or not label.strip():
+                raise ConfigError(f"{w}: label must be a non-empty string")
+            m["label"] = label.strip()
         out[str(mid)] = m
     return out
 
@@ -283,8 +291,8 @@ def parse_models(raw: Any, where: str = "models") -> Dict[str, Dict[str, Any]]:
 def _model(models: Dict[str, Dict[str, Any]], mid: Any, where: str) -> Dict[str, Any]:
     mid = str(mid)
     if mid not in models:
-        raise ConfigError(f"{where}: unknown model id {mid!r}; the project's model list has: "
-                          f"{', '.join(sorted(models)) or '(none: add `models:` to the project settings)'}")
+        raise ConfigError(f"{where}: unknown model id {mid!r}; the shared model list has: "
+                          f"{', '.join(sorted(models)) or '(none: add `models:` to the shared settings)'}")
     return models[mid]
 
 
@@ -303,7 +311,7 @@ def backup_ids(y: Dict[str, Any], where: str = "agent") -> List[str]:
 
 def _resolve_models(merged: Dict[str, Any], own: Dict[str, Any], defaults: Dict[str, Any],
                     models: Dict[str, Dict[str, Any]], where: str) -> Dict[str, Any]:
-    """`model: <id>` and `backup: <id>, <id>, …` (see backup_ids) in an agent's settings, resolved from the project's model list
+    """`model: <id>` and `backup: <id>, <id>, …` (see backup_ids) in an agent's settings, resolved from the shared model list
     into the inline form (backend, backend_options, env, fallback). Options the agent itself gives are applied on top
     of its model's (and of a backup's on the same backend, except `model`); its env on top of every model's (a
     backup's own env keys win). Without these keys the inline settings are used as they are."""
@@ -312,7 +320,10 @@ def _resolve_models(merged: Dict[str, Any], own: Dict[str, Any], defaults: Dict[
         return merged
     if bids and merged.get("fallback") is not None:
         raise ConfigError(f"{where}: give backups either as `backup` ids or as `fallback`, not both")
-    out = {k: v for k, v in merged.items() if k not in ("model", "backup", "backup2")}
+    efforts = merged.get("backup_efforts") or {}
+    if not isinstance(efforts, dict) or set(efforts) - set(bids):
+        raise ConfigError(f"{where}: backup_efforts must name configured backups")
+    out = {k: v for k, v in merged.items() if k not in ("model", "backup", "backup2", "backup_efforts")}
     own_opts = dict(own.get("backend_options") or {})
     own_env = {str(k): str(v) for k, v in (own.get("env") or {}).items()}
     def_opts = {k: v for k, v in (defaults.get("backend_options") or {}).items() if k != "model"}
@@ -343,6 +354,8 @@ def _resolve_models(merged: Dict[str, Any], own: Dict[str, Any], defaults: Dict[
                              "env": {**def_env, **own_env, **e["env"]}, "model_id": str(bid),
                              "retries": int(e.get("retries", out.get("retries", 0)) or 0)}
         f["label"] = str(bid)  # shown on the board and in the records by its id
+        if bid in efforts:
+            f["backend_options"]["effort"] = str(efforts[bid])
         backups.append(f)
     if backups:
         out["fallback"] = backups
@@ -484,10 +497,6 @@ def _read_raw(path: Path) -> Dict[str, Any]:
     text = path.read_text(encoding="utf-8")
     suffix = path.suffix.lower()
     if suffix in (".yaml", ".yml"):
-        try:
-            import yaml  # type: ignore
-        except ImportError as e:  # pragma: no cover
-            raise ConfigError("YAML configs need PyYAML: pip install pyyaml (or use a .json config)") from e
         data = yaml.safe_load(text)
     elif suffix == ".json":
         data = json.loads(text)
@@ -742,9 +751,6 @@ def _writing_file(value: Any, base: Path, proj: Optional[Path]) -> str:
 
 def _project_raw(orch_dir: Path) -> Dict[str, Any]:
     """Turn a .orch folder (one workflow made of agent folders) into the structure of a config file."""
-    ps = project_settings(orch_dir)
-    from .runtime import migrate as rt_migrate
-    rt_migrate.backup_prompts(orch_dir)  # one runtime now (N): Orch's prompts, a project's own copy kept as .bak
     mon: Dict[str, Any] = {}
     owner: Dict[str, str] = {}
     ctrl: Dict[str, Any] = {}
@@ -777,28 +783,72 @@ def _project_raw(orch_dir: Path) -> Dict[str, Any]:
     mon.setdefault("workspace", str(root))
     mon.update(controller=ctrl, agents=agents)
     out = {"output_dir": mon.pop("output_dir", "runs"), "monitors": [mon]}
-    if "runtime" in mon and "runtime" not in ps:
-        out["runtime"] = mon["runtime"]
-    out.update(ps)
     return out
 
 
-def settings_path(orch_dir: Path) -> Optional[Path]:
-    """The project's general settings file (`.orch/settings.yaml`), if there is one."""
-    return next((orch_dir / n for n in SETTINGS_FILES if (orch_dir / n).is_file()), None)
+def settings_path(orch_dir: Optional[Path] = None) -> Path:
+    """The argument is accepted for older callers. Projects never select a settings file."""
+    return SETTINGS_PATH
 
 
-def project_settings(orch_dir: Path) -> Dict[str, Any]:
-    """`.orch/settings.yaml`: the model list (`models:`) and the project-wide `retry_waits` and `fallback_cooldown`
-    (defaults every agent can override). Re-read with the agent files, so edits apply from the next turn."""
-    p = settings_path(orch_dir)
-    if p is None:
-        return {}
-    raw = _read_raw(p)
-    unknown = set(raw) - set(SETTINGS_KEYS)
-    if unknown:
-        raise ConfigError(f"{p.name}: unknown keys: {', '.join(sorted(unknown))} (known: {', '.join(SETTINGS_KEYS)})")
-    return raw
+def check_workflow_path(path: Path) -> None:
+    """Keep explicit init/validate targets separate from settings, even with --force."""
+    target = path.expanduser().resolve()
+    if target == settings_path() or (target.parent.name == ".orch" and
+                                     target.name in ("settings.yaml", "settings.yml", "settings.json")):
+        raise ConfigError(f"Use a workflow file or project directory. Shared settings are in {settings_path()}")
+
+
+class _SettingsLoader(yaml.SafeLoader):
+    """Reject duplicate keys instead of silently replacing a provider route."""
+
+    def construct_mapping(self, node, deep=False):
+        seen = set()
+        for key, _ in node.value:
+            if key.tag == "tag:yaml.org,2002:merge":
+                continue
+            name = self.construct_object(key)
+            if name in seen:
+                raise ConfigError(f"duplicate key at line {key.start_mark.line + 1}")
+            seen.add(name)
+        return super().construct_mapping(node, deep)
+
+
+def project_settings(orch_dir: Optional[Path] = None) -> Dict[str, Any]:
+    """Read the checkout's required catalog and retry policy, including on reload."""
+    p = settings_path()
+    try:
+        raw = yaml.load(p.read_text(encoding="utf-8"), Loader=_SettingsLoader)
+        if not isinstance(raw, dict) or not raw.get("models"):
+            raise ConfigError("expected a non-empty models mapping")
+        unknown = set(raw) - set(SETTINGS_KEYS)
+        if unknown:
+            raise ConfigError(f"unknown keys: {', '.join(sorted(map(str, unknown)))}")
+        from .runtime.adapters import ADAPTERS
+        for mid, model in parse_models(raw["models"]).items():
+            if model["backend"] not in ADAPTERS:
+                raise ConfigError(f"models.{mid}: unknown backend {model['backend']!r}")
+        aliases = raw.get("model_aliases")
+        if aliases is not None and (not isinstance(aliases, dict) or not all(
+                isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip() for k, v in aliases.items())):
+            raise ConfigError("model_aliases must map reported names to model names")
+        waits = raw.get("retry_waits", [])
+        if not isinstance(waits, list):
+            raise ConfigError("retry_waits must be a list of seconds")
+        for seconds in [*waits, raw.get("fallback_cooldown", 0)]:
+            if type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds < 0:
+                raise ConfigError("retry_waits and fallback_cooldown require non-negative seconds")
+        return raw
+    except OSError as exc:
+        raise ConfigError(f"Cannot read shared settings {p}: {exc.strerror}") from exc
+    except yaml.YAMLError as exc:
+        mark = getattr(exc, "problem_mark", None)
+        where = f" at line {mark.line + 1}" if mark else ""
+        raise ConfigError(f"Invalid YAML in {p}{where}") from exc
+    except ConfigError as exc:
+        raise ConfigError(f"{p}: {exc}") from exc
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ConfigError(f"Invalid settings in {p} ({type(exc).__name__})") from exc
 
 
 def load_config(path: str) -> Config:
@@ -808,14 +858,18 @@ def load_config(path: str) -> Config:
     if not proj and not cfg_path.is_file():
         raise ConfigError(f"config not found: {cfg_path} (and no .orch/agents/*/agent.yaml there)")
     base = proj or cfg_path.parent
+    if not proj:
+        check_workflow_path(cfg_path)
+    shared = project_settings()
     raw = _project_raw(proj) if proj else _read_raw(cfg_path)
+    # A single-file workflow can still define monitors and agent options, never a second catalog.
 
     output_dir = _expand(raw.get("output_dir", "./orch-runs"), base)
     top_defaults = dict(raw.get("defaults") or {})
-    models = parse_models(raw.get("models"))
-    for k in ("retry_waits", "fallback_cooldown"):  # project-wide settings: defaults for every agent
-        if raw.get(k) is not None:
-            top_defaults.setdefault(k, raw[k])
+    models = parse_models(shared["models"])
+    for k in ("retry_waits", "fallback_cooldown"):
+        if k in shared:
+            top_defaults.setdefault(k, shared[k])
     monitors_raw = raw.get("monitors")
     if not monitors_raw or not isinstance(monitors_raw, list):
         raise ConfigError("config needs a non-empty `monitors:` list")
@@ -958,8 +1012,7 @@ def load_config(path: str) -> Config:
         ))
 
     top_runtime = "new"
-    settings_dict = {k: raw[k] for k in SETTINGS_KEYS if k in raw}
-    cfg = Config(path=str(cfg_path), output_dir=output_dir, monitors=monitors, runtime=top_runtime, settings=settings_dict)
+    cfg = Config(path=str(cfg_path), output_dir=output_dir, monitors=monitors, runtime=top_runtime, settings=shared)
     validate(cfg)
     return cfg
 

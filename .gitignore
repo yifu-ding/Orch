@@ -230,3 +230,6 @@ examples/demo-workspace/*
 # test runner caches (tests/run.py)
 tests/.durations.json
 tests/.last_failed
+
+# local settings copy (never commit)
+/settings.yaml

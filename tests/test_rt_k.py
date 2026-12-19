@@ -17,7 +17,7 @@ from rt_helpers import *  # noqa: F401,F403  (puts the repository on the path)
 from orch.runtime import contracts as C
 
 PAGE = Path(__file__).resolve().parents[1] / "orch" / "runtime" / "page"
-FILES = ["index.html", "style.css", "logic.js", "app.js"]
+FILES = ["index.html", "style.css", "logic.js", "taskflow.js", "app.js", "reports.js", "report-markdown.js", "reports.css"]
 NODE = shutil.which("node")
 
 
@@ -48,14 +48,14 @@ class TestPageFiles(unittest.TestCase):
         listed = set(re.findall(r"^# (?:GET|POST)\s+/api/(\w+)", src, re.M))
         listed |= set(re.findall(r"/api/(\w+)", src[src.index("# GET  /api/state"):src.index("def public_state")]))
         self.assertTrue({"state", "command", "events", "messages", "live", "run", "runs"} <= listed, listed)
-        used = set(re.findall(r"""["'`]/?api/(\w+)""", read("app.js") + read("logic.js") + read("index.html")))
+        used = set(re.findall(r"""["'`]/?api/(\w+)""", all_text()))
         self.assertTrue(used, "the page uses no API")
         self.assertEqual(used - listed, set())
 
-    CLI_ONLY = {"TerminalOpen", "TerminalClose", "CriticTell"}  # they come from `orch terminal`; the page shows its command
+    CLI_ONLY = {"TerminalOpen", "TerminalClose", "CriticTell", "RegisterRemoteJob"}  # terminal and remote-job CLI
     # SendToCritic is refused (a chat with a worker stays with the user); StopOrch has no button so it cannot be hit by
     # accident: Orch is closed from the terminal
-    NO_CONTROL = {"SendToCritic", "StopOrch"}
+    NO_CONTROL = {"SendToCritic", "StopOrch", "DescribeJob", "WatchJobReceipt", "TestModelConnection"}  # job metadata is registered through the API; connection tests use /api/connection-test
 
     def test_UI_3_every_user_command_has_a_control(self):
         js = read("app.js") + read("logic.js")
@@ -73,7 +73,7 @@ class TestPageFiles(unittest.TestCase):
             self.assertIsNone(re.search(bad, read(f)), f)
 
     def test_works_offline_no_outside_resources(self):
-        text = all_text()
+        text = all_text().replace("http://www.w3.org/2000/svg", "")  # SVG namespace is not a network resource.
         self.assertIsNone(re.search(r"https?://|@import|//cdn", text))
         html = read("index.html")
         for ref in re.findall(r"""(?:src|href)="([^"]+)""", html):
@@ -322,7 +322,9 @@ class El {
   querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter(c => c !== this); }
   focus() { doc.activeElement = this; }
+  getBoundingClientRect() { return {top: this.rectTop || 0}; }
   showModal() { this.open = true; }
+  show() { this.open = true; }
   close(v) { this.open = false; this.returnValue = v === undefined ? '' : v; this.fire('close'); }
   setSelectionRange() {}
 }
@@ -359,6 +361,7 @@ async function fetchStub(url, opt) {
     }
     return json(state); }
   if (url.startsWith('api/side-chat')) return json({status: 'idle', messages: [{id:'s1',sender:'manager',body:'Private reply'}]});
+  if (url.startsWith('api/team-status')) return json({text: fixture.teamStatus || '# Team status\n\n## Worker 1\nReviewing results.'});
   if (url.startsWith('api/golden')) return json({text: 'Always be kind.', digest: 'd1', path: '/x'});
   if (url.startsWith('api/audit_notes')) return json({text: 'my notes', digest: 'n1', path: '/y'});
   if (url.startsWith('api/audit')) return json({report: 'All fine.', running: false});
@@ -423,6 +426,236 @@ const ctx = {assert, $, clipboard, byText, click, lastPost, posts, gets, type, s
 
 SCENARIOS_JS = r"""
 global.SC = {
+  async statusJump({assert, $, click, type, getState, refresh, fixture, posts}) {
+    const s = getState();
+    s.agents['worker-2'].lifecycle = 'open';
+    fixture.teamStatus = '# Team status\n\n## Worker 1\nFirst task.\n\n## Worker 2\nSecond task.\n\n## Critic\nReview task.';
+    await refresh(); await click($('talkbtn'));
+    type($('talkin'), 'Manager draft stays here');
+    await click($('teamstatus'));
+    assert.equal($('talk-h').textContent, 'Jump to');
+    assert.equal($('talkwho').hidden, false);
+    assert.equal($('talkwho').attrs['aria-label'], 'Jump to agent status');
+    assert.ok($('talkwho').children.some(o => o.value === 'worker-2'));
+    const content = $('talk-status-content');
+    const target = content.all().find(e => e.tagName === 'H2' && e.textContent === 'Worker 2');
+    assert.ok(target);
+    content.scrollTop = 40; content.rectTop = 100; target.rectTop = 500;
+    const count = posts.length;
+    $('talkwho').value = 'worker-2'; $('talkwho').fire('change');
+    assert.equal(content.scrollTop, 432);
+    assert.equal($('talkwindow').dataset.view, 'status', 'Jump to must stay on Status');
+    assert.ok(target.className.includes('status-jump-target'));
+    await refresh();
+    assert.equal($('talkwho').value, 'worker-2');
+    assert.equal($('talk-h').textContent, 'Jump to', 'state refresh must not overwrite the heading');
+    assert.equal(content.scrollTop, 432);
+    assert.equal(posts.length, count, 'jumping must not send messages or change the agent');
+    await click($('teamstatus'));
+    assert.equal($('talk-h').textContent, 'Talk to');
+    assert.equal($('talkwho').value, 'manager', 'Status selection must not change the previous chat');
+    assert.equal($('talkin').value, 'Manager draft stays here');
+    $('talkwho').value = 'worker-1'; $('talkwho').fire('change');
+    assert.equal($('talkwindow').dataset.view, 'chat');
+    assert.equal($('talkwho').value, 'worker-1');
+  },
+  async addWorkerOnly({assert, $, click, byText, lastPost}) {
+    await click($('addworker'));
+    const role = $('dlg-b').all().find(e => e.tagName === 'SELECT' && e.attrs['aria-label'] === 'Agent role');
+    assert.ok(role.children.some(o => o.value === 'worker_only' || o.attrs.value === 'worker_only'));
+    role.value = 'worker_only';
+    await click(byText($('dlg-a'), 'Add agents'));
+    assert.equal(lastPost().type, 'WorkerAdd');
+    assert.equal(lastPost().role, 'worker');
+    assert.equal(lastPost().worker_only, true);
+  },
+  async statusInFullscreen({assert, $, click, byText, type, getState, refresh, fixture, gets}) {
+    await click($('teamstatus'));
+    assert.ok($('status-panel').open);
+    assert.ok($('status-content').textContent.includes('Reviewing results'));
+    await click($('status-close'));
+    await click($('talkbtn')); type($('talkin'), 'Keep my manager draft');
+    assert.equal($('talkfullscreen').attrs['aria-pressed'], 'true');
+    assert.equal($('talkwho').value, 'manager');
+    $('talklog').scrollHeight = 1000; $('talklog').clientHeight = 100; $('talklog').scrollTop = 222;
+    await click($('teamstatus'));
+    assert.ok(!$('status-panel').open, 'full-screen Status must not open an underlying dialog');
+    assert.equal($('talkwindow').dataset.view, 'status');
+    assert.equal($('teamstatus').textContent, 'Talk');
+    assert.ok(!$('talk-status-view').hidden && $('talklog').hidden && $('talk-compose').hidden);
+    assert.ok($('talk-status-content').textContent.includes('Reviewing results'));
+    await refresh(); assert.ok($('talkacts').hidden && $('talkinfo').hidden);
+    fixture.teamStatus = '# Team status\n\nQueue changed.';
+    await new Promise(r => setTimeout(r, 20));
+    assert.ok($('talk-status-content').textContent.includes('Queue changed'), 'Status must refresh while shown');
+    const card = name => $('team').all().find(e => e.className.split(' ').includes('agent') && e.textContent.includes(name));
+    const talk = name => card(name).all().find(e => e.className.includes('agent-quick-talk'));
+    await click($('teamstatus'));
+    assert.equal($('talkwindow').dataset.view, 'chat');
+    assert.equal($('teamstatus').textContent, 'Status');
+    assert.equal($('talkin').value, 'Keep my manager draft');
+    await click($('teamstatus'));
+    await click(talk('Manager'));
+    assert.equal($('talkwindow').dataset.view, 'chat');
+    assert.ok($('talk-status-view').hidden && !$('talk-compose').hidden);
+    assert.equal($('talkin').value, 'Keep my manager draft');
+    assert.equal($('talklog').scrollTop, 222);
+    await click($('teamstatus')); await click(talk('Worker 1'));
+    assert.equal($('talkwho').value, 'worker-1');
+    assert.equal($('talkwindow').dataset.view, 'chat');
+    await click($('teamstatus')); await click($('teamstatus'));
+    assert.equal($('talkwho').value, 'worker-1', 'the toggle returns to the previous agent');
+    await click($('talkclose'));
+    const count = gets.filter(u => u.startsWith('api/team-status')).length;
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(gets.filter(u => u.startsWith('api/team-status')).length, count, 'closed Status must stop polling');
+    await click($('talkbtn'));
+    assert.equal($('talkwho').value, 'manager', 'the home Full Screen button always opens Manager');
+    assert.equal($('talkfullscreen').attrs['aria-pressed'], 'true');
+  },
+  async perAgentUnread({assert, $, click, getState, refresh}) {
+    const s = getState(), base = Math.max(...Object.values(s.messages).map(m => m.seq));
+    s.latest_seq = base+2; s.inbox_by_agent = {manager:[base+1], 'worker-1':[base+2]};
+    await refresh(); assert.equal($('talkbadge').textContent, '2');
+    await click($('talkbtn')); assert.equal($('talkbadge').textContent, '1');
+    await click($('teamstatus'));
+    s.latest_seq++; s.inbox_by_agent.manager.push(s.latest_seq);
+    await refresh(); assert.equal($('talkbadge').textContent, '2', 'Status must not mark the hidden chat read');
+    const talk = name => $('team').all().find(e => e.className.split(' ').includes('agent') && e.textContent.includes(name))
+      .all().find(e => e.className.includes('agent-quick-talk'));
+    await click(talk('Worker 1')); assert.equal($('talkbadge').textContent, '1');
+    await click(talk('Manager')); assert.equal($('talkbadge').textContent, '');
+  },
+  async agentNotices({assert, $, click, byText, getState, refresh, store, posts}) {
+    const state = getState(), a = state.agents['worker-1'];
+    a.status = 'idle'; a.retry = null; a.switch = null;
+    a.choice = {backend:'codex', provider:'cch', model:'gpt-6.1-sol', model_id:'cch', name:'cch'};
+    a.choices = [{...a.choice, provider:'openai_http', model_id:'official', name:''}];
+    a.actual_model = a.choice.model;
+    a.model_history = [{at:state.now-100, model:'cch/gpt-6.1-sol', reason:'backup', detail:'Old provider usage limit'}];
+    const card = () => $('team').all().find(e => e.className.split(' ').includes('agent') && e.textContent.includes('Worker 1'));
+    const dismiss = (root, kind) => root.all().find(e => e.attrs['aria-label'] === 'Dismiss this '+kind+' notice');
+    await refresh();
+    assert.ok(card().textContent.includes('Fallback at'));
+    assert.ok(card().textContent.includes('Preferred model:'));
+    const count = posts.length;
+    await click(dismiss(card(), 'fallback')); await click(dismiss(card(), 'preferred'));
+    await refresh();
+    assert.ok(!card().textContent.includes('Fallback at'));
+    assert.ok(!card().textContent.includes('Preferred model:'));
+    assert.equal(posts.length, count, 'dismissal must not change the agent or send a command');
+    assert.ok(Object.keys(store).some(k => k.startsWith('orch-fallback-dismissed:')));
+    assert.ok(Object.keys(store).some(k => k.startsWith('orch-preferred-dismissed:')));
+    a.model_history.push({...a.model_history[0], at:state.now-5, detail:'New failure'});
+    a.choices[0].model_id = 'new-preference';
+    await refresh();
+    assert.ok(card().textContent.includes('New failure'));
+    assert.ok(card().textContent.includes('Preferred model:'));
+    await click(byText(card(), '…')); await click(byText($('dlg-b'), 'Model'));
+    assert.ok($('dlg-b').textContent.includes('Preferred model:'));
+    await click(dismiss($('dlg-b'), 'preferred'));
+    assert.ok(!$('dlg-b').textContent.includes('Preferred model:'));
+    a.choices[0] = {...a.choice, name:''};
+    await refresh();
+    assert.ok(!card().textContent.includes('Preferred model:'));
+    assert.ok(!$('dlg-b').textContent.includes('Preferred model:'));
+    // Matching AGY choices must also ignore an old backup name.
+    a.choice = {backend:'agy', model:'gemini-4-neon-high', model_id:'neon', name:'neon'};
+    a.choices = [{...a.choice, name:''}];
+    await refresh();
+    assert.ok(!card().textContent.includes('Preferred model:'));
+  },
+  async agentAttention({assert, $, getState, refresh}) {
+    const s = getState(), a = s.agents['worker-1'];
+    s.jobs = {}; a.jobs = []; a.tools = []; a.retry = null; a.switch = null;
+    a.holds = []; a.stopped_by_user = false;
+    const card = () => $('team').all().find(e => e.className.split(' ').includes('agent') && e.textContent.includes('Worker 1'));
+    const gray = () => card().className.includes('agent-attention');
+    a.status = 'failed'; s.turns[a.id] = {status:'error', ended:s.now-10};
+    await refresh(); assert.ok(!gray(), 'brief failures keep their normal color');
+    s.now += 310; await refresh(); assert.ok(gray());
+    assert.ok(card().textContent.includes('Connection issue for'));
+    a.status = 'idle'; await refresh(); assert.ok(!gray(), 'recovery removes gray immediately');
+    a.status = 'failed'; s.turns[a.id].ended = s.now-5;
+    await refresh(); assert.ok(!gray(), 'a later failure starts a new timer');
+    a.status = 'writing'; a.writing_since = s.now-700; a.last_output = s.now-700;
+    s.turns[a.id] = {status:'writing', started:s.now-700};
+    await refresh(); assert.ok(gray()); assert.ok(card().textContent.includes('No response for'));
+    a.tools = ['long-tool']; await refresh(); assert.ok(!gray());
+    a.tools = []; s.jobs = {job:{id:'job',agent:a.id,state:'running',started:s.now-700}};
+    await refresh(); assert.ok(!gray(), 'running jobs are not a crashed connection');
+    a.status = 'failed'; s.turns[a.id] = {status:'error', ended:s.now-400};
+    await refresh(); assert.ok(gray(), 'stale running jobs cannot hide a failed CLI');
+    a.status = 'idle'; a.retry = {until:s.now+60, awaiting_reply:false};
+    await refresh(); assert.ok(gray(), 'retry failures take priority over running jobs');
+    a.status = 'writing'; a.retry.awaiting_reply = true;
+    a.writing_since = s.now-700; a.last_output = s.now-700;
+    s.turns[a.id] = {status:'writing', started:s.now-700};
+    await refresh(); assert.ok(gray(), 'a silent retry reply cannot be masked by old jobs');
+    a.last_output = s.now; await refresh(); assert.ok(!gray(), 'fresh output clears the warning');
+    a.retry = null;
+    s.jobs = {}; a.last_output = s.now; await refresh(); assert.ok(!gray());
+    a.status = 'failed'; a.stopped_by_user = true; s.now += 600;
+    await refresh(); assert.ok(!gray(), 'user-stopped agents are not crashed');
+  },
+  async fullscreenTalk({assert, $, click, type, getState, refresh, posts, doc, byText, settle}) {
+    // Start with the Team rail folded: expanded Talk must expose real, live cards.
+    await click($('teamfold'));
+    await click($('talkbtn'));
+    assert.equal($('talkfullscreen').attrs['aria-pressed'], 'true');
+    type($('talkin'), 'manager draft');
+    // Let openTalk's deferred initial scroll finish before simulating reading history.
+    await new Promise(resolve => setTimeout(resolve, 10));
+    const log = $('talklog'), team = $('team'), previousPosts = posts.length;
+    log.scrollHeight = 1000; log.clientHeight = 300; log.scrollTop = 123;
+    assert.equal(doc.documentElement.dataset.talkFullscreen, 'true');
+    assert.equal($('talkwindow').attrs['aria-modal'], 'false');
+    assert.equal($('talkfullscreen').attrs['aria-pressed'], 'true');
+    assert.equal($('talkfullscreen').textContent, 'Exit Full Screen');
+    assert.equal($('talkclose').hidden, true, 'full screen offers a single exit button');
+    assert.equal($('teamfold').hidden, true);
+    assert.equal($('talkin').value, 'manager draft');
+    assert.equal(log.scrollTop, 123);
+    assert.strictEqual($('team'), team); // The original Team keeps receiving updates.
+    const quickTalk = id => team.all().find(e => e.className.includes('agent-quick-talk') &&
+      e.attrs.title === 'Talk to ' + docName(id));
+    const docName = id => id === 'worker-1' ? 'Worker 1' : 'Manager';
+    assert.ok(quickTalk('worker-1'));
+    await click(quickTalk('worker-1'));
+    assert.equal($('talkwho').value, 'worker-1');
+    assert.equal(doc.documentElement.dataset.talkFullscreen, 'true');
+    type($('talkin'), 'worker draft');
+    await click(quickTalk('manager'));
+    assert.equal($('talkwho').value, 'manager');
+    assert.equal($('talkin').value, 'manager draft');
+    assert.equal(posts.length, previousPosts); // Resizing and switching never send a message.
+    const s = getState();
+    s.agents['worker-1'].status = 'failed';
+    s.agents['worker-1'].failed_why = 'fullscreen live status';
+    await refresh();
+    assert.ok(team.all().some(e => e.className.includes('status-row-failed')));
+    assert.ok(quickTalk('worker-1')); // Switching remains available after a status update.
+    await click($('talkfullscreen'));
+    assert.equal(doc.documentElement.dataset.talkFullscreen, 'false');
+    assert.equal($('talk').hidden, true, 'Exit Full Screen closes Talk entirely');
+    assert.equal($('talkwindow').attrs['aria-modal'], 'true');
+    assert.equal($('talkfullscreen').textContent, 'Full Screen');
+    assert.equal($('teamfold').hidden, false);
+    assert.ok(team.all().some(e => e.className.includes('rail-agent'))); // Restore the earlier Team fold.
+    await click($('talkbtn'));
+    for (const fn of doc.l.keydown) fn({key:'Escape', preventDefault(){}});
+    await settle();
+    assert.equal(doc.documentElement.dataset.talkFullscreen, 'false');
+    assert.equal($('talk').hidden, true, 'Escape closes full-screen Talk entirely');
+    await click($('talkbtn'));
+    await click($('teamstatus'));
+    await click($('talkfullscreen'));
+    assert.equal(doc.documentElement.dataset.talkFullscreen, 'false');
+    assert.equal($('talk').hidden, true);
+    await click($('talkbtn'));
+    assert.equal($('talkfullscreen').attrs['aria-pressed'], 'true');
+    assert.equal($('talkin').value, 'manager draft');
+  },
   async board({assert, $, created, getState, refresh, byText, click, lastPost}) {
     const t = $('team').textContent;
     assert.ok(t.includes('Worker 1') && t.includes('Writing'), t);       // UI-1: status of each agent
@@ -557,9 +790,15 @@ global.SC = {
     assert.ok($('lost').hidden, 'a reconnect that works in time shows nothing');
   },
   async header({assert, $, byText, click, lastPost, posts, getState, setReply}) {
+    assert.strictEqual($('nightbtn').textContent, 'Night mode');
     setReply(() => ({ok:true, confirmed:{run:getState().run.id, at:getState().now + 1, night:true}}));
     await click($('nightbtn')); assert.deepStrictEqual([lastPost().type, lastPost().on], ['SetNight', true]);
     assert.strictEqual($('nightbtn').attrs['aria-pressed'], 'true');
+    assert.strictEqual($('nightbtn').textContent, '🌙 Night mode');
+    setReply(() => ({ok:true, confirmed:{run:getState().run.id, at:getState().now + 1, night:false}}));
+    await click($('nightbtn'));
+    assert.strictEqual($('nightbtn').attrs['aria-pressed'], 'false');
+    assert.strictEqual($('nightbtn').textContent, 'Night mode');
     setReply(() => ({ok:true}));
     await click($('addworker')); assert.ok($('dlg').open);   // the model to start it on
     await click(byText($('dlg-a'), 'Add agents')); assert.strictEqual(lastPost().type, 'WorkerAdd');
@@ -598,10 +837,14 @@ global.SC = {
     assert.strictEqual(posts.length, 5);
     assert.ok($('toast').textContent.includes('1 of 4 requests accepted'));
   },
-  async startAgents({assert, $, click, lastPost, getState, setState, refresh}) {
+  async startAgents({assert, $, click, lastPost, getState, setState, refresh, byText}) {
     const s = getState(); s.agents['worker-1'].stopped_by_user = true; setState(s); await refresh();
     assert.strictEqual($('stopbtn').textContent, 'Start agents');
     await click($('stopbtn')); assert.deepStrictEqual([lastPost().type, lastPost().agents], ['StartAgents', []]);
+    const card = $('team').all().find(el => el.className.startsWith('agent status-row-') && el.textContent.includes('Worker 1'));
+    await click(card.all().find(el => el.className.includes('agent-details-button')));
+    await click(byText($('dlg-b'), 'Resume'));
+    assert.deepStrictEqual([lastPost().type, lastPost().agents], ['ResumeAgents', ['worker-1']]);
   },
   async workerControls({assert, $, byText, click, lastPost}) {
     const card = $('team').all().filter(e => e.className.split(' ').includes('agent')).find(c => c.textContent.includes('Worker 1'));
@@ -729,6 +972,41 @@ global.SC = {
     await click(byText($('dlg-a'), 'Ask'));
     assert.deepStrictEqual([lastPost().type, lastPost().text], ['ChangeMilestones', 'add a docs step']);
   },
+  async renamedModels({assert, $, click, byText, lastPost, getState, refresh, setReply}) {
+    const state = getState(), agent = state.agents['worker-1'];
+    const route = 'ccs-claude-agent-plan-my--deepseek-v4.1-flash';
+    Object.assign(agent.choice, {backend:'claude', model:route, model_id:'alpha', provider:''});
+    agent.actual_model = route;
+    const entry = state.catalog.find(m => m.id === 'alpha');
+    Object.assign(entry, {backend:'claude', model:route, label:'Old model name'});
+    const card = () => $('team').all().find(e => e.className.split(' ').includes('agent') && e.textContent.includes('Worker 1'));
+    const model = box => box.all().find(e => e.className === 'model-name');
+    await refresh();
+    assert.equal(model(card()).textContent, 'Old model name');
+    const choiceBefore = JSON.stringify(agent.choice), reportedBefore = agent.actual_model;
+    const renamed = 'deepseek-v4.1-flash（CNY 2/8 /1M，Ark my）';
+    setReply(body => {
+      if (body.type === 'ReloadSettings') entry.label = renamed;
+      return {ok:true};
+    });
+    await click($('reloadsettingsbtn'));
+    assert.equal(lastPost().type, 'ReloadSettings');
+    await refresh();
+    assert.equal(model(card()).textContent, renamed);
+    assert.equal(JSON.stringify(agent.choice), choiceBefore);
+    assert.equal(agent.actual_model, reportedBefore);
+    await click(byText(card(), '…'));
+    assert.equal(model($('dlg-b')).textContent, renamed);
+    assert.ok(model($('dlg-b')).attrs.title.includes(route));
+    entry.label = 'deepseek-v4.1-flash（最新版，Ark my）';
+    await refresh();
+    assert.equal(model(card()).textContent, entry.label);
+    assert.equal(model($('dlg-b')).textContent, entry.label);
+    agent.actual_model = 'deepseek-v4-1-flash-261017';
+    agent.reported_matches_choice = true;
+    await refresh();
+    assert.equal(model(card()).textContent, entry.label);
+  },
   async models({assert, $, click, byText, lastPost, type, getState, refresh}) {
     const agent = getState().agents['worker-1'];
     agent.status = 'idle';
@@ -742,16 +1020,97 @@ global.SC = {
     await click(byText($('dlg-b'), 'Model'));
     assert.ok($('dlg').open); const body = $('dlg-b');
     assert.strictEqual(card.all().find(e => e.className === 'model-name').textContent, 'gmodel_latest');
-    assert.ok(body.textContent.includes('Selected model GLM-5.4') && body.textContent.includes('CLI reports gmodel_latest') && body.textContent.includes('Switch to'));
+    assert.ok(body.textContent.includes('Current model: GLM-5.4') && body.textContent.includes('CLI reports gmodel_latest') && body.textContent.includes('Switch to'));
     assert.ok(body.textContent.includes('Alpha') && body.textContent.includes('Backups'));
-    const sels = body.all().filter(e => e.tagName === 'SELECT'); assert.strictEqual(sels.length, 2, 'model and effort');
+    const sels = body.all().filter(e => e.tagName === 'SELECT'); assert.strictEqual(sels.length, 4, 'primary and backup each have model and effort');
     assert.strictEqual(sels[0].value, 'qoder.GLM-5.4');
     sels[0].value = 'beta'; sels[0].fire('change'); await new Promise(r => setTimeout(r, 5));
     const eff = body.all().filter(e => e.tagName === 'SELECT')[1]; eff.value = 'high'; eff.fire('change');
     await click(byText(body, 'Switch'));
     assert.deepStrictEqual([lastPost().type, lastPost().agent, lastPost().model_id, lastPost().effort], ['ChooseModel', 'worker-1', 'beta', 'high']);
-    await click(byText(body.all().find(e => e.className === 'opt' && e.textContent.includes('slow')), 'Use'));
+    await click(byText(body.all().find(e => e.className.startsWith('backup-card')), 'Use'));
     assert.deepStrictEqual([lastPost().type, lastPost().backup], ['ChooseModel', 'slow']);
+  },
+  async backupOrderCopyAndEffort({assert, $, click, byText, posts, getState, refresh, setReply}) {
+    const state = getState(), worker = state.agents['worker-1'];
+    worker.status = 'idle'; worker.choice.effort = 'high';
+    worker.choices = [worker.choice, {...worker.choice, model_id:'alpha', effort:'low'},
+      {...worker.choice, model_id:'beta', model:'b', effort:'high'}];
+    const levels = ['none','minimal','low','medium','high','xhigh','max','ultra'];
+    Object.assign(state.catalog.find(m => m.id === 'alpha'), {efforts:levels, effort_probed:true, effort_validated:false,
+      effort_note:'hidden explanation', effort_results:levels.map(level => ({level,status:'accepted'}))});
+    await refresh();
+    const card = $('team').all().find(e => e.className.split(' ').includes('agent') && e.textContent.includes('Worker 1'));
+    assert.strictEqual(card.all().find(e => e.className === 'agent-when').textContent, 'high');
+    await click(byText(card, '…')); await click(byText($('dlg-b'), 'Model'));
+    const body = $('dlg-b'), cards = () => body.all().filter(e => e.className.startsWith('backup-card'));
+    const heading = body.all().find(e => e.className === 'backup-heading');
+    const applyRow = body.all().find(e => e.className === 'backup-apply');
+    assert.ok(applyRow.textContent.includes('Apply to') && applyRow.textContent.includes('✓'));
+    assert.ok(applyRow.all().find(e => e.attrs['aria-label'] === 'Confirm apply backups'));
+    assert.ok(byText(heading, 'Save') && byText(heading, '+ Add'));
+    assert.ok(!cards()[0].all().some(e => e.tagName === 'LABEL' && e.textContent === 'Effort'));
+    assert.ok(cards()[0].all().find(e => e.attrs.title === 'Move backup up').disabled);
+    assert.ok(cards()[1].all().find(e => e.attrs.title === 'Move backup down').disabled);
+    await click(cards()[0].all().find(e => e.attrs.title === 'Move backup down'));
+    assert.deepStrictEqual(cards().map(c => c.all().find(e => e.tagName === 'SELECT').value), ['beta','alpha']);
+    assert.strictEqual(posts.length, 0);
+    const checks = body.all().filter(e => e.tagName === 'INPUT' && (e.attrs['aria-label'] || '').startsWith('Apply backups to '));
+    const check = checks.find(e => e.attrs['aria-label'] === 'Apply backups to Manager');
+    assert.ok(check); check.checked = true; check.fire('change');
+    assert.strictEqual(posts.length, 0, 'checking a role does not apply anything');
+    setReply(b => ({ok:true,shown:'Backups applied.',data:{backups:b.backups}}));
+    await click(body.all().find(e => e.attrs['aria-label'] === 'Confirm apply backups'));
+    const copy = posts.find(b => b.type === 'CopyBackups');
+    assert.deepStrictEqual(copy.targets, ['manager']);
+    assert.deepStrictEqual(copy.backups, [{model_id:'beta',effort:'high'},{model_id:'alpha',effort:'low'}]);
+    assert.ok(!posts.some(b => b.type === 'ChooseModel' || b.type === 'SaveBackups'));
+    const line = () => cards()[1].all().find(e => e.className === 'effort-probe-line');
+    assert.ok(!line().textContent.includes('hidden explanation') && !line().textContent.includes('Probe results'));
+    assert.ok(line().textContent.includes('Effort levels have been validated'));
+    assert.strictEqual(line().all().find(e => e.tagName === 'BUTTON').textContent, 'Probe again');
+    assert.deepStrictEqual(cards()[1].all().find(e => e.attrs['aria-label'] === 'Backup effort 2').children.map(e => e.value), levels);
+    state.effort_probes = {alpha:{status:'running',shown:'ignored'}}; await refresh();
+    const running = line();
+    assert.ok(running.textContent.includes('Probing in the background. You can close this window.'));
+    assert.ok(!running.textContent.includes('Effort levels are not validated'));
+    assert.ok(running.textContent.includes('Probing in the background. You can close this window.'));
+    assert.strictEqual(running.all().find(e => e.tagName === 'BUTTON').textContent, 'Probing…');
+    assert.ok(running.all().find(e => e.tagName === 'BUTTON').className.includes('link'));
+  },
+  async backupEditing({assert, $, click, byText, posts, getState, refresh, setReply, settle}) {
+    getState().agents['worker-1'].status = 'idle';
+    await refresh();
+    const card = $('team').all().find(e => e.className.split(' ').includes('agent') && e.textContent.includes('Worker 1'));
+    await click(byText(card, '…')); await click(byText($('dlg-b'), 'Model'));
+    const body = $('dlg-b'), cards = () => body.all().filter(e => e.className.startsWith('backup-card'));
+    const select = (label, value) => { const e = body.all().find(e => e.attrs['aria-label'] === label); e.value = value; e.fire('change'); };
+    assert.strictEqual(posts.length, 0, 'opening never tests connections');
+    select('Backup model 1', 'alpha'); await settle();
+    select('Backup effort 1', 'high'); await settle();
+    await click(byText(body, '+ Add'));
+    assert.strictEqual(cards().length, 2);
+    select('Backup model 2', 'beta'); await settle();
+    select('Backup effort 2', 'low'); await settle();
+    assert.strictEqual(posts.length, 0, 'editing never tests connections');
+    setReply(b => b.type === 'SaveBackups' ? {ok:true, data:{backups:b.backups || []}} :
+      {ok:true, job:{id:'t1', model_id:'beta', status:'running', shown:'Testing in the background. You can close this window.'}});
+    await click(byText(cards()[1], 'Test connection'));
+    assert.strictEqual(posts.at(-1).model_id, 'beta');
+    assert.ok(cards()[1].textContent.includes('Testing…'), 'the test runs in the controller, not the dialog');
+    assert.ok(!byText(body, 'Save').disabled, 'a running test does not prevent saving');
+    getState().connection_tests = {beta:{status:'failed',shown:'No credit'}}; await refresh();
+    assert.ok(cards()[1].textContent.includes('Failed · No credit'));
+    assert.ok(byText(cards()[1], 'Test again'), 'a tested model offers another test');
+    assert.ok(!cards()[0].textContent.includes('Failed'), 'only the tested backup shows a result');
+    await click(byText(body, 'Save'));
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(posts.at(-1).backups)),
+      [{model_id:'alpha',effort:'high'}, {model_id:'beta',effort:'low'}]);
+    assert.strictEqual(posts.filter(b => b.agent === 'worker-1' && b.model_id === 'beta' && !b.type).length, 1);
+    await click(byText(cards()[0], '×'));
+    await click(byText(cards()[0], '×'));
+    await click(byText(body, 'Save'));
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(posts.at(-1).backups)), []);
   },
   async switchPending({assert, $, click, byText, lastPost, getState, refresh}) {
     const card = $('team').all().filter(e => e.className.split(' ').includes('agent')).find(c => c.textContent.includes('Worker 1'));
@@ -1230,6 +1589,27 @@ class TestSmoke(unittest.TestCase):
         self.assertIn("waiting", d["agents"]["worker-1"])
         self.assertNotIn("rendered", next(iter(d["messages"].values())))
 
+    def test_fullscreen_talk_keeps_live_team_switching_and_drafts(self):
+        self.run_scenario("fullscreenTalk")
+
+    def test_model_notices_can_be_dismissed_without_hiding_new_events(self):
+        self.run_scenario("agentNotices")
+
+    def test_fullscreen_status_switches_with_talk_and_preserves_drafts(self):
+        self.run_scenario("statusInFullscreen")
+
+    def test_status_agent_picker_jumps_without_switching_chats(self):
+        self.run_scenario("statusJump")
+
+    def test_add_worker_only_sends_the_independent_worker_flag(self):
+        self.run_scenario("addWorkerOnly")
+
+    def test_unread_counts_are_per_agent_and_status_does_not_mark_read(self):
+        self.run_scenario("perAgentUnread")
+
+    def test_long_failures_turn_gray_and_recover_without_affecting_jobs(self):
+        self.run_scenario("agentAttention")
+
     def test_UI_1_status_board(self):
         self.run_scenario("board")
 
@@ -1308,6 +1688,15 @@ class TestSmoke(unittest.TestCase):
 
     def test_UI_3_model_window(self):
         self.run_scenario("models")
+
+    def test_reload_settings_renames_cards_and_open_details_without_switching(self):
+        self.run_scenario("renamedModels")
+
+    def test_edit_and_test_backup_models_independently(self):
+        self.run_scenario("backupEditing")
+
+    def test_backup_order_copy_confirmation_and_compact_effort_display(self):
+        self.run_scenario("backupOrderCopyAndEffort")
 
     def test_UI_3_pending_switch(self):
         def m(d):

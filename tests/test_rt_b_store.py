@@ -2,6 +2,7 @@
 import json
 import shutil
 import tempfile
+from unittest.mock import patch
 from pathlib import Path
 
 from rt_helpers import *
@@ -85,6 +86,43 @@ class Base(unittest.TestCase):
 
 
 class TestMessages(Base):
+    def test_ledger_cache_reuses_reads_and_handles_append_partial_lines_and_rotation(self):
+        self.make()
+        path = self.dir / 'ledger.jsonl'
+        def row(mid, seq):
+            return json.dumps(to_dict(Message(mid, 'worker-1', USER, mid, seq=seq))).encode() + b'\n'
+        path.write_bytes(row('old', 1))
+        self.assertEqual([m.id for m in self.store.messages()[0]], ['old'])
+        with patch('builtins.open', side_effect=AssertionError('unchanged ledger was read again')):
+            self.assertEqual([m.id for m in self.store.messages()[0]], ['old'])
+        second = row('appended', 2)
+        with path.open('ab') as out:
+            out.write(second[:12])
+        self.assertEqual([m.id for m in self.store.messages()[0]], ['old'])
+        with path.open('ab') as out:
+            out.write(second[12:])
+        self.assertEqual([m.id for m in self.store.messages()[0]], ['old', 'appended'])
+        # A replacement ledger may be larger than the previous file; inode changes still invalidate the cache.
+        replacement = path.with_suffix('.replacement')
+        replacement.write_bytes(row('replacement-with-a-longer-id', 3) * 2)
+        replacement.replace(path)
+        self.assertEqual([m.id for m in self.store.messages()[0]], ['replacement-with-a-longer-id'])
+        path.write_bytes(row('short', 4))
+        self.assertEqual([m.id for m in self.store.messages()[0]], ['short'])
+
+    def test_readonly_ledger_cache_waits_for_a_complete_appended_line(self):
+        self.make()
+        path = self.dir / 'ledger.jsonl'
+        path.write_bytes(b'')
+        viewer = Store(self.dir, self.clock, readonly=True)
+        line = json.dumps(to_dict(Message('archived', 'worker-1', USER, 'archived', seq=1))).encode()
+        with path.open('ab') as out:
+            out.write(line)
+        self.assertIsNone(viewer.message('archived'))
+        with path.open('ab') as out:
+            out.write(b'\n')
+        self.assertEqual(viewer.message('archived').body, 'archived')
+
     def test_MSG_3_record_and_statuses(self):
         self.make()
         m = self.send(trigger=Trigger.CRITIC)
@@ -593,6 +631,13 @@ class TestJobs(Base):
         self.assertFalse(self.a("worker-2").stopped_by_user)
         self.fact(StartAgents, "")
         self.assertFalse(self.a().stopped_by_user)
+        self.fact(StopAgents, "", agents=("worker-1",))
+        self.fact(ResumeAgents, "")
+        self.assertFalse(self.a().stopped_by_user)
+        self.act(RestartSession("worker-1", idle=True))
+        self.assertTrue(self.a().resume_idle)
+        self.act(RestartSession("worker-1"))
+        self.assertFalse(self.a().resume_idle)
 
 
 class TestWorkers(Base):

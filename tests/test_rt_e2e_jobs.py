@@ -119,6 +119,19 @@ class TestJobs(RuntimeCase):
         self.assertEqual(len(worker.starts), 1)
         self.assertEqual(self.state.agents[W1].status, C.AgentStatus.WRITING)
 
+    def test_stalled_turn_deadline_and_manager_notice_survive_controller_reload(self):
+        worker, session = self.start_stalled_worker()
+        self.advance(1800)
+        self.restart()
+        self.advance(601)
+        self.advance(2)
+        self.assertTrue(self.state.agents[W1].frozen_restart)
+        self.assertEqual(self.state.agents[W1].session.session_id, session)
+        self.assert_received_once(LEAD, key=C.TextKey.AGENT_STALLED, answered=False)
+        self.restart()
+        self.advance(2)
+        self.assert_received_once(LEAD, key=C.TextKey.AGENT_STALLED, answered=False)
+
     def test_S17_SIL_4_long_job_is_not_frozen(self):
         worker, _ = self.start_stalled_worker(jobs=["slow job"])
         self.advance(2401)

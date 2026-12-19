@@ -31,13 +31,13 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
-from ..contracts import (USER, AgentEvent, AgentSpec, Caps, Clock, ErrorClass, Job, JobEnded, JobNoticed, JobStarted,
+from ..contracts import (USER, AgentEvent, AgentSpec, Caps, Choice, Clock, ErrorClass, Job, JobEnded, JobNoticed, JobStarted,
                          JobState, ModelInfo, ModelReported, ProcRef, ProcessExited, Said, SessionChange,
                          SessionChanged, SessionRef, Text, ToolEnd, ToolStart, TurnEnded, TurnStarted, TurnStatus,
                          redact)
 from .base import AdapterError, ProcessNotRunning, BaseAdapter, classify_error, job_id, running_process_start
 
-EFFORTS = ("low", "medium", "high", "xhigh", "max")
+EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 _TAIL = 2000  # bytes of stderr kept for a failure's detail
 COMPACT = "\0compact"  # the queue entry of a /compact: its turn is no turn
 _BG_TASK = re.compile(r"background task with task id: (\S+/task-\d+)")
@@ -615,8 +615,13 @@ class AgyAdapter(BaseAdapter):
 
     def catalog(self) -> List[ModelInfo]:
         """`agy models`: one "<id>\\t<name>" per line after a "Fetching..." line. The id carries the effort."""
+        return self.catalog_for(Choice())
+
+    def catalog_for(self, choice: Choice) -> List[ModelInfo]:
         try:
-            out = subprocess.run([self.exe, "models"], capture_output=True, text=True, timeout=30).stdout
+            result = subprocess.run([str(choice.options.get("executable") or self.exe), "models"],
+                                    env={**os.environ, **choice.env}, capture_output=True, text=True, timeout=30)
+            out = result.stdout if result.returncode == 0 else ""
         except (OSError, subprocess.SubprocessError):
             return []
         return models_from(out)

@@ -12,6 +12,7 @@ import json
 import re
 import time
 import uuid
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -314,8 +315,8 @@ def write_findings(path: Path, findings: Optional[List[str]], title: str, points
 def ask(adapter: Any, spec: AgentSpec, prompt: str, timeout: float, stop: Callable[[], bool],
         sleep: Callable[[float], None] = time.sleep) -> Tuple[str, str]:
     """One auditor process: start a new session, send the digest, wait for the turn's end, stop it. (status, text)."""
-    adapter.start(spec, None)
     try:
+        adapter.start(spec, None)
         adapter.send("audit-" + uuid.uuid4().hex[:8], prompt)
         end = time.monotonic() + timeout
         while time.monotonic() < end and not stop():
@@ -358,8 +359,15 @@ def run_audit(run_dir: Path, snap: Snapshot, messages: Sequence[Message], adapte
         _write(rec_dir, stamp, record, digest, "Nothing happened since the last audit.")
         return record
     prompt = f"Audit of run {snap.run.id}. At most {points} points.\n\n{digest}"
-    spec = AgentSpec(spec.agent, spec.role, spec.choice, spec.cwd, spec.system_prompt.replace("{points}", str(points)),
-                     spec.run_dir)
+    # Adapters keep pid/FIFO files under run_dir/cli/<agent>. Sharing the team's
+    # run_dir lets start() kill a coordinator-owned auditor; its recovery can then
+    # kill this audit in turn. Isolate every attempt, including concurrent callers
+    # and attempts left behind by a coordinator restart. Keep logs for diagnosis.
+    process_dir = rec_dir / "processes" / uuid.uuid4().hex
+    process_dir.mkdir(parents=True)
+    record["process_dir"] = str(process_dir)
+    spec = replace(spec, system_prompt=spec.system_prompt.replace("{points}", str(points)),
+                   run_dir=str(process_dir))
     try:
         status, reply = ask(adapter, spec, prompt, timeout, stop, sleep)
     except Exception as exc:  # an audit never stops the run

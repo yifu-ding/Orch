@@ -232,6 +232,15 @@ class TestFrozenAndRounds(unittest.TestCase):
         snap = snapshot(agent("worker-1", status="writing", last_output=T0 - 600))
         self.assertEqual(run_tick(snap), [])
 
+    def test_SIL_4_a_frozen_fixer_is_restarted_once_then_gated_like_the_critic(self):
+        """BUG-066: the fixer was left out, so a fixer writing with no output for 40 minutes had no fallback."""
+        snap = snapshot(self.writing("fixer-1"))
+        assert_has(self, run_tick(snap), RestartSession, agent="fixer-1", frozen=True)
+        assert_has(self, run_tick(snap), Tell, recipient="manager", key=TextKey.AGENT_STALLED)
+        snap = snapshot(self.writing("fixer-1", frozen_restart=T0 - 2450))
+        g = assert_has(self, run_tick(snap), OpenGate, gate__cause=GateCause.FROZEN).gate
+        self.assertEqual((g.kind, g.agent, g.id), (GateKind.OPERATIONAL, "fixer-1", "op-frozen-fixer-1"))
+
     def test_SIL_4_manager_and_critic_get_an_operational_gate_and_the_monitor_none(self):
         for who in ("manager", "critic"):
             snap = snapshot(self.writing(who, frozen_restart=T0 - 2450))
@@ -240,10 +249,37 @@ class TestFrozenAndRounds(unittest.TestCase):
         snap = snapshot(self.writing("monitor"))
         self.assertEqual(run_tick(snap), [])
 
-    def test_SIL_4_never_from_before_this_orch_began(self):
-        snap = snapshot(self.writing())
-        snap.orch_started = T0 - 100
-        self.assertEqual(run_tick(snap), [])
+    def test_SIL_4_silence_survives_controller_restarts_for_all_working_roles(self):
+        for who in ("worker-1", "critic", "manager"):
+            snap = snapshot(self.writing(who))
+            for started in (T0 - 100, T0 - 1, T0):
+                snap.orch_started = started
+                assert_has(self, run_tick(snap), RestartSession, agent=who, frozen=True)
+
+    def test_SIL_4_new_activity_and_recovery_are_respected_after_reload(self):
+        for fields in ({"last_output": T0 - 10}, {"frozen_restart": T0 - 10}):
+            snap = snapshot(self.writing(**fields))
+            snap.orch_started = T0
+            assert_none(self, run_tick(snap), RestartSession)
+
+    def test_SIL_4_worker_and_critic_notify_manager_once_at_first_recovery(self):
+        for who in ("worker-1", "critic"):
+            snap = snapshot(self.writing(who))
+            notice = assert_has(self, run_tick(snap), Tell, recipient="manager", key=TextKey.AGENT_STALLED)
+            self.assertEqual(notice.message.text.values, {"agent": who, "minutes": 41})
+            self.assertFalse(notice.message.needs_answer)
+            snap.agents[who].frozen_restart = T0
+            snap.orch_started = T0
+            assert_none(self, run_tick(snap), Tell, key=TextKey.AGENT_STALLED)
+            snap.now += 2401
+            assert_none(self, run_tick(snap), Tell, key=TextKey.AGENT_STALLED)
+        assert_none(self, run_tick(snapshot(self.writing("manager"))), Tell, key=TextKey.AGENT_STALLED)
+
+    def test_SIL_4_expired_reply_wait_does_not_extend_frozen_turn(self):
+        snap = snapshot(self.writing("critic", retry=RetryState(
+            until=T0 - 2300, why="no_answer", awaiting_reply=True)))
+        snap.orch_started = T0
+        assert_has(self, run_tick(snap), RestartSession, agent="critic", frozen=True)
 
     def test_SIL_5_each_worker_reply_to_the_critic_is_a_round(self):
         snap = snapshot(workers=2)
@@ -363,6 +399,113 @@ class TestMonitor(unittest.TestCase):
         idle = snapshot(agent("monitor"), now=T0 + 1300)
         self.assertEqual(find(run_tick(idle), Send, key=TextKey.MONITOR_CHECK), [])  # nothing at work
 
+    def test_gray_agents_are_checked_before_regular_workers_even_after_reload(self):
+        for role in (Role.CRITIC, Role.MANAGER, Role.WORKER, Role.FIXER, Role.AUDITOR):
+            with self.subTest(role=role):
+                snap = self.snap()
+                a = agent("target", role=role, status="writing", last_output=snap.now - 601,
+                          writing_since=snap.now - 601)
+                snap.agents[a.id] = a
+                snap.orch_started = snap.now - 1
+                snap.watch[a.id] = Watch(a.id, checked_at=snap.now - 30)
+                acts = run_tick(snap)
+                request = assert_has(self, acts, Send, key=TextKey.MONITOR_CHECK).message
+                self.assertEqual(request.text.values["worker"], a.id)
+                self.assertTrue(request.text.values["live_file"].endswith("/live/target.jsonl"))
+
+    def test_gray_episode_throttles_checks_and_new_activity_rearms_it(self):
+        snap = self.snap()
+        snap.agents["worker-1"].status = AgentStatus.IDLE
+        a = agent("critic", status="writing", last_output=snap.now - 601, writing_since=snap.now - 601)
+        snap.agents[a.id] = a
+        acts = run_tick(snap)
+        watch = next(x.watch for x in acts if isinstance(x, SetWatch) and x.watch.worker == a.id)
+        snap.watch[a.id] = watch
+        snap.messages[watch.asked] = message(watch.asked, "monitor", key=TextKey.MONITOR_CHECK, status="answered")
+        ended, ev = turn_ended(snap, "monitor", reply=labels.parse("Quiet. No new output.", Role.MONITOR),
+                               started_by=[watch.asked])
+        result = decide(S, ended, ev)
+        assert_has(self, result, Tell, key=TextKey.MONITOR_REPORT)
+        checked = assert_has(self, result, SetWatch).watch
+        self.assertTrue(checked.issue_checked)
+        snap.watch[a.id] = checked
+        # A reload preserves the cooldown, rather than permanently suppressing this episode.
+        snap.orch_started = snap.now
+        self.assertFalse(any(x.message.text.values.get("worker") == a.id
+                             for x in find(run_tick(snap), Send, key=TextKey.MONITOR_CHECK)))
+        a.last_output = a.writing_since = snap.now
+        reset = next(x.watch for x in run_tick(snap) if isinstance(x, SetWatch) and x.watch.worker == a.id)
+        snap.watch[a.id] = reset
+        snap.now += 601
+        self.assertEqual(assert_has(self, run_tick(snap), Send, key=TextKey.MONITOR_CHECK).message.text.values["worker"], a.id)
+
+    def test_persistent_gray_rechecks_and_escalates_until_recovery(self):
+        snap = self.snap()
+        snap.agents["worker-1"].status = AgentStatus.IDLE
+        a = agent("critic", status="writing", last_output=snap.now - 1900,
+                  writing_since=snap.now - 1900)
+        snap.agents[a.id] = a
+        snap.watch[a.id] = Watch(a.id, checked_at=snap.now - 599, issue_checked=True,
+                                issue_key=f"unresponsive:{a.last_output}", issue_since=a.last_output,
+                                health=Health.QUIET, reported=Health.QUIET, reported_at=snap.now - 599)
+        self.assertFalse(any(x.message.text.values.get("worker") == a.id
+                             for x in find(run_tick(snap), Send, key=TextKey.MONITOR_CHECK)))
+        snap.now += 1
+        acts = run_tick(snap)
+        watch = next(x.watch for x in acts if isinstance(x, SetWatch) and x.watch.worker == a.id)
+        snap.watch[a.id] = watch
+        snap.messages[watch.asked] = message(watch.asked, "monitor", key=TextKey.MONITOR_CHECK, status="answered")
+        ended, ev = turn_ended(snap, "monitor", reply=labels.parse("quiet\nStill no output.", Role.MONITOR),
+                               started_by=[watch.asked])
+        result = decide(S, ended, ev)
+        report = assert_has(self, result, Tell, key=TextKey.MONITOR_REPORT).message
+        self.assertIn("independently investigate", report.body)
+        snap.watch[a.id] = assert_has(self, result, SetWatch).watch
+        snap.now += 600
+        self.assertEqual(assert_has(self, run_tick(snap), Send, key=TextKey.MONITOR_CHECK).message.text.values["worker"], a.id)
+        a.last_output = a.writing_since = snap.now
+        self.assertFalse(any(x.message.text.values.get("worker") == a.id
+                             for x in find(run_tick(snap), Send, key=TextKey.MONITOR_CHECK)))
+
+    def test_gray_connection_waits_five_minutes_and_tools_are_exempt(self):
+        snap = self.snap()
+        a = agent("critic", status="failed", failed_why=FailCause.NO_ANSWER)
+        snap.agents[a.id] = a
+        acts = run_tick(snap)
+        snap.watch[a.id] = next(x.watch for x in acts if isinstance(x, SetWatch) and x.watch.worker == a.id)
+        snap.now += 299
+        self.assertFalse(any(x.message.text.values.get("worker") == a.id
+                             for x in find(run_tick(snap), Send, key=TextKey.MONITOR_CHECK)))
+        snap.now += 1
+        self.assertEqual(assert_has(self, run_tick(snap), Send, key=TextKey.MONITOR_CHECK).message.text.values["worker"], a.id)
+        a.status = AgentStatus.WRITING
+        a.last_output = a.writing_since = snap.now - 700
+        a.tools = ["running tool"]
+        self.assertFalse(any(x.message.text.values.get("worker") == a.id
+                             for x in find(run_tick(snap), Send, key=TextKey.MONITOR_CHECK)))
+
+    def test_stale_jobs_do_not_hide_connection_or_silent_retry(self):
+        from orch.runtime.supervisor import _card_issue
+        snap = self.snap()
+        a = snap.agents["worker-1"]
+        snap.jobs["old"] = job("worker-1/old", state="running")
+        a.status = AgentStatus.FAILED
+        self.assertTrue(_card_issue(snap, a)[0].startswith("connection:"))
+        a.status = AgentStatus.IDLE
+        a.retry = RetryState(until=snap.now + 60)
+        self.assertTrue(_card_issue(snap, a)[0].startswith("connection:"))
+        a.retry.awaiting_reply = True
+        a.last_output = a.writing_since = snap.now - 700
+        key, since, delay = _card_issue(snap, a)
+        self.assertTrue(key.startswith("unresponsive:"))
+        self.assertGreaterEqual(snap.now - since, delay)
+        a.last_output = snap.now
+        _, since, delay = _card_issue(snap, a)
+        self.assertLess(snap.now - since, delay)
+        a.retry = None
+        a.status = AgentStatus.WAITING_JOB
+        self.assertEqual(_card_issue(snap, a)[0], "")
+
     def reply(self, text, watch):
         snap = self.snap()
         snap.watch["worker-1"] = watch
@@ -395,6 +538,86 @@ class TestMonitor(unittest.TestCase):
         self.assertTrue(assert_has(self, acts, SetWatch).watch.told_unwatched)
         _, acts = self.reply("???", Watch("worker-1", asked="c1", failures=2, told_unwatched=True))
         assert_none(self, acts, Tell)
+
+    def test_failed_check_retries_same_target_after_15_seconds_then_stops_fast_retries(self):
+        s, acts = self.reply("No readable status", Watch("worker-1", asked="c1"))
+        s.watch["worker-1"] = assert_has(self, acts, SetWatch).watch
+        s.now += 14
+        assert_none(self, run_tick(s), Send, key=TextKey.MONITOR_CHECK)
+        s.now += 1
+        acts = run_tick(s)
+        request = assert_has(self, acts, Send, key=TextKey.MONITOR_CHECK).message
+        self.assertEqual(request.text.values["worker"], "worker-1")
+        self.assertIn("previous check failed", request.body)
+        self.assertIn("healthy, quiet, off-track, stopped", request.body)
+        s.watch["worker-1"] = assert_has(self, acts, SetWatch).watch
+        s.messages[request.id] = replace(request, status=MessageStatus.DELIVERED, sent_at=s.now)
+        assert_none(self, run_tick(s), Send, key=TextKey.MONITOR_CHECK)
+        s, ev = turn_ended(s, "monitor", reply=labels.parse("???", Role.MONITOR), started_by=[request.id])
+        acts = decide(S, s, ev)
+        assert_has(self, acts, Tell, recipient="manager", key=TextKey.NOBODY_WATCHES)
+        s.watch["worker-1"] = assert_has(self, acts, SetWatch).watch
+        self.assertEqual(s.watch["worker-1"].failures, 2)
+        s.now += 15
+        assert_none(self, run_tick(s), Send, key=TextKey.MONITOR_CHECK)
+
+    def test_retry_success_resets_failures_and_keeps_normal_check_interval(self):
+        s, acts = self.reply("healthy\nNew results saved.", Watch("worker-1", asked="c1", failures=1))
+        s.watch["worker-1"] = assert_has(self, acts, SetWatch).watch
+        self.assertEqual(s.watch["worker-1"].failures, 0)
+        s.now += 15
+        assert_none(self, run_tick(s), Send, key=TextKey.MONITOR_CHECK)
+
+    def test_error_reply_also_retries_and_prioritizes_original_target(self):
+        s = self.snap(workers=2)
+        s.agents["worker-2"].status = AgentStatus.WRITING
+        s.watch["worker-2"] = Watch("worker-2", asked="c1")
+        s.messages["c1"] = message("c1", "monitor", key=TextKey.MONITOR_CHECK, status="answered")
+        s, ev = turn_ended(s, "monitor", error="transient", started_by=["c1"])
+        acts = decide(S, s, ev)
+        s.watch["worker-2"] = assert_has(self, acts, SetWatch).watch
+        s.now += 15
+        request = assert_has(self, run_tick(s), Send, key=TextKey.MONITOR_CHECK).message
+        self.assertEqual(request.text.values["worker"], "worker-2")
+
+    def test_retry_includes_gray_critic_and_respects_stops_holds_and_busy_monitor(self):
+        for blocked in ("none", "target_stopped", "target_closed", "monitor_stopped", "monitor_held", "monitor_busy"):
+            with self.subTest(blocked=blocked):
+                s = self.snap()
+                s.agents["worker-1"].status = AgentStatus.IDLE
+                target = agent("critic", status="writing", last_output=s.now - 700, writing_since=s.now - 700)
+                s.agents[target.id] = target
+                s.watch[target.id] = Watch(target.id, failures=1, checked_at=s.now - 15,
+                                           issue_key=f"unresponsive:{target.last_output}", issue_since=s.now - 700)
+                if blocked == "target_stopped":
+                    target.stopped_by_user = True
+                elif blocked == "target_closed":
+                    target.lifecycle = Lifecycle.CLOSED
+                elif blocked == "monitor_stopped":
+                    s.agents["monitor"].stopped_by_user = True
+                elif blocked == "monitor_held":
+                    s.agents["monitor"].holds = [HoldReason.TERMINAL]
+                elif blocked == "monitor_busy":
+                    s.agents["monitor"].status = AgentStatus.WRITING
+                checks = find(run_tick(s), Send, key=TextKey.MONITOR_CHECK)
+                self.assertEqual(len(checks), int(blocked == "none"))
+                if checks:
+                    self.assertEqual(checks[0].message.text.values["worker"], target.id)
+
+    def test_monitor_status_after_presentation_heading_is_read(self):
+        _, acts = self.reply("### Status\nQuiet (waiting for job for 37 min)\nLast completed step: setup.",
+                             Watch("worker-1", asked="c1", failures=3, told_unwatched=True))
+        assert_none(self, acts, ToUser)
+        watch = assert_has(self, acts, SetWatch).watch
+        self.assertEqual(watch.health, Health.QUIET)
+        self.assertEqual(watch.failures, 0)
+        self.assertFalse(watch.told_unwatched)
+
+    def test_monitor_does_not_infer_health_from_evidence_prose(self):
+        for text in ("### Worker-2 status update\nThe worker is no longer waiting.\nAn old job stopped.",
+                     "### Status\nWaiting for GPU job\nThe process is healthy."):
+            with self.subTest(text=text):
+                self.assertIsNone(labels.parse(text, Role.MONITOR).health)
 
 
 class TestNight(unittest.TestCase):

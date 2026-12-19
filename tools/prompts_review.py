@@ -245,8 +245,8 @@ def main():
             "- **Audit digest** (`orch/runtime/audit.py` `build()`), sent after the auditor prompt: headings `# Audit of "
             "run …`, `## Agents`, `## Facts Orch checked (exact)`, `## Messages`, `## Turns`, `## Your findings file`, "
             "plus the user's audit notes. Facts and quotes come from the run.",
-            "- **`orch init --project`** writes `.orch/settings.yaml`, `agents/<role>/agent.yaml` and "
-            "`agents/manager/goal.md` (\"Describe what you want done, and any decisions already made.\"). These are "
+            "- **`orch init --project`** writes `.orch/agents/<role>/agent.yaml` and "
+            "`.orch/agents/manager/goal.md` (\"Describe what you want done, and any decisions already made.\"). These are "
             "settings, not prompts.", ""]
     dest = Path(sys.argv[2]) if len(sys.argv) > 2 else ROOT / "docs/prompts-review.md"
     dest.write_text("\n".join(out))

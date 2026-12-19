@@ -5,7 +5,8 @@ Retry (Agent.retry)
   meanwhile is a try too (contracts, TurnStarted). A failure without a turn (send failed, program gone, no answer) holds
   the agent (SEND_FAILED) until the try. At the try `until` moves on to the time when a try without any answer counts as
   failed. `until` 0: nothing is due; the state only carries the choices tried during a switch, or the unfinished turn of
-  an agent that failed.
+  an agent that failed. An error that says the CLI itself used up its retries (429 and the like) skips the remaining
+  tries and goes straight to the next backup, if one is left.
 Switch (Agent.switch), each step saved before its effect, so a restart repeats the last one
   PENDING (user: until the agent is settled; automatic: until no job runs) -> TESTING (the agent is held from here on)
   -> HANDOVER, where the old model writes it -> OPENING -> HANDOVER, where the upper level writes it -> CONFIRMING: one
@@ -21,7 +22,7 @@ import re
 from dataclasses import replace
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Type
 
-from .contracts import (Action, AdvanceSwitch, Agent, AgentFailed, CheckSwitchSession, Choice, CloseGate, CommandReply, Drop, DropReason,
+from .contracts import (Action, AdvanceSwitch, Agent, AgentFailed, CheckSwitchSession, Choice, ClearFailed, CloseGate, CommandReply, Drop, DropReason,
                         AgentEvent, ErrorClass, Event, FailCause, ForceSwitch, Gate, GateAnswer, GateCause, GateKind, HoldAgent,
                         HoldReason, MarkFailed, Message, MessageStatus, OpenGate, OrchStarted, ProcessExited, QueueModel, Refusal, RouteChanged,
                         ReleaseAgent, Resend, RestartSession, Retry, RetryAgent, RetryState, Role, Send, SendFailed, SessionChange,
@@ -41,6 +42,18 @@ CONTINUES = (TextKey.RETRY_CONTINUE, TextKey.RESTART_CONTINUE)
 OWN = CONTINUES + (TextKey.MESSAGE_AGAIN, TextKey.HANDOVER_WRITE, TextKey.HANDOVER_INSTRUCTION,
                    TextKey.MANAGER_TAKEOVER, TextKey.SESSION_RETURN, TextKey.SESSION_FRESH)  # never sent again
 _REMINDER = re.compile(r"\s*<system-reminder>.*?</system-reminder>\s*", re.S)
+# The CLI used up its own retries before giving this turn back (429, rate limit): waiting again on the same choice
+# only delays the backup, which the user asked to take at once.
+_RETRY_LIMIT = re.compile(r"exceeded retry limit|Request rejected \(429\)", re.I)
+# REC-6c: a choice that failed stays out for a cooldown, then candidate() offers it again (BUG-065: tried
+# entries used to be permanent, so one 402 hours ago kept working choices hidden forever). Billing outages
+# end when the account is paid: half an hour. Transient ones pass within minutes. Session lost and missing
+# cli are properties of the choice itself: no cooldown.
+COOLDOWNS: Dict[ErrorClass, float] = {
+    ErrorClass.BILLING: 1800.0,
+    ErrorClass.TRANSIENT: 300.0,
+    ErrorClass.OTHER: 300.0,
+}
 
 
 class _Module:
@@ -287,8 +300,12 @@ class _Decide:
             return
         r = a.retry or RetryState()
         turn, attempt = turn or r.turn, r.attempt + 1
-        state = RetryState(attempt, 0.0, error, why, turn, list(r.tried))
+        state = RetryState(attempt, 0.0, error, why, turn, list(r.tried), self._tried_at(r))
         tries = self.s.settings.retries
+        if (why and _RETRY_LIMIT.search(why)
+                and self.candidate(a, error, state.tried, a.choice, state.tried_at) is not None):
+            # The CLI already tried its own retries: this choice is down for now, so take the next backup.
+            return self.choice_failed(a, state)
         if error == ErrorClass.SESSION_LOST and (attempt == 1 or a.session is not None and a.session.confirmed):
             if self.blocked(a):  # a user terminal owns this session until it closes
                 return self.retry(a, replace(state, until=self.now))
@@ -301,7 +318,7 @@ class _Decide:
             return self.choice_failed(a, state)
         if hold:
             self.hold(a, HoldReason.SEND_FAILED)
-        others = self.candidate(a, error, state.tried, a.choice) is not None
+        others = self.candidate(a, error, state.tried, a.choice, state.tried_at) is not None
         self.retry(a, replace(state, until=self.now + self.wait(attempt, after, others)))
 
     def wait(self, attempt: int, after: float, others: bool) -> float:
@@ -346,6 +363,11 @@ class _Decide:
         """The time `until` has come, outside a switch."""
         r, t = a.retry, self.s.turns.get(a.id)
         assert r is not None
+        # MSG-5's retry has no interrupted turn. Once a new turn starts, its silence is handled by SIL-4;
+        # retaining the expired reply deadline here would leave the dashboard waiting forever.
+        if (_running(t) and not r.turn and r.awaiting_reply and r.why == FailCause.NO_ANSWER.value
+                and not r.cli_resume and not self.blocked(a) and HoldReason.SEND_FAILED not in a.holds):
+            return self.retry(a, None)
         frozen = _running(t) and t is not None and t.id == r.turn
         if frozen and a.last_output > r.until:  # it writes again
             return self.retry(a, None)
@@ -360,7 +382,12 @@ class _Decide:
                 self.send(a.id, TextKey.RETRY_CONTINUE, continues=r.turn)
             return
         if not r.turn and not waiting:
+            # The retry has nothing left to continue (a manual retry whose last turn already ended): the agent
+            # is no longer failed. Leaving failed_why set here would make it failed for good: can_retry needs
+            # the SEND_FAILED hold we are releasing, and down() needs it for the smoke probes.
             self.release(a, HoldReason.SEND_FAILED)
+            self.close_gates(a)
+            self.add(ClearFailed(a.id))
             return self.retry(a, None)
         asked = next((m for m in waiting if m.continues and m.continues == r.turn), None)
         held = HoldReason.SEND_FAILED in a.holds
@@ -387,17 +414,22 @@ class _Decide:
     def choice_failed(self, a: Agent, state: RetryState, sw: Optional[Switch] = None) -> None:
         """The choice (a switch: its target) does not work: the next one, in order, or the agent has failed."""
         failed = sw.target if sw else a.choice
-        tried = state.tried + [failed.label] * (failed.label not in state.tried)
+        tried_at = self._tried_at(state)
+        if failed.label in state.tried:
+            tried = list(state.tried)
+            tried_at[tried.index(failed.label)] = self.now  # a fresh failure restarts its cooldown (REC-6c)
+        else:
+            tried, tried_at = list(state.tried) + [failed.label], tried_at + [self.now]
         queued = (a.queued_model if sw and sw.reason == SwitchReason.BACKUP and not self.blocked(a)
                    and not self.s.running_jobs(a.id) and not _running(self.s.turns.get(a.id)) else None)
-        c = queued or self.candidate(a, state.error, tried, failed)
+        c = queued or self.candidate(a, state.error, tried, failed, tried_at)
         if queued:
             self.add(QueueModel(a.id))
         turn = state.turn or (sw.turn if sw else "")
         if c is None:
-            return self.fail(a, replace(state, tried=tried, turn=turn), sw)
+            return self.fail(a, replace(state, tried=tried, tried_at=tried_at, turn=turn), sw)
         # no turn here: the switch has it, and must not make its first message's turn look like the unfinished one
-        self.retry(a, RetryState(0, 0.0, state.error, state.why, "", tried))
+        self.retry(a, RetryState(0, 0.0, state.error, state.why, "", tried, tried_at))
         self.hold(a, HoldReason.SWITCH)
         step = P if not sw and self.s.running_jobs(a.id) else T
         base = replace(self.fresh(a, c, SwitchReason.USER if queued else SwitchReason.BACKUP), step=step, turn=turn, error=state.why,
@@ -417,14 +449,36 @@ class _Decide:
                                        handover_request=sw.handover_request,
                                        handover_message=sw.handover_message if kept and kept.open else "")))
 
-    def candidate(self, a: Agent, error: ErrorClass, tried: Sequence[str], failed: Choice) -> Optional[Choice]:
+    @staticmethod
+    def _tried_at(r: RetryState) -> List[float]:
+        """Tries and their failure times are parallel lists; older states have no times (age 0: cooled out)."""
+        at = list(r.tried_at[:len(r.tried)])
+        return at + [0.0] * (len(r.tried) - len(at))
+
+    def _cooled(self, error: ErrorClass, tried: Sequence[str], tried_at: Sequence[float],
+                label: str) -> bool:
+        """True while a failed choice stays excluded (REC-6c: a cooldown by error class, then it may return)."""
+        cool = COOLDOWNS.get(error)
+        if cool is None:
+            return True  # session lost, missing cli: the choice itself is broken, waiting does not help
+        if label not in tried:
+            return False
+        i = list(tried).index(label)
+        return self.now - (tried_at[i] if i < len(tried_at) else 0.0) < cool
+
+    def candidate(self, a: Agent, error: ErrorClass, tried: Sequence[str], failed: Choice,
+                  tried_at: Sequence[float] = ()) -> Optional[Choice]:
         for c in a.choices:
-            if c.label in tried or c.same(failed) or c.same(a.choice):
+            if c.same(failed) or c.same(a.choice):
+                continue
+            if c.label in tried and self._cooled(error, tried, tried_at, c.label):
                 continue
             if error == ErrorClass.MISSING_CLI and c.backend == failed.backend:
                 continue
-            if error == ErrorClass.BILLING and (c.backend, c.provider, c.session_key) == (
+            if error == ErrorClass.BILLING and failed.provider and (c.backend, c.provider, c.session_key) == (
                     failed.backend, failed.provider, failed.session_key):
+                # One paid account's choices share its balance (BUG-065): skip them together. Local-router
+                # choices (no provider) are separate endpoints with separate credit: dedup by tried only.
                 continue
             return c
         return None
@@ -433,7 +487,9 @@ class _Decide:
         """REC-2, 3, 6: nothing is left to try."""
         why = state.why or str(state.error)
         self.add(MarkFailed(a.id, why))
-        self.retry(a, replace(state, until=0.0) if state.turn else None)
+        # REC-6c: with an unfinished turn the retry stays (now showing when the earliest cooled-out choice may
+        # work again); without one, the REC-6 probes alone bring the agent back.
+        self.retry(a, replace(state, until=self.now + self.next_probe(state)) if state.turn else None)
         if sw is not None:
             self.drop_first(sw)
             self.add(AdvanceSwitch(replace(sw, step=F, step_at=self.now, error=why)))
@@ -461,6 +517,14 @@ class _Decide:
         else:
             cause, key = GateCause.AGENT_FAILED, TextKey.GATE_AGENT_FAILED
         self.add(OpenGate(self.op_gate(a, cause, key, values)))
+
+    def next_probe(self, r: RetryState) -> float:
+        """When a failed agent's earliest failed choice may work again (REC-6c); 0: nothing changes soon."""
+        cool = COOLDOWNS.get(r.error)
+        if cool is None or not r.tried_at:
+            return 0.0
+        left = min(r.tried_at) + cool - self.now
+        return left if 0.0 < left < self.s.settings.smoke_every else 0.0
 
     def op_gate(self, a: Agent, cause: GateCause, key: TextKey, values: Dict[str, Any]) -> Gate:
         return Gate(f"op-{cause}-{a.id}", GateKind.OPERATIONAL, words=TextRef(key, values), opened=self.now, agent=a.id,
@@ -503,6 +567,10 @@ class _Decide:
         if sw is not None and sw.step == T and ev.choice.same(sw.target):
             return self.tested(a, sw) if ev.ok else self.test_failed(a, sw, ev)
         if not ev.ok or sw is not None or self.blocked(a):
+            if not ev.ok and self.down(a) and a.retry and ev.choice.label in a.retry.tried:
+                at = self._tried_at(a.retry)
+                at[a.retry.tried.index(ev.choice.label)] = self.now  # the probe failed too: restart its cooldown
+                self.retry(a, replace(a.retry, tried_at=at))
             return
         if self.down(a):
             self.works_again(a, ev.choice)
@@ -575,6 +643,10 @@ class _Decide:
             if sw.reason == SwitchReason.USER:
                 self.release(a, HoldReason.SWITCH)
             return self.step(sw, P)
+        if a.role == Role.AUDITOR:
+            # Audits open a fresh, short-lived process of their own. Select the next
+            # audit's model after its probe, without opening a persistent session.
+            return self.done(a, replace(sw, new_session=False, new=None))
         if (sw.reason == SwitchReason.USER and sw.new_session and not sw.forced and a.role in WORKING
                 and not (a.retry or a.failed_why)):
             mid = self.send(a.id, TextKey.HANDOVER_WRITE, {"agent": a.id}, bypass=(HoldReason.SWITCH,))
@@ -585,7 +657,8 @@ class _Decide:
         if sw.reason != SwitchReason.USER:
             r = a.retry or RetryState()
             error = ev.error or ErrorClass.OTHER
-            return self.choice_failed(a, RetryState(0, 0.0, error, ev.why, sw.turn or r.turn, list(r.tried)), sw)
+            return self.choice_failed(a, RetryState(0, 0.0, error, ev.why, sw.turn or r.turn, list(r.tried),
+                                                    self._tried_at(r)), sw)
         self.give_up(a, sw, ev.why)
 
     def give_up(self, a: Agent, sw: Switch, why: str) -> None:
@@ -650,7 +723,10 @@ class _Decide:
                 self.resumed(a)
 
     def resumed(self, a: Agent) -> None:
-        """The program is open again (SIL-4, StartAgents, after a terminal, ...): an unfinished turn goes on."""
+        """The program is open again (SIL-4, StartAgents, after a terminal, ...): an unfinished turn goes on, unless
+        the user asked to resume the session idle (ResumeAgents): then nothing is sent."""
+        if a.resume_idle:
+            return
         t = self.unfinished(a)
         if t is None or a.retry or a.failed_why or any(m.continues for m in self.waiting(a)):
             return
@@ -756,7 +832,12 @@ class _Decide:
             self.drop_first(sw)
             return self.open(a, replace(sw, first_message="", step=T), new=None, tried_new=True, error=why,
                              new_session=self.history(a))
-        state = replace(r, attempt=r.attempt + 1, error=error, why=why, until=0.0, awaiting_reply=False)
+        state = replace(r, attempt=r.attempt + 1, error=error, why=why, until=0.0, awaiting_reply=False,
+                        tried_at=self._tried_at(r))
+        if (why and _RETRY_LIMIT.search(why) and sw.reason == SwitchReason.BACKUP
+                and self.candidate(a, error, state.tried, sw.target, state.tried_at) is not None):
+            # The target used up its own retries too: the next backup rather than more tries on it.
+            return self.choice_failed(a, state, sw)
         if error in (ErrorClass.TRANSIENT, ErrorClass.OTHER) and state.attempt < self.s.settings.retries:
             if hold:
                 self.hold(a, HoldReason.SEND_FAILED)
@@ -927,7 +1008,7 @@ class _Decide:
                 return
             if self.now - max(a.last_output, t.started, sw.step_at) >= self.s.settings.frozen_after:
                 state = RetryState(error=ErrorClass.TRANSIENT, why=FailCause.FROZEN.value, turn=t.id,
-                                   tried=list(r.tried) if r else [])
+                                   tried=list(r.tried) if r else [], tried_at=self._tried_at(r) if r else [])
                 self.choice_failed(a, state, replace(sw, forced=True))
         elif sw.step in (O, C) and not self.blocked(a) and not _running(self.s.turns.get(a.id)):
             if r is not None and r.until > 0:
@@ -956,6 +1037,12 @@ class _Decide:
         if sw is not None:
             if sw.step == T or sw.step == O and not (a.retry and a.retry.until):
                 self.step(sw, sw.step)
+        elif a.failed_why and not a.holds and a.retry is None and not self.blocked(a):
+            # A retry whose deadline passed with no turn left to continue used to clear its hold and retry
+            # without clearing failed_why. Such an agent has neither a retry nor a hold, so nothing else
+            # brings it back: heal it now that its CLI is attached again.
+            self.close_gates(a)
+            self.add(ClearFailed(a.id))
         elif (a.proc is None and not self.blocked(a) and not a.retry and not a.failed_why and self.unfinished(a)
               and not any(m.continues for m in self.waiting(a))):
             self.add(RestartSession(a.id))

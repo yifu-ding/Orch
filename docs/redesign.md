@@ -194,9 +194,9 @@ Nothing here is implemented yet.
   work restarts.
 - **SIL-3** The manager works out the cause and messages the critic to continue. It asks the user or pauses only when
   the work really needs the user.
-- **SIL-4 Frozen.** A manager, critic or worker marked writing, with no output for 40 minutes and no tool call or job
-  running, is restarted in the same session once. Then: manager or critic → operational gate; worker → failed worker
-  (REC-1, WRK failure). Not for the monitor.
+- **SIL-4 Frozen.** A manager, critic, fixer or worker marked writing, with no output for 40 minutes and no tool call or job
+  running, is restarted in the same session once. Then: manager, critic or fixer → operational gate; worker → failed
+  worker (REC-1, WRK failure). Not for the monitor.
 - **SIL-5 Round limit.** One limit of 5000 rounds, one round being one worker reply delivered to the critic. Reaching it
   opens an operational gate. It replaces step and milestone round limits. No exchange limit; agents end exchanges with
   silence, and no extra rule for busy work without progress.
@@ -244,13 +244,13 @@ Nothing here is implemented yet.
 ## 2.9 Models (MOD)
 
 - **MOD-1** A dashboard window chooses each agent's backend, provider (OpenCode), model and effort from the list in
-  `.orch/settings.yaml` (edited by hand; keys never shown). It also shows and switches to the agent's backups.
+  the checkout’s `settings.yaml` (edited by hand; keys never shown). It also shows and switches to the agent's backups.
 - **MOD-2** Effort levels come from each CLI: Codex `model/list`; OpenCode variants (`provider/model#variant`); fixed
   levels for Claude, Antigravity and Qoder (Antigravity: in the model id or as a flag, never both); hidden for Qwen.
 - **MOD-3** Saved in `agent.yaml`, replacing the old model and effort lines and keeping other settings and comments. It
   clears any remembered backup; backups are remembered by name.
-- **MOD-4** New projects start with `.orch/settings.yaml` and agents that refer to it. For existing projects Orch writes
-  it from their `agent.yaml` files and keeps the old files until the user confirms.
+- **MOD-4** All projects use the shared `settings.yaml` at the root of the imported checkout. Initialization writes
+  agent references only. Existing project settings files are ignored and left untouched.
 - **MOD-5** Show the model the CLI reports, not only the chosen one.
 - **MOD-6 When.** Switch when the agent is idle with no job; show "switch pending" until then. A forced switch warns that
   current work and jobs stop, then sends the unfinished message again to the new model (except SES-6).

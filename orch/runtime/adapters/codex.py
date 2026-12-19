@@ -1101,6 +1101,11 @@ class CodexAdapter(BaseAdapter):
                 said.append(Said(USER, _user_text(it), at or started))
         return said
 
+    def catalog_for(self, choice: Choice) -> List[ModelInfo]:
+        # A fresh adapter only: honor this route's env and app-server overrides without starting a turn.
+        self.spec = AgentSpec("effort-probe", choice=choice)
+        return self.catalog()
+
     def catalog(self) -> List[ModelInfo]:
         data: List[Dict[str, Any]] = []
         try:
@@ -1129,8 +1134,10 @@ class CodexAdapter(BaseAdapter):
 
     def _catalog_stdio(self) -> List[Dict[str, Any]]:
         """model/list from a short-lived server on stdin and stdout (JSON lines), when no agent is open."""
-        proc = subprocess.Popen([self._exe(), "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, env=codex_env(), text=True, start_new_session=True)
+        choice = self.spec.choice if self.spec else Choice()
+        proc = subprocess.Popen([self._exe(), "app-server", *_args(choice.options.get("app_server_args"))],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, env=codex_env(choice.env), text=True, start_new_session=True)
         try:
             def ask(ident: int, method: str, params: Dict[str, Any]) -> Dict[str, Any]:
                 assert proc.stdin and proc.stdout

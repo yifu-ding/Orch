@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Union
 
 from . import reminders
+from .job_descriptions import instructions as job_instructions
+from .remote_jobs import instructions as receipt_instructions
 from .contracts import (USER, AgentStatus, ErrorClass, FailCause, Health, Message, MilestoneStatus, Problem,
                         Refusal, Rendered, Role, Snapshot, SwitchReason, TextKey, TextRef)
 from .reminders import PROMPTS, given_to, writing_rules
@@ -42,7 +44,7 @@ WHY = {
     FailCause.NO_ANSWER: "it did not answer", FailCause.FROZEN: "it stopped responding",
     ErrorClass.TRANSIENT: "its provider kept failing", ErrorClass.BILLING: "a billing problem",
     ErrorClass.MISSING_CLI: "its program is missing", ErrorClass.SESSION_LOST: "its conversation could not be continued",
-    ErrorClass.OTHER: "an unknown error", "unreadable": "its answer could not be read", SwitchReason.USER: "chosen by hand", SwitchReason.BACKUP: "its model failed",
+    ErrorClass.OTHER: "an unknown error", "unreadable": "the monitor's reply did not contain a readable health status", SwitchReason.USER: "chosen by hand", SwitchReason.BACKUP: "its model failed",
     SwitchReason.RETURN: "its usual model works again",
 }
 HEALTH = {Health.HEALTHY: "healthy", Health.QUIET: "quiet", Health.OFF_TRACK: "off track", Health.STOPPED: "stopped"}
@@ -214,8 +216,15 @@ def _job_wakeup(t: _Text) -> str:
     done = [f"`{j.get('job')}`" + ("" if j.get("exit_code") is None else f" (exit code {j['exit_code']})")
             for j in t.get("jobs") or []]
     one = len(done) < 2
-    return (f"Your background {'job has' if one else 'jobs have'} ended: {', '.join(done)}. Check the result and "
-            "continue.")
+    message = (f"Your background {'job has' if one else 'jobs have'} ended: {', '.join(done)}. Check the result and "
+               "continue.")
+    for j in t.get("jobs") or []:
+        if j.get("receipt"):
+            message += f"\nRemote completion verified from `{j['receipt']}`."
+            if j.get("transport_running"):
+                message += " The local SSH command is still listed, but the remote work has finished."
+            message += " Continue the task; if you already handled this result, keep your current work. Do not rerun it."
+    return message
 
 
 def _many(t: _Text) -> bool:
@@ -289,7 +298,10 @@ def _milestone_start(t: _Text) -> str:
     next_step = ("Choose the rubrics and assign the work now." if t.snap.night else
                  "Ask me to confirm the rubrics before you hand out the work.")
     return last + t.fill("The milestone “{title}” starts now.\n\n{text}\n\n") + (
-        "Split it into tasks, one per worker, and write each task's rubric" + board + ". " + next_step)
+        "Split it into tasks, one per worker, and write each task's rubric" + board + ". " + next_step) + t.fill(
+        '\nOther active milestones continue. Keep their task boards separate. Reuse existing assignments and '
+        'rubrics if work has already started. Review this milestone with '
+        '<decision milestone="{milestone}">ACCEPT</decision> (or REVISE / PAUSE).')
 
 
 def _gate_answers(t: _Text) -> str:
@@ -347,8 +359,14 @@ def _monitor_check(t: _Text) -> str:
         out.append(t.fill("Its task: {assignment}"))
     if t.get("live_file"):
         out.append(t.fill("Its program's output so far, as it is written: `{live_file}` (JSON lines, newest last)."))
-    out.append("Compare task progress with the previous check. If the only evidence is a live process, CPU time "
+    out.append("Check whether this agent is stalled or its provider is disconnected, using the latest output and "
+               "available CLI/provider errors. Do not interrupt its work or contact it directly. "
+               "Report healthy only with evidence of progress; otherwise classify the problem so Orch can notify the manager. "
+               "Compare task progress with the previous check. If the only evidence is a live process, CPU time "
                "or repeated tool heartbeats, report quiet and identify the last completed step.")
+    out.append("Reply in at most 3 lines. The first line must be exactly one of: healthy, quiet, off-track, stopped. "
+               "Do not add a heading before it. Then give the observed evidence. "
+               "Waiting for a job alone does not determine health; use progress since the previous check.")
     return "\n\n".join(out)
 
 
@@ -455,6 +473,10 @@ TEXTS: Dict[str, Union[str, Callable[[_Text], str]]] = {
                        "sense.",
     K.JOBS_STOPPED: "I stopped {worker}'s background work: {jobs}. No result will come from it.",
     K.MONITOR_REPORT: _monitor_report,
+    K.AGENT_STALLED: "{agent} has produced no output for {minutes} minutes, with no tool call or background job running. "
+                     "Orch is attempting to reopen the same session. Assign another available agent to independently "
+                     "check its live log, CLI process and provider connectivity, and report the cause and a specific fix. "
+                     "Keep communication through you; do not interrupt other running work or duplicate the stalled task.",
     # labels and workers, to whoever wrote them
     K.LABEL_RETURNED: lambda t: t.fill("Part of your reply went nowhere, because a label could not be read ({label}: "
                                        "{problem}). Write just that part again, with the whole label, for example ")
@@ -508,6 +530,7 @@ TEXTS: Dict[str, Union[str, Callable[[_Text], str]]] = {
     K.REM_WORKER_LINE: _worker_line,
     K.REM_WORKERS: _workers,
     K.REM_JOB_UPDATE: "Reply to {worker} only if it needs an answer or a change of direction.",
+    K.REM_JOB_DESCRIPTION: lambda t: job_instructions(t.snap) + "\n" + receipt_instructions(t.snap, t.reader),
     K.REM_UNWATCHED: lambda t: t.fill("Nobody watches the runs of {workers}; look yourself when one takes longer than ")
                      + f"{round(t.snap.settings.frozen_after / 60)} minutes.",
     K.REM_GOLDEN_USE: _golden_use,
@@ -571,6 +594,8 @@ TEXTS: Dict[str, Union[str, Callable[[_Text], str]]] = {
     K.SMOKE_FAILED: "The test of {choice} for {agent} failed, so nothing was switched: {why}.",
     K.SWITCH_PENDING: "{agent} switches to {choice} as soon as it is idle and has no job.",
     K.COMMAND_REFUSED: lambda t: next((s for k, s in REFUSED.items() if str(k) == str(t.get("why"))), t.value("why")),
+    K.MILESTONE_START_STATUS: "Cannot start {milestone}: its status is {status}. Only pending milestones can be started.",
+    K.MILESTONE_START_DEPENDENCIES: "Cannot start {milestone}: prerequisite milestones are not complete: {dependencies}. Update Task Flow to change these dependencies.",
     # notices in the chat, for the user
     K.NOTE_AGENT_FAILED: "{agent} has failed: {why}.",
     K.NOTE_WAKEUP_SENT: "Orch queued a job-status message for {worker} ({jobs}).",
@@ -646,6 +671,8 @@ def system_prompt(snap: Snapshot, agent: str, backend: Optional[str] = None) -> 
               else "The golden board",
               "checklist": _checklist_place(snap),
               "critic_file_rule": CRITIC_FILE_RULE,
+              "job_description": job_instructions(snap),
+              "job_receipt": receipt_instructions(snap, agent, brief=True),
               "job_line": JOB_LINES.get(backend if backend is not None else a.choice.backend,
                                         "Use your program's own background option to start one.")}
     parts = [_prompt(f"{a.role.value}.md", values), _prompt(f"protocol/{a.role.value}.md", values)]

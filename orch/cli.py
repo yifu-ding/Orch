@@ -20,7 +20,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import __version__
-from .config import Config, ConfigError, find_project, is_config, load_config, require_managed, settings_path, validate
+from .config import (Config, ConfigError, check_workflow_path, find_project, is_config, load_config,
+                     project_settings, require_managed, settings_path, validate)
 from .recorder import read_json, write_json
 from . import report
 
@@ -73,28 +74,37 @@ def cmd_init(a: argparse.Namespace) -> int:
     if a.project:
         return init_project(Path(a.path if a.path != "orch.yaml" else "."), a.force)
     dest = Path(a.path)
+    check_workflow_path(dest)
     if dest.exists() and not a.force:
         print(f"{dest} exists (use --force to overwrite)")
         return 1
-    dest.write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
+    text = EXAMPLE.read_text(encoding="utf-8")
+    _check_initial_models(text)
+    dest.write_text(text, encoding="utf-8")
     print(f"wrote {dest}. Edit workspace/goal/agents, then: orch validate {dest} && orch run {dest}")
     return 0
 
 
+def _check_initial_models(text: str) -> None:
+    """Fail before writing any files if the template names a missing model."""
+    available = project_settings()["models"]
+    missing = set(re.findall(r"(?m)^\s*model: ([\w.-]+)", text)) - available.keys()
+    if missing:
+        raise ConfigError(f"{settings_path()}: missing initial model IDs: {', '.join(sorted(missing))}")
+
+
 def init_project(root: Path, force: bool) -> int:
-    """Scaffold <root>/.orch: settings.yaml (the model list) and one folder per agent referring to it by model id."""
+    """Scaffold agent folders with references to the checkout catalog."""
     d = root.resolve() / ".orch"
     if (d / "agents").exists() and not force:
         print(f"{d / 'agents'} exists (use --force to overwrite)")
         return 1
     files = {
         ".gitignore": "runs/\n",
-        "settings.yaml": SETTINGS_YAML,
         "agents/manager/agent.yaml": """\
 role: manager
 description: Owns the milestones and the rubric; reports to me.
-model: opus
-backup: codex-astra
+model: claude-opus-5-5-zenmux
 goal_file: goal.md          # only the manager reads the goal
 max_rounds: 400             # worker replies across the run (safety cap)
 approve_plan: true          # wait for my OK on the milestone plan
@@ -105,80 +115,35 @@ approve_milestones: true    # and after each milestone the manager accepts
         "agents/critic/agent.yaml": """\
 role: critic
 description: Turns milestones into instructions and reviews every change.
-model: gpt-6.2-sol
-backup: claude-haiku, qwen4-max-preview   # backups, tried in order
+model: gpt-6.2-sol-openai
 """,
         "agents/worker/agent.yaml": """\
 role: worker
 description: Does the work in the repository.
-model: claude-haiku
-backup: deepseek-v4-pro, glm-5.3
+model: claude-haiku-5-5-zenmux
 fresh_session: compact      # each milestone: summarise in place (milestone = new session; never = keep)
 """,
         "agents/auditor/agent.yaml": AUDITOR_YAML,
         "agents/monitor/agent.yaml": MONITOR_YAML,
     }
+    _check_initial_models("".join(files.values()))
     for rel, text in files.items():
         f = d / rel
         f.parent.mkdir(parents=True, exist_ok=True)
         if f.exists() and not force:
             continue
         f.write_text(text, encoding="utf-8")
-    print(f"created {d}\nWrite the goal in agents/manager/goal.md; edit models in .orch/settings.yaml. "
+    print(f"created {d}\nWrite the goal in agents/manager/goal.md; edit models in {settings_path()}. "
           f"Then: orch validate {root} && orch run {root} --serve")
     return 0
 
 
-SETTINGS_YAML = """\
-models:
-  opus:
-    backend: claude
-    backend_options: {model: opus, effort: medium, permission_mode: auto, extra_args: ["--autocompact", "400k"]}
-  codex-astra:
-    backend: codex
-    backend_options: {model: gpt-6.2-astra, effort: medium}
-  gpt-6.2-sol:
-    backend: codex
-    backend_options: {model: gpt-6.2-sol, effort: medium}
-  claude-haiku:
-    backend: claude
-    backend_options: {model: haiku, effort: medium, permission_mode: auto, extra_args: ["--autocompact", "400k"]}
-  qwen4-max-preview:
-    backend: opencode
-    backend_options: {model: alibaba-token-plan-cn/qwen4-max-preview}
-  deepseek-v4-pro:
-    backend: opencode
-    backend_options: {model: zenmux/deepseek/deepseek-v4-pro}
-  glm-5.3:
-    backend: opencode
-    backend_options: {model: alibaba-token-plan-cn/glm-5.3}
-  deepseek-v4-pro-auditor:
-    backend: opencode
-    backend_options:
-      model: alibaba-token-plan-cn/deepseek-v4-pro
-      disallowed_tools: [Bash, Read, Edit, Write, Glob, Grep, WebFetch, WebSearch, Task, NotebookEdit]
-  deepseek-v4-pro-zenmux:
-    backend: opencode
-    backend_options:
-      model: zenmux/deepseek/deepseek-v4-pro
-      disallowed_tools: [Bash, Read, Edit, Write, Glob, Grep, WebFetch, WebSearch, Task, NotebookEdit]
-  qwen3.8-flash:
-    backend: opencode
-    backend_options:
-      model: alibaba-token-plan-cn/qwen3.8-flash
-      disallowed_tools: [Edit, Write, NotebookEdit, Task, WebFetch, WebSearch]
-  deepseek-v4.1-flash:
-    backend: opencode
-    backend_options:
-      model: zenmux/deepseek/deepseek-v4.1-flash
-      disallowed_tools: [Edit, Write, NotebookEdit, Task, WebFetch, WebSearch]
-"""
-
 AUDITOR_YAML = """\
 role: auditor
 description: Reads how the agents talk to each other (never the task) and keeps a short list of findings in audit.md.
-model: deepseek-v4-pro-auditor
-backup: deepseek-v4-pro-zenmux
+model: qwen3.8-flash-qianwen
+backend_options:
+  disallowed_tools: [Bash, Read, Edit, Write, Glob, Grep, WebFetch, WebSearch, Task, NotebookEdit]
 audit_every: 10             # rounds between audits, plus one when the run ends (0 = only `orch audit`)
 audit_points: 5             # at most this many points per audit
 """
@@ -186,8 +151,9 @@ audit_points: 5             # at most this many points per audit
 MONITOR_YAML = """\
 role: monitor
 description: Summarizes assignments and checks progress on long-running work for the manager.
-model: qwen3.8-flash
-backup: deepseek-v4.1-flash
+model: qwen3.8-flash-qianwen
+backend_options:
+  disallowed_tools: [Edit, Write, NotebookEdit, Task, WebFetch, WebSearch]
 """
 
 def cmd_audit(a: argparse.Namespace) -> int:
@@ -224,7 +190,7 @@ def _load(path: str, check_paths: bool) -> Config:
 
 def cmd_validate(a: argparse.Namespace) -> int:
     cfg = _load(a.config, check_paths=True)
-    print(f"OK  {cfg.path}\noutput_dir: {cfg.output_dir}")
+    print(f"OK  {cfg.path}\nsettings: {settings_path()}\noutput_dir: {cfg.output_dir}")
     for m in cfg.monitors:
         flag = "" if m.enabled else "  (disabled)"
         print(f"\n● {m.name}{flag}  mode={m.controller.mode}  max_rounds={m.max_rounds}")
@@ -265,10 +231,6 @@ def _run_new_runtime(a: argparse.Namespace, cfg: Config, selected: List[Any]) ->
 
     proj = find_project(a.config)
     if proj is not None:
-        if settings_path(proj) is None:
-            rt_migrate.write_settings(proj)
-            cfg = _load(a.config, check_paths=True)
-            selected = [m for m in cfg.monitors if (m.name in a.monitor if a.monitor else m.enabled)]
         rt_migrate.backup_prompts(proj)
     migrated_files = rt_migrate.migration_files(proj) if proj is not None else []
     settings = dict(cfg.settings or {})
@@ -633,15 +595,10 @@ def _terminal_new_run(a: argparse.Namespace, run: Path) -> int:
         print(f"{run}: {name or 'the manager'} has no session yet")
         return 1
 
-    settings_data: Dict[str, Any] = {}
+    settings_data = project_settings()
     agent_yaml: Dict[str, Any] = {}
     proj = find_project(a.target) or (find_project(snap.run.workspace) if snap.run.workspace else None)
     if proj is not None:
-        from .config import project_settings
-        try:
-            settings_data = project_settings(proj)
-        except Exception:
-            settings_data = {}
         ay_path = proj / "agents" / ag.id / "agent.yaml"
         if ay_path.is_file():
             try:
@@ -719,6 +676,11 @@ def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="orch", description="Orchestrate teams of CLI coding agents.")
     ap.add_argument("--version", action="version", version=f"orch {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
+
+    from .remote_job import add_arguments, cmd_remote_job
+    p = sub.add_parser("remote-job", help="launch a registered remote job with automatic completion records")
+    add_arguments(p)
+    p.set_defaults(func=cmd_remote_job)
 
     p = sub.add_parser("init", help="write an example config, or --project: a .orch folder for this project")
     p.add_argument("path", nargs="?", default="orch.yaml", help="config file, or the project root with --project")
@@ -813,4 +775,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[List[str]] = None) -> int:
     a = build_parser().parse_args(argv)
-    return int(a.func(a) or 0)
+    try:
+        return int(a.func(a) or 0)
+    except ConfigError as exc:
+        raise SystemExit(f"config error: {exc}") from exc

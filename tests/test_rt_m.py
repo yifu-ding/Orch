@@ -91,7 +91,12 @@ class TestRuntimeChoiceAndEngine(unittest.TestCase):
             ad.mkdir(parents=True, exist_ok=True)
             (ad / "agent.yaml").write_text(f"role: {role}\nbackend: mock\n{extra}", encoding="utf-8")
         if settings_yaml:
-            (d / "settings.yaml").write_text(settings_yaml, encoding="utf-8")
+            shared = self.tmp / "settings.yaml"
+            shared.write_text(settings_yaml, encoding="utf-8")
+            patcher = patch.object(config, "SETTINGS_PATH", shared)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+            (d / "settings.yaml").write_text("models: [broken")
         return self.tmp
 
     def test_item1_REC_9_runtime_new_uses_engine_and_closes_on_ctrl_c(self):
@@ -267,26 +272,27 @@ class TestSettingsAndPromptMigration(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp()).resolve()
 
-    def test_item5_MOD_4_new_project_has_settings_yaml_and_model_refs(self):
+    def test_new_project_has_only_shared_model_refs(self):
         proj = self.tmp / "new_proj"
         proj.mkdir()
         with redirect_stdout(io.StringIO()):
             self.assertEqual(cli.main(["init", str(proj), "--project"]), 0)
         orch_dir = proj / ".orch"
-        self.assertTrue((orch_dir / "settings.yaml").is_file())
-        settings = yaml.safe_load((orch_dir / "settings.yaml").read_text(encoding="utf-8"))
+        self.assertFalse((orch_dir / "settings.yaml").exists())
+        settings = config.project_settings()
         self.assertIn("models", settings)
         for name in ("manager", "critic", "worker", "auditor", "monitor"):
             y = yaml.safe_load((orch_dir / "agents" / name / "agent.yaml").read_text(encoding="utf-8"))
             self.assertIn("model", y)
             self.assertIn(y["model"], settings["models"])
             self.assertNotIn("backend", y)
-            self.assertNotIn("backend_options", y)
+            self.assertNotIn("model", y.get("backend_options", {}))
+            self.assertNotIn("backup", y)
             self.assertNotIn("fallback", y)
         cfg = config.load_config(str(proj))
         self.assertEqual(len(cfg.monitors[0].agents), 5)
 
-    def test_item5_MOD_4_write_settings_note_migrated_and_confirm(self):
+    def test_legacy_confirmation_only_archives_recorded_files(self):
         orch_dir = self.tmp / "existing" / ".orch"
         for name, role, model_name in (("manager", "manager", "opus"), ("critic", "critic", "sonnet"), ("worker", "worker", "haiku")):
             d = orch_dir / "agents" / name
@@ -298,17 +304,20 @@ class TestSettingsAndPromptMigration(unittest.TestCase):
             )
             (d / "preference.md").write_text("old preference\n", encoding="utf-8")
 
-        mig = migrate.write_settings(orch_dir.parent)
-        self.assertTrue((orch_dir / "settings.yaml").is_file())
-        self.assertTrue((orch_dir / "migration.json").is_file())
-        self.assertTrue(mig["files"])
-        # Old files are kept on disk
+        originals = {}
+        files = []
         for name in ("manager", "critic", "worker"):
-            self.assertTrue((orch_dir / "agents" / name / "preference.md").is_file())
-            self.assertTrue((orch_dir / "agents" / name / "agent.yaml.bak").is_file())
-            y = yaml.safe_load((orch_dir / "agents" / name / "agent.yaml").read_text(encoding="utf-8"))
-            self.assertIn("model", y)
-            self.assertNotIn("backend", y)
+            rel = f"agents/{name}/agent.yaml"
+            originals[rel] = (orch_dir / rel).read_text()
+            (orch_dir / (rel + ".bak")).write_text(originals[rel])
+            files.extend([rel, f"agents/{name}/preference.md"])
+        mig = {"files": files, "originals": originals}
+        write_json(orch_dir / "migration.json", mig)
+        shared = self.tmp / "settings.yaml"
+        shared.write_text("models: {m1: {backend: mock}}")
+        patcher = patch.object(config, "SETTINGS_PATH", shared)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
         # The run shows NOTE_MIGRATED
         cfg = config.load_config(str(orch_dir.parent))
@@ -326,6 +335,10 @@ class TestSettingsAndPromptMigration(unittest.TestCase):
         # ConfirmMigration moves old lines/files to .orch/backup/<date>/
         backup_dir = migrate.confirm(orch_dir.parent, date="2026-11-26")
         self.assertEqual(backup_dir, orch_dir / "backup" / "2026-11-26")
+        self.assertFalse((orch_dir / "settings.yaml").exists())
+        self.assertEqual(shared.read_text(), "models: {m1: {backend: mock}}")
+        for rel, original in originals.items():
+            self.assertEqual((orch_dir / rel).read_text(), original)
         self.assertFalse((orch_dir / "migration.json").exists())
         for name in ("manager", "critic", "worker"):
             self.assertFalse((orch_dir / "agents" / name / "preference.md").exists())
@@ -361,7 +374,11 @@ class TestSettingsAndPromptMigration(unittest.TestCase):
     def test_item7_PRM_2_custom_prompts_moved_to_bak_once_and_worker_task_kept(self):
         orch_dir = self.tmp / "prm2" / ".orch"
         orch_dir.mkdir(parents=True)
-        (orch_dir / "settings.yaml").write_text(
+        shared = self.tmp / "settings.yaml"
+        patcher = patch.object(config, "SETTINGS_PATH", shared)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        shared.write_text(
             "runtime: new\nmodels:\n  m1: {backend: mock, backend_options: {model: mock}}\n",
             encoding="utf-8",
         )
@@ -382,8 +399,10 @@ class TestSettingsAndPromptMigration(unittest.TestCase):
         (orch_dir / "agents" / "worker" / "system_prompt.md").write_text("Worker custom task file.", encoding="utf-8")
 
         err = io.StringIO()
+        cfg = config.load_config(str(orch_dir.parent))
+        self.assertTrue((orch_dir / "agents/manager/system_prompt.md").exists())
         with redirect_stderr(err):
-            cfg = config.load_config(str(orch_dir.parent))
+            migrate.backup_prompts(orch_dir)
         self.assertIn("agents/manager/system_prompt.md.bak", err.getvalue())
         self.assertFalse((orch_dir / "agents" / "manager" / "system_prompt.md").exists())
         self.assertTrue((orch_dir / "agents" / "manager" / "system_prompt.md.bak").is_file())

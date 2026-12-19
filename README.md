@@ -7,6 +7,59 @@ A project keeps its team in `.orch/`: a **manager**, one or more **workers**, ea
 immediately, pauses at gates only where you asked to decide or approve, and records the full run under `.orch/runs/`
 with a live web dashboard.
 
+Pending milestones have a **Start** button on the dashboard to run independent milestones in parallel. Each keeps its
+own task board and approval. The manager names the review target with `<decision milestone="m3">ACCEPT</decision>`
+when several milestones are active. Automatic progression waits for all active milestones before starting the next.
+
+Worker **Details** shows a sentence explaining each background job beneath its ID. Workers write it in the user's
+language using the tool's `description` field, or a leading `# job: explanation` command comment when unavailable.
+For polling jobs the sentence includes the interval and exit condition. Explanations persist across restarts.
+
+For new remote background jobs, use the registered launcher:
+
+```sh
+orch remote-job --run-dir /absolute/current/orch/run --agent worker-1 \
+  --host H20 --cwd /absolute/project --receipt-dir /approved/data/path/orch-jobs \
+  --description 'Run one training step and save its result.' -- python3 train.py --steps 1
+```
+
+The launcher waits for Orch to acknowledge registration **before** starting SSH. It creates a unique token and
+remote directory, starts an independent Python supervisor, then returns the job ID, remote PID, receipt and log paths.
+The supervisor survives SSH disconnects, waits for the command to exit, and atomically writes `receipt.json` on
+success, failure, or a handled termination signal. Output goes to `output.log`. Python 3 is required on the remote host;
+the training script needs no changes. Worker prompts and round reminders include the exact launcher path, run and
+worker ID, so this also works from a development checkout outside the worker's working directory.
+
+Run the actual command in the foreground inside the wrapper: do not use `nohup`, `&`, or another detached launcher.
+For shell setup and pipelines, use `-- bash -lc '...'` and `set -o pipefail` where needed. Run the launcher itself in
+the foreground too; Orch already owns the background job. Choose an approved data directory for logs and receipts.
+Local launch records live under `<run>/remote-launches/<token>.json`. If SSH times out, launch is **unconfirmed**:
+the job stays registered, its completion is still checked, and the launcher never automatically retries or invents
+a completion result. Inspect the returned remote receipt/log before retrying. A machine crash or SIGKILL can prevent
+the supervisor from writing a receipt; the existing monitor remains responsible for these cases. Stopping the local
+launcher or worker does not stop this detached remote command; use the returned remote PID when stopping it explicitly.
+
+Remote jobs can finish even when their local SSH transport hangs. For existing custom launchers, manually register
+a completion file in the command:
+
+```sh
+# job: Train one step on H20 and save its result.
+# job-receipt: {"host":"H20","path":"/absolute/unique-run/receipt.json","token":"unique-job-token"}
+ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=3 H20 'python3 /absolute/unique-run/run.py'
+```
+
+The remote runner writes its receipt **after the work and cleanup finish**, including failure exits:
+`{"job_token":"unique-job-token","returncode":0,"finished":1796827242.63}`. Use a new token and directory for each job.
+Orch checks registered receipts every 60 seconds in bounded background threads. A matching completed receipt ends
+the logical job and wakes its worker once, even if the CLI still lists SSH as running. Details shows both facts and
+the last check/error. Missing, malformed, mismatched or unreachable receipts keep the job waiting. Orch does not
+terminate SSH or rerun the remote command.
+
+An existing job can be bound through `POST /api/command` with `type: WatchJobReceipt`, `id`, `job_id`, `host`, `path`
+and optional `token`. Legacy receipts without a token must have a numeric finish time after the job's start; their
+`returncode` or `exit_code` must be an integer. Bind only that job's known completion file. Bindings, results and
+wakeup receipts survive coordinator restarts.
+
 ```
             you ◀──── plan, rubric & milestone approvals, questions, pauses
              │
@@ -43,19 +96,20 @@ Workers and critics know only the manager, which they see as their user; the man
 
 ## Install and quick start
 
-Python 3.9+ and PyYAML are required, plus the CLI(s) you configure in `.orch/settings.yaml`.
+Python 3.9+ and PyYAML are required, plus the CLI(s) configured in `settings.yaml` at the root of the imported Orch checkout.
 
 ```bash
-cd Orch
-pip install -e .                      # or: pip install pyyaml  and use `python3 -m orch`
+cd ~/LocalFiles/codes/Orch-model-settings-review
+export PYTHONPATH="$PWD"
+$EDITOR settings.yaml                 # shared across all projects
+python3 -m pip install pyyaml         # also install tomli on Python < 3.11
 python3 tests/run.py                  # run the test suite
 
 cd ~/code/my-project
-orch init . --project                 # scaffolds .orch/settings.yaml and .orch/agents/*
+python3 -m orch init . --project                 # scaffolds .orch/agents/*
 $EDITOR .orch/agents/manager/goal.md
-$EDITOR .orch/settings.yaml
-orch validate                         # checks the project and prints the resolved agents
-orch run --serve --open               # starts the run and opens http://127.0.0.1:8765
+python3 -m orch validate                         # checks the project and prints the resolved agents
+python3 -m orch run --serve --open               # starts the run and opens http://127.0.0.1:8765
 ```
 
 Commands default to `./.orch`, so no path is needed when you run them from the project root.
@@ -66,7 +120,6 @@ Commands default to `./.orch`, so no path is needed when you run them from the p
 
 ```
 <project>/.orch/
-  settings.yaml                shared model list, retry_waits, fallback_cooldown
   golden.md                    (created during the run) rules, preferences and key decisions kept by the manager
   writing.md                   (optional) this project's own writing rules (papers, tables, …)
   audit-decisions.md           (optional) your notes on audit findings
@@ -79,33 +132,39 @@ Commands default to `./.orch`, so no path is needed when you run them from the p
     auditor/   agent.yaml  audit.md (written by the auditor)
 ```
 
-### `.orch/settings.yaml`
+### Shared `settings.yaml`
 
-Models are defined once in `.orch/settings.yaml` and referenced by ID in each `agent.yaml`:
+All projects use the required `settings.yaml` next to the checkout’s `orch/` package. The working directory has no
+effect on this path. `orch validate` prints the path. Orch ignores existing `.orch/settings.yaml`, `.yml` and `.json`
+files and never creates project copies. A missing or invalid shared file stops startup and validation. A failed
+reload keeps the current catalog and sessions. Each running controller needs its own **Reload settings** after edits.
+
+The file is gitignored. This example shows the IDs used by the starter templates. Keep credentials outside the file.
+
 
 ```yaml
 models:
-  opus:
+  claude-opus-5-5-zenmux:
     backend: claude
-    backend_options: {model: opus, effort: medium, permission_mode: auto, extra_args: ["--autocompact", "400k"]}
-  gpt-6.2-sol:
+    backend_options: {model: ccs-claude-zenmux--claude-opus-5-5, effort: medium, permission_mode: auto}
+  gpt-6.2-sol-openai:
     backend: codex
     backend_options: {model: gpt-6.2-sol, effort: medium}
-  claude-haiku:
+  claude-haiku-5-5-zenmux:
     backend: claude
-    backend_options: {model: haiku, effort: medium, permission_mode: auto}
-  qwen4-max-preview:
-    backend: opencode
-    backend_options: {model: alibaba-token-plan-cn/qwen4-max-preview}
-    env: {DASHSCOPE_API_KEY: "${DASHSCOPE_API_KEY}"}
-    retries: 1
+    backend_options: {model: ccs-claude-zenmux--claude-haiku-5-5, effort: medium, permission_mode: auto}
+  claude-sonnet-5-5-zenmux:
+    backend: claude
+    backend_options: {model: ccs-claude-zenmux--claude-sonnet-5-5, effort: medium, permission_mode: auto}
+  qwen3.8-flash-qianwen:
+    backend: claude
+    backend_options: {model: "ccs-claude-qianwenai--qwen3.8-flash[1M]", permission_mode: auto}
 
 retry_waits: [60, 120, 240]     # seconds before each retry on the same model (up to 5 tries)
 fallback_cooldown: 18000        # seconds (5 h) on a working backup before returning to the primary model
 ```
 
-- `models`: each entry accepts `backend`, `backend_options`, `env` (`$VARS` are expanded from your shell), and
-  `retries`.
+- `models`: each entry accepts `backend`, `backend_options`, `env` (`$VARS` are expanded from your shell), `retries`, and an optional dashboard `label`. In a running project, **Reload settings** reloads model definitions, aliases, retry settings and agent model choices. Current sessions and jobs continue.
 - `retry_waits`: wait durations before retrying a transient API failure on the same model, before trying the
   agent's backups in order. Billing errors and missing CLIs skip straight to a backup that avoids them.
 - `fallback_cooldown`: how long an agent stays on a backup that succeeded before automatically returning to its main
@@ -119,8 +178,7 @@ Each agent file selects its role and models from `settings.yaml`:
 # .orch/agents/manager/agent.yaml
 role: manager
 description: Owns the milestones and the rubric; reports to me.
-model: opus
-backup: codex-astra
+model: claude-opus-5-5-zenmux
 goal_file: goal.md          # only the manager reads the goal
 max_rounds: 400             # worker replies across the run (safety cap)
 approve_plan: true          # wait for my OK on the milestone plan
@@ -134,16 +192,14 @@ approve_milestones: true    # and after each milestone the manager accepts
 # .orch/agents/critic/agent.yaml
 role: critic
 description: Turns milestones into instructions and reviews every change.
-model: gpt-6.2-sol
-backup: claude-haiku, qwen4-max-preview   # backups, tried in order
+model: gpt-6.2-sol-openai
 ```
 
 ```yaml
 # .orch/agents/worker/agent.yaml
 role: worker
 description: Does the work in the repository.
-model: claude-haiku
-backup: deepseek-v4-pro, glm-5.3
+model: claude-haiku-5-5-zenmux
 fresh_session: compact      # each milestone: summarise in place (milestone = new session; never = keep)
 ```
 
@@ -164,11 +220,11 @@ project has a hand-edited `system_prompt.md` for one of those roles, Orch moves 
 system prompts (read again for each new session; HTML comments are left out). `writing:` in the manager's
 `agent.yaml` names another file, or `off`.
 
-When an existing project without `.orch/settings.yaml` is started, Orch extracts its agent models into
-`.orch/settings.yaml` and keeps the original files until you confirm the migration on the dashboard.
+Existing inline agent options are preserved. For projects that used private model IDs, add the corresponding
+entries to the shared file before starting. Check each agent’s `model` and `backup` IDs with `orch validate`.
 
-A single YAML file with top-level `models:` and `monitors:` (see `orch init orch.yaml` / `orch/example_config.yaml`)
-is also supported for running one or more managed teams from a single config file.
+A single workflow file with top-level `monitors:` (see `orch init orch.yaml` / `orch/example_config.yaml`)
+uses the same shared settings. Its top-level catalog, aliases and retry policy are ignored.
 
 ## Running and resuming
 
@@ -203,6 +259,16 @@ Start the dashboard with `orch run --serve [--open]` or inspect saved runs any t
   and waiting messages. Milestone cards are at the top; the picked milestone's details and checklist fold below them.
   Messages appear newest first, one line per agent output (opened, it lists each message that output sent, with its
   recipient and status), filtered by one chip per agent.
+- **View Report**: read one Markdown report per milestone, including Adjustable Media v2 captions, image
+  sizing and side-by-side layouts. The viewer reads `reports/<run-id>/<milestone-id>.md` in the workspace.
+  It also recognizes existing files in `subpages/` or `reports/` named after a milestone or its unique title
+  prefix, followed by `-实验报告.md`, `-报告.md` or `-report.md`. Keep referenced images inside the workspace.
+  Any milestone without a report offers **Generate Report**, even before work starts. The report covers
+  progress to date without starting work or changing milestone status. Edit the request before clicking;
+  the manager asks the responsible worker to collect existing results using the report skill and the paired
+  critic to review only layout and style. For an existing report, use **Ask for changes** to send instructions
+  through the manager to the original worker. The worker edits the same file. If the report changed since you
+  opened it, refresh and review the latest version before resubmitting. Use **Refresh** to load the finished file.
 - **Chat and discussions**:
   - Chatting with the **manager** or **critic** opens a **discussion**: while it is open the agent talks only with
     you, and what it writes to others is not sent. When you click **Apply**, it writes the others what you agreed;
@@ -215,9 +281,25 @@ Start the dashboard with `orch run --serve [--open]` or inspect saved runs any t
 - **Add and close workers**: add, close, reopen, or delete workers on the dashboard. Reopening a worker resumes its
   saved session. Closing or deleting a worker with a running job asks whether to let the job finish or stop it.
 - **Model switch**: open the model window for any agent to pick a backend, provider, model, and effort from
-  `.orch/settings.yaml`, or switch to one of its backups. Orch smoke-tests the choice in a temporary session first,
+  the shared `settings.yaml`, or switch to one of its backups. Orch smoke-tests the choice in a temporary session first,
   switches when the agent is idle (or forces a switch on request), updates `agent.yaml`, and either continues the
   session (when `backend` and `*_BASE_URL` match) or writes a short handover into a new session.
+  The same window edits the ordered backup list and each backup's effort. Add or remove entries and select
+  **Save** to persist them without changing the current session. **Test connection** runs only on click,
+  shows its result on that entry, and never prevents saving. Effort overrides are stored in `backup_efforts`.
+  **probe** discovers the selected model's effort levels. Until a successful probe, the full
+  list is gray and marked **Effort levels are not validated**. Validated models offer only discovered levels;
+  results persist per model and provider route in `.orch/effort-probes.yaml`, including across controller restarts.
+  Gemini effort suffixes are shown separately in the picker and reassembled for the CLI. Discovery reads model
+  metadata without generating text when available. Anthropic-compatible routes without effort metadata use small
+  parameter probes capped at one output token each; network, authentication, and quota failures do not validate
+  or erase capabilities. If a route accepts an invalid control value, Orch still tests every candidate and saves
+  an **Accepted / Rejected** table. These completed probes show selectable levels compatible with the CLI, while
+  explaining that successful requests do not confirm that the effort setting takes effect. Acceptance results
+  persist too; they are not labeled as verified capabilities.
+  Probes run in the controller's background and continue after closing the model window or refreshing the page.
+  Their progress and results appear when the window is reopened. Claude routes also inherit the Claude user,
+  project, local and explicitly selected settings, including CC Switch proxy addresses.
 - **Terminal take-over**: copies `orch terminal <project> <agent>` to open the agent's live session in your terminal
   with its model, effort, and system prompt. Orch holds incoming messages while the terminal is open, shows the
   waiting message count on the dashboard, and provides a take-back button. Taking over the manager or critic opens a

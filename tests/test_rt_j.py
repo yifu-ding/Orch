@@ -70,6 +70,19 @@ class TestServer(unittest.TestCase):
         self.srv.server_close()
         self.tmp.cleanup()
 
+    def test_team_status_reads_updates_and_refuses_missing_or_symlink(self):
+        path = Path(self.tmp.name) / "status.md"
+        self.assertEqual(call(self.port, "GET", "/api/team-status")[0], 404)
+        for text in ("# Team status\n\n## Worker 1\n- Status: Writing\n",
+                     "# Team status\n\n## Worker 1\n- Status: Idle\n"):
+            path.write_text(text)
+            self.assertEqual(call(self.port, "GET", "/api/team-status"), (200, {"text": text}))
+        path.unlink()
+        target = Path(self.tmp.name) / "private.md"
+        target.write_text("private")
+        path.symlink_to(target)
+        self.assertEqual(call(self.port, "GET", "/api/team-status")[0], 404)
+
     def test_UI_1_state_has_agents_rev_shown_and_no_rendered(self):
         s, st = call(self.port, "GET", "/api/state")
         self.assertEqual(s, 200)

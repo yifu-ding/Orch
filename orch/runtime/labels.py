@@ -115,7 +115,12 @@ def parse(text: str, role: Role) -> Reply:
     text = clean(text)
     reply = Reply(text=text, untagged=text.strip())
     if role == Role.MONITOR:
-        first = next((ln for ln in text.splitlines() if ln.strip()), "")
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        # Some monitors put a presentation-only heading before the explicit status.
+        # Do not search the evidence prose: it may mention a stopped or quiet job.
+        if lines and re.fullmatch(r"#{1,6}\s+(?:status|health(?:\s+check)?)\s*#*", lines[0], re.I):
+            lines = lines[1:]
+        first = lines[0] if lines else ""
         m = _HEALTH.search(first)
         reply.health = Health(re.sub(r"[-_ ]", "_", m.group(1).lower())) if m else None
     names = LABELS.get(role)
@@ -159,6 +164,7 @@ def _read(reply: Reply, name: str, attrs: Dict[str, str], body: str) -> Optional
         if word not in [d.value for d in Decision]:
             return Problem.BAD_VALUE
         reply.decision = Decision(word)
+        reply.decision_milestone = attrs.get("milestone", "").strip()
     elif name == "score":
         m = re.fullmatch(r"\s*(\d+(?:[.,]\d+)?)\s*(?:/\s*5)?\s*", body)
         if not m:

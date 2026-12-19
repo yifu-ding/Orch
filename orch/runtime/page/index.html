@@ -6,6 +6,7 @@
 <title>Orch dashboard</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="reports.css">
 </head>
 <body>
 <a class="skip" href="#msgs-h">Skip to messages</a>
@@ -13,12 +14,16 @@
  <header>
   <div class="run-heading"><h1 id="title">Orch dashboard</h1><span id="runstate"></span></div>
   <div class="header-actions" id="header-actions">
+   <button id="mutebtn" type="button" class="quiet sound-button" aria-haspopup="dialog" title="Notification sounds">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4Z"/><path id="sound-waves" d="M15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/><path id="sound-slash" d="m3 3 18 18" hidden/></svg>Sound
+   </button>
    <button id="nightbtn" type="button" class="quiet" aria-pressed="false" title="The manager answers questions on its own and records its choices">Night mode</button>
    <button id="runsbtn" type="button" class="quiet" title="Read the records of previous runs">Earlier runs</button>
    <button id="stopbtn" type="button" class="quiet danger-text">Stop agents</button>
+   <button id="reloadsettingsbtn" type="button" class="quiet" title="Reload the shared settings.yaml and this project’s agent choices">Reload settings</button>
    <button id="updatebtn" type="button" class="quiet" title="Take in the new version of Orch and restart it; the agents carry on">Update</button>
    <button class="icon" id="themebtn" type="button" title="Switch between light and dark" aria-label="Switch between light and dark">◐</button>
-   <button class="pri" id="talkbtn" type="button" aria-haspopup="dialog" aria-expanded="false">Talk<span id="talkbadge"></span></button>
+   <button class="pri" id="talkbtn" type="button" aria-haspopup="dialog" aria-expanded="false" title="Open the manager's full-screen conversation">Full Screen<span id="talkbadge"></span></button>
   </div>
  </header>
  <div id="lost" class="banner lost" role="alert" hidden>Connection lost. Trying again&hellip;</div>
@@ -28,11 +33,11 @@
   <div id="notices" role="status"></div>
   <div class="workspace" id="workspace">
     <section class="card progress-card" aria-labelledby="prog-h">
-     <div class="section-head"><h2 id="prog-h">Milestones</h2><button type="button" class="link" id="changems">Change milestones</button></div>
+     <div class="section-head"><h2 id="prog-h">Milestones</h2><span class="grow"></span><button type="button" class="link" id="openreports" aria-haspopup="dialog">View Report ↗</button><button type="button" class="link" id="opentaskflow">Task flow ↗</button><button type="button" class="link" id="changems">Change milestones</button></div>
      <div id="progress"></div>
     </section>
     <aside class="card team-card" aria-labelledby="team-h">
-     <div class="section-head"><h2 id="team-h">Team</h2><span class="grow"></span><button class="link" type="button" id="teamcards" aria-controls="team">Expand all</button><button class="link" type="button" id="addworker">Add agent</button>
+     <div class="section-head"><h2 id="team-h">Team</h2><button class="link" type="button" id="teamstatus" aria-haspopup="dialog" aria-controls="status-panel talk-status-view" aria-expanded="false" title="Open the team status board">Status</button><span class="grow"></span><button class="link" type="button" id="teamcards" aria-controls="team">Expand all</button><button class="link" type="button" id="addworker">Add agent</button>
       <button class="icon fold" type="button" id="teamfold" aria-controls="team" aria-expanded="true">›</button></div>
      <div id="team" class="team"></div>
      <button type="button" class="link" id="trash">Trash</button>
@@ -63,13 +68,18 @@
 </div>
 
 <div id="talk" hidden>
- <div class="win" role="dialog" aria-modal="true" aria-labelledby="talk-h">
+ <div class="win" id="talkwindow" role="dialog" aria-modal="true" aria-labelledby="talk-h">
   <div class="talk-top"><h2 id="talk-h">Talk to</h2><select id="talkwho" class="sm" aria-label="Who to talk to"></select>
-   <button type="button" class="sm" id="sidechat" aria-pressed="false">Side chat</button><span class="grow"></span><span id="talkacts" class="acts"></span><button type="button" class="sm" id="talkclose" title="Close Talk and end its side chats" aria-label="Close">Close</button></div>
+   <button type="button" class="sm" id="sidechat" aria-pressed="false">Side chat</button>
+   <span class="grow"></span><span id="talkacts" class="acts"></span><button type="button" class="sm" id="talkfullscreen" aria-pressed="false" title="Expand Talk and keep Team visible">Full Screen</button><button type="button" class="sm" id="talkclose" title="Close Talk and end its side chats" aria-label="Close">Close</button></div>
   <div id="talkinfo"></div>
+  <section id="talk-status-view" aria-label="Team status" hidden>
+   <p id="talk-status-notice" role="status"></p>
+   <div id="talk-status-content" role="region" aria-label="Team status" tabindex="0"></div>
+  </section>
   <div id="talklog" tabindex="0" aria-live="polite"></div>
   <small id="talkstatus" role="status"></small>
-  <div class="talk-compose">
+  <div class="talk-compose" id="talk-compose">
    <textarea id="talkin" rows="1" placeholder="Write here. Enter sends, Shift+Enter adds a line." aria-label="Your message"></textarea>
    <button type="button" class="pri" id="talksend" aria-label="Send" title="Send"><span aria-hidden="true">↑</span></button>
    <span id="talkresize" role="separator" tabindex="0" aria-orientation="horizontal" aria-controls="talkin" aria-label="Resize message box" aria-valuenow="0" title="Drag up to enlarge, or use the arrow keys"></span>
@@ -77,10 +87,18 @@
  </div>
 </div>
 
+<dialog id="status-panel" aria-labelledby="status-heading">
+ <div class="section-head"><h2 id="status-heading">Team status</h2><button type="button" id="status-close">Close</button></div>
+ <p id="status-notice" role="status"></p>
+ <div id="status-content" role="region" aria-labelledby="status-heading" tabindex="0"></div>
+</dialog>
 <dialog id="dlg" aria-labelledby="dlg-h"><h3 id="dlg-h"></h3><div id="dlg-b"></div><div class="acts" id="dlg-a"></div></dialog>
 <dialog id="dlg2" aria-labelledby="dlg-h2"><h3 id="dlg-h2"></h3><div id="dlg-b2"></div><div class="acts" id="dlg-a2"></div></dialog>
 <div id="toast" role="status" aria-live="polite"></div>
 <script src="logic.js"></script>
+<script src="taskflow.js"></script>
+<script src="report-markdown.js"></script>
+<script src="reports.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

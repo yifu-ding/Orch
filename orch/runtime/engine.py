@@ -5,9 +5,10 @@ import hashlib
 import json
 import logging
 import os
+import re
 import threading
 import time
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
@@ -17,9 +18,11 @@ from typing import Any, Callable, Dict, Iterable, Optional, Sequence, Union
 
 import yaml
 
-from ..config import ConfigError
+from ..config import ConfigError, SETTINGS_KEYS, project_settings, settings_path
+from ..recorder import agent_lock
 from . import contracts as C
 from . import recovery, routing, golden, labels, milestones, models, reminders, texts
+from . import remote_jobs, efforts, connections, connection_probe
 from .adapters.base import AdapterError, ProcessNotRunning
 from .adapters.agy import AgyAdapter
 from .adapters.claude import surviving_shell_jobs
@@ -55,10 +58,19 @@ class Engine:
         self._audit_final = False  # the last audit started while the run was finished
         self._smoke_stop = threading.Event()
         self._smokes = set()
+        self._connection_slots = threading.BoundedSemaphore(3)
+        self._effort_slots = threading.BoundedSemaphore(3)
+        self._effort_jobs: Dict[str, Dict[str, Any]] = {}
+        self._effort_job_models: Dict[str, str] = {}
+        self._connection_jobs: Dict[str, Dict[str, Any]] = {}
+        self._connection_job_models: Dict[str, str] = {}
         self._pending_sends = {}
         self._attempted = set()
         self._awaiting_turn = set()
         self._last_jobs = {}
+        self._receipt_results: SimpleQueue = SimpleQueue()
+        self._receipt_inflight = {}
+        self._receipt_pool: Optional[ThreadPoolExecutor] = None
         self._closing_workers = set()
         self._opening = set()
         self._status_markdown = None
@@ -69,6 +81,7 @@ class Engine:
         self._last_tick = clock.now()
         self.tick_s = settings.get("tick_s", 5)
         self.jobs_check_s = settings.get("jobs_check_s", 60)
+        self._aliases_stamp: Optional[int] = None  # mtime of the settings file whose model_aliases are applied
 
     def start(self, snap_or_none: Optional[C.Snapshot], goal: str = "", *, side_role: Optional[C.Role] = None) -> None:
         """`goal`: the monitor's goal from its config. A saved run that began with no goal takes it now, as long as
@@ -93,9 +106,21 @@ class Engine:
             self._pending_sends.clear()
             self._attempted.clear()
             self._last_jobs.clear()
+            self._receipt_results = SimpleQueue()
+            self._receipt_inflight.clear()
             self._last_tick = self.clock.now()
             try:
+                # CLI start and resume both supply a freshly validated checkout configuration.
+                if self.settings.get("models") and not saved.run.side_chat:
+                    updated = self._retry_settings(saved.settings, self.settings)
+                    if updated != saved.settings:
+                        self.store.configure(settings=updated)
+                if not saved.run.side_chat:
+                    models.set_model_aliases(self.settings.get("model_aliases"))
+                self._aliases_stamp = settings_path().stat().st_mtime_ns
                 self._recover()
+                if snap_or_none is None:
+                    self._refresh_agent_choices()
             except BaseException:
                 self.close()
                 raise
@@ -111,13 +136,208 @@ class Engine:
                         except (OSError, StoreError, RuntimeError, ValueError, KeyError) as exc:
                             LOG.warning("Could not reopen side chat for %s: %s", a.id, type(exc).__name__)
 
-    def _fill_catalog(self) -> None:
-        """MOD-1, 2: the models of the settings for the page now; their effort levels as each CLI lists them come later,
-        from a background thread (a CLI may take seconds to answer, or not answer)."""
-        if not (self.settings or {}).get("models"):
+    @staticmethod
+    def _retry_settings(current: C.Settings, settings: Dict[str, Any]) -> C.Settings:
+        defaults = C.Settings()
+        return replace(current, retry_waits=list(settings.get("retry_waits", defaults.retry_waits)),
+                       return_after=float(settings.get("fallback_cooldown", defaults.return_after)))
+
+    def _reload_model_aliases(self) -> None:
+        """Keep watching the shared alias map between explicit catalog reloads."""
+        try:
+            stamp = settings_path().stat().st_mtime_ns
+            if stamp == self._aliases_stamp:
+                return
+            aliases = project_settings().get("model_aliases")
+        except (OSError, ConfigError) as exc:
+            LOG.warning("Could not reload model aliases: %s", exc)
             return
-        self.store.configure(catalog=models.catalog(self.settings, {}))
-        backends = sorted({str(e.get("backend") or "") for e in (self.settings.get("models") or {}).values()
+        models.set_model_aliases(aliases or {})
+        self._aliases_stamp = stamp
+
+    def _refresh_agent_choices(self) -> None:
+        """Read configured main and backup choices without switching the active sessions."""
+        snap = self.store.snapshot()
+        if not snap.run.workspace or not self.settings.get("models"):
+            return
+        for agent in snap.agents.values():
+            path = self._agent_yaml(agent.id)
+            if not path.is_file():
+                continue
+            try:
+                data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+                if not isinstance(data, dict):
+                    raise ConfigError("Expected an agent configuration mapping")
+                choices = models.choices(self.settings, data)
+            except (OSError, ValueError, ConfigError, yaml.YAMLError) as exc:
+                LOG.warning("Could not reload model choices for %s: %s", agent.id, type(exc).__name__)
+                continue
+            if C.to_dict(choices) != C.to_dict(agent.choices):
+                self.store.set_agent(agent.id, choices=choices)
+
+    def _reload_model_settings(self) -> Dict[str, Any]:
+        """Validate the new files before publishing any changes to the live model list."""
+        snap = self.store.snapshot()
+        if snap.run.side_chat:
+            return {"ok": False, "shown": "Reload settings on the main board."}
+        try:
+            raw = project_settings()
+            settings = {k: v for k, v in self.settings.items() if k not in SETTINGS_KEYS}
+            settings.update(raw)
+            catalog = self._effort_catalog(settings, {})
+            current_models, next_models = models.catalog_choices(self.settings), models.catalog_choices(settings)
+            choices = {}
+            for agent in snap.agents.values():
+                if agent.lifecycle == C.Lifecycle.DELETED:
+                    continue
+                # A running or pending choice must still be resolvable when its CLI reconnects.
+                active = (agent.choice, agent.queued_model, agent.switch.target if agent.switch else None)
+                for choice in active:
+                    if not choice or choice.model_id not in current_models:
+                        continue
+                    old, new = current_models[choice.model_id], next_models.get(choice.model_id)
+                    if not new or (old.provider, old.model, old.session_key) != (new.provider, new.model, new.session_key):
+                        raise ConfigError(f"{agent.id} is using or switching to {choice.model_id}. "
+                                          "Switch to another model before removing it or changing its route.")
+                path = self._agent_yaml(agent.id)
+                if snap.run.workspace and path.is_file():
+                    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+                    if not isinstance(data, dict):
+                        raise ConfigError(f"{agent.id}: expected an agent configuration mapping")
+                    choices[agent.id] = models.choices(settings, data)
+            modules = [import_module(f".{module.name}", __package__).module(settings)
+                       if module.name in ("models", "workers") else module for module in self.modules]
+        except yaml.YAMLError as exc:
+            mark = getattr(exc, "problem_mark", None)
+            where = f" at line {mark.line + 1}" if mark else ""
+            return {"ok": False, "shown": f"Invalid YAML{where}. The existing models are still in use."}
+        except ConfigError as exc:
+            return {"ok": False, "shown": C.redact(str(exc))}
+        except (OSError, ValueError, TypeError) as exc:
+            return {"ok": False, "shown": f"Model settings could not be loaded ({type(exc).__name__})."}
+        self.store.configure_models(catalog, choices, self._retry_settings(snap.settings, settings))
+        models.set_model_aliases(settings.get("model_aliases") or {})
+        self.settings, self.modules = settings, modules
+        self._fill_catalog(publish=False)
+        return {"ok": True, "shown": f"Reloaded {len(catalog)} shared models."}
+
+    def _backup_choice(self, agent: str, model_id: str, effort: str) -> C.Choice:
+        snap = self.store.snapshot()
+        a = snap.agents.get(agent)
+        if a is None or not a.is_open:
+            raise ConfigError("This agent is no longer open.")
+        if not model_id or model_id not in models.catalog_choices(self.settings):
+            raise ConfigError("Choose a listed model.")
+        choice = models.module(self.settings).target(snap, a, C.ChooseModel(
+            agent, self.clock.now(), model_id=model_id, effort=effort))
+        if choice is None:
+            raise ConfigError("Choose a listed model and a supported effort.")
+        return choice
+
+    def _save_backups(self, cmd: C.SaveBackups) -> Dict[str, Any]:
+        try:
+            path = self._agent_yaml(cmd.agent)
+            text = path.read_text(encoding="utf-8")
+            current = models.choices(self.settings, yaml.safe_load(text) or {})
+            base = [{"model_id": c.model_id, "effort": c.effort} for c in current[1:]]
+            if base != cmd.base:
+                raise ConfigError("Backups changed. Reopen the model window before saving.")
+            if len(cmd.backups) > 30:
+                raise ConfigError("Use at most 30 backup models.")
+            entries = []
+            for item in cmd.backups:
+                c = self._backup_choice(cmd.agent, item.get("model_id", ""), item.get("effort", ""))
+                if c.model_id in {b["model_id"] for b in entries}:
+                    raise ConfigError("Each backup model can only appear once.")
+                entries.append({"model_id": c.model_id, "effort": c.effort})
+            updated = models.with_backups(text, entries)
+            choices = models.choices(self.settings, yaml.safe_load(updated) or {})
+            self._write(path, updated)
+            self.store.set_agent(cmd.agent, choices=choices)
+            return {"ok": True, "shown": "Backups saved.", "data": {"backups": entries}}
+        except (OSError, ConfigError, ValueError, TypeError, AttributeError, yaml.YAMLError) as exc:
+            return {"ok": False, "shown": C.redact(str(exc))}
+
+    def _copy_backups(self, cmd: C.CopyBackups) -> Dict[str, Any]:
+        try:
+            with self._lock:
+                snap = self.store.snapshot()
+                source = snap.agents.get(cmd.agent)
+                if source is None or source.lifecycle == C.Lifecycle.DELETED:
+                    raise ConfigError("The source agent is no longer available.")
+                if (not cmd.targets or len(cmd.targets) != len(set(cmd.targets)) or cmd.agent in cmd.targets
+                        or len(cmd.targets) > len(snap.agents)):
+                    raise ConfigError("Choose other agents to apply the backups to.")
+                if len(cmd.backups) > 30:
+                    raise ConfigError("Use at most 30 backup models.")
+                prepared, choices = [], {}
+                module = models.module(self.settings)
+                for aid in cmd.targets:
+                    target = snap.agents.get(aid)
+                    if target is None or target.lifecycle == C.Lifecycle.DELETED:
+                        raise ConfigError("A selected agent is no longer available.")
+                    path = self._agent_yaml(aid)
+                    text = path.read_text(encoding="utf-8")
+                    current = models.choices(self.settings, yaml.safe_load(text) or {})
+                    base = [{"model_id": c.model_id, "effort": c.effort} for c in current[1:]]
+                    if aid not in cmd.bases or base != cmd.bases[aid]:
+                        raise ConfigError(f"Backups changed for {aid}. Reopen the model window before applying.")
+                    entries = []
+                    for item in cmd.backups:
+                        mid, effort = item.get("model_id", ""), item.get("effort", "")
+                        choice = module.target(snap, target, C.ChooseModel(aid, self.clock.now(), model_id=mid, effort=effort)) if mid else None
+                        if choice is None or mid in {c["model_id"] for c in entries}:
+                            raise ConfigError("Choose unique listed backup models and accepted effort levels.")
+                        entries.append({"model_id": mid, "effort": effort})
+                    updated = models.with_backups(text, entries)
+                    choices[aid] = models.choices(self.settings, yaml.safe_load(updated) or {})
+                    prepared.append((path, text, updated))
+                written = []
+                try:
+                    for path, before, after in prepared:
+                        self._write(path, after)
+                        written.append((path, before))
+                    self.store.configure_models(snap.catalog, choices)
+                except Exception:
+                    for path, before in reversed(written):
+                        self._write(path, before)
+                    raise
+                return {"ok": True, "shown": f"Backups applied to {len(cmd.targets)} agents.",
+                        "data": {"targets": cmd.targets, "backups": cmd.backups}}
+        except (OSError, ConfigError, ValueError, TypeError, AttributeError, yaml.YAMLError) as exc:
+            return {"ok": False, "shown": C.redact(str(exc))}
+
+    def test_model_connection(self, cmd: C.TestModelConnection) -> Dict[str, Any]:
+        """Run a short probe outside the event loop and outside the agent's active session."""
+        if not self._connection_slots.acquire(blocking=False):
+            return {"ok": False, "shown": "Three connection tests are already running. Try again shortly."}
+        try:
+            with TemporaryDirectory(prefix="connection-", dir=self.run_dir) as folder:
+                with self._lock:
+                    choice = self._backup_choice(cmd.agent, cmd.model_id, cmd.effort)
+                    spec = self._spec(cmd.agent, choice, None, Path(folder))
+                    spec = C.AgentSpec(spec.agent, spec.role, spec.choice, spec.cwd,
+                                       "Reply with OK. Do not use tools.", spec.run_dir)
+                    factory = self.factories.get(choice.backend)
+                if factory is None:
+                    raise ConfigError(f"No adapter for {choice.backend}.")
+                result = connection_probe.run(spec, self._smoke_stop)
+                shown = "Connection successful." if result.ok else C.redact(result.why)
+                self._save_connection_result(choice, cmd.model_id, result.ok, shown)
+                return {"ok": result.ok, "shown": shown, "model_id": cmd.model_id, "effort": choice.effort}
+        except Exception as exc:
+            return {"ok": False, "shown": C.redact(str(exc))}
+        finally:
+            self._connection_slots.release()
+
+    def _fill_catalog(self, *, publish: bool = True) -> None:
+        """Publish the models now and look up available effort levels in the background."""
+        settings = self.settings
+        if not (settings or {}).get("models"):
+            return
+        if publish:
+            self.store.configure(catalog=self._effort_catalog(settings, {}))
+        backends = sorted({str(e.get("backend") or "") for e in (settings.get("models") or {}).values()
                            if isinstance(e, dict)} & set(self.factories))
         if not backends or self.settings.get("list_models", True) is False:
             return
@@ -130,11 +350,143 @@ class Engine:
                 except Exception as exc:  # a CLI that cannot list: its models keep the settings' effort
                     LOG.info("could not list the models of %s: %s", b, exc)
             try:
-                if not self._closed:
-                    self.store.configure(catalog=models.catalog(self.settings, listed))
+                with self._lock:
+                    if not self._closed and self.settings is settings:
+                        self.store.configure(catalog=self._effort_catalog(settings, listed))
             except Exception as exc:
                 LOG.info("could not save the model list: %s", exc)
         threading.Thread(target=listing, name="orch-models", daemon=True).start()
+
+    def _effort_catalog(self, settings: Dict[str, Any], listed: Dict[str, Any]) -> list:
+        workspace = Path(self.store.snapshot().run.workspace)
+        choices = models.catalog_choices(settings)
+        return connections.overlay(efforts.overlay(models.catalog(settings, listed), choices, workspace),
+                                   choices, workspace)
+
+    def _overlay_catalog(self, catalog: list) -> list:
+        """Add saved effort and connection results to an already published catalog."""
+        workspace = Path(self.store.snapshot().run.workspace)
+        choices = models.catalog_choices(self.settings)
+        return connections.overlay(efforts.overlay(catalog, choices, workspace), choices, workspace)
+
+    def _save_connection_result(self, choice: C.Choice, model_id: str, ok: bool, detail: str) -> None:
+        """Keep the result by route so a reopened dialog shows it without testing again."""
+        try:
+            workspace = Path(self.store.snapshot().run.workspace)
+            route = efforts.identity(efforts.effective_choice(choice, workspace))
+            with self._lock:
+                if self._closed:
+                    return
+                with agent_lock(workspace / ".orch", "connection-tests"):
+                    connections.record(workspace, route, ok=ok, detail=detail, model_id=model_id,
+                                       effort=choice.effort, checked_at=time.time())
+                self.store.configure(catalog=self._overlay_catalog(self.store.snapshot().catalog))
+        except (OSError, ValueError, TypeError) as exc:
+            LOG.info("could not save the connection test of %s: %s", model_id, exc)
+
+    def probe_model_efforts(self, model_id: str, expected_route: str = "") -> Dict[str, Any]:
+        if not self._effort_slots.acquire(blocking=False):
+            return {"ok": False, "shown": "Three effort probes are already running. Try again shortly."}
+        try:
+            with self._lock:
+                choice = models.catalog_choices(self.settings).get(model_id)
+                if choice is None:
+                    return {"ok": False, "shown": "Choose a listed model."}
+                factory = self.factories.get(choice.backend)
+                workspace = Path(self.store.snapshot().run.workspace)
+                choice = efforts.effective_choice(choice, workspace)
+                if expected_route and efforts.identity(choice) != expected_route:
+                    return {"ok": False, "shown": "The model route changed before probing started. Try again."}
+            if factory is None:
+                return {"ok": False, "shown": "No adapter for this model."}
+            record = {**efforts.discover(choice, factory), "checked_at": time.time()}
+            with self._lock:
+                current = models.catalog_choices(self.settings).get(model_id)
+                current = efforts.effective_choice(current, workspace) if current else None
+                if self._closed or current is None or efforts.identity(current) != efforts.identity(choice):
+                    return {"ok": False, "shown": "The model route changed during probing. Try again."}
+                efforts.cache_path(workspace).parent.mkdir(parents=True, exist_ok=True)
+                with agent_lock(workspace / ".orch", "effort-probes"):
+                    cache = efforts.read_cache(workspace)
+                    cache[efforts.identity(choice)] = record
+                    self._write(efforts.cache_path(workspace), yaml.safe_dump(cache, sort_keys=True))
+                catalog = self._overlay_catalog(self.store.snapshot().catalog)
+                self.store.configure(catalog=catalog)
+            if not record.get("validated"):
+                accepted = ", ".join(record.get("accepted_levels", record["levels"])) or "none"
+                shown = f"Probe completed. Accepted values: {accepted}. Effort effect is unconfirmed."
+            else:
+                shown = "Effort levels validated." if record["levels"] else "This model has no selectable effort levels."
+            return {"ok": True, "shown": shown,
+                    "catalog": C.to_dict(catalog), "probe": record}
+        except Exception as exc:
+            # Do not return provider responses: they can contain addresses or credentials.
+            LOG.info("effort probe failed for %s (%s)", model_id, type(exc).__name__)
+            detail = str(exc) if isinstance(exc, ValueError) else "Could not retrieve effort levels. Check the connection and try again."
+            return {"ok": False, "shown": C.redact(detail)}
+        finally:
+            self._effort_slots.release()
+
+    def start_effort_probe(self, model_id: str) -> Dict[str, Any]:
+        """Acknowledge immediately; the worker and its saved result outlive any browser dialog."""
+        with self._lock:
+            choice = models.catalog_choices(self.settings).get(model_id)
+            if self._closed or choice is None:
+                return {"ok": False, "shown": "Choose a listed model in a running controller."}
+            try:
+                workspace = Path(self.store.snapshot().run.workspace)
+                route = efforts.identity(efforts.effective_choice(choice, workspace))
+            except ValueError as exc:
+                return {"ok": False, "shown": str(exc)}
+            existing = self._effort_jobs.get(route)
+            self._effort_job_models[model_id] = route
+            if existing and existing["status"] == "running":
+                return {"ok": True, "job": dict(existing)}
+            if sum(j["status"] == "running" for j in self._effort_jobs.values()) >= 3:
+                return {"ok": False, "shown": "Three effort probes are already running. Try again shortly."}
+            job = {"id": os.urandom(12).hex(), "model_id": model_id, "status": "running", "started_at": time.time(),
+                   "shown": "Probing in the background. You can close this window."}
+            self._effort_jobs[route] = job
+
+        def work() -> None:
+            reply = self.probe_model_efforts(model_id, expected_route=route)
+            with self._lock:
+                job.update(status="succeeded" if reply.get("ok") else "failed", finished_at=time.time(),
+                           shown=reply.get("shown", "Could not complete the effort probe."))
+
+        threading.Thread(target=work, name="orch-effort-probe", daemon=True).start()
+        return {"ok": True, "job": dict(job)}
+
+    def start_connection_test(self, agent: str, model_id: str, effort: str) -> Dict[str, Any]:
+        """Acknowledge immediately; the test and its saved result outlive any browser dialog."""
+        with self._lock:
+            if self._closed:
+                return {"ok": False, "shown": "Connection tests require a running controller."}
+            try:
+                choice = self._backup_choice(agent, model_id, effort)
+                workspace = Path(self.store.snapshot().run.workspace)
+                route = efforts.identity(efforts.effective_choice(choice, workspace))
+            except (ConfigError, ValueError) as exc:
+                return {"ok": False, "shown": str(exc)}
+            self._connection_job_models[model_id] = route
+            existing = self._connection_jobs.get(route)
+            if existing and existing["status"] == "running":
+                return {"ok": True, "job": dict(existing)}
+            if sum(j["status"] == "running" for j in self._connection_jobs.values()) >= 3:
+                return {"ok": False, "shown": "Three connection tests are already running. Try again shortly."}
+            job = {"id": os.urandom(12).hex(), "model_id": model_id, "status": "running",
+                   "started_at": time.time(),
+                   "shown": "Testing in the background. You can close this window."}
+            self._connection_jobs[route] = job
+
+        def work() -> None:
+            reply = self.test_model_connection(C.TestModelConnection(agent=agent, model_id=model_id, effort=effort))
+            with self._lock:
+                job.update(status="succeeded" if reply.get("ok") else "failed", finished_at=time.time(),
+                           shown=reply.get("shown", "Could not complete the connection test."))
+
+        threading.Thread(target=work, name="orch-connection-test", daemon=True).start()
+        return {"ok": True, "job": dict(job)}
 
     def _recover(self) -> None:
         # Attach first so replayed process operations can act on the saved CLI. Replay its output after pending facts.
@@ -146,12 +498,15 @@ class Engine:
                     adapter = self._make_adapter(agent.id, choice)
                     prompt = texts.system_prompt(self.store.snapshot(), agent.id, choice.backend)
                     if isinstance(adapter, CodexAdapter):
-                        turn = self.store.snapshot().turns.get(agent.id)
+                        snap = self.store.snapshot()
+                        turn = snap.turns.get(agent.id)
                         boundary = agent.proc.read_pos.partition("/")[0]
                         key = f"{agent.id}/{agent.proc.stream}/turn:{boundary}"
-                        replay_boundary = bool(boundary and turn and turn.status == C.TurnStatus.RUNNING
-                                               and self.store.handled(key + ":start")
-                                               and not self.store.handled(key + ":end"))
+                        taken_without_reply = any(m.recipient == agent.id and m.open and m.taken_at
+                                                  for m in snap.messages.values())
+                        replay_boundary = bool(boundary and not self.store.handled(key + ":end") and (
+                            taken_without_reply or turn and turn.status == C.TurnStatus.RUNNING
+                            and self.store.handled(key + ":start")))
                         session = agent.switch.new if agent.switch and choice.same(agent.switch.target) else agent.session
                         adapter.spec = self._spec(agent.id, choice, session, self.run_dir)
                         connected = adapter.reconnect(agent.proc, replay_boundary=replay_boundary)
@@ -241,11 +596,14 @@ class Engine:
             now = self.clock.now()
             self._expire_compacts(now)
             for name in self.store.snapshot().agents:
-                if (self.store.snapshot().running_jobs(name)
+                if (any(j.agent == name and (j.state == C.JobState.RUNNING or
+                        j.receipt and j.receipt.transport_running) for j in self.store.snapshot().jobs.values())
                         and now - self._last_jobs.get(name, self._last_tick) >= self.jobs_check_s):
                     happened = self._check_jobs(name, self.adapters.get(name), f"periodic/{now}") or happened
+            happened = self._check_receipts() or happened
             if now - self._last_tick >= self.tick_s:
                 self._last_tick = now
+                self._reload_model_aliases()
                 for agent in self.store.snapshot().agents.values():
                     if agent.retry and agent.is_open and agent.session and not agent.switch and not agent.on_backup:
                         try:
@@ -284,6 +642,9 @@ class Engine:
             self._closed = True
             self._smoke_stop.set()
             self._audit_stop.set()
+            if self._receipt_pool:
+                self._receipt_pool.shutdown(wait=False, cancel_futures=True)
+                self._receipt_pool = None
             for side, stop, thread in self._side_engines.values():
                 stop.set()
                 thread.join()
@@ -300,7 +661,17 @@ class Engine:
 
     def state(self, *, dashboard: bool = False) -> Dict[str, Any]:
         with self._lock:
-            return C.public_state(self.store.snapshot(), dashboard=dashboard)
+            snap = self.store.snapshot()
+            state = C.public_state(snap, dashboard=dashboard)
+            state["effort_probes"] = {mid: dict(self._effort_jobs[route])
+                                      for mid, route in self._effort_job_models.items() if route in self._effort_jobs}
+            state["connection_tests"] = {mid: dict(self._connection_jobs[route])
+                                         for mid, route in self._connection_job_models.items()
+                                         if route in self._connection_jobs}
+            for name, agent in snap.agents.items():
+                state["agents"][name]["reported_matches_choice"] = (
+                    not agent.actual_model or models.same_model(agent.choice, agent.actual_model))
+            return state
 
     def dashboard_state(self) -> Dict[str, Any]:
         return self.state(dashboard=True)
@@ -495,6 +866,20 @@ class Engine:
         return side
 
     def _command(self, command: C.UserCommand, confirm: Optional[Future] = None) -> Dict[str, Any]:
+        if isinstance(command, (C.SaveBackups, C.CopyBackups)):
+            path = self._reply_path(command.id)
+            if path.is_file():
+                return self._saved_reply(command)
+            reply = self._copy_backups(command) if isinstance(command, C.CopyBackups) else self._save_backups(command)
+            self._write(path, json.dumps(reply))
+            return reply
+        if isinstance(command, C.ReloadSettings):
+            path = self._reply_path(command.id)
+            if path.is_file():
+                return self._saved_reply(command)
+            reply = self._reload_model_settings()
+            self._write(path, json.dumps(reply))
+            return reply
         if isinstance(command, C.SideChat):
             path = self._reply_path(command.id)
             if path.is_file():
@@ -570,6 +955,41 @@ class Engine:
         return happened
 
     def _engine_command(self, ev: C.UserCommand, snap: C.Snapshot):
+        if isinstance(ev, C.RegisterRemoteJob):
+            agent = snap.agents.get(ev.agent)
+            if not agent or agent.role != C.Role.WORKER or not agent.is_open or agent.stopped_by_user:
+                return [C.CommandReply(ev.id, ok=False, data={"why": "choose an open, unstopped worker"})]
+            try:
+                ref = remote_jobs.reference(ev.host, ev.path, ev.token)
+                if not re.fullmatch(r"[a-f0-9]{32}", ev.token):
+                    raise ValueError("use a launcher-generated job token")
+                if not ev.description.strip() or len(ev.description) > 600 or not ev.command.strip():
+                    raise ValueError("a description of 1–600 characters and a command are required")
+            except ValueError as exc:
+                return [C.CommandReply(ev.id, ok=False, data={"why": str(exc)})]
+            jid = f"{agent.id}/remote-{ev.token}"
+            if jid in snap.jobs:
+                return [C.CommandReply(ev.id, ok=False, data={"why": "remote job is already registered"})]
+            job = C.Job(jid, agent.id, label=ev.description, command=ev.command,
+                        description=ev.description, receipt=replace(ref, detached=True), started=snap.now)
+            return [C.AddRemoteJob(job), C.CommandReply(ev.id, data={"job_id": jid})]
+        if isinstance(ev, C.WatchJobReceipt):
+            job = snap.jobs.get(ev.job_id)
+            if not job or job.state not in (C.JobState.RUNNING, C.JobState.LOST):
+                return [C.CommandReply(ev.id, ok=False, data={"why": "choose a running or lost job"})]
+            if job.receipt and job.receipt.status == "completed":
+                return [C.CommandReply(ev.id, ok=False, data={"why": "remote completion is already verified"})]
+            try:
+                ref = remote_jobs.reference(ev.host, ev.path, ev.token, 0.0 if ev.token else job.started)
+            except ValueError as exc:
+                return [C.CommandReply(ev.id, ok=False, data={"why": str(exc)})]
+            return [C.SetJobReceipt(ev.job_id, ref), C.CommandReply(ev.id)]
+        if isinstance(ev, C.DescribeJob):
+            if ev.job_id not in snap.jobs:
+                return [C.CommandReply(ev.id, ok=False, data={"why": "unknown job"})]
+            if not ev.description.strip() or len(ev.description) > 600:
+                return [C.CommandReply(ev.id, ok=False, data={"why": "provide a description of 1–600 characters"})]
+            return [C.SetJobDescription(ev.job_id, ev.description), C.CommandReply(ev.id)]
         if isinstance(ev, C.CompactWorker):
             why = snap.compact_unavailable(ev.agent)
             if why:
@@ -577,10 +997,11 @@ class Engine:
             return [C.CompactWorkerSession(ev.agent, snap.agents[ev.agent].session.session_id, ev.id)]
         if isinstance(ev, C.StopOrch):
             return [C.CommandReply(ev.id, data={"stop_orch": True, "stop_agents": ev.agents})]
-        if isinstance(ev, (C.StopAgents, C.StartAgents)):
+        if isinstance(ev, (C.StopAgents, C.StartAgents, C.ResumeAgents)):
             agents = getattr(ev, "agents", ()) or tuple(snap.agents)
-            if isinstance(ev, C.StartAgents):
-                return [C.RestartSession(i) for i in agents if i in snap.agents and snap.agents[i].is_open
+            if isinstance(ev, (C.StartAgents, C.ResumeAgents)):
+                idle = isinstance(ev, C.ResumeAgents)
+                return [C.RestartSession(i, idle=idle) for i in agents if i in snap.agents and snap.agents[i].is_open
                         and C.HoldReason.STOPPED in snap.agents[i].holds] + [
                             C.ReleaseAgent(i, C.HoldReason.STOPPED) for i in agents if i in snap.agents
                         ] + [C.CommandReply(ev.id)]
@@ -857,7 +1278,8 @@ class Engine:
         route = {key: value for key, value in env.items()
                  if key.lower().endswith(("_proxy", "_base_url", "_api_base"))}
         if choice.backend == "codex":
-            route["provider"] = models.codex_endpoint(env)
+            route["provider"] = ((choice.provider, choice.endpoint) if choice.provider else
+                                 models.codex_route(env, inherited=True))
         digest = hashlib.sha256(json.dumps([choice.backend, choice.provider, route], sort_keys=True).encode()).hexdigest()
         if agent.route_digest == digest:
             return
@@ -908,6 +1330,11 @@ class Engine:
                 self._observe_route(agent, spec.choice, baseline=bool(agent.switch))
                 adapter = self._make_adapter(name, choice)
                 proc = adapter.start(spec, session)
+                if isinstance(adapter, CodexAdapter) and session and any(
+                        m.recipient == name and m.open and m.taken_at for m in self.store.snapshot().messages.values()):
+                    boundary = adapter.cursor.partition("/")[0]
+                    if boundary and not self.store.handled(f"{name}/{adapter.thread_id}/turn:{boundary}:end"):
+                        adapter._catch_up(replay_boundary=True)
             except Exception as exc:
                 self._detach(name)
                 self._adapter_failed(name, exc, cause)
@@ -1011,6 +1438,49 @@ class Engine:
                 happened = self._flush_sends() or happened
         return happened
 
+    def _check_receipts(self) -> bool:
+        """Apply asynchronous results, then schedule bounded probes without blocking the coordinator."""
+        happened = False
+        while True:
+            try:
+                jid, result = self._receipt_results.get_nowait()
+            except Empty:
+                break
+            self._receipt_inflight.pop(jid, None)
+            job = self.store.snapshot().jobs.get(jid)
+            if job:
+                self._event(C.JobReceiptChecked(job.agent, self.clock.now(), uid=f"{jid}/{result.checked_at}",
+                                                job_id=jid, receipt=result))
+                happened = True
+        now = self.clock.now()
+        # Least recently checked first: long-lived jobs cannot starve newer ones.
+        jobs = sorted((j for j in self.store.snapshot().jobs.values() if j.receipt),
+                      key=lambda j: j.receipt.checked_at)
+        for job in jobs:
+            if len(self._receipt_inflight) >= remote_jobs.MAX_CHECKS:
+                break
+            ref, agent = job.receipt, self.store.snapshot().agents.get(job.agent)
+            if (not agent or not agent.is_open or agent.stopped_by_user or job.stopped_by_user
+                    or job.state not in (C.JobState.RUNNING, C.JobState.LOST) or ref.status == "completed"
+                    or job.id in self._receipt_inflight
+                    or ref.checked_at and now - ref.checked_at < remote_jobs.CHECK_INTERVAL):
+                continue
+            if self._receipt_pool is None:
+                self._receipt_pool = ThreadPoolExecutor(max_workers=remote_jobs.MAX_CHECKS,
+                                                        thread_name_prefix="orch-receipt")
+            results, clock = self._receipt_results, self.clock
+
+            def probe(jid: str, expected: C.JobReceipt) -> None:
+                try:
+                    result = remote_jobs.check(expected, clock.now())
+                except Exception as exc:
+                    result = replace(expected, checked_at=clock.now(), status="unreachable",
+                                     error=f"receipt probe failed ({type(exc).__name__})")
+                results.put((jid, result))
+
+            self._receipt_inflight[job.id] = self._receipt_pool.submit(probe, job.id, replace(ref))
+        return happened
+
     def _check_jobs(self, name: str, adapter: Optional[C.Adapter], cause: str, *, recover_lost: bool = False) -> bool:
         if adapter and not adapter.caps.job_record:
             return False
@@ -1026,6 +1496,7 @@ class Engine:
         if sessions:
             listed = {j.id for j in jobs}
             missing = [j for j in snap.jobs.values() if j.agent == name and j.id not in listed and
+                       not (j.receipt and j.receipt.detached) and
                        (j.state == C.JobState.RUNNING or recover_lost and j.state == C.JobState.LOST)]
             jobs.extend(surviving_shell_jobs(sessions, missing))
         return self._event(C.JobsChecked(name, now, cause, tuple(jobs)))
@@ -1186,7 +1657,9 @@ class Engine:
                 result = C.SmokeResult(name, intent.created, choice=choice, why=str(exc), error=self._error(exc))
             repair = intent.action.repair_id if isinstance(intent.action, C.SmokeTest) else ""
             switch = intent.action.switch if isinstance(intent.action, (C.StartSwitch, C.AdvanceSwitch)) else None
-            results.put((intent, replace(result, at=intent.created, uid=intent.id, repair_id=repair,
+            # Resolution may fill routing fields absent from a saved choice. Keep the request identity so
+            # recovery can match this result to that choice and its scoped probe.
+            results.put((intent, replace(result, choice=choice, at=intent.created, uid=intent.id, repair_id=repair,
                                          switch_probe=switch.probe_key if switch else "")))
 
         threading.Thread(target=test, name=f"orch-smoke-{name}", daemon=True).start()
@@ -1202,6 +1675,8 @@ class Engine:
         agent = next(iter(snap.by_role(C.Role.AUDITOR)), None) or next(iter(snap.by_role(C.Role.CRITIC)), None)
         if agent is None:
             return "no auditor and no critic to take its settings from"
+        if agent.switch:
+            return "the audit model is being changed; wait for its test to finish"
         choice = agent.choice
         if choice.backend not in self.factories:
             return f"no adapter for {choice.backend}"

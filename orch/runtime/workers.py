@@ -38,6 +38,8 @@ def decide(snap: Snapshot, event: Event, prior: Sequence[Action] = (),
 
 def critic_for(snap: Snapshot, worker: Agent, like: Optional[Agent] = None) -> Optional[Agent]:
     """A new critic for `worker` (docs/pairs.md), set up like `like`, or like the first critic."""
+    if worker.worker_only:
+        return None
     base = like or next(iter(snap.by_role(Role.CRITIC)), None)
     if base is None:
         return None
@@ -47,13 +49,13 @@ def critic_for(snap: Snapshot, worker: Agent, like: Optional[Agent] = None) -> O
 
 
 def _pair_up(snap: Snapshot, prior: Sequence[Action]) -> List[Action]:
-    """Every worker has its own critic: one without is given one (a run whose config names fewer critics)."""
+    """Fill missing critic slots for workers that requested a pair."""
     if not snap.by_role(Role.CRITIC):
         return []
     adding = {a.agent.id for a in prior if isinstance(a, AddWorker)}
     out: List[Action] = []
     for w in snap.by_role(Role.WORKER):
-        if w.lifecycle == Lifecycle.DELETED or snap.critic_of(w.id) is not None or f"critic-{w.id}" in adding:
+        if w.lifecycle == Lifecycle.DELETED or w.worker_only or snap.critic_slot(w.id) is not None or f"critic-{w.id}" in adding:
             continue
         c = critic_for(snap, w)
         if c is not None and c.id not in snap.agents:
@@ -67,6 +69,8 @@ def _refuse(cmd: Any, why: Refusal) -> List[Action]:
 
 def _worker(snap: Snapshot, cmd: Any) -> Optional[Agent]:
     a = snap.agents.get(cmd.agent)
+    if a and a.role == Role.CRITIC and isinstance(cmd, (WorkerDelete, WorkerRestore)):
+        return a
     return a if a is not None and a.role in (Role.WORKER, Role.FIXER) else None
 
 
@@ -84,6 +88,8 @@ def _add(snap: Snapshot, cmd: WorkerAdd, models: Optional[Dict[str, Any]] = None
     if cmd.role not in (Role.WORKER, Role.FIXER):
         return _refuse(cmd, Refusal.WRONG_ROLE)
     wid = cmd.agent or _next_id(snap, cmd.role)
+    if cmd.worker_only and (cmd.role != Role.WORKER or f"critic-{wid}" in snap.agents):
+        return _refuse(cmd, Refusal.NOT_POSSIBLE)
     reserved = {USER, ORCH} | {a.id for a in snap.agents.values() if a.role != Role.WORKER}
     if not re.fullmatch(r"[a-z0-9-]+", wid) or wid in reserved:
         return _refuse(cmd, Refusal.NOT_POSSIBLE)
@@ -97,7 +103,7 @@ def _add(snap: Snapshot, cmd: WorkerAdd, models: Optional[Dict[str, Any]] = None
             return _refuse(cmd, Refusal.UNKNOWN)
         choices = [picked] + choices[1:]   # its own main model; the backups of `like` stay
     agent = Agent(wid, cmd.role, wid, like.cwd, like.fresh_session if cmd.role == Role.WORKER else "never", Lifecycle.OPEN, choice=choices[0],
-                  choices=list(choices), team_order=max(map(snap.team_position, snap.by_role(Role.WORKER)), default=0) + 1)
+                  choices=list(choices), worker_only=cmd.worker_only, team_order=max(map(snap.team_position, snap.by_role(Role.WORKER)), default=0) + 1)
     acts: List[Action] = [AddWorker(agent, like.id)]
     if picked is not None:
         acts.append(SaveChoice(wid, picked))   # its agent.yaml names the chosen model
@@ -141,8 +147,8 @@ def _end(snap: Snapshot, cmd: Any) -> List[Action]:
     acts: List[Action] = []
     if running and cmd.jobs == JobsChoice.STOP:
         acts += [StopJob(j.id) for j in running]  # no notice to the critic: its reminder shows the worker as stopped
-    acts.append(SetLifecycle(a.id, target))
-    critic = snap.critic_of(a.id)
+    acts.append(SetLifecycle(a.id, target, detach=a.role == Role.CRITIC))
+    critic = snap.critic_of(a.id) if a.role == Role.WORKER else None
     pair = {a.id} | ({critic.id} if critic else set())
     if critic is not None and critic.lifecycle != Lifecycle.DELETED:  # its critic goes with it
         acts.append(SetLifecycle(critic.id, target))
@@ -167,6 +173,13 @@ def _reopen(snap: Snapshot, cmd: WorkerReopen) -> List[Action]:
     if a is None:
         return _refuse(cmd, Refusal.UNKNOWN)
     restoring = isinstance(cmd, WorkerRestore)
+    if a.role == Role.CRITIC:
+        if not a.detached or a.lifecycle != Lifecycle.DELETED:
+            return _refuse(cmd, Refusal.NOT_POSSIBLE)
+        owner = next((w for w in snap.by_role(Role.WORKER) if snap.critic_slot(w.id) is a), None)
+        if owner and owner.lifecycle == Lifecycle.DELETED:
+            return _refuse(cmd, Refusal.DELETED)
+        return [SetLifecycle(a.id, owner.lifecycle if owner else Lifecycle.OPEN, restore=True), CommandReply(cmd.id)]
     if restoring and a.lifecycle != Lifecycle.DELETED:
         return _refuse(cmd, Refusal.NOT_POSSIBLE)
     if a.lifecycle == Lifecycle.DELETED and not restoring:

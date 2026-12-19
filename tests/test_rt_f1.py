@@ -118,6 +118,18 @@ def _snap(**kw):
 
 
 class TestChoose(unittest.TestCase):
+    def test_auditor_can_choose_and_retest_but_not_during_an_audit(self):
+        s = _snap()
+        s.agents["auditor"] = agent("auditor", sessions={}, session_key="", proc=None)
+        for model_id in ("gpt", ""):
+            acts = decide(module(SETTINGS), s, event(ChooseModel, s, "auditor", model_id=model_id))
+            assert_has(self, acts, StartSwitch)
+            assert_has(self, acts, CommandReply, ok=True)
+        s.run.audit_running = True
+        acts = decide(module(SETTINGS), s, event(ChooseModel, s, "auditor", model_id="gpt"))
+        assert_has(self, acts, CommandReply, ok=False)
+        assert_none(self, acts, StartSwitch)
+
     def test_MOD_1_choose_a_listed_model_starts_a_switch(self):
         s = _snap()
         acts = decide(module(SETTINGS), s, event(ChooseModel, s, "worker-1", model_id="gpt", effort=""))
@@ -125,6 +137,94 @@ class TestChoose(unittest.TestCase):
         self.assertEqual((sw.target.model, sw.step, sw.reason, sw.new_session), ("gpt-5.5", SwitchStep.PENDING,
                                                                                 SwitchReason.USER, True))
         assert_has(self, acts, CommandReply, ok=True)
+
+    def test_explicit_fresh_session_does_not_resume_the_saved_conversation(self):
+        s = _snap()
+        a = s.agents["worker-1"]
+        acts = decide(module(SETTINGS), s, event(ChooseModel, s, a.id, model_id="opus", fresh_session=True))
+        assert_none(self, acts, StartSwitch)
+        acts = decide(module(SETTINGS), s, event(ChooseModel, s, a.id, model_id="opus", fresh_session=True,
+                                                force=True, confirmed=True))
+        sw = assert_has(self, acts, StartSwitch).switch
+        self.assertIsNone(sw.new)
+        self.assertTrue(sw.new_session)
+        self.assertTrue(sw.forced)
+
+    def test_codex_switches_providers_for_the_same_model(self):
+        def entry(args):
+            return {"backend": "codex", "backend_options": {
+                "model": "gpt-6.1-sol", "effort": "medium", "app_server_args": args}}
+
+        settings = {"models": {
+            "openai": entry(['-c', 'model_provider="openai_http"',
+                             '-c', 'model_providers.openai_http.base_url="https://openai.test"']),
+            "cch": entry(["--config=model_provider=cch",
+                          '--config=model_providers.cch.base_url="https://cch.test"']),
+        }}
+        configured = models.catalog_choices(settings)
+        official, cch = configured["openai"], configured["cch"]
+        self.assertNotEqual(official.session_key, cch.session_key)
+        self.assertEqual(models._with_model(cch)["model"], "gpt-6.1-sol")
+
+        for source, target in ((official, cch), (cch, official)):
+            a = agent("worker-1", choice=source, actual_model=source.model)
+            s = snapshot(a, catalog=models.catalog(settings, {}))
+            acts = decide(module(settings), s, event(ChooseModel, s, a.id, model_id=target.model_id))
+            self.assertTrue(assert_has(self, acts, StartSwitch).switch.target.same(target))
+            acts = decide(module(settings), s, event(ChooseModel, s, a.id, model_id=source.model_id))
+            self.assertEqual(assert_has(self, acts, CommandReply, ok=False).text.values["why"], Refusal.ALREADY)
+
+        legacy = Choice("codex", model=official.model, effort=official.effort, model_id=official.model_id)
+        resolved = models.resolve(legacy, settings, {"model": "openai"})
+        self.assertEqual((resolved.provider, resolved.options), (official.provider, official.options))
+        a = agent("worker-1", choice=legacy, actual_model=legacy.model)
+        s = snapshot(a, catalog=models.catalog(settings, {}))
+        acts = decide(module(settings), s, event(ChooseModel, s, a.id, model_id=official.model_id))
+        self.assertEqual(assert_has(self, acts, CommandReply, ok=False).text.values["why"], Refusal.ALREADY)
+        acts = decide(module(settings), s, event(ChooseModel, s, a.id, model_id=cch.model_id))
+        self.assertTrue(assert_has(self, acts, StartSwitch).switch.target.same(cch))
+
+    def test_codex_separates_endpoints_for_the_same_provider_and_model(self):
+        def entry(route):
+            return {"backend": "codex", "backend_options": {
+                "model": "gpt-6.1-sol", "app_server_args": ["-c", "model_provider=custom", "-c", route]}}
+
+        settings = {"models": {
+            "one": entry('model_providers.custom={base_url="https://user:secret@one.test/v1?token=secret"}'),
+            "two": entry('model_providers.custom.base_url="https://two.test/v1/"'),
+        }}
+        options = models.catalog_choices(settings)
+        one, two = options["one"], options["two"]
+        self.assertEqual(one.provider, two.provider)
+        self.assertEqual(one.endpoint, "https://one.test/v1")
+        self.assertEqual(two.endpoint, "https://two.test/v1")
+        saved = from_dict(Choice, to_dict(one))
+        self.assertNotIn("secret", repr(to_dict(one)))
+        self.assertNotIn("one.test", repr(one.public()))
+        self.assertTrue(saved.same(one))
+        self.assertFalse(saved.same(two))
+        a = agent("worker-1", choice=saved, actual_model=one.model)
+        a.sessions = {one.session_key: SessionRef("one-session", one.session_key, one)}
+        a.session_key = one.session_key
+        s = snapshot(a, catalog=models.catalog(settings, {}))
+        acts = decide(module(settings), s, event(ChooseModel, s, a.id, model_id="two"))
+        self.assertTrue(assert_has(self, acts, StartSwitch).switch.new_session)
+
+    def test_endpoint_identity_and_legacy_choices_work_for_any_backend(self):
+        first = Choice("claude", model="model", model_id="first", endpoint="https://first.test")
+        second = Choice("claude", model="model", model_id="second", endpoint="https://second.test")
+        legacy = Choice("claude", model="model", model_id="first")
+        a = agent("worker-1", choice=legacy, actual_model=legacy.model)
+        a.sessions = {legacy.session_key: SessionRef("existing-session", legacy.session_key, legacy)}
+        a.session_key = legacy.session_key
+        s = snapshot(a)
+        choices = module({})
+        choices.models = {"first": first, "second": second}
+        self.assertFalse(first.same(second))
+        acts = decide(choices, s, event(ChooseModel, s, a.id, model_id="first"))
+        self.assertEqual(assert_has(self, acts, CommandReply, ok=False).text.values["why"], Refusal.ALREADY)
+        acts = decide(choices, s, event(ChooseModel, s, a.id, model_id="second"))
+        self.assertTrue(assert_has(self, acts, StartSwitch).switch.new_session)
 
     def test_MOD_1_backup_by_name_and_unknown_ones(self):
         s = _snap()
@@ -273,6 +373,76 @@ class TestSmoke(unittest.TestCase):
     def test_MOD_7_MOD_5_another_reported_model_fails(self):
         r = self.run_smoke(Choice("qwen", model="qwen4-coder"), CliReply("OK", model="qwen3-plus"))
         self.assertEqual((r.ok, r.why), (False, "qwen4-coder -> qwen3-plus"))
+
+    def test_cc_switch_aliases_pass_a_successful_smoke_turn(self):
+        for requested, reported in (
+            ("ccs-claude-zenmux--claude-sonnet-5-5", "anthropic/claude-sonnet-5.5"),
+            ("ccs-claude-qianwenai--glm-5.3[1M]", "glm-5.3"),
+            ("ccs-claude-qianwenai--deepseek-v4.1-flash-1017", "deepseek-v4.1-flash-1017"),
+        ):
+            with self.subTest(requested=requested):
+                r = self.run_smoke(Choice("claude", model=requested), CliReply("OK", model=reported))
+                self.assertTrue(r.ok, r.why)
+
+    def test_cc_switch_aliases_still_reject_other_models_and_versions(self):
+        choice = Choice("claude", model="ccs-claude-zenmux--claude-sonnet-5-5")
+        for reported in ("anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.4", "glm-5.3"):
+            with self.subTest(reported=reported):
+                r = self.run_smoke(choice, CliReply("OK", model=reported))
+                self.assertFalse(r.ok)
+        self.assertFalse(models.same_model(Choice("codex", model=choice.model), "anthropic/claude-sonnet-5.5"))
+
+    def test_ark_deepseek_deployment_alias_passes_smoke(self):
+        for route in ("agent-plan", "agent-plan-my"):
+            choice = Choice("claude", model=f"ccs-claude-{route}--deepseek-v4.1-flash")
+            r = self.run_smoke(choice, CliReply("OK", model="deepseek-v4-1-flash-261017"))
+            self.assertTrue(r.ok, r.why)
+            for wrong in ("deepseek-v4-1-pro-261017", "deepseek-v4-flash-261017", "glm-5.3"):
+                self.assertFalse(self.run_smoke(choice, CliReply("OK", model=wrong)).ok)
+            self.assertFalse(self.run_smoke(choice, CliReply(model="deepseek-v4-1-flash-261017",
+                                                            error=ErrorClass.BILLING, detail="no credit")).ok)
+
+    def test_ark_deepseek_1214_alias_preserves_version_and_failures(self):
+        for route in ("agent-plan", "agent-plan-my"):
+            choice = Choice("claude", model=f"ccs-claude-{route}--deepseek-v4.1-flash-1214")
+            for reported in ("deepseek-v4-1-flash-1214", "deepseek-v4-1-flash-1214-261214"):
+                self.assertTrue(self.run_smoke(choice, CliReply("OK", model=reported)).ok)
+                self.assertFalse(self.run_smoke(choice, CliReply(model=reported,
+                    error=ErrorClass.BILLING, detail="no credit")).ok)
+                self.assertFalse(models.same_model(Choice("codex", model=choice.model), reported))
+            for wrong in ("deepseek-v4-1-flash-261017", "deepseek-v4-1-pro-1214",
+                          "deepseek-v4-flash-1214", "deepseek-v4.1-flash-1017",
+                          "deepseek-v4-1-flash-1214-261213", "deepseek-v4-1-pro-1214-261214"):
+                self.assertFalse(self.run_smoke(choice, CliReply("OK", model=wrong)).ok)
+
+    def test_verified_ark_aliases_preserve_model_identity(self):
+        pairs = (
+            ("glm-5.3", "glm-5.3"),
+            ("glm-5.4", "glm-5-4-261123"),
+            ("glm-5.3-flashx", "glm-5-3-flash-260828"),
+            ("glm-5.3-flash", "glm-5-3-flash-260828"),
+            ("doubao-seed-2.0-mini", "doubao-seed-2-0-mini-260428"),
+            ("doubao-seed-2.1-lite", "doubao-seed-2-1-lite-260915"),
+            ("deepseek-v4-flash", "deepseek-v4-flash-ga-260731"),
+            ("ark-code-latest", "auto"),
+        )
+        for route in ("agent-plan", "agent-plan-my"):
+            for requested, reported in pairs:
+                with self.subTest(route=route, requested=requested):
+                    choice = Choice("claude", model=f"ccs-claude-{route}--{requested}")
+                    self.assertTrue(self.run_smoke(choice, CliReply("OK", model=reported)).ok)
+                    for wrong in ("unrelated-model", "deepseek-v4-1-pro-261017"):
+                        self.assertFalse(self.run_smoke(choice, CliReply("OK", model=wrong)).ok)
+        for requested, reported in (("glm-5.4", "glm-5.3"), ("glm-5.3", "glm-5-3-flash-260828"),
+                                    ("doubao-seed-2.0-lite", "doubao-seed-2-0-mini-260428")):
+            self.assertFalse(models.same_model(Choice("claude", model=requested), reported))
+
+    def test_cc_switch_api_failure_remains_a_failure_even_with_matching_model(self):
+        choice = Choice("claude", model="ccs-claude-zenmux--claude-sonnet-5-5")
+        r = self.run_smoke(choice, CliReply(model="anthropic/claude-sonnet-5.5",
+                                          error=ErrorClass.BILLING, detail="no credit"))
+        self.assertFalse(r.ok)
+        self.assertEqual(r.error, ErrorClass.BILLING)
 
     def test_MOD_7_an_error_fails_with_its_class(self):
         r = self.run_smoke(Choice("claude", model="opus"), CliReply(error=ErrorClass.BILLING, detail="pay"))

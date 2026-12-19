@@ -847,7 +847,7 @@ class OpenCodeAdapter(BaseAdapter):
                 started = (t.get("ran") or t.get("created") or at * 1000) / 1000.0
                 self._kind[jid] = "shell"
                 self._known[jid] = Job(id=jid, agent=self.agent, label=label, started=started,
-                                       last_progress=started, command=command)
+                                       last_progress=started, command=command, description=str(inp.get("description") or ""))
                 made.append((JobStarted, f"jobstart:{cli}", {"job": self._known[jid]}))
         if finished and self._tools.get(tid):
             self._tools[tid] = False
@@ -1021,7 +1021,7 @@ class OpenCodeAdapter(BaseAdapter):
                 t = sh.get("time") if isinstance(sh.get("time"), dict) else {}
                 self._ended[jid] = Job(id=jid, agent=self.agent, label=job.label, started=job.started, state=JobState.ENDED,
                                        exit_code=int(sh["exit"]), ended=(t.get("completed") or 0) / 1000.0,
-                                       command=job.command)
+                                       command=job.command, description=job.description)
                 self._known.pop(jid)
         return running + [j for j in self._ended.values() if j.id not in ids]
 
@@ -1154,13 +1154,17 @@ class OpenCodeAdapter(BaseAdapter):
                 said.append(Said(self.agent, _text_of(r), _created(r) / 1000.0))
         return said
 
+    def catalog_for(self, choice: Choice) -> List[ModelInfo]:
+        self.spec = AgentSpec("effort-probe", choice=choice)
+        return self.catalog()
+
     def catalog(self) -> List[ModelInfo]:
         """Models with their variants, read from a private server that lives for this call only."""
         tmp = Path(tempfile.mkdtemp(prefix="orch-oc-catalog-"))
         popen = None
         try:
             port, pw = _free_port(), secrets.token_urlsafe(24)
-            popen = self._spawn_server(str(tmp), {}, tmp / "server.log", port, pw)
+            popen = self._spawn_server(str(tmp), self.spec.choice.env if self.spec else {}, tmp / "server.log", port, pw)
             self._wait_up(popen, port, pw, str(tmp))
             status, data = _request(port, pw, str(tmp), "GET", "/api/model", timeout=20)
         finally:

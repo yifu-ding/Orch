@@ -31,7 +31,7 @@ VALUES = {
     "chars": 9000, "limit": 8000, "words": ["boss"], "gates": ["question (A or B?)"], "rules": ["Be brief."],
     "milestones": ["1. Data"], "score": 4.5, "pass_score": 4.8, "rounds": 5000, "choices": ["opus", "gpt"], "choice": "opus",
     "new_session": True, "files": ["a.yaml"], "milestone_change": False, "approved_plan": False, "full": "",
-    "critic": "critic", "pair": {}, "message_id": "x1",
+    "critic": "critic", "pair": {}, "message_id": "x1", "dependencies": "m2, m3",
 }
 TO_WORKER = ("job_wakeup", "job_lost", "retry_continue", "restart_continue", "message_again", "session_return",
              "session_fresh", "handover_write", "handover_instruction")
@@ -566,7 +566,10 @@ class TestReminders(unittest.TestCase):
         snap = snapshot(gate("g1"), BOARD, C.Checklist("/run/c1.md"), workers=2)
         for who in ("critic", "worker-1"):
             refs, _ = reminders.lines(snap, message("x1", who), Fixed(True))
-            self.assertNotRegex(texts.reminder(snap, who, refs).lower(), NEVER[who])
+            # The remote launcher includes absolute executable/source paths, whose
+            # folder names are not references to another agent's responsibilities.
+            text = re.sub(r"/[^\s`\"']+", "", texts.reminder(snap, who, refs).lower())
+            self.assertNotRegex(text, NEVER[who])
 
 
 if __name__ == "__main__":
