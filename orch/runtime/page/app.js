@@ -1749,6 +1749,9 @@
         seenInbox.agents[id] = latestSeq(); store.set(key, JSON.stringify(seenInbox));
       } else { unread.set(id, fresh.length); total += fresh.length; }
     }
+    // While the user is actually looking at this conversation, everything so far counts as read and the
+    // last-read rule sits at the end; away from the tab it stays frozen where they stopped.
+    if (!$("talk").hidden && talkView === "chat" && !sideView && !document.hidden && who) lastRead.set(who, latestSeq());
     paint($("talkbadge"), String(total), () => total ? h("span", {class: "badge"}, String(total)) : []);
     const baseTitle = ($("title").textContent || "Orch board");
     document.title = (total ? `(${total}) ` : "") + baseTitle + " - Orch board";
@@ -2538,7 +2541,7 @@
         statusJump = e.target.value; statusJumpPending = !!statusJump; jumpToStatus();
       } else openTalk(e.target.value);
     });
-    document.addEventListener("visibilitychange", renderBadge);
+    document.addEventListener("visibilitychange", () => { renderBadge(); if (!document.hidden && S) renderTalk(); });
     $("talkin").addEventListener("input", e => { drafts[draftKey()] = e.target.value; fitTalkInput(); saveDrafts(); });
     $("talkin").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendTalk(); } });
     document.addEventListener("keydown", e => {
