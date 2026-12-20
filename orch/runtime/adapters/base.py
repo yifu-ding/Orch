@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import sys
 import time
 from typing import Iterator, List, Optional
 
@@ -31,8 +32,37 @@ class SystemClock:
         return time.time()
 
 
+_BOOT_TIME: Optional[int] = None
+
+
+def _linux_boot_time() -> int:
+    global _BOOT_TIME
+    if _BOOT_TIME is None:
+        with open("/proc/stat", "r", encoding="ascii", errors="replace") as f:
+            for line in f:
+                if line.startswith("btime "):
+                    _BOOT_TIME = int(line.split()[1])
+                    break
+        if _BOOT_TIME is None:
+            raise OSError("missing boot time in /proc/stat")
+    return _BOOT_TIME
+
+
 def running_process_start(pid: int) -> str:
     """The ps start time of a live process, in the format used by the saved pid files."""
+    if pid <= 0:
+        return ""
+    if sys.platform.startswith("linux") and os.path.isdir("/proc/self"):
+        try:
+            with open(f"/proc/{pid}/stat", "rb") as f:
+                fields = f.read().rsplit(b") ", 1)[1].split()
+            state = fields[0].decode("ascii", "replace")
+            if not state or state[0] in ("Z", "X"):
+                return ""
+            started = _linux_boot_time() + int(fields[19]) // os.sysconf("SC_CLK_TCK")
+            return time.asctime(time.localtime(started))
+        except (OSError, ValueError, IndexError):
+            return ""
     try:
         row = subprocess.run(["ps", "-o", "stat=,lstart=", "-p", str(pid)], capture_output=True, text=True,
                              timeout=5, env={**os.environ, "LC_ALL": "C"}).stdout.strip().split(None, 1)
