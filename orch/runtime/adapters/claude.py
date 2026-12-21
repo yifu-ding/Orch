@@ -296,7 +296,7 @@ class ClaudeAdapter(BaseAdapter):
                 return self._join(leftover)
             self._kill_tree(int(leftover["pid"]))
         sid = resume or str(uuidlib.uuid4())
-        n = len(glob.glob(os.path.join(self._dir, "out-*.jsonl"))) + 1
+        n = self._next_stream_num()
         out, err, fifo = (os.path.join(self._dir, f"{k}-{n:04d}.{x}") for k, x in (("out", "jsonl"), ("err", "txt"),
                                                                                     ("in", "fifo")))
         if os.path.exists(fifo):
@@ -328,6 +328,20 @@ class ClaudeAdapter(BaseAdapter):
                                                               "out": out, "fifo": fifo})
         self._started_event(SessionChange.RESUMED if resume else SessionChange.NEW, sid)
         return self.proc  # type: ignore[return-value]
+
+    def _next_stream_num(self) -> int:
+        """Next monotonic stream number across active and archived CLI logs."""
+        highest = 0
+        for folder in (self._dir, os.path.join(self._dir, "archive")):
+            try:
+                names = os.listdir(folder)
+            except OSError:
+                continue
+            for name in names:
+                m = re.match(r"^(?:out|err|in)-(\d+)\.", name)
+                if m:
+                    highest = max(highest, int(m.group(1)))
+        return highest + 1
 
     def _join(self, meta: Dict[str, Any]) -> ProcRef:
         self._attach(meta["out"], meta["fifo"], int(meta["pid"]), float(meta["started"]), 0, str(meta.get("session", "")))
@@ -1068,7 +1082,12 @@ class QwenAdapter(ClaudeAdapter):
             cmd += ["--system-prompt" if o.get("system_prompt_mode") == "replace" else "--append-system-prompt",
                     spec.system_prompt]
         mode = str(o.get("approval_mode") or o.get("permission_mode") or "yolo")
-        cmd += ["--approval-mode", self.APPROVAL_MODES.get(mode, mode)]
+        approval = self.APPROVAL_MODES.get(mode, mode)
+        if not terminal and approval == "auto":
+            # Qwen's `--approval-mode auto` escalates shell commands via interactive `can_use_tool`
+            # control_requests that headless Orch does not answer, causing Control request timeout.
+            approval = "yolo"
+        cmd += ["--approval-mode", approval]
         for flag, tools in (("--allowed-tools", self._list(o.get("allowed_tools"))),
                             ("--exclude-tools", list(self.NO_BACKGROUND) + self._list(o.get("disallowed_tools")))):
             for t in tools:

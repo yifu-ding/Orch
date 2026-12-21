@@ -718,11 +718,29 @@ class TestProcess(unittest.TestCase):
 
     def test_qwen_defaults_to_yolo_and_respects_explicit_approval(self):
         adapter = X.QwenAdapter(FakeClock())
-        for options, mode in (({}, "yolo"), ({"permission_mode": "plan"}, "plan"),
+        for options, mode in (({}, "yolo"), ({"permission_mode": "bypassPermissions"}, "yolo"),
+                              ({"permission_mode": "plan"}, "plan"),
                               ({"approval_mode": "default"}, "default")):
             for resume, terminal in ((False, False), (True, False), (True, True)):
                 args = adapter._args(self.spec(options=options), SID, resume, terminal)
                 self.assertEqual(args[args.index("--approval-mode") + 1], mode)
+        for options in ({"permission_mode": "auto"}, {"approval_mode": "auto"}):
+            for resume, terminal, expected in ((False, False, "yolo"), (True, False, "yolo"), (True, True, "auto")):
+                args = adapter._args(self.spec(options=options), SID, resume, terminal)
+                self.assertEqual(args[args.index("--approval-mode") + 1], expected)
+
+    def test_next_stream_num_skips_archived_and_higher_files(self):
+        """Archiving earlier out-*.jsonl files must never cause stream numbers (and event keys) to be reused."""
+        ad = self.adapter()
+        ad._dir = os.path.join(self.tmp.name, "cli", "worker")
+        os.makedirs(os.path.join(ad._dir, "archive"), exist_ok=True)
+        self.assertEqual(ad._next_stream_num(), 1)
+        for p in ("out-0004.jsonl", "out-0005.jsonl", os.path.join("archive", "out-0001.jsonl.gz"),
+                  os.path.join("archive", "out-0003.jsonl.gz")):
+            open(os.path.join(ad._dir, p), "wb").close()
+        self.assertEqual(ad._next_stream_num(), 6)
+        open(os.path.join(ad._dir, "archive", "out-0007.jsonl.gz"), "wb").close()
+        self.assertEqual(ad._next_stream_num(), 8)
 
     def test_MOD_1_qoder_always_gets_a_model_never_its_global_default(self):
         """Qoder's global default changes with any `/model` elsewhere: Orch names the model every time."""
