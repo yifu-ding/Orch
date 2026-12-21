@@ -238,14 +238,25 @@
     return "";
   }
 
-  function agentTags(a, snap) {
+  // the agent runs a backup model: its latest model change is a fallback it has not returned from
+  function onBackup(a) {
+    const last = a.model_history?.[a.model_history.length - 1];
+    return !!last && last.reason === "backup" && !last.returned;
+  }
+  // the model warnings of an agent: the card shows only the backup label, the text goes to its details
+  function modelTags(a) {
     const t = [];
-    if (a.stopped_by_user) t.push("stopped by you");
     const preferred = a.choices?.[0];
     if (preferred && (a.choice?.name || a.switch?.reason === "backup" || a.queued_model))
       t.push("Preferred model: " + (preferred.model || preferred.label));
     const last = a.model_history?.[a.model_history.length - 1];
-    if (last?.reason === "backup") t.push(["Fallback at " + clock(last.at), last.detail].filter(Boolean).join(" · "));
+    if (last?.reason === "backup")
+      t.push([(last.returned ? "Returned to primary at " : "Fallback at ") + clock(last.at), last.detail].filter(Boolean).join(" · "));
+    return t;
+  }
+  function agentTags(a, snap) {
+    const t = [];
+    if (a.stopped_by_user) t.push("stopped by you");
     const retry = a.retry;
     if (retry?.cli_resume && !a.proc) t.push([retry.why, "Reopening saved session on " +
       (a.choice?.model || a.choice?.label || "the selected model"), retry.attempt ? "Next try at " + clock(retry.until) : ""].filter(Boolean).join(" · "));
@@ -493,7 +504,7 @@
 
   const api = {
     STATUS, GATE_KIND, MS_STATUS, NOTE_KEYS, plainName, agentName, clock, stamp, ago, duration, shownOf, messageSections, messageText,
-    messageStatus, messageTone, isNotice, agentTags, pairOf, switchStatus, jobStatus, workerActions, sortedMessages, mergeMessages, talkLog,
+    messageStatus, messageTone, isNotice, agentTags, modelTags, onBackup, pairOf, switchStatus, jobStatus, workerActions, sortedMessages, mergeMessages, talkLog,
     openGates, runState, answeredWaiting, gateAnswer, newId, backoff, applyChoice, efforts, markdown, preview,
     progress, LEVELS, MESSAGE_PAGE, LIST_PAGE, messageLevel, latest, pageQuery, shortModel, characterSize,
     messageException, awaitsAnswer, statusHint, groupReplies, activityTime,

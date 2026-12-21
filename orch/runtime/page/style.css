@@ -235,6 +235,7 @@ button.link.agent-talk[aria-current="true"] {
 .agent-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 7px; color: var(--mute); font-size: 12px; }
 .agent-when { white-space: nowrap; }
 .model-name { color: var(--ink2); font-weight: 610; }
+.model-flag { color: var(--mute); font-size: 11px; font-weight: 500; }
 .agent-line { font-size: 12px; color: var(--ink2); margin-top: 4px; }
 .agent-line .label { color: var(--mute); margin-right: 6px; }
 .agent-line.danger-text { color: var(--danger); }

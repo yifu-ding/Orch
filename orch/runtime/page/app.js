@@ -668,7 +668,8 @@
         a.waiting ? h("span", { class: "agent-count", title: a.waiting + " message(s) wait for " + name }, String(a.waiting)) : null);
     const tags = L.agentTags(a, S), assignment = a.assignment?.line;
     if (model) panel.append(h("div", { class: "agent-meta" },
-      h("span", { class: "model-name", title: modelDescription(a) }, L.shortModel(model))));
+      h("span", { class: "model-name", title: modelDescription(a) }, L.shortModel(model),
+        L.onBackup(a) ? h("span", { class: "model-flag" }, " (backup)") : null)));
     if (tags.length) panel.append(h("div", { class: "agent-line tags" }, tags.join(" · ")));
     if (assignment) panel.append(h("div", { class: "agent-line inline-assignment" },
       assignmentTag(), h("span", { class: "assignment-preview" }, assignment)));
@@ -701,7 +702,7 @@
     body.append(h("div", { class: "agent-meta" },
       model ? h("span", { class: "model-name" }, modelDescription(a)) : null,
       h("span", { class: "agent-when" }, status, activityTime(a) ? [" · ", lastActivity(a)] : null)));
-    const tags = L.agentTags(a, S);
+    const tags = [...L.modelTags(a), ...L.agentTags(a, S)];
     if (tags.length) body.append(h("div", { class: "agent-line tags" }, tags.join(" · ")));
     if (assignment) body.append(h("div", { class: "agent-line assignment" },
       assignmentTag(), md(assignment)));

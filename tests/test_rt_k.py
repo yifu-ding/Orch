@@ -871,6 +871,30 @@ global.SC = {
     assert.ok(!byText(workerCard(), 'Retry now'));
     assert.ok(!$('dlg-b').textContent.includes('Confirming new model'));
   },
+  async backupLabel({assert, $, click, byText, getState, refresh}) {
+    const a = getState().agents['worker-1'];
+    const card = () => $('team').all().find(e => e.className.split(' ').includes('agent') && e.textContent.includes('Worker 1'));
+    a.status = 'idle'; a.actual_model = 'glm-5.4'; a.choice = {...a.choices[1]};
+    a.model_history = [{at: getState().now - 60, model: 'glm-5.4', reason: 'backup', detail: 'no_answer', returned: false}];
+    await refresh();
+    await click(card().all().find(e => e.className === 'agent-sum'));
+    assert.strictEqual(card().all().find(e => e.className === 'model-name').textContent, 'glm-5.4 (backup)');
+    assert.ok(card().all().some(e => e.className === 'model-flag' && e.textContent === ' (backup)'));
+    assert.ok(!card().textContent.includes('Preferred model') && !card().textContent.includes('Fallback at') &&
+      !card().textContent.includes('no_answer'), 'the card carries no model warning text');
+    await click(byText(card(), '…'));
+    const body = $('dlg-b');
+    assert.ok(body.textContent.includes('Preferred model: a') && body.textContent.includes('Fallback at') && body.textContent.includes('no_answer'),
+      'the details keep the model warnings');
+    assert.ok(body.textContent.includes('Fallback · glm-5.4 · no_answer'), 'the model history names the fallback');
+    a.choice = {...a.choices[0]}; a.actual_model = 'a';
+    a.model_history = [...a.model_history, {at: getState().now - 30, model: 'a', reason: 'backup', detail: 'error_during_execution', returned: true}];
+    await refresh();
+    assert.strictEqual(card().all().find(e => e.className === 'model-name').textContent, 'a');
+    assert.ok(!card().textContent.includes('(backup)'), 'back on the primary model, no label');
+    assert.ok($('dlg').open && $('dlg-b').textContent.includes('Returned to primary at') && !$('dlg-b').textContent.includes('Fallback at'),
+      'the details say the agent is back on its primary, not on a fallback');
+  },
   async teamFold({assert, $, click}) {
     const cards = () => $('team').all().filter(e => e.className.split(' ').includes('agent'));
     const n = cards().length;
@@ -1392,6 +1416,9 @@ class TestSmoke(unittest.TestCase):
                                                   "target": {"label": "Beta", "backend": "claude", "model": "b", "provider": "",
                                                              "effort": "", "model_id": "beta", "name": ""}}
         self.run_scenario("switchPending", m)
+
+    def test_UI_3_backup_model_label_on_the_card(self):
+        self.run_scenario("backupLabel")
 
     def test_UI_1_team_folds(self):
         self.run_scenario("teamFold")
