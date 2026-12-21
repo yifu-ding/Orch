@@ -156,7 +156,8 @@ const T = {
   talk() {
     const ms = [{id: '1', sender: 'user', recipient: 'manager'}, {id: '2', sender: 'critic', recipient: 'user'},
                 {id: '3', sender: 'orch', recipient: 'user'}, {id: '4', sender: 'worker-1', recipient: 'user'}];
-    assert.deepStrictEqual(L.talkLog(ms, 'manager', 'manager').map(m => m.id), ['1', '3']);
+    assert.deepStrictEqual(L.talkLog(ms, 'manager').map(m => m.id), ['1']);
+    assert.deepStrictEqual(L.talkLog(ms, 'orch').map(m => m.id), ['3']);
   },
   workerActions() {
     assert.deepStrictEqual(L.workerActions({lifecycle: 'open'}), ['WorkerClose', 'WorkerDelete']);
@@ -375,7 +376,7 @@ async function fetchStub(url, opt) {
     const levels = (p.get('levels') || '').split(',');
     const q = (p.get('q') || '').toLowerCase(), agent = p.get('agent'), before = Number(p.get('before')), limit = Number(p.get('limit'));
     if (p.get('talk')) {
-      const all = win.OrchLogic.talkLog(win.OrchLogic.sortedMessages(state.messages), p.get('talk'), 'manager')
+      const all = win.OrchLogic.talkLog(win.OrchLogic.sortedMessages(state.messages), p.get('talk'))
         .filter(m => !before || m.seq < before);
       return json({messages: all.slice(-limit), more: all.length > limit});
     }
@@ -1021,11 +1022,16 @@ global.SC = {
     assert.ok($('dlg').open); const body = $('dlg-b');
     assert.strictEqual(card.all().find(e => e.className === 'model-name').textContent, 'gmodel_latest');
     assert.ok(body.textContent.includes('Current model: GLM-5.4') && body.textContent.includes('CLI reports gmodel_latest') && body.textContent.includes('Switch to'));
-    assert.ok(body.textContent.includes('Alpha') && body.textContent.includes('Backups'));
-    const sels = body.all().filter(e => e.tagName === 'SELECT'); assert.strictEqual(sels.length, 4, 'primary and backup each have model and effort');
-    assert.strictEqual(sels[0].value, 'qoder.GLM-5.4');
-    sels[0].value = 'beta'; sels[0].fire('change'); await new Promise(r => setTimeout(r, 5));
-    const eff = body.all().filter(e => e.tagName === 'SELECT')[1]; eff.value = 'high'; eff.fire('change');
+    assert.ok(body.textContent.includes('Backups'));
+    const picks = () => body.all().filter(e => e.tagName === 'SELECT');
+    const sel = label => body.all().find(e => e.tagName === 'SELECT' && e.attrs['aria-label'] === label);
+    assert.strictEqual(picks().length, 6, 'a model and provider pair plus effort for the primary and for the backup');
+    assert.strictEqual(sel('Model').value, 'glm-5.4');
+    assert.strictEqual(sel('Provider').value, 'qoder');
+    sel('Model').value = 'b'; sel('Model').fire('change'); await new Promise(r => setTimeout(r, 5));
+    assert.deepStrictEqual(sel('Provider').children.map(o => o.textContent), ['Choose a provider', 'claude']);
+    sel('Provider').value = 'claude'; sel('Provider').fire('change'); await new Promise(r => setTimeout(r, 5));
+    const eff = picks()[2]; eff.value = 'high'; eff.fire('change');
     await click(byText(body, 'Switch'));
     assert.deepStrictEqual([lastPost().type, lastPost().agent, lastPost().model_id, lastPost().effort], ['ChooseModel', 'worker-1', 'beta', 'high']);
     await click(byText(body.all().find(e => e.className.startsWith('backup-card')), 'Use'));
@@ -1053,7 +1059,7 @@ global.SC = {
     assert.ok(cards()[0].all().find(e => e.attrs.title === 'Move backup up').disabled);
     assert.ok(cards()[1].all().find(e => e.attrs.title === 'Move backup down').disabled);
     await click(cards()[0].all().find(e => e.attrs.title === 'Move backup down'));
-    assert.deepStrictEqual(cards().map(c => c.all().find(e => e.tagName === 'SELECT').value), ['beta','alpha']);
+    assert.deepStrictEqual(cards().map(c => c.all().find(e => e.tagName === 'SELECT').value), ['b','a']);
     assert.strictEqual(posts.length, 0);
     const checks = body.all().filter(e => e.tagName === 'INPUT' && (e.attrs['aria-label'] || '').startsWith('Apply backups to '));
     const check = checks.find(e => e.attrs['aria-label'] === 'Apply backups to Manager');
@@ -1086,11 +1092,13 @@ global.SC = {
     const body = $('dlg-b'), cards = () => body.all().filter(e => e.className.startsWith('backup-card'));
     const select = (label, value) => { const e = body.all().find(e => e.attrs['aria-label'] === label); e.value = value; e.fire('change'); };
     assert.strictEqual(posts.length, 0, 'opening never tests connections');
-    select('Backup model 1', 'alpha'); await settle();
+    select('Backup 1 Model', 'a'); await settle();
+    select('Backup 1 Provider', 'claude'); await settle();
     select('Backup effort 1', 'high'); await settle();
     await click(byText(body, '+ Add'));
     assert.strictEqual(cards().length, 2);
-    select('Backup model 2', 'beta'); await settle();
+    select('Backup 2 Model', 'b'); await settle();
+    select('Backup 2 Provider', 'claude'); await settle();
     select('Backup effort 2', 'low'); await settle();
     assert.strictEqual(posts.length, 0, 'editing never tests connections');
     setReply(b => b.type === 'SaveBackups' ? {ok:true, data:{backups:b.backups || []}} :
@@ -1131,7 +1139,9 @@ global.SC = {
     const picker = $('dlg-b').all().find(e => e.tagName === 'SELECT');
     assert.strictEqual(picker.value, '');
     assert.ok(byText($('dlg-b'), 'Queue switch').disabled);
-    picker.value = 'beta'; picker.fire('change');
+    picker.value = 'b'; picker.fire('change');
+    const provider = $('dlg-b').all().filter(e => e.tagName === 'SELECT')[1];
+    provider.value = 'claude'; provider.fire('change');
     await click(byText($('dlg-b'), 'Queue switch'));
     assert.strictEqual(lastPost().type, 'ChooseModel');
     assert.strictEqual(lastPost().force, false);

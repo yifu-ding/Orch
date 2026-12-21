@@ -2011,6 +2011,81 @@
     return (m.label || m.base_model || m.model).replace(/-(none|minimal|low|medium|high|xhigh|max|ultra)$/, "")
       .replace(/\s*\((?:none|minimal|low|medium|high|xhigh|max|ultra)\)/ig, "");
   }
+  // The catalog lists one entry per provider; split it back into the model identity and the
+  // provider that serves it (the trailing （provider） of the label; labels differ in style).
+  function modelParts(m) {
+    const text = modelOption(m) || m.id || "";
+    const match = /（([^（）]*)）\s*$/.exec(text);
+    const provider = match ? match[1].split("，").pop().trim() : (m.backend || "Other");
+    let name = String(m.model || m.id || "");
+    if (name.startsWith("ccs-claude-") && name.includes("--")) name = name.slice(name.indexOf("--") + 2);
+    name = name.replace(/^[a-z0-9_-]+\//, "").replace(/\[[^\]]*\]\s*$/, "");
+    if (m.backend === "agy") name = name.replace(/-(none|minimal|low|medium|high|xhigh|max|ultra)$/, "");
+    let key = name.toLowerCase();
+    // DeepSeek V4.1 Flash is one model across providers: no date suffix (-1214, -1017), and the
+    // official deepseek-flash id is the same model.
+    if (key === "deepseek-flash" || /^deepseek-v4\.1-flash(?:-\d+)?$/.test(key)) {
+      key = "deepseek-v4.1-flash";
+      name = "deepseek-v4.1-flash";
+    }
+    return {key, name, provider};
+  }
+  function modelGroups(cat) {
+    const parts = new Map(), names = new Map(), providersByModel = new Map(), modelsByProvider = new Map();
+    for (const m of cat) {
+      const p = modelParts(m);
+      parts.set(m.id, p);
+      if (!names.has(p.key)) names.set(p.key, p.name);
+      providersByModel.set(p.key, [...new Set([...(providersByModel.get(p.key) || []), p.provider])]);
+      modelsByProvider.set(p.provider, [...new Set([...(modelsByProvider.get(p.provider) || []), p.key])]);
+    }
+    const modelKeys = [...names.keys()].sort((a, b) => names.get(a).localeCompare(names.get(b)));
+    const providers = [...modelsByProvider.keys()].sort((a, b) => a.localeCompare(b));
+    const idOf = (modelKey, provider) => {
+      const m = cat.find(x => { const p = parts.get(x.id); return p.key === modelKey && p.provider === provider; });
+      return m ? m.id : "";
+    };
+    return {parts, names, modelKeys, providers, providersByModel, modelsByProvider, idOf};
+  }
+  // Two selects in the current picking order: with a model chosen only its providers remain
+  // (or with a provider chosen only its models); picking one side filters the other.
+  function modelPair(groups, {order, disabled, aria, onChange}) {
+    const selModel = h("select", {"aria-label": (aria || "") + "Model", disabled});
+    const selProvider = h("select", {"aria-label": (aria || "") + "Provider", disabled});
+    const wrap = h("div", {class: "model-pair"});
+    let pick = {model: "", provider: ""};
+    const fill = () => {
+      const first = order() === "model";
+      let {model: pickModel, provider: pickProvider} = pick;
+      const listedModels = first ? groups.modelKeys : (pickProvider ? groups.modelsByProvider.get(pickProvider) || [] : null);
+      const listedProviders = first ? (pickModel ? groups.providersByModel.get(pickModel) || [] : null) : groups.providers;
+      if (listedModels === null) pickModel = "";
+      else if (pickModel && !listedModels.includes(pickModel)) pickModel = "";
+      if (listedProviders === null) pickProvider = "";
+      else if (pickProvider && !listedProviders.includes(pickProvider)) pickProvider = "";
+      pick = {model: pickModel, provider: pickProvider};
+      selModel.replaceChildren(
+        h("option", {value: ""}, listedModels === null ? "Choose a provider first" : "Choose a model"),
+        ...(listedModels || []).map(key => h("option", {value: key}, groups.names.get(key) || key)));
+      selModel.disabled = disabled || listedModels === null;
+      selModel.value = pickModel;
+      selProvider.replaceChildren(
+        h("option", {value: ""}, listedProviders === null ? "Choose a model first" : "Choose a provider"),
+        ...(listedProviders || []).map(p => h("option", {value: p}, p)));
+      selProvider.disabled = disabled || listedProviders === null;
+      selProvider.value = pickProvider;
+      wrap.replaceChildren(...(first ? [selModel, selProvider] : [selProvider, selModel]));
+      return pick;
+    };
+    const changed = () => { const p = fill(); onChange(p.model, p.provider); };
+    selModel.addEventListener("change", () => { pick = {...pick, model: selModel.value}; changed(); });
+    selProvider.addEventListener("change", () => { pick = {...pick, provider: selProvider.value}; changed(); });
+    return {
+      node: wrap,
+      set(next) { pick = {...next}; return fill(); },
+      refresh() { return fill(); },
+    };
+  }
   function effortPicker(modelId, value, change, refresh, showLabel = true) {
     const info = (S.catalog || []).find(m => m.id === modelId);
     const valid = !!info?.effort_validated, probed = valid || !!info?.effort_probed, levels = info?.efforts || [];
@@ -2143,6 +2218,8 @@
     const build = () => {
       const a = S.agents[id]; if (!a) return h("p", {}, "This agent is gone.");
       const k = "model:" + id + ":", cat = S.catalog || [];
+      const groups = cat.length ? modelGroups(cat) : null;
+      const pickOrder = () => (store.get("orch-model-order") === "provider" ? "provider" : "model");
       const current = agentModel(a);
       const matches = c => {
         const model = c.backend === "agy" && c.effort ? c.model.replace(/-(none|minimal|low|medium|high|xhigh|max|ultra)$/, "") + "-" + c.effort : c.model;
@@ -2176,33 +2253,66 @@
         const candidates = cat.filter(m => m.backend === target.backend && m.model === target.model &&
           (m.provider || "") === (target.provider || ""));
         const defaultId = target.model_id || (candidates.length === 1 ? candidates[0].id : "");
-        const options = [["", "Choose a model"], ...cat.map(m => [m.id, modelOption(m)])];
-        const msel = draftSelect(k + "model", options, defaultId);
+        let order = pickOrder();
+        let pickModel = drafts[k + "pickModel"], pickProvider = drafts[k + "pickProvider"];
+        if (pickModel === undefined || pickProvider === undefined) {
+          const start = groups.parts.get(drafts[k + "model"] !== undefined ? drafts[k + "model"] : defaultId);
+          pickModel = start ? start.key : ""; pickProvider = start ? start.provider : "";
+        }
+        const currentId = () => (pickModel && pickProvider ? groups.idOf(pickModel, pickProvider) : "");
+        const remember = () => {
+          drafts[k + "pickModel"] = pickModel; drafts[k + "pickProvider"] = pickProvider;
+          const chosen = currentId();
+          if (chosen) drafts[k + "model"] = chosen; else delete drafts[k + "model"];
+          saveDrafts();
+        };
         const effHolder = h("div", {class: "switch-effort-select"});
         const probeWrap = h("div", {class: "switch-probe"});
         const submit = h("button", { type: "button", class: "pri", on: { click: async ev => {
-          if (!msel.value) return;
-          const r = await cmd("ChooseModel", {agent: id, model_id: msel.value,
+          const chosen = currentId();
+          if (!chosen) return;
+          const r = await cmd("ChooseModel", {agent: id, model_id: chosen,
             effort: effHolder.querySelector("select")?.value || "", force: !queueOnly && !!drafts[k + "force"]}, ev.currentTarget);
           if (r?.ok) {
-            ["model", "effort", "force"].forEach(x => delete drafts[k + x]);
+            ["model", "effort", "force", "pickModel", "pickProvider"].forEach(x => delete drafts[k + x]);
             saveDrafts(); refresh();
           }
         } } }, queueOnly ? (a.queued_model ? "Replace queued switch" : "Queue switch") : "Switch");
         const fillEff = () => {
-          submit.disabled = !msel.value;
-          const effort = (msel.value === defaultId && target.effort) || cat.find(m => m.id === msel.value)?.default_effort;
-          const picker = effortPicker(msel.value, drafts[k + "effort"] ?? effort, value => {
+          const chosen = currentId();
+          submit.disabled = !chosen;
+          const effort = (chosen === defaultId && target.effort) || cat.find(m => m.id === chosen)?.default_effort;
+          const picker = effortPicker(chosen, drafts[k + "effort"] ?? effort, value => {
             drafts[k + "effort"] = value; saveDrafts();
           }, () => { backupRev++; refresh(); }, false);
           effHolder.replaceChildren(picker.select);
           probeWrap.replaceChildren(picker.status);
         };
-        msel.addEventListener("change", () => { delete drafts[k + "effort"]; fillEff(); });
+        // A Switch swaps which of the two pickers comes first: model then its providers, or provider then its models.
+        const orderUi = () => {
+          orderBtn.textContent = (order === "model" ? "Model → Provider" : "Provider → Model");
+          orderBtn.title = order === "model" ? "Choosing by model first. Click to choose by provider first."
+            : "Choosing by provider first. Click to choose by model first.";
+        };
+        const pair = modelPair(groups, {order: () => order, aria: "",
+          onChange: (model, provider) => {
+            pickModel = model; pickProvider = provider; delete drafts[k + "effort"];
+            remember(); fillEff();
+          }});
+        const orderBtn = h("button", {type: "button", class: "link switch-order", on: {click: () => {
+          order = order === "model" ? "provider" : "model";
+          store.set("orch-model-order", order);
+          ({model: pickModel, provider: pickProvider} = pair.refresh());
+          orderUi(); remember();
+          backupRev++; refresh();
+        }}});
+        orderUi();
+        ({model: pickModel, provider: pickProvider} = pair.set({model: pickModel, provider: pickProvider}));
         fillEff();
-        // The model is the wide choice; effort is short, so they share one row and the probe status sits under it.
+        // Model and provider share one row, effort stays short, and the probe status sits under them.
         body.push(h("div", {class: "switch-row"},
-          h("div", {class: "field switch-model"}, h("label", {}, "Switch to"), msel),
+          h("div", {class: "field switch-model"},
+            h("div", {class: "switch-model-head"}, h("label", {}, "Switch to"), orderBtn), pair.node),
           h("div", {class: "field switch-effort"}, h("label", {}, "Effort"), effHolder)),
           probeWrap,
           queueOnly || a.role === "auditor" ? null : h("div", {class: "field" }, draftCheck(k + "force", "Switch now (current work and jobs stop)")), submit);
@@ -2220,9 +2330,20 @@
       const save = h("button", {type: "button", class: "sm pri", disabled: !backupDirty || savingBackups || applyingBackups || backupRows.some(r => !r.model_id),
         on: {click: saveBackups}}, savingBackups ? "Saving…" : "Save");
       backupRows.forEach((row, index) => {
-        const model = h("select", {"aria-label": "Backup model " + (index + 1), disabled: applyingBackups || savingBackups},
-          h("option", {value: ""}, "Choose a model"), cat.map(m => h("option", {value: m.id}, modelOption(m))));
-        model.value = row.model_id;
+        if (row.pickModel === undefined || row.pickProvider === undefined) {
+          const start = groups ? groups.parts.get(row.model_id) : undefined;
+          row.pickModel = start ? start.key : ""; row.pickProvider = start ? start.provider : "";
+        }
+        const pair = modelPair(groups || modelGroups([]), {order: pickOrder, disabled: applyingBackups || savingBackups,
+          aria: "Backup " + (index + 1) + " ",
+          onChange: (modelKey, provider) => {
+            row.pickModel = modelKey; row.pickProvider = provider;
+            row.model_id = modelKey && provider && groups ? groups.idOf(modelKey, provider) : "";
+            row.effort = "";
+            fill(); markDirty(); backupRev++; refresh();
+          }});
+        ({model: row.pickModel, provider: row.pickProvider} = pair.set({model: row.pickModel, provider: row.pickProvider}));
+        const model = pair.node;
         const effortWrap = h("div", {class: "backup-effort-control"});
         const probeWrap = h("div", {class: "backup-effort-status"});
         const fill = () => {
@@ -2272,8 +2393,6 @@
             } catch (e) { connectionTests.set(testedModel, {ok: false, detail: "Could not start the connection test."}); }
             backupRev++; refresh(); loadState();
           }}}, conn?.running ? "Testing…" : connTested ? "Test again" : "Test connection");
-        model.addEventListener("change", () => { row.model_id = model.value; row.effort = "";
-          fill(); markDirty(); backupRev++; refresh(); });
         const remove = h("button", {type: "button", class: "sm quiet backup-remove", title: "Remove backup", "aria-label": "Remove backup " + (index + 1), on: {click: () => {
           backupRows = backupRows.filter(r => r !== row); backupDirty = true; backupRev++; refresh();
         }}}, h("span", {"aria-hidden": "true"}, "×"));

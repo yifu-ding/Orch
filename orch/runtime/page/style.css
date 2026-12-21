@@ -535,6 +535,12 @@ dialog:has(.backup-editor) { width: min(572px, calc(100vw - 26px)); max-height: 
 /* The model choice and its effort share a row; the probe status sits under them, right-aligned. */
 .switch-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(96px, 148px); gap: 8px; align-items: start; }
 .switch-row .field { margin: 0; min-width: 0; }
+.switch-model-head { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; margin-bottom: 3px; }
+.switch-model-head label { color: var(--ink2); }
+.switch-order { font-size: 11px; padding: 0; white-space: nowrap; }
+.model-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
+.model-pair select { width: 100%; min-width: 0; }
+.backup-controls .model-pair { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
 .switch-effort-select select { width: 100%; }
 .switch-probe { display: flex; justify-content: flex-end; margin: 4px 0 8px; }
 .switch-probe .effort-probe-line { justify-content: flex-end; margin: 0; flex: 0 1 auto; }
