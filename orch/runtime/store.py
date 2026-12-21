@@ -27,11 +27,13 @@ from __future__ import annotations
 
 import copy
 import datetime as _dt
+import errno
 import hashlib
 import json
 import os
 import re
 import threading
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -1523,13 +1525,34 @@ def _dump(st: State, status: str, now: float) -> str:
 
 def _replace(path: Path, text: str, sync: bool = True) -> None:
     """The whole file or nothing, also when the computer stops. sync=False: whole, but only as durable as a rename."""
+    data = text.encode("utf-8", "replace")
     tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "wb") as f:
-        f.write(text.encode("utf-8", "replace"))
-        f.flush()
-        if sync:
-            os.fsync(f.fileno())
-    os.replace(tmp, path)
+    last_err: Optional[OSError] = None
+    for attempt in range(8):
+        try:
+            with open(tmp, "wb") as f:
+                f.write(data)
+                f.flush()
+                if sync:
+                    os.fsync(f.fileno())
+            os.replace(tmp, path)
+            return
+        except OSError as exc:
+            if exc.errno not in (errno.EDQUOT, errno.ENOSPC):
+                raise
+            last_err = exc
+            time.sleep(0.1 * (attempt + 1))
+    if path.exists():
+        with open(path, "r+b") as f:
+            f.seek(0)
+            f.write(data)
+            f.truncate()
+            f.flush()
+            if sync:
+                os.fsync(f.fileno())
+        return
+    assert last_err is not None
+    raise last_err
 
 
 def _append_line(path: Path, line: str) -> None:
