@@ -155,33 +155,33 @@ models:
     backend_options: {model: gpt-6.2-sol, effort: medium}
   qwen.qwen4-max:
     backend: qwen
-    backend_options: {model: qwen4-max, permission_mode: auto}
+    backend_options: {model: qwen4-max, permission_mode: bypassPermissions}
   qwen.glm-5.4:
     backend: qwen
-    backend_options: {model: glm-5.4, permission_mode: auto}
+    backend_options: {model: glm-5.4, permission_mode: bypassPermissions}
   qwen.qwen4-max-auditor:
     backend: qwen
     backend_options:
       model: qwen4-max
-      permission_mode: auto
+      permission_mode: bypassPermissions
       disallowed_tools: [Bash, Read, Edit, Write, Glob, Grep, WebFetch, WebSearch, Task, NotebookEdit]
   qwen.glm-5.4-auditor:
     backend: qwen
     backend_options:
       model: glm-5.4
-      permission_mode: auto
+      permission_mode: bypassPermissions
       disallowed_tools: [Bash, Read, Edit, Write, Glob, Grep, WebFetch, WebSearch, Task, NotebookEdit]
   qwen.qwen3.8-flash:
     backend: qwen
     backend_options:
       model: qwen3.8-flash
-      permission_mode: auto
+      permission_mode: bypassPermissions
       disallowed_tools: [Edit, Write, NotebookEdit, Task, WebFetch, WebSearch]
   qwen.deepseek-v4.1-flash-1214:
     backend: qwen
     backend_options:
       model: deepseek-v4.1-flash-1214
-      permission_mode: auto
+      permission_mode: bypassPermissions
       disallowed_tools: [Edit, Write, NotebookEdit, Task, WebFetch, WebSearch]
 """
 

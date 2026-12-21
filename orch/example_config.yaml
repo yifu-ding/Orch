@@ -32,12 +32,12 @@ models:
     backend: qwen
     backend_options:
       model: qwen4-max
-      permission_mode: auto
+      permission_mode: bypassPermissions
   qwen.glm-5.4:
     backend: qwen
     backend_options:
       model: glm-5.4
-      permission_mode: auto
+      permission_mode: bypassPermissions
 
 retry_waits: [60, 120, 240]
 fallback_cooldown: 18000
