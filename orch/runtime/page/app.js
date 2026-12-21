@@ -40,7 +40,7 @@
     return "orch-" + kind + ":" + JSON.stringify([S.run.workspace, S.run.id, a.id]);
   }
   function agentTags(a) {
-    return L.agentTags(a, S, dismissedNotice(a, "fallback"), dismissedNotice(a, "preferred"));
+    return L.agentTags(a, S).filter(tag => tag.key !== dismissedNotice(a, tag.kind));
   }
   function dismissedNotice(a, kind) {
     const key = agentStorageKey(a, kind + "-dismissed");
@@ -54,11 +54,8 @@
       }}}, "×")];
   }
   function renderAgentTags(a, tags) {
-    const notices = [["fallback", L.fallbackNotice(a)], ["preferred", L.preferredNotice(a)]];
-    return h("div", {class: "agent-line tags"}, tags.map((text, i) => {
-      const match = notices.find(([, notice]) => notice?.text === text);
-      return [i ? " · " : "", match ? noticeContent(a, match[1], match[0]) : text];
-    }));
+    return h("div", {class: "agent-line tags"}, tags.map((tag, i) =>
+      [i ? " · " : "", noticeContent(a, tag, tag.kind)]));
   }
   function agentHealth(a) {
     const issue = L.agentIssue(a, S, nowSrv()), key = agentStorageKey(a, "issue-since");

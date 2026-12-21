@@ -273,28 +273,38 @@
     }
     return null;
   }
-  function agentTags(a, snap, dismissedFallback = "", dismissedPreferred = "") {
-    const t = [];
-    if (a.stopped_by_user) t.push("stopped by you");
-    const preferred = preferredNotice(a);
-    if (preferred && preferred.key !== dismissedPreferred) t.push(preferred.text);
-    const notice = fallbackNotice(a);
-    if (notice && notice.key !== dismissedFallback) t.push(notice.text);
-    const retry = a.retry;
-    if (retry?.cli_resume && !a.proc) t.push([retry.why, "Reopening saved session on " +
-      (a.choice?.model || a.choice?.label || "the selected model"), retry.attempt ? "Next try at " + clock(retry.until) : ""].filter(Boolean).join(" · "));
-    else if (retry?.cli_resume && a.proc) t.push("Saved CLI session reopened");
-    else if (retry?.repair_stage === "probe") t.push("Testing the repaired connection");
-    else if (retry?.repair_stage === "verified") t.push("Connection test passed · waiting for the saved session to be idle");
-    else if (retry?.repair_stage === "session") t.push("Connection test passed · waiting for the saved session to reply");
-    else if (retry?.until || retry?.why) t.push([retry.why === "no_answer" ? "No answer" : retry.why,
-      retry.until ? (retry.awaiting_reply ? "Waiting for reply until " : "Next retry at ") + clock(retry.until) : ""].filter(Boolean).join(" · "));
-    if (snap && snap.terminals && snap.terminals[a.id]) t.push("terminal open");
-    const discussion = snap && (snap.discussions || {})[a.id];
-    if (discussion) {
-      t.push(discussion.by_terminal && !(snap.terminals || {})[a.id] ? "Terminal discussion pending" : "discussing");
+  function agentTags(a, snap) {
+    const tags = [];
+    function add(kind, text, key = text) {
+      tags.push({kind, text, key});
     }
-    return t;
+    if (a.stopped_by_user) add("stopped", "stopped by you");
+    const preferred = preferredNotice(a);
+    if (preferred) add("preferred", preferred.text, preferred.key);
+    const fallback = fallbackNotice(a);
+    if (fallback) add("fallback", fallback.text, fallback.key);
+    const retry = a.retry;
+    if (retry) {
+      let text = "";
+      if (retry.cli_resume && !a.proc) text = [retry.why, "Reopening saved session on " +
+        (a.choice?.model || a.choice?.label || "the selected model"),
+        retry.attempt ? "Next try at " + clock(retry.until) : ""].filter(Boolean).join(" · ");
+      else if (retry.cli_resume) text = "Saved CLI session reopened";
+      else if (retry.repair_stage === "probe") text = "Testing the repaired connection";
+      else if (retry.repair_stage === "verified") text = "Connection test passed · waiting for the saved session to be idle";
+      else if (retry.repair_stage === "session") text = "Connection test passed · waiting for the saved session to reply";
+      else if (retry.until || retry.why) text = [retry.why === "no_answer" ? "No answer" : retry.why,
+        retry.until ? (retry.awaiting_reply ? "Waiting for reply until " : "Next retry at ") + clock(retry.until) : ""].filter(Boolean).join(" · ");
+      if (text) add("retry", text, JSON.stringify([retry.turn, retry.attempt, retry.until, retry.repair_id, text]));
+    }
+    const terminal = snap?.terminals?.[a.id];
+    if (terminal) add("terminal", "terminal open", String(terminal.opened ?? ""));
+    const discussion = snap?.discussions?.[a.id];
+    if (discussion) {
+      const text = discussion.by_terminal && !terminal ? "Terminal discussion pending" : "discussing";
+      add("discussion", text, JSON.stringify([discussion.started, text]));
+    }
+    return tags;
   }
 
   function jobStatus(j, now) {
@@ -535,7 +545,7 @@
 
   const api = {
     STATUS, GATE_KIND, MS_STATUS, NOTE_KEYS, plainName, agentName, clock, stamp, ago, duration, shownOf, messageSections, messageText,
-    messageStatus, messageTone, isNotice, agentTags, preferredModel, preferredNotice, fallbackNotice, agentIssue, pairOf, switchStatus, jobStatus, workerActions, sortedMessages, mergeMessages, talkLog,
+    messageStatus, messageTone, isNotice, agentTags, preferredModel, preferredNotice, agentIssue, pairOf, switchStatus, jobStatus, workerActions, sortedMessages, mergeMessages, talkLog,
     openGates, pendingPlan, answeredWaiting, gateAnswer, newId, backoff, applyChoice, efforts, markdown, preview, talkSoundUpdate, talkSoundFor,
     progress, checklistRows, orderedChecklist, LEVELS, MESSAGE_PAGE, LIST_PAGE, messageLevel, latest, pageQuery, shortModel, characterSize,
     messageException, awaitsAnswer, statusHint, groupReplies, activityTime,

@@ -534,13 +534,43 @@ global.SC = {
     a.choices = [{...a.choice, provider:'openai_http', model_id:'official', name:''}];
     a.actual_model = a.choice.model;
     a.model_history = [{at:state.now-100, model:'cch/gpt-6.1-sol', reason:'backup', detail:'Old provider usage limit'}];
+    const error = 'API Error: 402 Insufficient Balance (request_id: test-request)';
+    a.retry = {turn:'t1', attempt:1, until:state.now+60, why:error, awaiting_reply:true};
     const card = () => $('team').all().find(e => e.className.split(' ').includes('agent') && e.textContent.includes('Worker 1'));
     const dismiss = (root, kind) => root.all().find(e => e.attrs['aria-label'] === 'Dismiss this '+kind+' notice');
     await refresh();
     assert.ok(card().textContent.includes('Fallback at'));
     assert.ok(card().textContent.includes('Preferred model:'));
+    assert.ok(card().textContent.includes(error + ' · Waiting for reply until '));
     const count = posts.length;
     await click(dismiss(card(), 'fallback')); await click(dismiss(card(), 'preferred'));
+    await click(dismiss(card(), 'retry'));
+    await refresh();
+    assert.ok(!card().textContent.includes(error));
+    assert.ok(card().textContent.includes('Waiting for reply'), 'the agent still shows its live status');
+    assert.ok(Object.keys(store).some(k => k.startsWith('orch-retry-dismissed:')));
+    await click(byText(card(), '…'));
+    assert.ok(!$('dlg-b').textContent.includes(error));
+    a.retry.attempt++;
+    a.retry.until += 60;
+    await refresh();
+    assert.ok($('dlg-b').textContent.includes(error), 'a new retry brings back the warning');
+    await click(dismiss($('dlg-b'), 'retry'));
+    assert.ok(!$('dlg-b').textContent.includes(error));
+    assert.ok(!card().textContent.includes(error));
+    $('dlg').close();
+    state.terminals[a.id] = {opened:state.now};
+    state.discussions[a.id] = {started:state.now};
+    await refresh();
+    assert.ok(card().textContent.includes('terminal open'));
+    assert.ok(card().textContent.includes('discussing'));
+    await click(dismiss(card(), 'terminal'));
+    assert.ok(!card().textContent.includes('terminal open'));
+    assert.ok(card().textContent.includes('discussing'));
+    await click(dismiss(card(), 'discussion'));
+    assert.ok(!card().textContent.includes('discussing'));
+    delete state.terminals[a.id];
+    delete state.discussions[a.id];
     await refresh();
     assert.ok(!card().textContent.includes('Fallback at'));
     assert.ok(!card().textContent.includes('Preferred model:'));
@@ -1602,7 +1632,7 @@ class TestSmoke(unittest.TestCase):
     def test_fullscreen_talk_keeps_live_team_switching_and_drafts(self):
         self.run_scenario("fullscreenTalk")
 
-    def test_model_notices_can_be_dismissed_without_hiding_new_events(self):
+    def test_agent_notices_can_be_dismissed_without_hiding_new_events(self):
         self.run_scenario("agentNotices")
 
     def test_fullscreen_status_switches_with_talk_and_preserves_drafts(self):
