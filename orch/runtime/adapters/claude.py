@@ -601,10 +601,10 @@ class ClaudeAdapter(BaseAdapter):
         kind, sub = e.get("type"), e.get("subtype")
         if kind == "system":
             return self._system(e, sub)
-        if self._compacting and kind != "result":
-            return []
         if kind == "command_lifecycle":
             return self._lifecycle(e)
+        if self._compacting and kind != "result":
+            return []
         if kind == "user":
             return self._user(e)
         if kind == "assistant":
@@ -678,15 +678,29 @@ class ClaudeAdapter(BaseAdapter):
 
     def _lifecycle(self, e: Dict[str, Any]) -> List[AgentEvent]:
         mid = self._id_of(e.get("command_uuid"))
-        if not mid or mid == COMPACT_ID:
+        if not mid:
             return []
-        if e.get("state") == "queued":
+        state = e.get("state")
+        if mid == COMPACT_ID:
+            # A /compact may end here with no compact_boundary and no empty result (the CLI only says completed).
+            # Left compacting, every event of the next real turn is dropped and its result read as the compaction's.
+            if self._compacting and state == "completed":
+                self._compacting = False
+                done, self._compact_done = self._compact_done, False
+                return [] if done else [self._ev(SessionChanged, session_id=self._sid,
+                                                 change=SessionChange.COMPACTED)]
+            return []
+        if self._compacting and state == "started":
+            # A real message starts: the /compact still pending never ran (the CLI reported neither boundary nor result).
+            self._compacting, self._compact_done = False, False
+            return [self._ev(SessionChanged, session_id=self._sid, change=SessionChange.COMPACT_FAILED)]
+        if state == "queued":
             self._note(mid, "queued")
             return [self._ev(Received, message_id=mid)]
-        if e.get("state") == "cancelled":
+        if state == "cancelled":
             self._note(mid, "gone")
             return [self._ev(Discarded, message_id=mid)]
-        if e.get("state") == "completed":
+        if state == "completed":
             # BUG-066: the CLI finished the turn this message started. The replay echo is the only other proof of
             # delivery, and it is missing when a message was folded into a turn of another process: without this
             # note the message stayed in doubt, and a replaced process had the same text sent again.

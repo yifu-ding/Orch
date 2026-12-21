@@ -262,6 +262,31 @@ class TestClaudeStream(Feed):
         self.assertEqual(kinds(ev), ["SessionChanged", "ProcessExited"])
         self.assertEqual(ev[0].change, SessionChange.COMPACTED)
 
+    def test_compact_completed_without_boundary_does_not_swallow_the_next_turn(self):
+        """A /compact the CLI completes with no compact_boundary and no result: the next turn is still a turn."""
+        ad, _ = self.read([init()])
+        ad._compacting = True
+        with open(self.dir / "out-0001.jsonl", "ab") as f:
+            f.write((queued(X.COMPACT_ID) + "\n" + queued(X.COMPACT_ID, "completed") + "\n"
+                     + queued(A1) + "\n" + queued(A1, "started") + "\n" + echo(A1, "review this") + "\n"
+                     + say("looks good") + "\n" + result("looks good") + "\n").encode())
+        ev = [e for e in ad.events() if not isinstance(e, ProcessExited)]
+        self.assertEqual(kinds(ev), ["SessionChanged", "Received", "TurnStarted", "Text", "TurnEnded"])
+        self.assertEqual(ev[0].change, SessionChange.COMPACTED)
+        self.assertEqual(of(ev, TurnEnded)[0].text, "looks good")
+
+    def test_a_turn_starting_while_compacting_means_the_compact_never_ran(self):
+        """A /compact the CLI never reported (no boundary, no result): a real message starting clears it."""
+        ad, _ = self.read([init()])
+        ad._compacting = True
+        with open(self.dir / "out-0001.jsonl", "ab") as f:
+            f.write((queued(A1) + "\n" + queued(A1, "started") + "\n" + echo(A1, "review this") + "\n"
+                     + say("looks good") + "\n" + result("looks good") + "\n").encode())
+        ev = [e for e in ad.events() if not isinstance(e, ProcessExited)]
+        self.assertEqual(kinds(ev), ["Received", "SessionChanged", "TurnStarted", "Text", "TurnEnded"])
+        self.assertEqual(ev[1].change, SessionChange.COMPACT_FAILED)
+        self.assertEqual(of(ev, TurnEnded)[0].text, "looks good")
+
     def test_REC_7_a_restart_in_the_middle_of_a_turn_goes_on_without_repeats(self):
         """The saved position of any event: a new adapter reads the rest, with the same keys, no second start."""
         lines = [queued(A1), init(), echo(A1), tool("tu1", "ls"), tool_done("tu1"), say("done"), result("done")]
