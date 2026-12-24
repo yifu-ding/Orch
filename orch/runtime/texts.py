@@ -88,7 +88,7 @@ class _Text:
             return "you" if self.role is None else "me"
         if a is None:
             return agent_id
-        if a.role in (Role.WORKER, Role.CRITIC):
+        if a.role in (Role.WORKER, Role.CRITIC, Role.FIXER):
             return self.snap.public_name(agent_id)
         if a.display and a.display != agent_id:
             return a.display
