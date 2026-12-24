@@ -675,7 +675,7 @@
       assignmentTag(), h("span", { class: "assignment-preview" }, assignment)));
     const actions = agentActions(a), talk = talkButton(a);
     panel.append(actions);
-    const card = h("div", { class: "agent status-row-" + a.status + (a.status === "closed" ? " closed" : "") },
+    const card = h("div", { class: "agent status-row-" + a.status + (a.status === "closed" ? " closed" : ""), "data-role": a.role },
       fold,
       a.can_retry_now ? h("div", { class: "agent-retry" }, retryNowButton(a)) : null,
       a.choice?.backend === "qwen" && a.buffered_at && a.status === "waiting_job"
@@ -815,7 +815,7 @@
   function railDot(a) {
     const at = activityTime(a);
     const name = nm(a.id), st = agentSummaryState(a) + (at ? " · " + activityAge(at, nowSrv()) : "");
-    return h("button", { type: "button", class: "rail-agent", title: name + ": " + st, "aria-label": name + ": " + st,
+    return h("button", { type: "button", class: "rail-agent", "data-role": a.role, title: name + ": " + st, "aria-label": name + ": " + st,
       "aria-haspopup": "dialog", on: { click: () => openAgent(a.id) } },
       agentStatusDot(a, activeJobs(a.id)), h("span", { class: "rail-initial" }, railLabel(a)));
   }
