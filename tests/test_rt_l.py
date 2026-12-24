@@ -226,6 +226,58 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(snap.public_name("worker-2"), "worker-2")
         self.assertEqual(snap.public_name("critic-worker-2"), "critic-2")
 
+    def test_legacy_state_migrates_raw_ids_to_slots_once_and_stays_stable(self):
+        # Simulate a pre-migration state.json with legacy "worker" + sparse "worker-1", "worker-7", "worker-8"
+        # (and deleted "worker-3").
+        team = [
+            agent("worker", role="worker", display="worker", proc=None),
+            agent("critic", role="critic", display="the critic", proc=None),
+            agent("worker-1", role="worker", display="worker-1", proc=None),
+            agent("worker-3", role="worker", display="worker-3", lifecycle=C.Lifecycle.DELETED, proc=None),
+            agent("worker-7", role="worker", display="worker-7", proc=None),
+            agent("worker-8", role="worker", display="worker-8", proc=None),
+            agent("critic-worker-8", role="critic", display="critic-worker-8", proc=None),
+        ]
+        engine = self.engine(team, modules=[workers.module()])
+        # Force legacy state.json without slots_assigned and with raw display names.
+        state_path = self.path / "state.json"
+        raw = json.loads(state_path.read_text(encoding="utf-8"))
+        raw["runtime"]["slots_assigned"] = False
+        raw["runtime"]["snap"]["agents"]["worker"]["display"] = "worker"
+        raw["runtime"]["snap"]["agents"]["worker-7"]["display"] = "worker-7"
+        raw["runtime"]["snap"]["agents"]["worker-8"]["display"] = "worker-8"
+        raw["runtime"]["snap"]["agents"]["critic-worker-8"]["display"] = "critic-worker-8"
+        state_path.write_text(json.dumps(raw), encoding="utf-8")
+        from orch.runtime.store import Store
+        engine.store.close()
+        reloaded = Store(self.path, engine.clock)
+        try:
+            snap = reloaded.snapshot()
+            self.assertTrue(reloaded.state.slots_assigned)
+            self.assertEqual(snap.public_name("worker"), "worker-1")
+            self.assertEqual(snap.public_name("critic"), "critic-1")
+            self.assertEqual(snap.public_name("worker-1"), "worker-2")
+            self.assertEqual(snap.public_name("worker-7"), "worker-3")
+            self.assertEqual(snap.public_name("worker-8"), "worker-4")
+            self.assertEqual(snap.public_name("critic-worker-8"), "critic-4")
+            # Persist and delete worker-1 (slot worker-2): reloading must NOT renumber worker-7/worker-8.
+            reloaded.configure(night=False)
+            reloaded.close()
+            raw2 = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertTrue(raw2["runtime"]["slots_assigned"])
+            raw2["runtime"]["snap"]["agents"]["worker-1"]["lifecycle"] = "deleted"
+            state_path.write_text(json.dumps(raw2), encoding="utf-8")
+            reloaded2 = Store(self.path, engine.clock)
+            try:
+                snap2 = reloaded2.snapshot()
+                self.assertEqual(snap2.public_name("worker"), "worker-1")
+                self.assertEqual(snap2.public_name("worker-7"), "worker-3")
+                self.assertEqual(snap2.public_name("worker-8"), "worker-4")
+            finally:
+                reloaded2.close()
+        finally:
+            reloaded.close()
+
     def test_dashboard_worker_only_and_critic_trash(self):
         team = [agent("worker-1", proc=None), agent("critic", proc=None),
                 agent("worker-2", proc=None), agent("reviewer", role="critic", proc=None)]

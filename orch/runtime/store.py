@@ -158,6 +158,23 @@ class State:
     session_costs: Dict[str, float] = field(default_factory=dict)  # running total a CLI reported, by session id
     cost_usd: float = 0.0
     cost_estimate_usd: float = 0.0
+    slots_assigned: bool = False  # one-time migration of legacy raw-ID display names to stable slots
+
+
+def _assign_initial_slots(snap: Snapshot) -> None:
+    """One-time migration for legacy runs whose display names were raw internal IDs.
+    Assigns contiguous worker-1..K, critic-1..K, fixer-1..M to non-deleted numbered/legacy agents."""
+    workers = [w for w in snap.by_role(Role.WORKER)
+               if w.lifecycle != Lifecycle.DELETED and re.fullmatch(r"worker(?:-\d+)?", w.id)]
+    for n, w in enumerate(workers, 1):
+        w.display = f"worker-{n}"
+        c = snap.critic_of(w.id)
+        if c is not None and c.lifecycle != Lifecycle.DELETED:
+            c.display = f"critic-{n}"
+    fixers = [f for f in snap.by_role(Role.FIXER)
+              if f.lifecycle != Lifecycle.DELETED and re.fullmatch(r"fixer(?:-\d+)?", f.id)]
+    for n, f in enumerate(fixers, 1):
+        f.display = f"fixer-{n}"
 
 
 def _clean(x: Any) -> Any:
@@ -1273,7 +1290,13 @@ class Store:
     def add_agent(self, agent: Agent) -> None:
         """An agent of the config; a known id stays as it is."""
         with self._mutex, self._change() as c:
-            c._do_AddWorker(AddWorker(agent=_take(agent)))
+            taken = _take(agent)
+            if taken.role == Role.WORKER and (taken.display or taken.id).lower() == "worker":
+                used = {c.s.public_name(a.id).lower() for a in c.s.by_role(Role.WORKER) if a.lifecycle != Lifecycle.DELETED}
+                if "worker-1" not in used:
+                    taken.display = "worker-1"
+            c._do_AddWorker(AddWorker(agent=taken))
+            c.st.slots_assigned = True
 
     def defer_input(self, mid: str) -> None:
         # Only after an explicit negative acknowledgement. Keep the original ID.
@@ -1473,6 +1496,9 @@ class Store:
         path, prev = self.run_dir / "state.json", self.run_dir / "state.prev.json"
         st = _read_state(path)
         if st:
+            if not st.slots_assigned and st.snap.agents:
+                _assign_initial_slots(st.snap)
+                st.slots_assigned = True
             return st
         if "runtime" not in (_read_json(path) or {"runtime": 0}):
             raise StoreError(f"{path} is of an older Orch: it must be migrated first")
@@ -1486,6 +1512,9 @@ class Store:
         for m in st.snap.messages.values():
             if m.sendable and m.recipient != USER:
                 m.sent_at = m.created or self.clock.now()
+        if not st.slots_assigned and st.snap.agents:
+            _assign_initial_slots(st.snap)
+            st.slots_assigned = True
         return st
 
     def _load_archives(self) -> None:

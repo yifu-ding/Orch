@@ -783,7 +783,9 @@
         } } }, "Cancel turn"));
       if (a.cancel_unavailable) controls.append(h("span", {class: "mute cancel-reason"}, a.cancel_unavailable));
     }
-    if (["worker", "fixer", "critic"].includes(a.role)) L.workerActions(a, agents()).forEach(type => controls.append(h("button", { type: "button",
+    if (["worker", "fixer", "critic"].includes(a.role)) L.workerActions(a, agents())
+      .filter(type => close || type !== "CriticAdd")
+      .forEach(type => controls.append(h("button", { type: "button",
       class: type === "WorkerDelete" ? "link danger-link" : "link",
       title: { CriticAdd: "Give this worker a critic of its own: its own from Trash, or a new one like the other critics",
         WorkerClose: "Close this worker and keep its session", WorkerReopen: "Reopen this worker in its saved session",
