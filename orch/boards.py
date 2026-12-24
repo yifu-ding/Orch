@@ -46,6 +46,7 @@ CHECKLIST_HEAD = ("# Checklist\n\n"
 
 _COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
 _HEADING = re.compile(r"^\s{0,3}#{2,4}\s+(.*?)\s*#*\s*$")
+_CHECKLIST_HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
 _MARK = re.compile(r"^\[( |x|X|✓|✔)\]\s*")
 _STEP = re.compile(r"(?i)^(?:step|task)\b")  # a task of the manager's board is a step (docs/pairs.md)
 
@@ -113,22 +114,27 @@ def parse_checklist(text: str) -> Dict[str, Any]:
     is one step (the whole list)."""
     steps: List[Dict[str, Any]] = []
     standing: List[Tuple[bool, str]] = []
-    cur: Optional[Dict[str, Any]] = None
+    # Each task owns its deeper rubric subsections, until a sibling or ancestor heading.
+    sections: List[Tuple[int, List[Tuple[bool, str]]]] = []
     for ln in _COMMENT.sub("", text or "").split("\n"):
-        h = _HEADING.match(ln)
+        h = _CHECKLIST_HEADING.match(ln)
         if h:
-            title = h.group(1).strip()
+            level = len(h.group(1))
+            while sections and sections[-1][0] >= level:
+                sections.pop()
+            title = h.group(2).strip()
             m = _MARK.match(title)
             plain = title[m.end():].strip() if m else title
-            if _STEP.match(plain):
+            if level > 1 and _STEP.match(plain):
                 cur = {"title": plain, "mark": (m.group(1) != " ") if m else None, "items": []}
                 steps.append(cur)
-            else:
-                cur = None  # standing rules (or any other section): items that hold for every step
+                sections.append((level, cur["items"]))
+            elif plain.casefold() == "standing rules":
+                sections.append((level, standing))
             continue
         it = _item(ln)
         if it:
-            (cur["items"] if cur is not None else standing).append(it)
+            (sections[-1][1] if sections else standing).append(it)
     if not steps and standing:  # a plain list, without steps: the whole list is the current step's
         steps, standing = [{"title": "the current step", "mark": None, "items": standing, "implicit": True}], []
     return {"steps": steps, "standing": standing}

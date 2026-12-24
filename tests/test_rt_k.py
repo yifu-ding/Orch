@@ -164,8 +164,13 @@ const T = {
     assert.deepStrictEqual(L.talkLog(ms, 'manager', 'manager').map(m => m.id), ['1', '3']);
   },
   workerActions() {
-    assert.deepStrictEqual(L.workerActions({lifecycle: 'open'}), ['WorkerClose', 'WorkerDelete']);
-    assert.deepStrictEqual(L.workerActions({lifecycle: 'closed'}), ['WorkerReopen', 'WorkerDelete']);
+    const paired = {critic: {role: 'critic', id: 'critic'}, 'worker-1': {role: 'worker', id: 'worker-1'}};
+    assert.deepStrictEqual(L.workerActions({role: 'worker', id: 'worker-1', lifecycle: 'open'}, paired), ['WorkerClose', 'WorkerDelete']);
+    assert.deepStrictEqual(L.workerActions({role: 'worker', id: 'worker-1', lifecycle: 'closed'}, paired), ['WorkerReopen', 'WorkerDelete']);
+    assert.deepStrictEqual(L.workerActions({role: 'worker', id: 'worker-1', lifecycle: 'open'}, {}), ['CriticAdd', 'WorkerClose', 'WorkerDelete']);
+    assert.deepStrictEqual(L.workerActions({role: 'worker', id: 'worker-1', lifecycle: 'open', worker_only: true}, {}), ['CriticAdd', 'WorkerClose', 'WorkerDelete']);
+    assert.deepStrictEqual(L.workerActions({role: 'fixer', lifecycle: 'open'}, {}), ['WorkerClose', 'WorkerDelete']);
+    assert.deepStrictEqual(L.workerActions({role: 'critic', lifecycle: 'open'}, paired), ['WorkerDelete']);
     assert.deepStrictEqual(L.workerActions({lifecycle: 'deleted'}), []);
   },
   efforts() {
@@ -645,6 +650,30 @@ global.SC = {
     await click(byText(card2, '…'));
     await click(byText($('dlg-b'), 'Reopen worker')); assert.strictEqual(lastPost().type, 'WorkerReopen');
     await click(byText($('dlg-b'), 'Delete')); await click(byText($('dlg-a2'), 'Delete')); assert.strictEqual(lastPost().type, 'WorkerDelete');
+  },
+  async addCritic({assert, $, click, byText, lastPost, getState, setState, refresh}) {
+    let card = $('team').all().find(e => e.className.split(' ').includes('agent') && e.textContent.includes('Worker 1'));
+    assert.ok(!byText(card, '+Critic'), 'a worker with its critic has no such control');
+    const s = getState(); s.agents['critic'].detached = true; s.agents['critic'].lifecycle = 'deleted'; setState(s); await refresh();
+    card = $('team').all().find(e => e.className.split(' ').includes('agent') && e.textContent.includes('Worker 1'));
+    await click(byText(card, '…'));
+    await click(byText($('dlg-b'), '+Critic'));
+    assert.deepStrictEqual([lastPost().type, lastPost().agent], ['CriticAdd', 'worker-1']);
+    await click(byText($('dlg-a'), 'Close'));
+    assert.ok(!$('team').textContent.includes('Critic 1'), 'the deleted critic is off the team');
+    // The Model info modal also shows +Critic when the worker has no paired critic (including worker_only).
+    await click(byText(card, '…'));
+    await click(byText($('dlg-b'), 'Model'));
+    assert.ok(byText($('dlg-b'), '+Critic'), 'model modal shows +Critic when pairless');
+    await click(byText($('dlg-b'), '+Critic'));
+    assert.deepStrictEqual([lastPost().type, lastPost().agent], ['CriticAdd', 'worker-1']);
+    await click(byText($('dlg-a'), 'Close'));
+    const s2 = getState(); s2.agents['critic'].detached = false; s2.agents['critic'].lifecycle = 'open'; setState(s2); await refresh();
+    card = $('team').all().find(e => e.className.split(' ').includes('agent') && e.textContent.includes('Worker 1'));
+    await click(byText(card, '…'));
+    await click(byText($('dlg-b'), 'Model'));
+    assert.ok(!byText($('dlg-b'), '+Critic'), 'model modal hides +Critic when worker already has a critic');
+    await click(byText($('dlg-a'), 'Close'));
   },
   async jobChoice({assert, $, byText, click, lastPost, posts, setReply}) {
     let n = 0;
@@ -1157,6 +1186,12 @@ global.SC = {
     assert.ok($('dlg').open && $('dlg-h').textContent.includes('Worker 1'));
     assert.strictEqual($('dlg-b').querySelector('pre').textContent, job.command);
 
+    job.state = 'lost';
+    await refresh();
+    assert.ok($('dlg-b').textContent.includes('Job · Lost'));
+    assert.ok(!$('dlg-b').querySelector('[data-jobstart]'), 'lost jobs have no running timer');
+    assert.strictEqual($('dlg-b').querySelector('pre').textContent, job.command);
+
     job.state = 'ended'; job.ended = state.now; job.exit_code = 0;
     await refresh();
     assert.ok($('dlg').open && !$('dlg-b').querySelector('pre'), 'ended jobs disappear from the window');
@@ -1376,6 +1411,9 @@ class TestSmoke(unittest.TestCase):
 
     def test_UI_3_worker_controls_close_reopen_delete(self):
         self.run_scenario("workerControls")
+
+    def test_UI_3_a_worker_without_a_critic_can_ask_for_one(self):
+        self.run_scenario("addCritic")
 
     def test_UI_3_close_with_a_job_asks_and_sends_again(self):
         self.run_scenario("jobChoice")

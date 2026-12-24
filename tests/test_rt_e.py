@@ -41,6 +41,35 @@ class TestPairs(unittest.TestCase):
         assert_none(self, decide(W, snap, tick(snap)), AddWorker)
         assert_none(self, decide(W, snapshot(workers=1), tick(snapshot(workers=1))), AddWorker)
 
+    def test_add_critic_brings_the_workers_own_back_from_trash_or_makes_a_new_one(self):
+        snap = snapshot(workers=2)
+        acts = decide(W, snap, event(CriticAdd, snap, "worker-2"))  # never had one: set up like the first critic
+        add = assert_has(self, acts, AddWorker, like="critic")
+        self.assertEqual((add.agent.id, add.agent.role, add.agent.lifecycle), ("critic-worker-2", Role.CRITIC, Lifecycle.OPEN))
+        self.assertEqual(add.agent.choices, snap.agents["critic"].choices)
+        self.assertEqual(assert_has(self, acts, CommandReply, ok=True).data, {"agent": "critic-worker-2"})
+        snap.agents["critic"].lifecycle, snap.agents["critic"].detached = Lifecycle.DELETED, True  # worker-1's: in Trash
+        acts = decide(W, snap, event(CriticAdd, snap, "worker-1"))
+        assert_has(self, acts, SetLifecycle, agent="critic", lifecycle=Lifecycle.OPEN, restore=True)
+        self.assertEqual(assert_has(self, acts, CommandReply, ok=True).data, {"agent": "critic"})
+        assert_none(self, acts, AddWorker)
+        snap.agents["critic"].lifecycle, snap.agents["critic"].detached = Lifecycle.OPEN, False  # back: it has one
+        snap.agents["worker-2"].worker_only = True
+        solo_acts = decide(W, snap, event(CriticAdd, snap, "worker-2"))  # worker-only can also opt into a critic
+        assert_has(self, solo_acts, AddWorker, agent__id="critic-worker-2", like="critic")
+        self.assertEqual(assert_has(self, solo_acts, CommandReply, ok=True).data, {"agent": "critic-worker-2"})
+        for worker, why in (("worker-1", Refusal.ALREADY), ("manager", Refusal.UNKNOWN),
+                            ("nope", Refusal.UNKNOWN)):
+            refused = decide(W, snap, event(CriticAdd, snap, worker))
+            assert_has(self, refused, CommandReply, ok=False)
+            self.assertEqual(refused[0].text.values["why"], why)
+            assert_none(self, refused, AddWorker)
+        snap.agents["worker-2"].worker_only, snap.agents["worker-2"].lifecycle = False, Lifecycle.DELETED
+        self.assertEqual(decide(W, snap, event(CriticAdd, snap, "worker-2"))[0].text.values["why"], Refusal.DELETED)
+        snap = snapshot(workers=1)
+        del snap.agents["critic"]  # no critic to set a new one up like
+        self.assertEqual(decide(W, snap, event(CriticAdd, snap, "worker-1"))[0].text.values["why"], Refusal.NOT_POSSIBLE)
+
     def test_closing_and_reopening_a_worker_takes_its_critic_along(self):
         snap = snapshot(message("m1", "critic", sender="manager", status="waiting"), workers=1)
         acts = decide(W, snap, event(WorkerClose, snap, "worker-1"))
@@ -316,6 +345,17 @@ class TestJobs(unittest.TestCase):
         assert_has(self, run_tick(snap), WakeWorker, key=TextKey.JOB_WAKEUP)
         snap.agents["worker-1"].status, snap.agents["worker-1"].idle_since = AgentStatus.WRITING, 0.0
         self.assertEqual(find(run_tick(snap), WakeWorker), [])  # only with no open turn
+
+    def test_pending_user_switch_delivers_job_results_before_switching(self):
+        worker = agent("worker-1", idle_since=T0 - 61, switch=Switch("worker-1"))
+        snap = snapshot(worker, self.ended(), job("worker-1/j2", state="lost", ended=T0 - 200))
+        self.assertFalse(snap.settled(worker.id))
+        wakes = find(run_tick(snap), WakeWorker)
+        self.assertEqual([w.job_ids for w in wakes], [("worker-1/j1",), ("worker-1/j2",)])
+
+        worker = snap.agents[worker.id]
+        worker.switch.step = SwitchStep.TESTING
+        self.assertEqual(find(run_tick(snap), WakeWorker), [])
 
     def test_scenario_3_JOB_7_a_lost_job_is_marked_then_the_worker_checks(self):
         snap = snapshot(job("worker-1/j1", state="running"), job("worker-1/j2", state="running"))

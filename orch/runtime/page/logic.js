@@ -33,8 +33,8 @@
   }
   function agentName(agents, id) {
     const a = agents && agents[id];
-    if (a?.team_name) return plainName(a.team_name);
-    const d = a && a.display;
+    const d = a && (a.team_name || a.display);
+    if (d && /^(?:worker|critic|fixer)-\d+$/.test(d)) return plainName(d);
     if (d && d !== id && d.toLowerCase() !== "the " + String(id).toLowerCase() && d.toLowerCase() !== "the " + String((a && a.role) || "").toLowerCase()) {
       return d;
     }
@@ -280,11 +280,12 @@
     return "Ended" + (j.exit_code == null ? "" : " · exit " + j.exit_code);
   }
 
-  // the controls of one worker; a deleted worker shows nothing
-  function workerActions(a) {
+  // the controls of one worker; a deleted worker shows nothing. A worker without a critic can get one
+  function workerActions(a, agents) {
     if (a.lifecycle === "deleted") return [];
     if (a.role === "critic") return ["WorkerDelete"];
-    return a.lifecycle === "closed" ? ["WorkerReopen", "WorkerDelete"] : ["WorkerClose", "WorkerDelete"];
+    const pairless = a.role === "worker" && !pairOf(a, agents);
+    return [...(pairless ? ["CriticAdd"] : []), a.lifecycle === "closed" ? "WorkerReopen" : "WorkerClose", "WorkerDelete"];
   }
 
   function sortedMessages(map) {
@@ -505,7 +506,7 @@
   const api = {
     STATUS, GATE_KIND, MS_STATUS, NOTE_KEYS, plainName, agentName, clock, stamp, ago, duration, shownOf, messageSections, messageText,
     messageStatus, messageTone, isNotice, agentTags, modelTags, onBackup, pairOf, switchStatus, jobStatus, workerActions, sortedMessages, mergeMessages, talkLog,
-    openGates, runState, answeredWaiting, gateAnswer, newId, backoff, applyChoice, efforts, markdown, preview,
+    openGates, runState, answeredWaiting, gateAnswer, newId, backoff, applyChoice, efforts, markdown, spans, preview,
     progress, LEVELS, MESSAGE_PAGE, LIST_PAGE, messageLevel, latest, pageQuery, shortModel, characterSize,
     messageException, awaitsAnswer, statusHint, groupReplies, activityTime,
   };

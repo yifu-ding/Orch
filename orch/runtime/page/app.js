@@ -61,7 +61,7 @@
       const v = a[k];
       if (k === "class") e.className = v;
       else if (k === "on") Object.keys(v).forEach(ev => e.addEventListener(ev, v[ev]));
-      else if (k === "data") Object.keys(v).forEach(d => { e.dataset[d] = v[d]; });
+      else if (k === "data") Object.keys(v || {}).forEach(d => { e.dataset[d] = v[d]; });
       else if (k === "value") e.value = v;
       else if (v === true) e.setAttribute(k, "");
       else if (v !== false && v !== null && v !== undefined) e.setAttribute(k, String(v));
@@ -375,7 +375,7 @@
     const rank = { manager: 0, worker: 1, critic: 1, fixer: 2, monitor: 3 };
     const key = a => {
       const id = a.role === "critic" ? L.pairOf(a, registry) || "~" + a.id : a.id;
-      return registry[id]?.team_name || id;
+      return registry[id]?.display || id;
     };
     return Object.values(registry).filter(a => a.lifecycle !== "deleted" && a.role !== "auditor")
       .sort((x, y) => ((rank[x.role] ?? 9) - (rank[y.role] ?? 9))
@@ -783,11 +783,13 @@
         } } }, "Cancel turn"));
       if (a.cancel_unavailable) controls.append(h("span", {class: "mute cancel-reason"}, a.cancel_unavailable));
     }
-    if (["worker", "fixer", "critic"].includes(a.role)) L.workerActions(a).forEach(type => controls.append(h("button", { type: "button",
+    if (["worker", "fixer", "critic"].includes(a.role)) L.workerActions(a, agents()).forEach(type => controls.append(h("button", { type: "button",
       class: type === "WorkerDelete" ? "link danger-link" : "link",
-      title: { WorkerClose: "Close this worker and keep its session", WorkerReopen: "Reopen this worker in its saved session", WorkerDelete: "Move this agent to Trash" }[type],
+      title: { CriticAdd: "Give this worker a critic of its own: its own from Trash, or a new one like the other critics",
+        WorkerClose: "Close this worker and keep its session", WorkerReopen: "Reopen this worker in its saved session",
+        WorkerDelete: "Move this agent to Trash" }[type],
       on: { click: ev => workerAct(type, a, ev.currentTarget) } },
-      { WorkerClose: "Close", WorkerReopen: "Reopen worker", WorkerDelete: "Delete" }[type])));
+      { CriticAdd: "+Critic", WorkerClose: "Close", WorkerReopen: "Reopen worker", WorkerDelete: "Delete" }[type])));
     if (a.lifecycle === "open") controls.append(a.stopped_by_user
       ? h("button", { type: "button", class: "link", title: "Reopen this agent in its saved session; an unfinished turn goes on", on: { click: act("StartAgents", { agents: [a.id] }) } }, "Start")
       : h("button", { type: "button", class: "link danger-link", title: "Stop this agent and its jobs", on: { click: act("StopAgents", { agents: [a.id] }) } }, "Stop"));
@@ -816,7 +818,7 @@
       agentStatusDot(a, activeJobs(a.id)), h("span", { class: "rail-initial" }, railLabel(a)));
   }
   function railLabel(a) {
-    const n = ((a.team_name || a.id).match(/(\d+)$/) || [])[1];
+    const n = ((a.display || a.id).match(/(\d+)$/) || [])[1];
     if (a.role === "worker") return "W" + (n || "1");
     return { manager: "Mgr", critic: "Cri", monitor: "Mon" }[a.role] || a.id.slice(0, 3);
   }
@@ -879,15 +881,27 @@
   // progress: milestones and the current checklist
   // the checklist shown under the milestones: the current one's, or the one picked on a card
   let ckPick = null, hideDone = store.get("orch-hide-done") === "1";
+  const expandedTasks = new Map();
   function checklistList(ck) {
     if (ck.error === "missing") return h("p", { class: "mute" }, "The manager has not written the task board yet.");
     if (ck.error) return h("p", { class: "mute" }, "The task board cannot be read.");
     if (!(ck.steps || []).length) return h("p", { class: "mute" }, "The task board has no tasks yet.");
-    const steps = hideDone ? ck.steps.filter(s => !s.done).map(s => ({...s, items: s.items.filter(i => !i[0])})) : ck.steps;
+    const steps = hideDone ? ck.steps.filter(s => !s.done) : ck.steps;
     if (!steps.length) return h("p", {class: "mute"}, "All tasks are finished.");
-    return h("ul", { class: "ck" }, steps.map(step => [h("li", { class: "stepname" }, step.title),
-      step.items.map(item => h("li", { class: item[0] ? "done" : "open" },
-        h("span", { class: "bx", title: item[0] ? "Complete" : "To do" }, item[0] ? "✓" : "○"), h("span", {}, spanNodes(L.markdown(item[1])[0] ? L.markdown(item[1])[0].lines[0] : []))))]));
+    return h("div", { class: "ck-tasks" }, steps.map(step => {
+      const title = h("span", { class: "stepname" }, spanNodes(L.spans(step.title)));
+      const total = step.items.length, done = step.items.filter(([checked]) => checked).length;
+      const count = h("span", { class: "mute small" }, total ? done + " of " + total + " done" : step.done ? "Complete" : "Open");
+      const visible = hideDone ? step.items.filter(([checked]) => !checked) : step.items;
+      if (!visible.length) return h("div", { class: "ck-step-head" }, title, count);
+      const key = JSON.stringify([ck.path, step.title]);
+      return h("details", { class: "ck-step", open: expandedTasks.get(key) ?? (ck.steps.length === 1),
+        on: { toggle: ev => { expandedTasks.set(key, ev.currentTarget.open); } } },
+        h("summary", { class: "ck-step-head" }, title, count),
+        h("ul", { class: "ck" }, visible.map(([checked, label]) => h("li", { class: checked ? "done" : "open" },
+          h("span", { class: "bx", role: "img", "aria-label": checked ? "Complete" : "To do" }, checked ? "✓" : "○"),
+          h("span", {}, spanNodes(L.spans(label)))))));
+    }));
   }
   let ckOpen = store.get("orch-checklist-open") === "1";
   let msOpen = store.get("orch-msdetails-open") === "1";
@@ -1274,11 +1288,6 @@
 
   function msgRow(m, run, named = agents()) {
     const parts = m.parts || [m];
-    const recorded = Object.assign({}, ...parts.map(p => p.team_names || {}));
-    named = {...named};
-    for (const p of parts) for (const id of [p.sender, p.recipient, ...(p.also || [])]) {
-      if (named[id]) named[id] = {...named[id], team_name: recorded[id] || ""};
-    }
     const level = L.messageLevel(m, named), note = L.isNotice(m);
     const awaitsYou = parts.some(p => p.recipient === "user" && L.awaitsAnswer(p));
     const cls = ["msg", "level-" + level, parts.some(p => p.recipient === "user") ? "touser" : "", awaitsYou ? "awaiting" : "", note ? "notice-row" : m.orch_note ? "housekeeping" : ""];
@@ -1677,7 +1686,7 @@
     }), log.map(m => {
       const me = m.sender === "user";
       return h("div", { class: "cm" + (me ? " me" : "") + (L.isNotice(m) ? " note" : "") },
-        h("div", { class: "w" }, (me ? "You" : m.team_names?.[m.sender] || L.agentName({[m.sender]: {...agents()[m.sender], team_name: ""}}, m.sender)) + " - " + L.stamp(m.created, nowSrv()) + (me ? " - " + L.messageStatus(m) : "")),
+        h("div", { class: "w" }, (me ? "You" : L.agentName(agents(), m.sender)) + " - " + L.stamp(m.created, nowSrv()) + (me ? " - " + L.messageStatus(m) : "")),
         h("div", { class: "b" }, messageContent(m)),
         m.insert_turn ? h("span", {class: "detail-hint"}, m.error || "Waiting for the next model step") : insertButton(a, m.id));
     }), live ? writingRow(live, live.talkView) : null] : h("p", { class: "empty" }, paged && talkPage.busy ? "Loading…" : "Nothing yet. Write below."));
@@ -1899,10 +1908,20 @@
             h("button", { type: "button", class: "sm", on: { click: ev => cmd("ChooseModel", { agent: id, backup: c.name || "", model_id: "", force: !queueOnly && !!drafts[k + "force"] }, ev.currentTarget) } }, queueOnly ? "Queue" : "Use")));
         });
       }
+      if (a.role === "worker" && a.lifecycle !== "deleted" && !L.pairOf(a, agents())) {
+        body.push(h("h3", { style: "margin-top:14px" }, "Critic"),
+          h("p", { class: "mute" }, "This worker does not have a paired critic."),
+          h("button", { type: "button", class: "sm",
+            title: "Give this worker a critic of its own: its own from Trash, or a new one like the other critics",
+            on: { click: async ev => {
+              const r = await cmd("CriticAdd", { agent: id }, ev.currentTarget);
+              if (r?.ok) refresh();
+            } } }, "+Critic"));
+      }
       return body;
     };
     const holder = h("div");
-    const refresh = () => paint(holder, JSON.stringify([S.agents[id], S.catalog, !!S.terminals?.[id]]), build);
+    const refresh = () => paint(holder, JSON.stringify([S.agents[id], S.catalog, !!S.terminals?.[id], S.agents[id] ? L.pairOf(S.agents[id], agents()) : ""]), build);
     modal("Model of " + nm(id), holder, [{ label: "Close", value: true }], refresh);
     refresh();
   }

@@ -12,7 +12,7 @@ from .contracts import (
     CommandReply, FixerSchedule, SetFixerTimer, Action, Agent, AgentStatus, AssignmentSummary, AskManagerToCheck, CountRound, SendToCritic, SwitchStep, Event, FailAgent, FailCause, Gate, GateCause, GateKind,
     Drop, Health, HoldReason, Job, JobsChecked, JobState, MarkLost, Message, MessageStatus, OpenGate, ORCH, ReportJob, Resend, ResetSilence,
     RestartSession, Role, Send, SetWatch, Snapshot, Tell, TextKey, TextRef, Tick, ToUser, Trigger, TurnEnded,
-    TurnStatus, USER, Watch, WakeWorker, new_id)
+    SwitchReason, TurnStatus, USER, Watch, WakeWorker, new_id)
 
 NAME = "supervisor"
 _WORKER_REPLIES = (TextKey.WORKER_FINAL, TextKey.WORKER_INTERMEDIATE)  # a chat's reply stays with the user
@@ -214,7 +214,11 @@ class _Timers:
     def wakeups(self) -> None:
         s = self.snap
         for w in s.agents.values():
-            if not _free(s, w, job_wakeup=True):
+            # A queued user switch waits for the old session to receive its job results.
+            sw = w.switch
+            waits_for_jobs = (sw is not None and sw.step == SwitchStep.PENDING
+                              and sw.reason == SwitchReason.USER and not sw.forced)
+            if not _free(s, w, switching_ok=waits_for_jobs, job_wakeup=True):
                 continue
             waiting = [j for j in s.jobs.values() if j.agent == w.id and j.state in (JobState.ENDED, JobState.LOST)
                        and not (j.woke or j.stopped_by_user or j.fallback_sent)]

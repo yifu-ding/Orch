@@ -458,6 +458,9 @@ class AgyAdapter(BaseAdapter):
             err = str(r.get("error") or "")
             if self.stopping or r.get("finished_reason") == "interrupted" or "context canceled" in err:
                 return [(TurnEnded, {"text": text, "status": TurnStatus.STOPPED, "session_id": conv, "meta": meta})]
+            if self.want and not self.conv and err == f'conversation "{self.want}" not found':
+                return [(SessionChanged, {"session_id": self.want, "change": SessionChange.LOST,
+                                          "detail": redact(err)})]
             # agy looks the model up in a list it fetches from the provider; when that fetch times out it says the
             # model is unknown, so the same model may well answer on a retry
             unknown_model = "not recognized as a known model" in err

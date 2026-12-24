@@ -82,17 +82,17 @@ class _Text:
         return self.d.get(name)
 
     def name(self, agent_id: str) -> str:
-        """An agent as the reader knows it: the critic knows workers by their ids, the others by their display names."""
+        """An agent as the reader knows it: public name for workers/critics, display name for others."""
         a = self.snap.agents.get(agent_id)
         if agent_id == USER:
             return "you" if self.role is None else "me"
         if a is None:
             return agent_id
-        if self.role in (Role.CRITIC, Role.MANAGER) and a.role in (Role.WORKER, Role.CRITIC):
-            return self.snap.team_names().get(agent_id, agent_id)
+        if a.role in (Role.WORKER, Role.CRITIC):
+            return self.snap.public_name(agent_id)
         if a.display and a.display != agent_id:
             return a.display
-        return agent_id if a.role == Role.WORKER else f"the {a.role.value}"
+        return f"the {a.role.value}"
 
     @property
     def critic(self) -> str:
@@ -503,7 +503,8 @@ TEXTS: Dict[str, Union[str, Callable[[_Text], str]]] = {
     K.DISCUSSION_APPLY: _discussion_apply,
     # reminder lines
     K.REM_REVIEW_NEXT: "Record verified items. For re-review, send the failing checks, any passed checks affected by the fix, and file locations.",
-    K.REM_TEAM_STATUS: lambda t: t.fill("Team status: `{path}`.") + (
+    K.REM_TEAM_STATUS: lambda t: t.fill("Team changed. See team status: `{path}`." if t.get("changed")
+                                        else "Team status: `{path}`.") + (
         f" {t.get('brevity')} Keep each <message> to a worker or critic short: give the next action and cite the relevant rubric or file."
         if t.get("brevity") else ""),
     K.REM_WORKER_LINE: _worker_line,

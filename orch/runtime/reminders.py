@@ -8,8 +8,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .contracts import (Agent, AgentStatus, DiscussionPhase, Gate, Message, Role, Snapshot, SwitchStep, TextKey, redact,
-                        TextRef)
+from .contracts import (Agent, AgentStatus, DiscussionPhase, Gate, Lifecycle, Message, Role, Snapshot, SwitchStep, TextKey,
+                        redact, TextRef)
 from .routing import turn_output_path
 
 PROMPTS = Path(__file__).with_name("prompts")
@@ -136,6 +136,11 @@ def _manager(snap: Snapshot, message: Message, seen: Dict[str, str], out: List[T
         if gates:
             out.append(TextRef(TextKey.REM_OPEN_GATES, {"gates": [gate_line(g) for g in gates]}))
         given["open_gates"] = gate_ids
+    roster = team_roster(snap)
+    if "team_roster" in seen and seen["team_roster"] != roster:
+        out.append(TextRef(TextKey.REM_TEAM_STATUS, {"path": str(status_path(snap)), "changed": True}))
+    if seen.get("team_roster") != roster:
+        given["team_roster"] = roster
     _checklist(snap, seen, out, given)
     if g.chars and seen.get("golden") != g.digest:
         out.append(TextRef(TextKey.REM_GOLDEN_PATH, {"path": g.path}))
@@ -182,16 +187,24 @@ def _team_state(agent: Agent) -> str:
     return str(agent.status)
 
 
+def team_roster(snap: Snapshot) -> str:
+    """Fingerprint of active workers and critics (internal id, public name, lifecycle) to detect any change."""
+    return ",".join(sorted(
+        f"{a.id}:{snap.public_name(a.id)}:{a.lifecycle.value}"
+        for a in snap.agents.values()
+        if a.role in (Role.WORKER, Role.CRITIC) and a.lifecycle != Lifecycle.DELETED
+    ))
+
+
 def team_status(snap: Snapshot) -> str:
-    names = snap.team_names()
     lines = ["# Team status", "", f"Run `{snap.run.id}`"]
     for a in snap.agents.values():
         if a.role not in (Role.WORKER, Role.CRITIC) or not a.is_open:
             continue
         pair = snap.critic_of(a.id) if a.role == Role.WORKER else snap.worker_of(a.id)
-        lines.extend(["", f"## {names.get(a.id, a.id)}", "", f"- Status: {_team_state(a)}"])
+        lines.extend(["", f"## {snap.public_name(a.id)}", "", f"- Status: {_team_state(a)}"])
         if pair:
-            lines.append(f"- Paired with: {names.get(pair.id, pair.id)}")
+            lines.append(f"- Paired with: {snap.public_name(pair.id)}")
         if a.assignment:
             lines.append(f"- Assignment: {a.assignment.line}")
         if a.open_report:

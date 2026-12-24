@@ -706,7 +706,6 @@ class Message:
     rendered: str = ""  # [engine] the exact text sent, reminder included; a resend uses it again
     given: Dict[str, str] = field(default_factory=dict)  # [engine] Rendered.given; into SessionRef.given when taken
     discussion_chat: Optional[bool] = None  # user chat at send time; older records use the receiving turn
-    team_names: Dict[str, str] = field(default_factory=dict)  # public names at send time
     insert_turn: str = ""  # selected for insertion at the next model step in this turn
     via_cli: bool = False  # critic dispatch through orch tell rather than a reply tag
 
@@ -835,7 +834,6 @@ class Agent:
     model_history: List[ModelChange] = field(default_factory=list)
     check_minutes: int = 0  # fixer timer, zero when disabled
     next_check: float = 0.0
-    team_order: int = 0  # explicit position for added and restored pairs
     route_digest: str = ""  # hash of the effective connection settings, never the credentials
     worker_only: bool = False  # excluded from automatic pairing
     detached: bool = False  # critic moved to Trash separately from its worker
@@ -944,7 +942,6 @@ class Turn:
     error: Optional[ErrorClass] = None
     detail: str = ""  # the error's text
     reported_model: str = ""  # model reported during this turn
-    team_names: Optional[Dict[str, str]] = None  # addresses known to the manager when this turn started
     cli_turn_id: str = ""
     cancel_requested: bool = False
     cancelled: bool = False
@@ -1165,21 +1162,31 @@ class Snapshot:
         """The first critic. Each worker has its own (critic_of); kept for old data and simple runs."""
         return next(iter(self.by_role(Role.CRITIC)), None)
 
-    def team_position(self, a: Agent) -> int:
-        match = re.fullmatch(r"worker-(\d+)", a.id)
-        return a.team_order or (int(match[1]) if match else 0)
-
-    def team_names(self) -> Dict[str, str]:
-        """Routable names for numbered pairs; immutable IDs own their files and sessions."""
-        names = {}
-        numbered = [w for w in self.by_role(Role.WORKER) if w.lifecycle != Lifecycle.DELETED
-                    and re.fullmatch(r"worker(?:-\d+)?", w.id)]
-        for number, worker in enumerate(sorted(numbered, key=self.team_position), 1):
-            names[worker.id] = f"worker-{number}"
-            critic = self.critic_of(worker.id)
-            if critic:
-                names[critic.id] = f"critic-{number}"
-        return names
+    def public_name(self, agent_id: str) -> str:
+        """Stable public name of an agent; internal IDs stay private to Orch."""
+        a = self.agents.get(agent_id)
+        if a is None:
+            return agent_id
+        d = (a.display or "").strip()
+        if a.role == Role.CRITIC:
+            if re.fullmatch(r"critic-\d+", d):
+                return d
+            owner = next((w for w in self.by_role(Role.WORKER) if self.critic_slot(w.id) is a), None)
+            if owner is not None:
+                wname = self.public_name(owner.id)
+                m = re.fullmatch(r"worker-(\d+)", wname)
+                if m:
+                    return f"critic-{m.group(1)}"
+                if wname == "worker":
+                    return "critic" if "worker-1" in self.agents else "critic-1"
+            return d or a.id
+        if a.role == Role.WORKER:
+            if not d or d.lower() == "worker":
+                if a.id == "worker" and "worker-1" not in self.agents:
+                    return "worker-1"
+                return d or a.id
+            return d
+        return d or a.id
 
     def critic_of(self, worker: str) -> Optional[Agent]:
         critic = self.critic_slot(worker)
@@ -1636,6 +1643,14 @@ class WorkerAdd(UserCommand):
     effort: str = ""
     role: Role = Role.WORKER
     worker_only: bool = False
+
+
+@dataclass(frozen=True)
+class CriticAdd(UserCommand):
+    """A critic for worker `agent`, which has none: its own from Trash when it is there, else a new one set up like
+    the first critic (docs/pairs.md)."""
+    handler: ClassVar[str] = "workers"
+    agent: str = ""
 
 
 @dataclass(frozen=True)
@@ -2112,6 +2127,7 @@ class SetLifecycle(Action):
     lifecycle: Lifecycle = Lifecycle.OPEN
     restore: bool = False
     detach: bool = False
+    display: str = ""
 
 
 @dataclass(frozen=True)
@@ -2556,10 +2572,9 @@ def public_state(snap: Snapshot, *, dashboard: bool = False) -> Dict[str, Any]:
             # Older gates only recorded the turn. Recover its inputs while those messages are still in the snapshot.
             inputs = (m for m in snap.messages.values() if m.reply_turn == g.source_turn)
             d["gates"][g.id]["context"] = to_dict(snap.question_context(g.agent, inputs))
-    names = snap.team_names()
     for aid, a in snap.agents.items():
         p = d["agents"][aid]
-        p["team_name"] = names.get(aid, "")
+        p["display"] = snap.public_name(aid)
         p["choice"], p["choices"] = a.choice.public(), [c.public() for c in a.choices]
         p["sessions"], p["proc"] = len(a.sessions), a.proc is not None
         p.pop("session_key")

@@ -42,6 +42,28 @@ class TestBoardsUnit(unittest.TestCase):
         self.assertEqual(B.current_list(plain), "- [x] a\n- [ ] b")
         self.assertTrue(B.step_done(B.parse_checklist("## [x] Step 1: done already\n")["steps"][0]))
 
+    def test_nested_rubrics_stay_with_their_task(self):
+        ck = B.parse_checklist("""# Task board
+## Task 2: evaluation
+### Core rubric
+- [x] train
+  - [ ] replay
+### Hold conditions
+- [ ] verify
+## Shared constraints
+- [x] run offline
+## Completed tasks
+### Task 1: design
+#### Rubric
+- [x] publish
+""")
+        self.assertEqual(ck["standing"], [(True, "run offline")])
+        active, finished = ck["steps"]
+        self.assertEqual(active["items"], [(True, "train"), (False, "replay"), (False, "verify")])
+        self.assertEqual(finished["items"], [(True, "publish")])
+        self.assertFalse(B.step_done(active))
+        self.assertTrue(B.step_done(finished))
+
     def test_older_protocol_blocks_merge_into_the_file(self):
         ck = B.merge_blocks(None, "- [x] STEP-A first\n- [ ] STEP-B second", "- [x] item one\n- [ ] item two")
         again = B.parse_checklist(B.render_checklist(ck))

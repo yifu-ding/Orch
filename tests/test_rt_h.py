@@ -77,8 +77,9 @@ def give(snap, agent_id, **given):
 
 def seen_all(snap):
     pool = ",".join(w.id for w in snap.workers)
+    roster = reminders.team_roster(snap)
     give(snap, "critic", workers=pool, golden=snap.golden.digest, checklist=snap.checklist.path)
-    return give(snap, "manager", workers=pool, golden=snap.golden.digest, checklist=snap.checklist.path)
+    return give(snap, "manager", workers=pool, golden=snap.golden.digest, checklist=snap.checklist.path, team_roster=roster)
 
 
 class TestTexts(unittest.TestCase):
@@ -406,6 +407,25 @@ class TestReminders(unittest.TestCase):
         snap = snapshot(agent("worker-1", open_report="x1"))
         m = message("x1", "manager", "worker-1", key=TextKey.WORKER_FINAL, values={"worker": "worker-1"})
         self.assertNotIn("since its last report", texts.render(snap, m).text)
+
+    def test_team_roster_change_reminds_manager_to_check_status_board(self):
+        snap = seen_all(snapshot(BOARD, workers=2))
+        self.assertEqual(keys(snap, message("x1", "manager"))[0], [])
+        # Deleting worker-1 and replacing it with worker-3 in slot "worker-1" changes internal id -> reminder fires.
+        snap.agents["worker-1"].lifecycle = C.Lifecycle.DELETED
+        snap.agents["worker-3"] = agent("worker-3", display="worker-1")
+        refs, given = reminders.lines(snap, message("x2", "manager"), Fixed(False))
+        self.assertEqual([r.key for r in refs], [TextKey.REM_TEAM_STATUS])
+        self.assertIn("Team changed. See team status:", texts.reminder(snap, "manager", refs))
+        give(snap, "manager", **given)
+        self.assertEqual(keys(snap, message("x3", "manager"))[0], [])
+        # Monitor also sees public slot name, never the hidden internal id.
+        mon_msg = message("m1", "monitor", key=TextKey.MONITOR_CHECK, values={
+            "worker": "worker-3", "status": "writing", "minutes": 5, "assignment": "Run check",
+            "live_file": "/run/live/worker-3.jsonl"})
+        rendered = texts.render(snap, mon_msg).text
+        self.assertIn("worker-1", rendered)
+        self.assertNotIn("worker-3 is", rendered)
 
     def test_no_worker(self):
         out = texts.render(snapshot(workers=0), message("x1", "manager", key=TextKey.DISCUSSION_APPLY)).text

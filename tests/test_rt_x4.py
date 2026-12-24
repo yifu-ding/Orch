@@ -207,6 +207,14 @@ class AgyParseTest(unittest.TestCase):
         evs = read_all(agy_adapter(self.clock, self.path, want=CONV))
         self.assertEqual(next(e for e in evs if isinstance(e, SessionChanged)).change, SessionChange.RESUMED)
 
+    def test_agy_can_reject_a_saved_conversation_before_init(self) -> None:
+        error = f'conversation "{CONV}" not found'
+        write(self.path, L({"event": "result", "result": {"status": "ERROR", "conversation_id": CONV,
+                                                         "error": error}}))
+        ev, = read_all(agy_adapter(self.clock, self.path, want=CONV))
+        self.assertIsInstance(ev, SessionChanged)
+        self.assertEqual((ev.change, ev.session_id, ev.detail), (SessionChange.LOST, CONV, error))
+
     def test_async_job_is_noticed_inside_the_open_turn(self) -> None:
         """JobNoticed (and the job's end) comes before the TurnEnded of the turn that reports it."""
         write(self.path, L({"event": "init", "conversation_id": CONV, "init": {}}), *JOB_TURN)

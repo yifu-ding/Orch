@@ -284,6 +284,32 @@ class TestBoardButtons(unittest.TestCase):
             self.assertEqual(timeline.bounding_box()["height"], before)
             messages.evaluate("el => el.replaceChildren()")
 
+    def test_task_summaries_expand_and_keep_the_full_count_when_filtered(self):
+        self.page.evaluate("""() => {
+          snapshot.checklist.steps = [
+            {title: "Task 2: `evaluation`", done: false, items: [[true, "Train"], [false, "2. **Verify** replay"]]},
+            {title: "Task 1: design", done: true, items: [[true, "Publish"]]}
+          ];
+          events.dispatchEvent(new Event("state"));
+        }""")
+        board = self.page.locator(".ck-list")
+        board.get_by_role("heading", name="Task board").click()
+        task = board.locator(".ck-step").filter(has_text="evaluation")
+        expect(task.locator("summary code")).to_have_text("evaluation")
+        expect(task.locator("li")).to_have_count(2)
+        expect(task.locator("li").first).to_be_hidden()
+        task.locator("summary").press("Enter")
+        expect(task.locator("li b")).to_have_text("Verify")
+        board.get_by_label("Hide finished tasks").check()
+        expect(task.locator("summary")).to_contain_text("1 of 2 done")
+        expect(task.locator("li")).to_have_count(1)
+        expect(task.locator("li")).to_be_visible()
+        expect(board.get_by_text("Task 1: design")).to_have_count(0)
+        self.page.set_viewport_size({"width": 390, "height": 844})
+        self.assertTrue(board.evaluate("el => el.scrollWidth <= el.clientWidth + 1"))
+        heading = board.get_by_role("heading", name="Task board")
+        self.assertLess(heading.bounding_box()["height"], 32)
+
     def test_hide_finished_tasks_and_restore_from_trash(self):
         board = self.page.locator(".ck-list")
         toggle = board.get_by_label("Hide finished tasks")

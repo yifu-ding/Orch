@@ -285,10 +285,16 @@ button.link.ms-reopen:hover { text-decoration: underline; }
 .ck-head h3 { font-size: 13px; }
 .ck-list .ck-head { display: grid; grid-template-columns: 10px auto minmax(0, 1fr) auto; row-gap: 0; }
 .ck-list .notes-switch { grid-column: -2; }
-.ck-box > .ck, .ck-box > div > .ck { padding-left: 17px; }
-.ck { margin: 4px 0 0; padding: 0; list-style: none; }
-.ck li { display: flex; gap: 7px; padding: 2px 0; }
-.ck .stepname { color: var(--ink2); font-weight: 650; padding-top: 6px; }
+.ck-tasks { padding: 4px 0 0 17px; }
+.ck-tasks > * + * { border-top: 1px solid var(--line); }
+.ck-step-head { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; align-items: baseline; gap: 8px; padding: 7px 0; }
+summary.ck-step-head { cursor: pointer; list-style: none; }
+summary.ck-step-head::-webkit-details-marker { display: none; }
+summary.ck-step-head::before { content: "▸"; color: var(--mute); }
+.ck-step[open] > summary::before { content: "▾"; }
+.ck-step-head .stepname { grid-column: 2; font-weight: 650; }
+.ck { margin: 0 0 8px; padding: 0 0 0 17px; list-style: none; }
+.ck li { display: flex; gap: 7px; padding: 4px 0; }
 .ck .bx { flex: 0 0 16px; text-align: center; color: var(--warn); }
 .ck li.done .bx { color: var(--accent); }
 
@@ -449,7 +455,11 @@ dialog .acts { justify-content: flex-end; margin-top: 12px; }
   .msg .by { display: none; }
   .msg .st-slot { flex-basis: auto; }
   .resources, .side2 { grid-template-columns: minmax(0, 1fr); }
-  .ck-list .ck-head > .mute { grid-row: 2; grid-column: 2 / -1; }
+  .ck-list .ck-head { display: flex; gap: 2px 8px; }
+  .ck-list .ck-head > .mute { order: 1; flex-basis: 100%; padding-inline-start: 18px; }
+  .ck-list .notes-switch { margin-inline-start: auto; }
+  .ck-step-head { grid-template-columns: 10px minmax(0, 1fr); row-gap: 0; }
+  .ck-step-head > .small { grid-column: 2; }
   #talk { padding-inline: 12px; }
 }
 @media (pointer: coarse) {

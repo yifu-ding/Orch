@@ -184,23 +184,47 @@ class EngineTest(unittest.TestCase):
             stop.set()
             thread.join()
 
-    def test_trash_restore_keeps_sessions_and_routes_current_pair_names(self):
+    def test_trash_restore_keeps_sessions_and_routes_stable_slot_names(self):
         pair = [agent("worker-1", proc=None), agent("critic", proc=None),
                 agent("worker-2", proc=None), agent("critic-worker-2", role="critic", proc=None)]
         engine = self.engine(pair + [agent("manager", proc=None, stopped_by_user=True)], modules=[workers.module()])
-        names_at_start = engine.store.snapshot().team_names()
         self.assertTrue(engine.submit(C.WorkerDelete("worker-1", id="delete"))["ok"])
         snap = engine.store.snapshot()
-        self.assertEqual(routing.resolve(snap, "manager", "worker-1"), ("worker-2", None))
-        self.assertEqual(routing.resolve(snap, "manager", "critic-1"), ("critic-worker-2", None))
-        self.assertEqual(routing.resolve(snap, "manager", "worker-1", names_at_start), (None, None))
-        self.assertTrue(any("critic-2 → critic-1" in m.body for m in engine.messages()[0]))
+        # Live workers are not renumbered on delete; no "Team renumbered" notice is sent.
+        self.assertEqual(snap.public_name("worker-2"), "worker-2")
+        self.assertEqual(snap.public_name("critic-worker-2"), "critic-2")
+        self.assertEqual(routing.resolve(snap, "manager", "worker-2"), ("worker-2", None))
+        self.assertEqual(routing.resolve(snap, "manager", "critic-2"), ("critic-worker-2", None))
+        self.assertEqual(routing.resolve(snap, "manager", "worker-1"), (None, None))
+        self.assertFalse(any("Team renumbered" in m.body for m in engine.messages()[0]))
+        # Adding a new worker gets a fresh internal ID ("worker-3") but reuses the free public slot "worker-1".
+        added = engine.submit(C.WorkerAdd(id="add"))
+        self.assertTrue(added["ok"])
+        new_id = added["data"]["agent"]
+        self.assertEqual(new_id, "worker-3")
+        snap = engine.store.snapshot()
+        self.assertEqual(snap.public_name(new_id), "worker-1")
+        self.assertEqual(snap.public_name(f"critic-{new_id}"), "critic-1")
+        self.assertEqual(routing.resolve(snap, "manager", "worker-1"), (new_id, None))
+        self.assertEqual(routing.resolve(snap, "manager", "critic-1"), (f"critic-{new_id}", None))
+        self.assertEqual(routing.resolve(snap, "manager", new_id), (None, None))
+        # Restoring worker-1 while slot "worker-1" is taken gives it the next free slot ("worker-3") without shifting others.
         self.assertTrue(engine.submit(C.WorkerRestore("worker-1", id="restore"))["ok"])
         snap = engine.store.snapshot()
-        self.assertEqual(snap.team_names()["worker-1"], "worker-2")
-        self.assertEqual(snap.team_names()["critic"], "critic-2")
+        self.assertEqual(snap.public_name(new_id), "worker-1")
+        self.assertEqual(snap.public_name("worker-2"), "worker-2")
+        self.assertEqual(snap.public_name("worker-1"), "worker-3")
+        self.assertEqual(snap.public_name("critic"), "critic-3")
+        self.assertEqual(routing.resolve(snap, "manager", "worker-3"), ("worker-1", None))
+        self.assertEqual(routing.resolve(snap, "manager", "critic-3"), ("critic", None))
         self.assertEqual(snap.agents["worker-1"].session.session_id, pair[0].session.session_id)
         self.assertTrue(snap.agents["critic"].is_open)
+        # Deleting and restoring while the slot is still free keeps the original slot name.
+        self.assertTrue(engine.submit(C.WorkerDelete("worker-2", id="del2"))["ok"])
+        self.assertTrue(engine.submit(C.WorkerRestore("worker-2", id="res2"))["ok"])
+        snap = engine.store.snapshot()
+        self.assertEqual(snap.public_name("worker-2"), "worker-2")
+        self.assertEqual(snap.public_name("critic-worker-2"), "critic-2")
 
     def test_dashboard_worker_only_and_critic_trash(self):
         team = [agent("worker-1", proc=None), agent("critic", proc=None),
@@ -231,6 +255,36 @@ class EngineTest(unittest.TestCase):
         self.assertIsNone(engine.store.snapshot().critic_of("worker-1"))
         self.assertTrue(engine.submit(C.WorkerRestore("critic", id="restore-c"))["ok"])
         self.assertTrue(engine.store.snapshot().critic_of("worker-1").is_open)
+
+    def test_dashboard_add_critic_for_a_worker_without_one(self):
+        team = [agent("worker-1", proc=None), agent("critic", proc=None), agent("worker-2", proc=None),
+                agent("reviewer", role="critic", proc=None)]
+        engine = self.engine(team, modules=[workers.module()])
+        board = Board(engine, self.path)
+        self.assertTrue(engine.submit(C.WorkerDelete("critic", id="detach"))["ok"])
+        engine.step()
+        self.assertIsNone(engine.store.snapshot().critic_of("worker-1"))
+        status, reply = board.command({"type": "CriticAdd", "agent": "worker-1", "id": "add-critic"})  # from Trash
+        self.assertEqual((status, reply["ok"], reply["data"]["agent"]), (200, True, "critic"))
+        engine.step()
+        snap = engine.store.snapshot()
+        self.assertEqual((snap.critic_of("worker-1").id, snap.agents["critic"].detached), ("critic", False))
+        self.assertTrue(snap.critic_of("worker-1").is_open)
+        status, reply = board.command({"type": "CriticAdd", "agent": "worker-2", "id": "has-one"})
+        self.assertEqual((status, reply["ok"]), (200, False))  # reviewer is still with worker-2
+        self.assertEqual(reply["text"]["values"]["why"], C.Refusal.ALREADY)
+        status, reply = board.command({"type": "CriticAdd", "agent": "nope", "id": "no-worker"})
+        self.assertEqual((status, reply["ok"]), (200, False))
+        # A worker-only worker can also get a paired critic via CriticAdd.
+        status, solo_reply = board.command({"type": "WorkerAdd", "id": "solo", "worker_only": True})
+        self.assertEqual((status, solo_reply["ok"]), (200, True))
+        solo = solo_reply["data"]["agent"]
+        self.assertTrue(engine.store.snapshot().agents[solo].worker_only)
+        status, reply = board.command({"type": "CriticAdd", "agent": solo, "id": "add-solo-critic"})
+        self.assertEqual((status, reply["ok"], reply["data"]["agent"]), (200, True, f"critic-{solo}"))
+        snap = engine.store.snapshot()
+        self.assertFalse(snap.agents[solo].worker_only)
+        self.assertEqual(snap.critic_of(solo).id, f"critic-{solo}")
 
     def test_add_fixer_from_dashboard_writes_reloadable_role(self):
         import yaml

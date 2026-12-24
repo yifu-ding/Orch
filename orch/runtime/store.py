@@ -382,8 +382,6 @@ class _Change:
             self.st.kept[last.id] = last  # pruned if nobody needs it
         self.st.turn_no += 1
         t = Turn(f"r{self.st.round:03d}-t{self.st.turn_no:02d}-{a.id}", a.id, started=at)
-        if a.role == Role.MANAGER:
-            t.team_names = self.s.team_names()
         mine = [m for m in self.s.messages.values() if m.recipient == a.id and m.status == MessageStatus.DELIVERED]
         first = list(ids) or [m.id for m in mine if not m.taken_at]
         for i in first + [m.id for m in mine if m.taken_at and not m.reply_turn]:
@@ -669,8 +667,6 @@ class _Change:
         self._store_new(new)
 
     def _store_new(self, m: Message) -> None:
-        names = self.s.team_names()
-        m.team_names = {aid: names[aid] for aid in (m.sender, m.recipient) if aid in names}
         self.st.seq += 1
         m.seq = self.st.seq
         self.s.messages[m.id] = m
@@ -861,18 +857,17 @@ class _Change:
         if a.agent.id not in self.s.agents:  # ids are never reused
             self.s.agents[a.agent.id] = copy.deepcopy(a.agent)
             self.owned.add((id(self.s.agents), a.agent.id))
+            if a.agent.role == Role.CRITIC and a.agent.id.startswith("critic-"):
+                owner = self.agent(a.agent.id[7:])
+                if owner is not None and owner.role == Role.WORKER and owner.worker_only:
+                    owner.worker_only = False
 
     def _do_SetLifecycle(self, a: SetLifecycle) -> None:
         g = self.agent(a.agent)
         if g is None or (g.lifecycle == Lifecycle.DELETED and not a.restore):
             return
-        if a.restore and g.role == Role.WORKER:
-            g.team_order = max(map(self.s.team_position, self.s.by_role(Role.WORKER)), default=0) + 1
-        manager = self.s.manager
-        if manager and a.lifecycle == Lifecycle.DELETED:
-            turn = self.open_turn(manager.id)
-            if turn and turn.team_names is None:  # a turn started before the controller upgrade
-                turn.team_names = self.s.team_names()
+        if a.display:
+            g.display = a.display
         if g.role == Role.CRITIC:
             g.detached = a.detach
         g.lifecycle = a.lifecycle

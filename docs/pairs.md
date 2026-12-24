@@ -36,6 +36,8 @@ The manager addresses numbered pairs as `worker-N` and `critic-N`. Deleting a pa
 
 Open a critic’s details and select **Delete critic** to move just that critic to Trash. Its worker keeps running. Restore the critic from Trash to rejoin its original worker. If both were deleted separately, restore the worker first.
 
+A worker that has no critic shows **Add critic** on its card. Its own critic comes back from Trash with its saved session; a worker that never had one gets a new critic set up like the first critic. Workers added as **Worker only** stay without one.
+
 Orch matches `critic-<worker>` by name and assigns other configured critics in registry order. Workers added alone skip this matching. A separately deleted critic keeps its place in the order so other pairs stay together. Automatic pairing only fills missing slots for workers that expect a critic. Closing, reopening, deleting or restoring a worker also applies to its attached critic.
 
 ## When a task does not pass

@@ -58,19 +58,19 @@ def recipients(to: str) -> List[str]:
     return list(dict.fromkeys(names)) or [to]
 
 
-def resolve(snap: Snapshot, sender: str, to: str, names: Optional[dict] = None) -> Tuple[Optional[str], Optional[Problem]]:
+def resolve(snap: Snapshot, sender: str, to: str) -> Tuple[Optional[str], Optional[Problem]]:
     """(recipient id or USER, None), (None, NO_RECIPIENT) for an address this sender may not use, or (None, None)
     for a name that is no open worker or agent (MSG-8)."""
     want = _norm(to)
     role = snap.agents[sender].role
     if want in _USER_WORDS:
         return (USER, None) if role == Role.MANAGER else (None, Problem.NO_RECIPIENT)
-    names = snap.team_names() if names is None else names
-    found = next((snap.agents[k] for k, alias in names.items() if alias == want), None)
+    active = [a for a in snap.agents.values() if a.lifecycle != Lifecycle.DELETED]
+    found = next((a for a in active if _norm(snap.public_name(a.id)) == want), None)
     if found is None:
-        numbered = re.fullmatch(r"(?:worker|critic)-\d+", want)
-        found = next((a for a in snap.agents.values() if want in (_norm(a.id), _norm(a.display))
-                      and (not numbered or a.id not in names)), None)
+        internal_numbered = re.fullmatch(r"(?:worker|critic|critic-worker)-\d+", want)
+        found = next((a for a in active if want in (_norm(a.id), _norm(a.display))
+                      and (not internal_numbered or a.role not in (Role.WORKER, Role.CRITIC))), None)
     critics = [c for c in snap.by_role(Role.CRITIC) if c.is_open]
     if found is None and want == "manager":
         found = snap.manager
@@ -188,7 +188,7 @@ def _upper(snap: Snapshot, out: _Out, agent: Agent, turn) -> None:
     broken = list(reply.broken)
     sent: List[Message] = []
     for om, name in ((om, name) for om in reply.messages for name in recipients(om.to)):
-        to, problem = resolve(snap, me, name, turn.team_names)
+        to, problem = resolve(snap, me, name)
         if problem:
             broken.append(BrokenLabel(f'<message to="{name}">', problem, om.body))
         elif to is None:
