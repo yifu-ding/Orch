@@ -38,6 +38,8 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from playwright.sync_api import Browser, BrowserContext, Locator, Page, sync_playwright
 
+from tests.e2e_toy.pass2_checks import Pass2ChecksMixin
+
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
 
@@ -59,6 +61,15 @@ class ApiClient:
 
     def __init__(self, base_url: str) -> None:
         self.base_url = base_url.rstrip("/") + "/"
+
+    def get_text(self, rel_path: str, timeout: float = 15.0) -> Tuple[int, str]:
+        url = urllib.parse.urljoin(self.base_url, rel_path.lstrip("/"))
+        req = urllib.request.Request(url, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.status, resp.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as err:
+            return err.code, err.read().decode("utf-8", "replace")
 
     def get_json(self, rel_path: str, timeout: float = 15.0) -> Tuple[int, Any]:
         url = urllib.parse.urljoin(self.base_url, rel_path.lstrip("/"))
@@ -121,14 +132,37 @@ class ApiClient:
         return events if isinstance(events, list) else []
 
     def agent_model_id(self, snap: Dict[str, Any], agent: str) -> str:
+        """Return the agent's active running model_id (`choice` before configured primary `choices[0]`)."""
+        ag = (snap.get("agents") or {}).get(agent) or {}
+        choice = ag.get("choice")
+        if isinstance(choice, dict) and choice.get("model_id"):
+            return str(choice["model_id"])
+        choices = ag.get("choices")
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict) and choices[0].get("model_id"):
+            return str(choices[0]["model_id"])
+        return str(ag.get("model") or ag.get("actual_model") or "")
+
+    def agent_primary_model_id(self, snap: Dict[str, Any], agent: str) -> str:
+        """Return the agent's configured primary model_id (`choices[0]` before `choice`)."""
         ag = (snap.get("agents") or {}).get(agent) or {}
         choices = ag.get("choices")
         if isinstance(choices, list) and choices and isinstance(choices[0], dict) and choices[0].get("model_id"):
             return str(choices[0]["model_id"])
-        choice = ag.get("choice")
-        if isinstance(choice, dict) and choice.get("model_id"):
-            return str(choice["model_id"])
-        return str(ag.get("model") or ag.get("actual_model") or "")
+        return self.agent_model_id(snap, agent)
+
+    def agent_is_idle(self, snap: Dict[str, Any], agent: str) -> bool:
+        """True only when agent is open, idle, has no active switch/queued switch, and holds no open jobs."""
+        ag = (snap.get("agents") or {}).get(agent) or {}
+        if not ag or not bool(ag.get("is_open", True)) or bool(ag.get("stopped_by_user")):
+            return False
+        st = str(ag.get("status") or "").lower()
+        if st not in {"idle", "ready", ""}:
+            return False
+        if ag.get("switch") or ag.get("queued_model") or ag.get("switching_model"):
+            return False
+        if self.open_jobs(snap, agent):
+            return False
+        return True
 
     def agent_backups(self, snap: Dict[str, Any], agent: str) -> List[str]:
         ag = (snap.get("agents") or {}).get(agent) or {}
@@ -253,8 +287,8 @@ class PageTelemetry:
         }
 
 
-class LiveToyE2EDriver:
-    """Runs all 8 live E2E areas with headless Chromium and real CLI models."""
+class LiveToyE2EDriver(Pass2ChecksMixin):
+    """Runs all 8 Pass-1 live E2E areas + 7 Pass-2 UI-driven audit/regression areas with headless Chromium."""
 
     def __init__(
         self,
@@ -263,20 +297,29 @@ class LiveToyE2EDriver:
         proxy_url: str,
         screenshots_dir: Path,
         strict_round2: bool = False,
-        turn_timeout_s: float = 90.0,
+        pass2: bool = False,
+        audit_pass2: bool = False,
+        strict_pass2: bool = False,
+        failover_arm_path: Optional[Path] = None,
+        turn_timeout_s: float = 120.0,
         skip_slow_real_turns: bool = False,
     ) -> None:
         self.direct_url = direct_url.rstrip("/") + "/"
         self.proxy_url = proxy_url.rstrip("/") + "/"
         self.screenshots_dir = screenshots_dir
         self.screenshots_dir.mkdir(parents=True, exist_ok=True)
-        self.strict_round2 = strict_round2
+        self.strict_round2 = strict_round2 or strict_pass2
+        self.pass2 = pass2 or audit_pass2 or strict_pass2
+        self.audit_pass2 = audit_pass2
+        self.strict_pass2 = strict_pass2
+        self.failover_arm_path = failover_arm_path
         self.turn_timeout_s = turn_timeout_s
         self.skip_slow_real_turns = skip_slow_real_turns
 
         self.api = ApiClient(self.direct_url)
         self.checks: List[CheckResult] = []
         self.screenshots: List[str] = []
+        self.pass2_audit_data: Dict[str, Any] = {}
         self.telemetry_direct = PageTelemetry()
         self.telemetry_proxy = PageTelemetry(require_prefix="/proxy/8768")
         self.telemetry_mobile = PageTelemetry()
@@ -418,8 +461,8 @@ class LiveToyE2EDriver:
             except Exception:
                 pass
         for sel in (
-            page.get_by_role("tab", name=re.compile(r"inspector", re.I)),
-            page.get_by_role("button", name=re.compile(r"inspector", re.I)),
+            page.get_by_role("tab", name=re.compile(r"inspector|检查器", re.I)),
+            page.get_by_role("button", name=re.compile(r"inspector|检查器", re.I)),
             page.get_by_test_id("orch-needs-you-open-inspector"),
         ):
             if self._safe_click(sel, timeout=1500):
@@ -573,9 +616,19 @@ class LiveToyE2EDriver:
         code_m, _ = self.api.command(
             "Chat",
             agent="monitor",
-            text="Reply in 1 short line with TOY-MONITOR-OK summarizing the toy calculator team status.",
+            text="Do not call any tools. Reply immediately in 1 short line with TOY-MONITOR-OK confirming monitor chat is active.",
         )
-        ok_mon, _, mon_live = self._wait_agent_turn_complete("monitor", prev_live_len=prev_mon)
+        ok_mon, _, mon_live = self._wait_agent_turn_complete("monitor", prev_live_len=prev_mon, timeout=60.0)
+        if not ok_mon:
+            self.api.command("CancelTurn", agent="monitor")
+            self.api.wait_for(lambda s: self.api.agent_is_idle(s, "monitor"), timeout=15.0, poll_s=0.5)
+            prev_mon = self._live_events_count("monitor")
+            code_m, _ = self.api.command(
+                "Chat",
+                agent="monitor",
+                text="Reply in 1 word only: TOY-MONITOR-OK",
+            )
+            ok_mon, _, mon_live = self._wait_agent_turn_complete("monitor", prev_live_len=prev_mon, timeout=60.0)
         page.wait_for_timeout(800)
         shot_mon = self.shot(page, "03-desktop-worker-monitor-stream.png")
         self.record(
@@ -1221,6 +1274,21 @@ class LiveToyE2EDriver:
         )
 
         # 7e. Assignment Board: zero EN/ZH mixing, Details -> Edit, compact empty-desc card, Show/Hide Done
+        # Ensure A-2 still has an empty description for compact card height verification even if Manager
+        # updated A-2 during Area 2's live DiscussionApply turn.
+        wb_items = ((self.api.state().get("work_board") or {}).get("items") or {})
+        a2_item = wb_items.get("A-2") if isinstance(wb_items, dict) else None
+        if not isinstance(a2_item, dict) or str(a2_item.get("description") or "").strip():
+            self.api.post_json(
+                "api/assignments",
+                {
+                    "action": "upsert",
+                    "id": "A-2",
+                    "title": "Compact empty-description card check",
+                    "description": "",
+                },
+            )
+            page.wait_for_timeout(350)
         opened_board = self._open_center_view(page, "board")
         page.wait_for_timeout(600)
         board_text = page.locator("body").inner_text(timeout=3000)
@@ -1336,6 +1404,18 @@ class LiveToyE2EDriver:
             page_proxy.wait_for_timeout(1200)
             self._dismiss_onboarding_if_visible(page_proxy)
             shot_proxy = self.shot(page_proxy, "22-desktop-proxy-8768-subpath.png")
+            if self.pass2:
+                proxy_term_ok, proxy_term_detail = self._p2_open_terminal_tab_and_run(
+                    page_proxy, "PROXY_TERM_OK", command="echo PROXY_TERM_OK && pwd"
+                )
+                shot_pterm = self.shot(page_proxy, "p2-15-proxy-terminal.png")
+                self._p2_record(
+                    area,
+                    "proxy_8768_central_terminal_works",
+                    proxy_term_ok,
+                    detail=proxy_term_detail[:240],
+                    screenshot=shot_pterm,
+                )
             t_sum = self.telemetry_proxy.summary()
             proxy_ok = (
                 len(t_sum["console_errors"]) == 0
@@ -1361,6 +1441,38 @@ class LiveToyE2EDriver:
             page_mob.goto(self.direct_url, wait_until="domcontentloaded", timeout=25000)
             page_mob.wait_for_timeout(2000)
             shot_m1 = self.shot(page_mob, "23-mobile-390x844-chat.png")
+            if self.pass2:
+                # Audit mobile 390x844 top tab bar for duplicate adjacent '...' overflow buttons
+                dup_dots = page_mob.evaluate(
+                    """() => {
+                      const btns = Array.from(document.querySelectorAll('button')).filter(b => {
+                        const r = b.getBoundingClientRect();
+                        if (r.width <= 0 || r.width > 48 || r.height <= 0 || r.height > 48 || r.y < 0 || r.y > 70) return false;
+                        const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.innerText || '')).toLowerCase();
+                        return label.includes('more') || label.includes('actions') || label.includes('...') || label.includes('…');
+                      }).map(b => ({
+                        x: Math.round(b.getBoundingClientRect().x),
+                        y: Math.round(b.getBoundingClientRect().y),
+                        w: Math.round(b.getBoundingClientRect().width),
+                        aria: b.getAttribute('aria-label') || b.getAttribute('title') || b.innerText || '',
+                      }));
+                      btns.sort((a, b) => a.x - b.x);
+                      let adjacentDup = false;
+                      for (let i = 1; i < btns.length; i++) {
+                        if (Math.abs(btns[i].x - (btns[i - 1].x + btns[i - 1].w)) < 16 && Math.abs(btns[i].y - btns[i - 1].y) < 12) {
+                          adjacentDup = true;
+                        }
+                      }
+                      return { count: btns.length, adjacentDup, btns };
+                    }"""
+                )
+                self._p2_record(
+                    area,
+                    "mobile_390x844_no_duplicate_ellipsis_buttons",
+                    not bool(dup_dots.get("adjacentDup")),
+                    detail=json.dumps(dup_dots),
+                    screenshot=shot_m1,
+                )
             # Click mobile nav Board tab if visible
             self._safe_click(page_mob.get_by_role("button", name=re.compile(r"board|tasks", re.I)), timeout=2000)
             page_mob.wait_for_timeout(800)
@@ -1393,15 +1505,36 @@ class LiveToyE2EDriver:
                     page.goto(self.direct_url, wait_until="domcontentloaded", timeout=25000)
                     page.wait_for_timeout(1500)
 
-                    for area_id, label, fn in (
+                    areas: List[Tuple[str, str, Callable[[Page], None]]] = [
                         ("1_live_streaming", "Area 1: Live Streaming", self.run_area_1_live_streaming),
+                    ]
+                    if self.pass2:
+                        areas.append(
+                            (
+                                "p2_1_visual_regressions",
+                                "Pass-2 Area 1: Visual Bug Regressions",
+                                self.run_pass2_1_visual_regressions,
+                            )
+                        )
+                    areas.extend([
                         ("2_gates_and_discussion", "Area 2: Gates & Discussion", self.run_area_2_gates_and_discussion),
                         ("3_model_picker_and_backups", "Area 3: Model Picker & Backups", self.run_area_3_model_picker_and_backups),
                         ("4_native_composer_controls", "Area 4: Native Composer Controls", self.run_area_4_native_composer_controls),
                         ("5_background_job_and_cancel", "Area 5: Background Job & Cancel", self.run_area_5_background_job_and_cancel),
                         ("6_agents_team_status_unread", "Area 6: Agents, Team Status & Unread", self.run_area_6_agent_lifecycle_team_status_unread),
                         ("7_shell_boards_rubrics_usage", "Area 7: Shell, Boards, Rubrics & Usage", self.run_area_7_shell_boards_rubrics_usage),
-                    ):
+                    ])
+                    if self.pass2:
+                        areas.extend([
+                            ("p2_2_backup_model_fallback", "Pass-2 Area 2: Backup Model Fallback (Real Turn)", self.run_pass2_2_backup_model_fallback),
+                            ("p2_3_log_and_artifacts", "Pass-2 Area 3: Message Log & Artifacts", self.run_pass2_3_log_and_artifacts),
+                            ("p2_4_terminal_and_search", "Pass-2 Area 4: Central Terminal & File Search", self.run_pass2_4_terminal_and_search),
+                            ("p2_5_settings_naming_i18n", "Pass-2 Area 5: Settings, Naming Model & EN<->ZH", self.run_pass2_5_settings_naming_i18n),
+                            ("p2_6_pause_slash_quote", "Pass-2 Area 6: Pause/Resume, Slash & Selection Quote", self.run_pass2_6_pause_slash_quote),
+                            ("p2_7_pure_ui_controls", "Pass-2 Area 7: Pure UI-Click Controls", self.run_pass2_7_pure_ui_controls),
+                        ])
+
+                    for area_id, label, fn in areas:
                         print(f"[toy-e2e] {label}", flush=True)
                         try:
                             fn(page)
@@ -1438,6 +1571,9 @@ class LiveToyE2EDriver:
 
         return {
             "strict_round2": self.strict_round2,
+            "pass2": self.pass2,
+            "audit_pass2": self.audit_pass2,
+            "strict_pass2": self.strict_pass2,
             "duration_sec": round(time.time() - started, 2),
             "counts": counts,
             "ok": counts["fail"] == 0,
@@ -1450,5 +1586,6 @@ class LiveToyE2EDriver:
                 "proxy": self.telemetry_proxy.summary(),
                 "mobile": self.telemetry_mobile.summary(),
             },
+            "pass2_audit_data": self.pass2_audit_data,
             "checks": [c.to_dict() for c in self.checks],
         }

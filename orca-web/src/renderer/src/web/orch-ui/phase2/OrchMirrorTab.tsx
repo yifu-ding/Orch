@@ -1,3 +1,6 @@
+import { OrchRequestFeedback } from '@/components/settings/orch/OrchRequestFeedback'
+import { useTranslate } from '@/i18n/use-translate'
+import { cleanOrchModelName } from '../../orch-bridge/orch-roster'
 import { createContext, useContext, useEffect, useState } from 'react'
 import { Award, FileText, GitBranch, Minus, type LucideIcon } from 'lucide-react'
 import { Button as OrcaButton } from '@/components/ui/button'
@@ -99,13 +102,14 @@ function Choice({ label, value, options, change }: {
 }
 
 export function OrchMirrorTab(props: OrchMirrorTabProps): React.JSX.Element {
+  const tr = useTranslate()
   const { activeProjectId, stateSnapshotsByProject } = useOrchHubStore()
   const pid = props.projectId ?? activeProjectId
   const snapshot = stateSnapshotsByProject[pid]
   useEffect(() => {
     if (pid && !snapshot) void refreshOrchProjectState(pid)
   }, [pid, snapshot])
-  if (!pid || !snapshot) return <p className="p-4 text-muted-foreground">Waiting for project state…</p>
+  if (!pid || !snapshot) return <p className="p-4 text-muted-foreground">{tr('orch.mirror.waitingForProjectState', "Waiting for project state…")}</p>
   const snap = { agents: {}, ...snapshot } as Snapshot
   const groups = Object.values(snap.mirror_groups ?? {}).sort(
     (a, b) => Number(activeMirror(b)) - Number(activeMirror(a)) || b.created_at - a.created_at
@@ -115,16 +119,14 @@ export function OrchMirrorTab(props: OrchMirrorTabProps): React.JSX.Element {
       <div key={JSON.stringify([pid, props.initialWorkerId, props.initialAssignmentId])}
         className="scrollbar-sleek h-full min-w-0 flex-1 space-y-3 overflow-auto bg-background p-4 text-foreground">
         <header className="flex items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold">Mirror comparisons</h2>
+          <h2 className="text-sm font-semibold">{tr('orch.mirror.mirrorComparisons', "Mirror comparisons")}</h2>
           <Mirror snap={snap} worker={props.initialWorkerId} assignment={props.initialAssignmentId}
-            label="Configure Mirror" />
+            label={tr('orch.mirror.configureMirror', "Configure Mirror")} />
         </header>
         <p className="text-xs leading-relaxed text-muted-foreground">
-          Only you can activate a round. The Manager selects a winner for integration.
-          Losing branches and worktrees are preserved until you delete them.
-          No automatic merge, cherry-pick or artifact copy.
+          {tr('orch.mirror.onlyYouCanActivateARound', "Only you can activate a round. The Manager selects a winner for integration. Losing branches and worktrees are preserved until you delete them. No automatic merge, cherry-pick or artifact copy.")}
         </p>
-        {!groups.length && <p className="py-10 text-center text-sm text-muted-foreground">No Mirror rounds yet</p>}
+        {!groups.length && <p className="py-10 text-center text-sm text-muted-foreground">{tr('orch.mirror.noMirrorRoundsYet', "No Mirror rounds yet")}</p>}
         {groups.map((g) => <Audit key={g.id} g={g} snap={snap} />)}
       </div>
     </UI.Provider>
@@ -157,11 +159,12 @@ type Setup = {
 }
 
 function Mirror(props: Setup) {
+  const tr = useTranslate()
   const [open, setOpen] = useState(false)
   return (
     <>
       <Button
-        word="Mirror"
+        word={tr('orch.mirror.mirror', "Mirror")}
         label={props.label}
         variant="outline"
         size="xs"
@@ -183,6 +186,7 @@ function Configuration({
   review,
   close
 }: Setup & { close(): void }) {
+  const tr = useTranslate()
   const { projectId } = useContext(UI)
   const { busy, error: commandError, command } = useTask()
   const workers = Object.values(snap.agents).filter((a) => canMirror(a, snap))
@@ -211,7 +215,7 @@ function Configuration({
         setModels(available)
         if (available.length)
           setRows([candidate(available[0]), candidate(available[1] ?? available[0])])
-        else warn('No models are available.')
+
       })
       .catch((e) => {
         if (live) warn(e.message)
@@ -236,43 +240,42 @@ function Configuration({
     <Dialog open onOpenChange={(v) => !v && !busy && close()}>
       <DialogContent scrollable phoneSheet busy={busy}>
         <DialogHeader>
-          <DialogTitle>Mirror · One round</DialogTitle>
+          <DialogTitle>{tr('orch.mirror.mirrorOneRound', "Mirror · One round")}</DialogTitle>
         </DialogHeader>
 
         <div className="scrollbar-sleek flex-1 space-y-4">
           <DialogDescription>
-            The next Manager dispatch runs identical instructions in isolated branches. The first
-            candidate starts a fresh session on the base Worker; its previous session is archived.
+            {tr('orch.mirror.theNextManagerDispatchRunsIdentical', "The next Manager dispatch runs identical instructions in isolated branches. The first candidate starts a fresh session on the base Worker; its previous session is archived.")}
           </DialogDescription>
 
           <fieldset disabled={busy} className="space-y-4">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="space-y-1.5 text-xs font-medium text-foreground">
-                <span>Base Worker</span>
-                <Choice label="Base Worker" value={base} change={setBase}
+                <span>{tr('orch.mirror.baseWorker', "Base Worker")}</span>
+                <Choice label={tr('orch.mirror.baseWorker', "Base Worker")} value={base} change={setBase}
                   options={workers.map((a) => [a.id, a.id])} />
               </label>
 
               <label className="space-y-1.5 text-xs font-medium text-foreground">
-                <span>Linked assignment</span>
-                <Choice label="Linked assignment" value={link} change={setLink}
-                  options={[['', 'None'], ...cards.map((c): [string, string] => [c.id, c.id + ' · ' + c.title])]} />
+                <span>{tr('orch.mirror.linkedAssignment', "Linked assignment")}</span>
+                <Choice label={tr('orch.mirror.linkedAssignment', "Linked assignment")} value={link} change={setLink}
+                  options={[['', tr('orch.mirror.none', "None")], ...cards.map((c): [string, string] => [c.id, c.id + ' · ' + c.title])]} />
               </label>
             </div>
 
             <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-border bg-muted/30 px-3 py-2.5 text-[13px] font-medium text-foreground">
               <Checkbox checked={paired} onCheckedChange={(v) => setPaired(v === true)} />
-              <span>Paired Critic review</span>
+              <span>{tr('orch.mirror.pairedCriticReview', "Paired Critic review")}</span>
             </label>
 
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
-                  Candidates · 2–4
+                  {tr('orch.mirror.candidates24', "Candidates · 2–4")}
                 </h2>
                 <Button
-                  word="Add"
-                  label="Add candidate"
+                  word={tr('orch.mirror.add', "Add")}
+                  label={tr('orch.mirror.addCandidate', "Add candidate")}
                   variant="outline"
                   size="xs"
                   disabled={!models?.length || rows.length >= 4}
@@ -284,7 +287,7 @@ function Configuration({
 
               {!models && !error && (
                 <div className="inline-flex items-center gap-2 text-xs text-muted-foreground">
-                  <small>Loading models…</small>
+                  <small>{tr('orch.mirror.loadingModels', "Loading models…")}</small>
                 </div>
               )}
 
@@ -301,16 +304,16 @@ function Configuration({
                         <span className="inline-flex size-5 items-center justify-center rounded-full bg-secondary text-2xs font-semibold tabular-nums text-foreground">
                           {i + 1}
                         </span>
-                        <Choice label={'Model ' + (i + 1)} value={row.model}
-                          options={models.map((m) => [m.id, m.id])}
+                        <Choice label={tr('orch.mirror.modelPrefix', "Model ") + (i + 1)} value={row.model}
+                          options={models.map((m) => [m.id, cleanOrchModelName(m.model || m.id, m.default_effort)])}
                           change={(id) => update(candidate(models.find((m) => m.id === id)!))} />
-                        <Choice label={'Effort ' + (i + 1)} value={row.effort}
+                        <Choice label={tr('orch.mirror.effortPrefix', "Effort ") + (i + 1)} value={row.effort}
                           options={[...new Set(['', row.effort, ...(model.efforts ?? [])])]
-                            .map((v) => [v, v || 'Default'])}
+                            .map((v) => [v, v ? tr('orch.terms.' + (v ?? '').toLowerCase(), (v) ?? '') : tr('orch.mirror.default', "Default")])}
                           change={(effort) => update({ ...row, effort })} />
                         <Button
                           icon={Minus}
-                          label={'Remove candidate ' + (i + 1)}
+                          label={tr('orch.mirror.removeCandidatePrefix', "Remove candidate ") + (i + 1)}
                           variant="ghost-muted"
                           size="icon-xs"
                           disabled={rows.length <= 2}
@@ -329,26 +332,27 @@ function Configuration({
               role="alert"
               className="rounded-md border border-status-warning-border bg-status-warning-background px-3 py-2 text-xs text-status-warning-text"
             >
-              Choose an available open Worker and a current assignment or None.
+              {tr('orch.mirror.chooseAnAvailableOpenWorkerAnd', "Choose an available open Worker and a current assignment or None.")}
             </p>
           )}
+          {models?.length === 0 && <p role="alert">{tr('orch.mirror.noModelsAreAvailable', 'No models are available.')}</p>}
           {(commandError || error) && (
-            <p
+            <div
               role="alert"
               className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
             >
-              {commandError || error}
-            </p>
+              <OrchRequestFeedback detail={commandError || error} />
+            </div>
           )}
         </div>
 
         <DialogFooter className="justify-between">
           <small className="text-xs text-muted-foreground">
-            The Manager selects the winner. The winning Worker handles integration.
+            {tr('orch.mirror.theManagerSelectsTheWinnerThe', "The Manager selects the winner. The winning Worker handles integration.")}
           </small>
           <Button
-            word="Activate"
-            label="Activate Mirror"
+            word={tr('orch.mirror.activate', "Activate")}
+            label={tr('orch.mirror.activateMirror', "Activate Mirror")}
             variant="default"
             size="sm"
             disabled={!valid || busy || rows.length < 2 || rows.length > 4}
@@ -392,6 +396,7 @@ function Candidate({
   busy: boolean
   remove(): void
 }) {
+  const tr = useTranslate()
   const ui = useContext(UI)
   const id = c.worker_id
   const winner = id === g.winner_id
@@ -400,18 +405,18 @@ function Candidate({
     <section
       className={cn('min-w-0 rounded-lg border bg-card break-words', winner ? 'border-status-success' : 'border-border')}
       data-winner={winner}
-      aria-label={id + ' comparison'}
+      aria-label={id + tr('orch.mirror.comparison', " comparison")}
     >
       <div className="space-y-1.5 p-3">
         <div className="flex flex-wrap items-center gap-1.5">
           <strong className="text-[13px] font-semibold text-foreground">{id}</strong>
-          <Badge variant={mirrorBadgeTone(c.status)}>{c.status}</Badge>
-          {winner && <Badge variant="success">Winner</Badge>}
+          <Badge variant={mirrorBadgeTone(c.status)}>{tr('orch.terms.' + (c.status ?? '').toLowerCase(), (c.status) ?? '')}</Badge>
+          {winner && <Badge variant="success">{tr('orch.mirror.winner', "Winner")}</Badge>}
           <div className="ml-auto flex items-center gap-1">
             {c.status !== 'deleted' && (
               <Button
-                word="Talk"
-                label={'Open Talk for ' + id}
+                word={tr('orch.mirror.talk', "Talk")}
+                label={tr('orch.mirror.openTalkForPrefix', "Open Talk for ") + id}
                 variant="outline"
                 size="xs"
                 onClick={() => ui.onOpenAgentChat?.(id)}
@@ -419,8 +424,8 @@ function Candidate({
             )}
             {g.status === 'selected' && g.winner_id && !winner && c.status === 'retired' && (
               <Button
-                word="Delete"
-                label={'Delete retired candidate ' + id}
+                word={tr('orch.mirror.delete', "Delete")}
+                label={tr('orch.mirror.deleteRetiredCandidatePrefix', "Delete retired candidate ") + id}
                 variant="ghost-destructive"
                 size="xs"
                 disabled={busy}
@@ -430,7 +435,7 @@ function Candidate({
           </div>
         </div>
         <b className="block font-mono text-xs text-primary">
-          {c.model} · {c.effort || 'default'}
+          {cleanOrchModelName(c.model, c.effort)} · {tr('orch.terms.' + (c.effort || 'default').toLowerCase(), (c.effort || 'default') ?? '')}
         </b>
         <div className="flex items-center gap-1 font-mono text-2xs text-muted-foreground">
           <GitBranch className="size-3 shrink-0" aria-hidden="true" />
@@ -445,14 +450,14 @@ function Candidate({
 
       <div className="space-y-1.5 border-t border-border p-3">
         <pre className="font-mono text-2xs text-muted-foreground whitespace-pre-wrap">
-          {c.diff_stat || 'No diff recorded'}
+          {c.diff_stat || tr('orch.mirror.noDiffRecorded', "No diff recorded")}
         </pre>
         {(c.changed_files ?? []).map((file) => (
           <div className="flex items-center gap-1.5 font-mono text-xs text-foreground" key={file}>
             {c.status !== 'deleted' && c.worktree_rel && (
               <Button
                 icon={FileText}
-                label={'Preview ' + file + ' in ' + id}
+                label={tr('orch.mirror.previewPrefix', "Preview ") + file + tr('orch.mirror.inPrefix', " in ") + id}
                 variant="ghost-muted"
                 size="icon-xs"
                 onClick={() => ui.onOpenFile?.(c.worktree_rel + '/' + file)}
@@ -463,9 +468,9 @@ function Candidate({
         ))}
       </div>
 
-      <Evidence title="Worker output" text={c.worker_output} />
+      <Evidence title={tr('orch.mirror.workerOutput', "Worker output")} text={c.worker_output} />
       <Evidence
-        title={'Critic review' + (c.critic_id ? ' · ' + c.critic_id : '')}
+        title={tr('orch.mirror.criticReview', "Critic review") + (c.critic_id ? ' · ' + c.critic_id : '')}
         text={c.critic_output}
       />
     </section>
@@ -473,23 +478,26 @@ function Candidate({
 }
 
 function Audit({ g, snap }: { g: MirrorGroup; snap: Snapshot }) {
+  const tr = useTranslate()
   const { busy, error, command } = useTask()
+  const [removing, setRemoving] = useState('')
+  const retired = g.candidates[removing]
   return (
     <section
       id={g.id}
-      aria-label={'Mirror ' + g.id}
+      aria-label={tr('orch.mirror.mirrorPrefix', "Mirror ") + g.id}
       className="rounded-xl border border-border bg-muted/25 p-3.5 shadow-2xs space-y-2.5"
     >
       <div className="flex flex-wrap items-center gap-2">
         <strong className="text-sm font-semibold text-foreground">{g.id}</strong>
-        <Badge variant={mirrorBadgeTone(g.status)}>{g.status}</Badge>
+        <Badge variant={mirrorBadgeTone(g.status)}>{tr('orch.terms.' + (g.status ?? '').toLowerCase(), (g.status) ?? '')}</Badge>
         <small className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
           {[g.assignment_id || g.task_ref, g.base_worker].filter(Boolean).join(' · ')}
         </small>
         {g.status === 'armed' && (
           <Button
-            word="Cancel"
-            label={'Cancel ' + g.id}
+            word={tr('orch.mirror.cancel', "Cancel")}
+            label={tr('orch.mirror.cancelPrefix', "Cancel ") + g.id}
             variant="ghost"
             size="xs"
             disabled={busy}
@@ -502,14 +510,14 @@ function Audit({ g, snap }: { g: MirrorGroup; snap: Snapshot }) {
             worker={g.winner_id || g.base_worker}
             assignment={g.assignment_id}
             review={g.review_enabled}
-            label={'Configure another Mirror after ' + g.id}
+            label={tr('orch.mirror.configureAnotherMirrorAfterPrefix', "Configure another Mirror after ") + g.id}
           />
         )}
       </div>
 
       {g.status === 'awaiting_selection' && (
         <p className="rounded-md border border-status-warning-border bg-status-warning-background px-3 py-1.5 text-xs font-medium text-status-warning-text">
-          Waiting for the Manager to select a winner.
+          {tr('orch.mirror.waitingForTheManagerToSelect', "Waiting for the Manager to select a winner.")}
         </p>
       )}
 
@@ -517,9 +525,9 @@ function Audit({ g, snap }: { g: MirrorGroup; snap: Snapshot }) {
         <div className="rounded-lg border border-status-success-border bg-status-success-background px-3 py-2.5 space-y-1">
           <div className="flex items-center gap-1.5 text-xs text-foreground">
             <Award className="size-3.5 text-primary" aria-hidden="true" />
-            <b className="font-semibold text-primary">Winner · {g.winner_id}</b>
+            <b className="font-semibold text-primary">{tr('orch.mirror.winnerLabel', "Winner ·")} {g.winner_id}</b>
             <span className="text-muted-foreground">
-              · Selected by {g.selected_by || 'Manager'}
+              {tr('orch.mirror.selectedBy', "· Selected by")} {g.selected_by && g.selected_by.toLowerCase() !== 'manager' ? g.selected_by : tr('orch.mirror.manager', "Manager")}
             </span>
           </div>
           {g.selection_reason && (
@@ -528,27 +536,44 @@ function Audit({ g, snap }: { g: MirrorGroup; snap: Snapshot }) {
             </p>
           )}
           <small className="block text-2xs text-muted-foreground">
-            The winning Worker handles integration. No automatic merge or artifact copy.
+            {tr('orch.mirror.theWinningWorkerHandlesIntegrationNo', "The winning Worker handles integration. No automatic merge or artifact copy.")}
           </small>
         </div>
       )}
 
       {g.instruction && (
-        <div className="space-y-1 text-xs text-muted-foreground">Round instructions
+        <div className="space-y-1 text-xs text-muted-foreground">{tr('orch.mirror.roundInstructions', "Round instructions")}
           <div className="space-y-1.5">
             <pre className="scrollbar-sleek max-h-36 overflow-auto rounded-md border border-chat-code-border bg-chat-code-surface px-2.5 py-2 font-mono text-xs text-chat-code-foreground whitespace-pre-wrap">
               {g.instruction}
             </pre>
             {g.critic_instructions && (
               <pre className="scrollbar-sleek max-h-28 overflow-auto rounded-md border border-chat-code-border bg-chat-code-surface px-2.5 py-2 font-mono text-xs text-chat-code-foreground whitespace-pre-wrap">
-                Critic · {g.critic_instructions}
+                {tr('orch.mirror.critic', "Critic ·")} {g.critic_instructions}
               </pre>
             )}
           </div>
         </div>
       )}
 
-      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      {error && <div role="alert" className="text-xs text-destructive"><OrchRequestFeedback detail={error} /></div>}
+      {retired?.status === 'retired' && removing !== g.winner_id && <Dialog open onOpenChange={open => { if (!open && !busy) setRemoving('') }}>
+        <DialogContent size="form" phoneSheet scrollable busy={busy}>
+          <DialogHeader>
+            <DialogTitle>{tr('orch.mirror.deleteRetiredCandidate', "Delete retired candidate?")}</DialogTitle>
+            <DialogDescription className="wrap-anywhere">
+              {tr('orch.mirror.removeTheWorkerPairedCriticBranch', "Remove the worker, paired critic, branch and worktree. The comparison record will remain.")}
+              <br />{[removing, retired.critic_id, retired.branch, retired.worktree_rel || retired.worktree].filter(Boolean).join(' · ')}
+            </DialogDescription>
+          </DialogHeader>
+          {error && <div role="alert"><OrchRequestFeedback detail={error} /></div>}
+          <DialogFooter>
+            <OrcaButton autoFocus variant="outline" disabled={busy} onClick={() => setRemoving('')}>{tr('orch.mirror.cancel', "Cancel")}</OrcaButton>
+            <OrcaButton variant="destructive" disabled={busy} onClick={() =>
+              command('MirrorDeleteCandidate', {mirror_id: g.id, worker_id: removing}, () => setRemoving(''))}>{tr('orch.mirror.delete', "Delete")}</OrcaButton>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>}
       <div className="scrollbar-sleek grid auto-cols-[minmax(17rem,1fr)] grid-flow-col gap-2 overflow-x-auto pb-1">
         {g.worker_ids.map((id) => {
           const c = g.candidates[id]
@@ -559,18 +584,7 @@ function Audit({ g, snap }: { g: MirrorGroup; snap: Snapshot }) {
                 c={c}
                 group={g}
                 busy={busy}
-                remove={() => {
-                  if (
-                    window.confirm(
-                      'Delete ' +
-                        id +
-                        ', its paired Critic, worktree and branch ' +
-                        c.branch +
-                        '? The comparison record will remain.'
-                    )
-                  )
-                    void command('MirrorDeleteCandidate', { mirror_id: g.id, worker_id: id })
-                }}
+                remove={() => setRemoving(id)}
               />
             )
           )

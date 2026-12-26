@@ -1,3 +1,9 @@
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
+import { useState } from 'react'
+import { useTranslate } from '@/i18n/use-translate'
+import { Button } from '@/components/ui/button'
+import { removeOrchHubProject, useOrchHubStore } from '@/web/orch-bridge/orch-hub-store'
+import { requestOpenOrchAddProjectModal } from '@/web/orch-ui/orch-tab-actions'
 import { isMainWindow } from '@/lib/workspace/ownership/window-ownership-identity'
 import { AddSettingsProjectButton } from '../repository/project/AddSettingsProjectButton'
 import { ProjectGroupHooksSection } from '../repository/hooks/ProjectGroupHooksSection'
@@ -29,6 +35,7 @@ export function renderProjectSettingsSections(
   t: Translate = translate
 ): React.ReactNode {
   const { model, navigation, terminal, view, interactions, actions } = context
+  if (isOrchWeb()) return <HubSettings context={context} />
   const canAddProject = isMainWindow()
   const fallbackHostId = model.settingsHostScope
     ? getRuntimeTargetHostId(model.settingsHostScope.target)
@@ -178,4 +185,35 @@ export function renderProjectSettingsSections(
       })}
     </>
   )
+}
+
+function HubSettings({context}: {context: SettingsRenderContext}) {
+  const t = useTranslate()
+  const {projects} = useOrchHubStore()
+  const [pending, setPending] = useState('')
+  const [error, setError] = useState('')
+  const add = <Button size="sm" variant="outline" onClick={requestOpenOrchAddProjectModal}>
+    + {t('orch.projects.add', 'Add')}
+  </Button>
+  return <>
+    <SettingsSection id={PROJECT_SETTINGS_SECTION_ID} title={t('orch.projects.projects', 'Projects')} headerAction={add}>
+      {projects.map(project => <Button key={project.id} variant="outline"
+        onClick={() => void context.actions.scrollToSection('repo-' + project.id)}>{project.name}</Button>)}
+    </SettingsSection>
+    {projects.map(project => <SettingsSection key={project.id} id={'repo-' + project.id}
+      title={project.name} description={project.workspace} headerAction={add}>
+      <h3>{t('orch.projects.goal', 'Project Goal')}</h3>
+      <p className="whitespace-pre-wrap wrap-anywhere">{project.goal || '—'}</p>
+      <Button variant="destructive" disabled={!!pending} onClick={async () => {
+        if (!window.confirm(t('orch.projects.confirm', 'Detach {{name}} from the Hub?', {name: project.name}))) return
+        setPending(project.id)
+        setError('')
+        try {
+          await removeOrchHubProject(project.id)
+          void context.actions.scrollToSection(PROJECT_SETTINGS_SECTION_ID)
+        } catch (e) {setError(String(e))} finally {setPending('')}
+      }}>{t('orch.projects.detach', 'Detach')}</Button>
+      {error && <p role="alert">{error}</p>}
+    </SettingsSection>)}
+  </>
 }

@@ -12,9 +12,9 @@ import re
 from typing import Any, Dict, List, Optional, Sequence
 
 from .contracts import (
-    Action, Agent, AddWorker, CommandReply, CriticAdd, Drop, DropReason, Event, JobsChoice, Lifecycle, MessageStatus,
+    Action, AdvanceSwitch, Agent, AddWorker, CommandReply, CriticAdd, Drop, DropReason, Event, JobsChoice, Lifecycle, MessageStatus,
     ORCH, Refusal, Role, SaveChoice, Send,
-    SetLifecycle, Snapshot, StopJob, TextKey, TextRef, USER, WorkerAdd, WorkerClose, WorkerDelete,
+    SetLifecycle, Snapshot, StopJob, Switch, SwitchStep, TextKey, TextRef, USER, WorkerAdd, WorkerClose, WorkerDelete,
     WorkerReopen, WorkerRestore)
 
 NAME = "workers"
@@ -146,14 +146,34 @@ def _add_critic(snap: Snapshot, cmd: CriticAdd) -> List[Action]:
     if snap.critic_of(w.id) is not None:
         return _refuse(cmd, Refusal.ALREADY)
     saved = snap.critic_slot(w.id)
-    if saved is not None:  # its own critic, in Trash (detached): it comes back with its session
-        return [SetLifecycle(saved.id, w.lifecycle, restore=True, display=_critic_display(snap.public_name(w.id))),
-                CommandReply(cmd.id, data={"agent": saved.id})]
-    base = next(iter(snap.by_role(Role.CRITIC)), None)
-    critic = critic_for(snap, replace(w, worker_only=False), base)
-    if critic is None or critic.id in snap.agents:
-        return _refuse(cmd, Refusal.NOT_POSSIBLE)
-    return [AddWorker(critic, base.id), CommandReply(cmd.id, data={"agent": critic.id})]
+    chain = copy.deepcopy(w.choices or [w.choice]) if cmd.inherit_worker_model else []
+    actions: List[Action] = []
+    if saved is not None:
+        cid = saved.id
+        if chain and (saved.proc or saved.switch or snap.running_jobs(cid)):
+            return _refuse(cmd, Refusal.NOT_POSSIBLE)
+        actions.append(SetLifecycle(cid, w.lifecycle, restore=True, display=_critic_display(snap.public_name(w.id))))
+        if chain:
+            # No live CLI to switch. Commit the new session key, leaving the old session in history.
+            primary = chain[0]
+            session = saved.sessions.get(primary.session_key)
+            actions.append(AdvanceSwitch(Switch(cid, primary, step=SwitchStep.DONE,
+                                                new=replace(session, choice=primary) if session else None)))
+    else:
+        base = next(iter(snap.by_role(Role.CRITIC)), None)
+        if base is None and chain:
+            base = w
+        critic = critic_for(snap, replace(w, worker_only=False), base)
+        if critic is None or critic.id in snap.agents:
+            return _refuse(cmd, Refusal.NOT_POSSIBLE)
+        cid = critic.id
+        if chain:
+            critic.choice, critic.choices = chain[0], chain
+            critic.session_key = chain[0].session_key
+        actions.append(AddWorker(critic, base.id))
+    if chain:
+        actions.append(SaveChoice(cid, chain[0], inherited_backups=tuple(chain[1:])))
+    return actions + [CommandReply(cmd.id, data={"agent": cid})]
 
 
 def _picked(snap: Snapshot, cmd: WorkerAdd, models: Dict[str, Any]) -> Optional[Any]:

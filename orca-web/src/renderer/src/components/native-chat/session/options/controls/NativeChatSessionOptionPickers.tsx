@@ -1,3 +1,4 @@
+import { OrchRequestFeedback } from '@/components/settings/orch/OrchRequestFeedback'
 import { memo, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent } from '@/components/ui/popover'
@@ -367,7 +368,7 @@ function SessionOptionPopover(props: {
 }
 
 // Keep Orch catalog ids intact through the native rail and search. Labels are for display only.
-function orchPickerEntries(models: OrchModelEntry[]): AgentPickerEntry[] {
+function orchPickerEntries(models: OrchModelEntry[], t: ReturnType<typeof useTranslate>): AgentPickerEntry[] {
   const entries: AgentPickerEntry[] = []
   for (const backend of new Set(models.map(m => m.backend))) {
     const rows = models.filter(m => m.backend === backend)
@@ -380,7 +381,7 @@ function orchPickerEntries(models: OrchModelEntry[]): AgentPickerEntry[] {
         origin: 'probe', fetchedAt: Date.now(),
         models: rows.map((m, index) => ({
           id: m.id, label: orchModelLabel(m), isDefault: index === 0, defaultEffort: m.default_effort,
-          efforts: (m.efforts ?? []).map(value => ({ value, label: value }))
+          efforts: (m.efforts ?? []).map(value => ({ value, label: t('orch.terms.' + value, value) }))
         }))
       }
     })
@@ -407,16 +408,23 @@ function OrchSessionOptions({ owner, isWorking, pickerRequest, focusComposer, de
   const [error, setError] = useState('')
   const { data, error: loadError } = useOrchCatalog(projectId, { agent: member?.id, request })
   const models = useMemo(() => data?.models.filter(m => m.available !== false) ?? [], [data])
-  const entries = useMemo(() => orchPickerEntries(models), [models])
+  const t = useTranslate()
+  const entries = useMemo(() => orchPickerEntries(models, t), [models, t])
   if (!member) return null
   const { id, backend, effort } = member
   const activeAgent = mapOrchBackendToOrcaAgent(backend)
-  const current = models.find(m => m.id === member.model)
-  const label = cleanOrchModelName(member.model_name || current?.model || member.model, effort)
+  const current = models.find(m => m.id === member.model) ??
+    models.find(m => m.backend === backend && (m.model === member.model_name || m.model === member.model))
+  const { on_backup, switching_model } = member
+  function pendingLabel(id: string) {
+    const target = models.find(m => m.id === id)
+    return cleanOrchModelName(target?.model || id, target?.default_effort)
+  }
+  const label = cleanOrchModelName(current?.model || member.model_name || member.model, effort) + (on_backup ? ' (' + t('orch.agentControls.backup', 'Backup') + ')' : '')
   const model: SessionOptionDescriptor = {
-    id: 'model', category: 'model', label: 'Model', settable: true, valueSource: 'reported',
+    id: 'model', category: 'model', label: t('orch.agentControls.model', 'Model'), settable: true, valueSource: 'reported',
     transport: 'agent-session',
-    kind: { type: 'select', currentValue: member.model, choices: [{ value: member.model, label }] }
+    kind: { type: 'select', currentValue: current?.id ?? member.model, choices: [{ value: current?.id ?? member.model, label }] }
   }
   const apply = async (modelId: string, level?: string) => {
     const target = models.find(m => m.id === modelId)
@@ -443,7 +451,7 @@ function OrchSessionOptions({ owner, isWorking, pickerRequest, focusComposer, de
         const { model, effort } = writes
         delete writes.model
         delete writes.effort
-        void apply(model || member.model, effort)
+        void apply(model || current?.id || member.model, effort)
       })
     }
     writes[row.id] = String(value)
@@ -467,12 +475,13 @@ function OrchSessionOptions({ owner, isWorking, pickerRequest, focusComposer, de
         demandModelCatalog={() => setRequest(n => n + 1)} onSet={onSet} onAction={() => {}}
         footer={close => (
           <div className="shrink-0 space-y-1 border-t px-2 py-1 text-xs text-muted-foreground">
-            {(error || loadError) && <p role="alert" className="text-destructive">{error || loadError}</p>}
-            {member.queued_model && <p>Queued · {cleanOrchModelName(member.queued_model)}</p>}
+            {(error || loadError) && <div role="alert" className="text-destructive"><OrchRequestFeedback detail={error || loadError} /></div>}
+            {switching_model && <p>{t('orch.agentControls.switchingLabel', 'Switching')} · {pendingLabel(switching_model)}</p>}
+            {member.queued_model && <p>{t('orch.agentControls.queuedLabel', 'Queued')} · {pendingLabel(member.queued_model)}</p>}
             <div className="flex items-center justify-between gap-2">
               <span>{orchApplyTiming(isWorking || agentIsBusy(member))}</span>
               <Button variant="ghost" size="xs" disabled={saving} onClick={() => { close(); setBackups(true) }}>
-                Backup Models
+                {t('orch.agentControls.backupModels', 'Backup Models')}
               </Button>
             </div>
           </div>

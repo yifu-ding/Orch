@@ -1,3 +1,4 @@
+import { OrchInspectorPanel } from '@/web/orch-ui/phase2/OrchInspectorPanel'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -84,8 +85,10 @@ it('leaves modified keys to the browser, exits fullscreen on Escape and refreshe
   click('Toggle outline')
   click('Add criterion')
   expect(screen.getByLabelText('Reason')).toBeTruthy()
-  click('Night Mode')
-  await screen.findByText('Day Mode')
+  expect(screen.queryByRole('switch')).toBeNull()
+  render(<OrchInspectorPanel />)
+  fireEvent.click(screen.getByRole('switch', {name: 'Night Mode'}))
+  await screen.findByText('Day')
   expect(writes[0]).toMatchObject({ project: 'pkg', body: { type: 'ConfigureRun', night: false } })
 })
 

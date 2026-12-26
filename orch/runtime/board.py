@@ -122,7 +122,7 @@ _SECRET_BASENAMES = {
 }
 _SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".jks", ".keystore")
 _BLOCKED_DIRS = {".git", ".ssh", ".aws", ".gnupg"}
-_SKIP_WALK_DIRS = {".git", ".orch", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache"}
+_SKIP_WALK_DIRS = {".git", ".orch", "node_modules", "__pycache__", ".venv", "venv"} | rt_hub._HIDDEN_HARNESS_AND_TOOL_DIRS
 
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico"}
 _HTML_EXTS = {".html", ".htm", ".xhtml"}
@@ -1298,8 +1298,12 @@ class Board:
                     pass
             if cand_matches:
                 # Ensure golden path stays inside workspace (unless explicitly configured as absolute path on snap.golden)
-                if target.is_symlink() and not _is_inside(target_res, own_root):
+                if (target.is_relative_to(own_root) or target.is_symlink()) and not _is_inside(target_res, own_root):
                     return None, "", None, 403, "forbidden"
+                if _is_inside(target_res, own_root):
+                    parts = target_res.relative_to(own_root).parts
+                    if _is_secret_path(parts) or (target_res != target and rt_hub._private_orch_path(parts)):
+                        return None, "", None, 403, "forbidden"
                 return target_res, disp, tag, 0, ""
 
         # 2. Read-only global skills (`~/.orch/skills/**/SKILL.md`) for Models.tsx fallback
@@ -1377,7 +1381,7 @@ class Board:
             return None, "", None, 403, "forbidden"
         return resolved, rel.as_posix(), None, 0, ""
 
-    def list_files(self, query: str = "") -> Dict[str, Any]:
+    def list_files(self, query: str = "", *, include_harness_dirs: bool = False) -> Dict[str, Any]:
         q = (query or "").strip().lower()
         entries: List[Dict[str, Any]] = []
         seen: Set[str] = set()
@@ -1403,18 +1407,28 @@ class Board:
         ws = self._workspace_dir()
         if ws is not None and ws.is_dir():
             include_hidden = q.startswith(".")
+            skip = _SKIP_WALK_DIRS - rt_hub._HIDDEN_HARNESS_AND_TOOL_DIRS if include_harness_dirs else _SKIP_WALK_DIRS
             walked = 0
             ws_entries: List[Dict[str, Any]] = []
             for dirpath, dirnames, filenames in os.walk(ws, followlinks=False):
+                directory = Path(dirpath)
+                orch_root = directory == ws and ".orch" in dirnames
                 dirnames[:] = sorted(
                     d for d in dirnames
-                    if d not in _SKIP_WALK_DIRS
-                    and d not in _BLOCKED_DIRS
-                    and not d.startswith(".git")
-                    and (include_hidden or not d.startswith("."))
+                    if d not in skip and d.lower() not in _BLOCKED_DIRS
+                    and (include_hidden or not d.startswith((".orch-backup", ".orch-legacy")))
+                    and (include_harness_dirs or not rt_hub._harness_dir(d.lower()))
+                    and (include_hidden or not d.startswith(".") or d == ".github"
+                         or (include_harness_dirs and rt_hub._harness_dir(d.lower())))
                 )
+                if orch_root:
+                    # Only the safe documents and project skills, never private run state.
+                    dirnames.insert(0, ".orch")
+                if directory == ws / ".orch":
+                    dirnames[:] = [d for d in dirnames if d == "skills"]
+                    filenames = [f for f in filenames if f in rt_hub._ORCH_DOCS]
                 for fname in sorted(filenames):
-                    if not include_hidden and fname.startswith("."):
+                    if not include_hidden and fname.startswith(".") and fname != ".gitignore":
                         continue
                     walked += 1
                     if walked > FILES_WALK_LIMIT:
@@ -1427,7 +1441,8 @@ class Board:
                     if not _is_inside(resolved, ws) or not resolved.is_file():
                         continue
                     rel = resolved.relative_to(ws)
-                    if _is_secret_path(rel.parts):
+                    if (_is_secret_path(rel.parts) or rt_hub._private_orch_path(rel.parts)
+                            or (not include_harness_dirs and any(rt_hub._harness_dir(p) for p in rel.parts[:-1]))):
                         continue
                     rel_str = rel.as_posix()
                     if rel_str in seen:
@@ -1633,7 +1648,7 @@ class Board:
             extra_headers["Content-Security-Policy"] = "sandbox"
         return 200, data, ctype, extra_headers
 
-    def save_file(self, body: Any) -> Tuple[int, Dict[str, Any]]:
+    def save_file(self, body: Any, *, hub_write: bool = False) -> Tuple[int, Dict[str, Any]]:
         if not isinstance(body, dict):
             return 400, {"ok": False, "error": "Invalid file-save request"}
         raw_path = body.get("path")
@@ -1661,7 +1676,7 @@ class Board:
                 except OSError:
                     return 500, {"ok": False, "error": "could not read target file"}
                 cur_sha = hashlib.sha256(cur_bytes).hexdigest()
-                if expected_sha != cur_sha:
+                if expected_sha != cur_sha and (not hub_write or expected_sha is not None):
                     return 409, {
                         "ok": False,
                         "error": "FILE_CHANGED",
@@ -1693,6 +1708,8 @@ class Board:
                     pass
                 return 500, {"ok": False, "error": "could not save file"}
 
+            mtime = resolved.stat().st_mtime if hub_write else None
+
         new_sha = hashlib.sha256(new_bytes).hexdigest()
         if special in ("golden", "task_board", "milestones"):
             store = self._store()
@@ -1703,43 +1720,82 @@ class Board:
                 except Exception:
                     pass
         self.record_fs_change([_disp])
+        if hub_write:
+            return 200, {"ok": True, "path": raw_path, "sha256": new_sha, "mtime": mtime}
         return 200, {"ok": True, "sha256": new_sha}
 
     # -- v2.1 hub helpers (roster, hierarchical fs, git, accounts)
     def team_roster(self) -> List[Dict[str, Any]]:
-        return rt_hub.build_team_roster(self.dashboard_state())
+        ws = self._workspace_dir()
+        return rt_hub.build_team_roster(self.dashboard_state(), goal_text=rt_hub._read_goal(ws) if ws else "")
+
+    def _hub_special(self, path: str) -> Optional[str]:
+        """Recognize virtual editor paths without enabling arbitrary absolute hub paths."""
+        if not path or "\x00" in path or ".." in Path(path).parts:
+            return None
+        ws = self._workspace_dir()
+        normalized = Path(path).as_posix()
+        for tag, (display, target) in self._special_paths().items():
+            if normalized == display or (tag == "golden" and normalized == ".orch/golden.md"):
+                return display
+            if tag == "golden" and ws and target.is_relative_to(ws) and normalized == target.relative_to(ws).as_posix():
+                return display
+        return None
 
     def hub_fs_get(self, q: Dict[str, List[str]]) -> Tuple[int, Dict[str, Any]]:
         def one(k: str, default: str = "") -> str:
             return (q.get(k) or [default])[0]
 
+        def flag(key: str) -> bool:
+            return one(key).lower() in ("1", "true", "yes")
+
         action = (one("action") or one("op")).strip().lower()
         ws = self._workspace_dir()
+        path = one("path").strip()
+        include = flag("include_harness_dirs")
         if action == "readdir":
-            show_hidden = one("show_hidden", "0") in ("1", "true", "yes")
-            return rt_hub.fs_readdir(ws, one("path"), show_hidden=show_hidden)
-        if action == "stat":
-            return rt_hub.fs_stat(ws, one("path"))
+            return rt_hub.fs_readdir(ws, path, show_hidden=flag("show_hidden"), include_harness_dirs=include)
+        if action in ("stat", "read"):
+            special = self._hub_special(path)
+            if special:
+                target, _, _, code, error = self._resolve_safe_file(special, for_write=False)
+                if code:
+                    return code, {"ok": False, "error": error}
+                if action == "stat":
+                    entry = rt_hub._entry_dict(target.parent, target, include_sha=True)
+                    if entry:
+                        entry["path"] = path
+                    return 200, {"ok": True, "exists": entry is not None, "entry": entry}
+                return self.read_file(special)
+            if action == "stat":
+                return rt_hub.fs_stat(ws, path)
+            _, disp, code, error = rt_hub._resolve_hub_fs_path(ws, path)
+            if code:
+                return code, {"ok": False, "error": error}
+            return self.read_file(disp)
         if action == "search":
             try:
                 limit = int(one("limit") or rt_hub.FS_SEARCH_DEFAULT_LIMIT)
             except ValueError:
                 limit = rt_hub.FS_SEARCH_DEFAULT_LIMIT
-            return rt_hub.fs_search(ws, one("q"), limit=limit)
+            return rt_hub.fs_search(ws, one("q"), limit=limit, mode=one("mode", "all"),
+                                    case_sensitive=flag("case_sensitive") or flag("caseSensitive"),
+                                    whole_word=flag("whole_word") or flag("wholeWord"),
+                                    regex=flag("regex"), include_harness_dirs=include)
         return 400, {"ok": False, "error": f"Unknown filesystem action: {action!r}"}
 
     def hub_fs_post(self, body: Any) -> Tuple[int, Dict[str, Any]]:
         ws = self._workspace_dir()
+        if isinstance(body, dict) and str(body.get("action")).strip().lower() == "write":
+            path = str(body.get("path") or "").strip()
+            special = self._hub_special(path)
+            if special:
+                status, payload = self.save_file({**body, "path": special}, hub_write=True)
+                if status == 200:
+                    payload["path"] = path
+                return status, payload
         status, payload, changed = rt_hub.fs_mutate(ws, body, self._file_lock)
         if status == 200 and changed:
-            if any(p == ".orch/golden.md" for p in changed):
-                store = self._store()
-                if store is not None and hasattr(store, "sync_boards"):
-                    try:
-                        with self._runtime_lock():
-                            store.sync_boards()
-                    except Exception:
-                        pass
             self.record_fs_change(changed)
         return status, payload
 
@@ -3749,7 +3805,8 @@ def _build_app(
                 payload = await asyncio.to_thread(target_board.update_check)
                 return _json_response(payload, 200)
             if api == "files":
-                return _json_response(target_board.list_files(one("q")))
+                include = one("include_harness_dirs").lower() in ("1", "true", "yes")
+                return _json_response(target_board.list_files(one("q"), include_harness_dirs=include))
             if api == "file":
                 status, payload = target_board.read_file(one("path"))
                 return _json_response(payload, status)

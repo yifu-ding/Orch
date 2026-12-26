@@ -30,6 +30,7 @@ import type {
   AgentSessionCommandsResult,
   AgentSessionHistoryPage,
   AgentSessionHistoryResult,
+  AgentSessionLatestTurn,
   AgentSessionModelCatalogResult,
   AgentSessionMutationResult,
   AgentSessionOptionChoice,
@@ -38,12 +39,16 @@ import type {
   AgentSessionStatusSummary,
   AgentSessionSubscribeEvent
 } from '../../../../shared/agent-session/agent-session-wire'
+import type { RuntimeFileListResult } from '../../../../shared/file-listing/runtime-file-list'
 import type {
   AgentJournalRenderItem,
   AgentJournalSubmission
 } from '../../../../shared/agent-session/journal/agent-session-journal-types'
 import { projectAgentSessionConversationOutline } from '../../../../shared/agent-session/view/messages/agent-session-conversation-outline'
-import type { AgentSessionQueuedMessage } from '../../../../shared/agent-session/requests/agent-session-queued-message-wire'
+import type {
+  AgentSessionQueuedMessage,
+  AgentSessionQueuePause
+} from '../../../../shared/agent-session/requests/agent-session-queued-message-wire'
 import type { AgentSessionModelOption } from '../../../../shared/agent-session/options/model-catalog/agent-session-model-option'
 import type { AgentSessionOptionsResult } from '../../../../shared/agent-session/options/protocol/agent-session-options-result'
 import {
@@ -164,6 +169,8 @@ type SessionState = {
   optimisticPermissionMode: AgentChatPermissionMode | null
   submissions: AgentJournalSubmission[]
   queuedMessages: AgentJournalQueuedDraft[]
+  pendingInputIds: Set<string>
+  lastKnownPaused: boolean
   blobByItemId: Map<string, string>
   subscribers: Map<number, (frame: AgentSessionSubscribeEvent) => void>
   wsSubId: number
@@ -175,6 +182,8 @@ type SessionState = {
 type AgentJournalQueuedDraft = AgentSessionQueuedMessage & {
   rawText: string
   skillNames: string[]
+  orchMessageId?: string
+  createdAt: number
 }
 
 type ProjectWsHub = {
@@ -854,6 +863,8 @@ function getOrCreateSessionState(sessionId: string): SessionState {
       optimisticPermissionMode: null,
       submissions: [],
       queuedMessages: [],
+      pendingInputIds: new Set(),
+      lastKnownPaused: false,
       blobByItemId: new Map(),
       subscribers: new Map(),
       wsSubId: 0,
@@ -1075,12 +1086,19 @@ async function ensureSessionLiveTailLoaded(session: SessionState): Promise<boole
         changed = true
       }
       if (pendingInputs.length > 0) {
+        session.pendingInputIds = new Set(
+          pendingInputs
+            .map((ev) => (typeof ev.message_id === 'string' ? ev.message_id.trim() : ''))
+            .filter(Boolean)
+        )
         const pendingProduced = convertOrchEventsToRenderItems(session, pendingInputs, {
           isPendingInput: true
         })
         if (pendingProduced.length > 0) {
           changed = true
         }
+      } else {
+        session.pendingInputIds.clear()
       }
       session.oldestLineIndex = minLineIndex ?? 0
       session.hasOlderLive = Boolean(res.more) && (session.oldestLineIndex ?? 0) > 0
@@ -1674,6 +1692,289 @@ function sortedSessionItems(session: SessionState): AgentJournalRenderItem[] {
   )
 }
 
+function isSessionProjectPaused(session: SessionState): boolean {
+  const snap = getOrchHubSnapshot()
+  const project =
+    snap.projects.find((pr) => pr.id === session.projectId) ?? snap.activeProject
+  const rawState = snap.stateSnapshotsByProject[session.projectId]
+  return Boolean(project?.paused) || rawState?.paused === true
+}
+
+function resolveSessionQueuePause(session: SessionState): AgentSessionQueuePause | null {
+  if (!isSessionProjectPaused(session)) return null
+  return { kind: 'manual', reason: 'Run is paused' } as unknown as AgentSessionQueuePause
+}
+
+function stripQueuedDraftMeta(q: AgentJournalQueuedDraft): AgentSessionQueuedMessage {
+  const { rawText: _r, skillNames: _s, orchMessageId: _m, createdAt: _c, ...wire } = q
+  return wire
+}
+
+function normalizeQueuedPromptText(raw: string | undefined): string {
+  return (raw ?? '').replace(/\s+/g, ' ').trim()
+}
+
+function extractCommandReplyMessageId(reply: unknown): string | undefined {
+  if (!reply || typeof reply !== 'object') return undefined
+  const rec = reply as Record<string, unknown>
+  if (typeof rec.message_id === 'string' && rec.message_id.trim()) {
+    return rec.message_id.trim()
+  }
+  const data =
+    rec.data && typeof rec.data === 'object' ? (rec.data as Record<string, unknown>) : null
+  if (data && typeof data.message_id === 'string' && data.message_id.trim()) {
+    return data.message_id.trim()
+  }
+  return undefined
+}
+
+function reindexSessionQueuedMessages(session: SessionState): void {
+  session.queuedMessages = session.queuedMessages.map((q, idx) =>
+    q.position === idx ? q : { ...q, position: idx }
+  )
+}
+
+function settleLingeringSessionItems(
+  session: SessionState,
+  turnOutcome: 'completed' | 'interrupted' = 'completed'
+): AgentJournalRenderItem[] {
+  if (session.isWorking) return []
+  const now = Date.now()
+  const settledItems: AgentJournalRenderItem[] = []
+  for (const [id, item] of session.itemsById.entries()) {
+    if (item.body.kind === 'turn' && item.body.state === 'running') {
+      const startedAt = item.body.startedAt ?? item.observedAt
+      const updated: AgentJournalRenderItem = {
+        ...item,
+        revision: item.revision + 1,
+        body: {
+          ...item.body,
+          state: turnOutcome,
+          completedAt: item.body.completedAt ?? now,
+          durationMs: item.body.durationMs ?? Math.max(0, now - startedAt)
+        }
+      }
+      session.itemsById.set(id, updated)
+      settledItems.push(updated)
+    } else if (
+      item.body.kind === 'message' &&
+      (item.body.state === 'running' || (item.body.state as string) === 'streaming')
+    ) {
+      const updated: AgentJournalRenderItem = {
+        ...item,
+        revision: item.revision + 1,
+        body: {
+          ...item.body,
+          state: 'completed',
+          completedAt: item.body.completedAt ?? now
+        }
+      }
+      session.itemsById.set(id, updated)
+      settledItems.push(updated)
+    }
+  }
+  return settledItems
+}
+
+function resolveSessionLatestTurn(session: SessionState): AgentSessionLatestTurn | null {
+  let newest: AgentJournalRenderItem | null = null
+  for (const item of session.itemsById.values()) {
+    if (item.body.kind !== 'turn') continue
+    if (!newest || item.sequence >= newest.sequence) {
+      newest = item
+    }
+  }
+  if (!newest || newest.body.kind !== 'turn') return null
+  const { kind: _k, ...turnBody } = newest.body
+  return {
+    itemId: newest.itemId,
+    observedAt: newest.observedAt,
+    turn:
+      !session.isWorking && turnBody.state === 'running'
+        ? {
+            ...turnBody,
+            state: 'completed',
+            completedAt: turnBody.completedAt ?? Date.now()
+          }
+        : turnBody
+  }
+}
+
+function reconcileSessionQueueAndTurnState(
+  session: SessionState,
+  opts?: {
+    consumedEvents?: OrchWireEvent[]
+    pendingInputs?: OrchWireEvent[]
+    turnOutcome?: 'completed' | 'interrupted'
+    fromStateSnapshot?: boolean
+  }
+): {
+  changedItems: AgentJournalRenderItem[]
+  removedItemIds: string[]
+  queueChanged: boolean
+  pauseChanged: boolean
+} {
+  const changedItems: AgentJournalRenderItem[] = []
+  const removedItemIds: string[] = []
+  let queueChanged = false
+
+  if (opts?.pendingInputs !== undefined) {
+    session.pendingInputIds = new Set(
+      opts.pendingInputs
+        .map((ev) => (typeof ev.message_id === 'string' ? ev.message_id.trim() : ''))
+        .filter(Boolean)
+    )
+  }
+
+  // 1. Reconcile against consumed WS input events (`StreamKind.INPUT`)
+  if (opts?.consumedEvents && opts.consumedEvents.length > 0 && session.queuedMessages.length > 0) {
+    const consumedIds = new Set<string>()
+    const consumedUserTexts: string[] = []
+    for (const ev of opts.consumedEvents) {
+      const k = ev.kind ?? ev.type ?? ''
+      const isInputEv =
+        k === 'input' ||
+        k === 'turn_input' ||
+        k === 'user_input' ||
+        (k === 'message' && (ev.role === 'user' || ev.sender === 'user'))
+      if (!isInputEv) continue
+      const mid = typeof ev.message_id === 'string' ? ev.message_id.trim() : ''
+      if (mid) {
+        consumedIds.add(mid)
+        session.pendingInputIds.delete(mid)
+      }
+      const senderLower = (ev.sender ?? ev.sender_role ?? ev.role ?? '').trim().toLowerCase()
+      if (!senderLower || senderLower === 'user' || senderLower === 'human') {
+        const cleanTxt = normalizeQueuedPromptText(
+          stripTrailingSystemReminders(ev.text ?? ev.body ?? '')
+        )
+        if (cleanTxt) consumedUserTexts.push(cleanTxt)
+      }
+    }
+    if (consumedIds.size > 0 || consumedUserTexts.length > 0) {
+      const remainingTextPool = [...consumedUserTexts]
+      const nextQueue = session.queuedMessages.filter((q) => {
+        if (q.orchMessageId && consumedIds.has(q.orchMessageId)) {
+          return false
+        }
+        const normDraft = normalizeQueuedPromptText(q.rawText)
+        if (normDraft) {
+          const textIdx = remainingTextPool.indexOf(normDraft)
+          if (textIdx >= 0) {
+            remainingTextPool.splice(textIdx, 1)
+            return false
+          }
+        }
+        return true
+      })
+      if (nextQueue.length !== session.queuedMessages.length) {
+        session.queuedMessages = nextQueue
+        reindexSessionQueuedMessages(session)
+        queueChanged = true
+      }
+    }
+  }
+
+  // 2. Reconcile against Hub `/api/state` (`removable_messages` / `insertable_messages` / `waiting === 0` + idle status)
+  const snap = getOrchHubSnapshot()
+  const rawState = snap.stateSnapshotsByProject[session.projectId]
+  const rawAgents = (rawState?.agents ?? {}) as Record<string, Record<string, unknown>>
+  const rawAgent = rawAgents[session.agentId]
+  if (rawAgent) {
+    if (opts?.fromStateSnapshot && typeof rawAgent.status === 'string') {
+      const st = rawAgent.status.trim().toLowerCase()
+      if (
+        session.isWorking &&
+        (st === 'idle' ||
+          st === 'waiting_job' ||
+          st === 'closed' ||
+          st === 'failed' ||
+          st === 'stopped')
+      ) {
+        session.isWorking = false
+      }
+    }
+    if (session.queuedMessages.length > 0) {
+      const removable = Array.isArray(rawAgent.removable_messages)
+        ? new Set(
+            rawAgent.removable_messages
+              .map((entry) =>
+                typeof entry === 'string'
+                  ? entry
+                  : entry && typeof entry === 'object' && typeof (entry as { id?: unknown }).id === 'string'
+                    ? (entry as { id: string }).id
+                    : ''
+              )
+              .filter(Boolean)
+          )
+        : null
+      const insertable = Array.isArray(rawAgent.insertable_messages)
+        ? new Set(rawAgent.insertable_messages.map(String))
+        : rawAgent.insertable_messages && typeof rawAgent.insertable_messages === 'object'
+          ? new Set(Object.keys(rawAgent.insertable_messages as Record<string, unknown>))
+          : null
+      const waitingCount =
+        typeof rawAgent.waiting === 'number' ? rawAgent.waiting : null
+      const hasBackendQueueMetadata =
+        removable !== null || insertable !== null || waitingCount !== null
+      if (hasBackendQueueMetadata) {
+        const now = Date.now()
+        const graceMs = opts?.fromStateSnapshot ? 0 : 250
+        const nextQueue = session.queuedMessages.filter((q) => {
+          if (now - q.createdAt < graceMs) return true
+          if (waitingCount === 0 && session.pendingInputIds.size === 0) {
+            return false
+          }
+          if (
+            q.orchMessageId &&
+            (removable !== null || insertable !== null) &&
+            !(removable?.has(q.orchMessageId)) &&
+            !(insertable?.has(q.orchMessageId)) &&
+            !session.pendingInputIds.has(q.orchMessageId)
+          ) {
+            return false
+          }
+          return true
+        })
+        if (nextQueue.length !== session.queuedMessages.length) {
+          session.queuedMessages = nextQueue
+          reindexSessionQueuedMessages(session)
+          queueChanged = true
+        }
+      }
+    }
+  }
+
+  // 3. Track pause transitions and prune stale/duplicate `status:paused:local:*` bubbles on resume
+  const nowPaused = isSessionProjectPaused(session)
+  const pauseChanged = session.lastKnownPaused !== nowPaused
+  session.lastKnownPaused = nowPaused
+  if (!nowPaused) {
+    for (const key of Array.from(session.itemsById.keys())) {
+      if (key.startsWith('status:paused:local:')) {
+        session.itemsById.delete(key)
+        session.localEchoItems.delete(key)
+        removedItemIds.push(key)
+      }
+    }
+    for (const key of Array.from(session.localEchoItems.keys())) {
+      if (key.startsWith('status:paused:local:')) {
+        session.localEchoItems.delete(key)
+      }
+    }
+  }
+
+  // 4. Settle any lingering `running` / `streaming` turn or message rows whenever `!session.isWorking`
+  if (!session.isWorking) {
+    const settled = settleLingeringSessionItems(session, opts?.turnOutcome ?? 'completed')
+    if (settled.length > 0) {
+      changedItems.push(...settled)
+    }
+  }
+
+  return { changedItems, removedItemIds, queueChanged, pauseChanged }
+}
+
 function buildHistoryPage(
   session: SessionState,
   direction: 'tail' | 'before' | 'after' = 'tail'
@@ -1688,6 +1989,7 @@ function buildHistoryPage(
     direction === 'before'
       ? (oldest ?? { epoch: session.epoch, sequence: 0 })
       : (newest ?? { epoch: session.epoch, sequence: session.latestSeq })
+  const queuePause = resolveSessionQueuePause(session)
 
   return {
     sessionId: session.sessionId,
@@ -1705,9 +2007,10 @@ function buildHistoryPage(
     liveCursor: { epoch: session.epoch, sequence: session.latestSeq },
     hasOlder: session.hasOlder,
     hasNewer: false,
-    queuedMessages: session.queuedMessages.map(({ rawText: _r, skillNames: _s, ...q }) => q),
-    queuePause: null,
-    nextQueuedMessageId: session.queuedMessages[0]?.messageId ?? null,
+    queuedMessages: session.queuedMessages.map(stripQueuedDraftMeta),
+    queuePause,
+    nextQueuedMessageId: queuePause ? null : (session.queuedMessages[0]?.messageId ?? null),
+    latestTurn: resolveSessionLatestTurn(session),
     working: session.isWorking
   }
 }
@@ -1715,9 +2018,10 @@ function buildHistoryPage(
 function emitBatchToSession(
   session: SessionState,
   changedItems: AgentJournalRenderItem[],
-  options?: { includeCommands?: boolean }
+  options?: { includeCommands?: boolean; removedItemIds?: string[] }
 ): void {
   if (session.subscribers.size === 0) return
+  const queuePause = resolveSessionQueuePause(session)
   const frame: AgentSessionSubscribeEvent = {
     type: 'batch',
     sessionId: session.sessionId,
@@ -1725,18 +2029,96 @@ function emitBatchToSession(
     batch: {
       cursor: { epoch: session.epoch, sequence: session.latestSeq },
       items: changedItems,
-      removedItemIds: [],
+      removedItemIds: options?.removedItemIds ?? [],
       submissions: [...session.submissions]
     },
-    queuedMessages: session.queuedMessages.map(({ rawText: _r, skillNames: _s, ...q }) => q),
-    queuePause: null,
-    nextQueuedMessageId: session.queuedMessages[0]?.messageId ?? null,
+    queuedMessages: session.queuedMessages.map(stripQueuedDraftMeta),
+    queuePause,
+    nextQueuedMessageId: queuePause ? null : (session.queuedMessages[0]?.messageId ?? null),
+    latestTurn: resolveSessionLatestTurn(session),
     working: session.isWorking,
     ...(options?.includeCommands ? { commands: session.commands } : {})
   }
   for (const sub of session.subscribers.values()) {
     sub(frame)
   }
+}
+
+function resetSessionClientJournalAndEmit(session: SessionState): void {
+  session.itemsById.clear()
+  session.localEchoItems.clear()
+  session.appliedWireSeqs.clear()
+  session.assistantSegmentByTurn.clear()
+  session.pendingInputIds.clear()
+  session.queuedMessages = []
+  session.isWorking = false
+  session.wireLatestSeq = 0
+  session.oldestLineIndex = null
+  session.hasOlderWs = false
+  session.hasOlderLive = false
+  session.hasOlder = false
+  session.epoch = String(parseOrchEpochNumber(session.epoch) + 1)
+  session.fence += 1
+  session.latestSeq = SEQUENCE_BASE_OFFSET
+  const page = buildHistoryPage(session, 'tail')
+  if (session.subscribers.size === 0) return
+  const resetFrame: AgentSessionSubscribeEvent = {
+    type: 'reset',
+    sessionId: session.sessionId,
+    reset: 'epoch_changed',
+    page,
+    fence: session.fence,
+    queuedMessages: [],
+    commands: session.commands
+  }
+  for (const sub of session.subscribers.values()) {
+    sub(resetFrame)
+  }
+}
+
+function resolveCatalogModelEntry(
+  rawQuery: string,
+  catalog: readonly OrchModelEntry[]
+): OrchModelEntry | undefined {
+  const q = rawQuery.trim()
+  if (!q || catalog.length === 0) return undefined
+  const qLow = q.toLowerCase()
+  return (
+    catalog.find((m) => m.id === q) ??
+    catalog.find((m) => m.id.toLowerCase() === qLow) ??
+    catalog.find((m) => m.model === q || m.model.toLowerCase() === qLow) ??
+    catalog.find((m) => (m.label ?? '').trim().toLowerCase() === qLow) ??
+    catalog.find((m) =>
+      Array.isArray(m.aliases) && m.aliases.some((a) => a.trim().toLowerCase() === qLow)
+    ) ??
+    catalog.find(
+      (m) =>
+        m.id.toLowerCase().endsWith(`.${qLow}`) ||
+        m.model.toLowerCase().includes(qLow)
+    )
+  )
+}
+
+export function injectOrchStreamFrameForTests(
+  sessionId: string,
+  kind: 'snapshot' | 'batch' | 'reset' | 'before',
+  msg: Record<string, unknown>
+): void {
+  const session = getOrCreateSessionState(sessionId)
+  handleAgentStreamFrame(session, kind, msg)
+}
+
+export function resetOrchChatRuntimeSessionsForTests(): void {
+  for (const hub of projectHubs.values()) {
+    if (hub.reconnectTimer) {
+      clearTimeout(hub.reconnectTimer)
+      hub.reconnectTimer = null
+    }
+    hub.ws?.close()
+    hub.sessionsByAgent.clear()
+  }
+  projectHubs.clear()
+  statusSubscribers.clear()
 }
 
 async function loadAndPublishSessionCommands(
@@ -1805,6 +2187,8 @@ function handleAgentStreamFrame(
     session.localEchoItems.clear()
     session.appliedWireSeqs.clear()
     session.assistantSegmentByTurn.clear()
+    session.pendingInputIds.clear()
+    session.queuedMessages = []
     session.wireLatestSeq = typeof cursor?.seq === 'number' ? cursor.seq : 0
     session.oldestLineIndex = null
     session.hasOlderWs = false
@@ -1829,6 +2213,13 @@ function handleAgentStreamFrame(
     if (pendingChanged.length > 0) {
       changed.push(...pendingChanged)
     }
+  }
+  const reconciled = reconcileSessionQueueAndTurnState(session, {
+    consumedEvents: events,
+    ...(Array.isArray(msg.pendingInputs) ? { pendingInputs } : {})
+  })
+  if (reconciled.changedItems.length > 0) {
+    changed.push(...reconciled.changedItems)
   }
   if (session.subscribers.size > 0 && session.isShown && session.wireLatestSeq > 0) {
     markOrchAgentChatSeen(session.projectId, session.agentId, { seq: session.wireLatestSeq })
@@ -1855,6 +2246,7 @@ function handleAgentStreamFrame(
         if (txt && serverUserTexts.has(txt)) {
           session.localEchoItems.delete(echoId)
           session.itemsById.delete(echoId)
+          reconciled.removedItemIds.push(echoId)
           continue
         }
       }
@@ -1903,7 +2295,7 @@ function handleAgentStreamFrame(
     return
   }
 
-  emitBatchToSession(session, changed)
+  emitBatchToSession(session, changed, { removedItemIds: reconciled.removedItemIds })
 }
 
 export function orchPermissionChoicesForAgent(
@@ -2175,6 +2567,21 @@ function broadcastProjectedStatuses(): void {
 subscribeOrchHubStore(() => {
   reconcileOptimisticGateStateWithStore()
   reconcileSeenUnreadBadgesInStore()
+  for (const hub of projectHubs.values()) {
+    for (const session of hub.sessionsByAgent.values()) {
+      const rec = reconcileSessionQueueAndTurnState(session, { fromStateSnapshot: true })
+      if (
+        rec.changedItems.length > 0 ||
+        rec.removedItemIds.length > 0 ||
+        rec.queueChanged ||
+        rec.pauseChanged
+      ) {
+        emitBatchToSession(session, rec.changedItems, {
+          removedItemIds: rec.removedItemIds
+        })
+      }
+    }
+  }
   broadcastProjectedStatuses()
 })
 
@@ -2254,7 +2661,7 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
     protocolVersion: RUNTIME_PROTOCOL_VERSION,
     capabilities: Array.from(
       new Set([
-        ...RUNTIME_CAPABILITIES,
+        ...RUNTIME_CAPABILITIES.filter((cap) => cap !== 'mcp-servers.v1'),
         MANAGED_RUNTIME_INSTALL_RUNTIME_CAPABILITY,
         AGENT_SESSION_COHERENT_MODEL_CATALOG_CAPABILITY,
         AGENT_SESSION_PERMISSION_MODES_RUNTIME_CAPABILITY,
@@ -2300,24 +2707,26 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         // Deliver immediate initial snapshot so NativeChat renders with zero wait
         queueMicrotask(() => {
           if (!session.subscribers.has(token)) return
+          const initialPage = buildHistoryPage(session, 'tail')
           const initial: AgentSessionSubscribeEvent = {
             type: 'snapshot',
             sessionId: session.sessionId,
-            page: buildHistoryPage(session, 'tail'),
+            page: initialPage,
             fence: session.fence,
-            queuedMessages: session.queuedMessages.map(({ rawText: _r, skillNames: _s, ...q }) => q),
+            queuedMessages: initialPage.queuedMessages,
             commands: session.commands
           }
           callback(okRpc(initial))
           void loadAndPublishSessionCommands(session)
           void ensureSessionLiveTailLoaded(session).then((didLoad) => {
             if (!didLoad || !session.subscribers.has(token)) return
+            const tailPage = buildHistoryPage(session, 'tail')
             const tailFrame: AgentSessionSubscribeEvent = {
               type: 'snapshot',
               sessionId: session.sessionId,
-              page: buildHistoryPage(session, 'tail'),
+              page: tailPage,
               fence: session.fence,
-              queuedMessages: session.queuedMessages.map(({ rawText: _r, skillNames: _s, ...q }) => q),
+              queuedMessages: tailPage.queuedMessages,
               commands: session.commands
             }
             callback(okRpc(tailFrame))
@@ -2575,7 +2984,54 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         return okRpc(await localFsApi.listMarkdownDocuments!(p as never))
       }
 
-      if (method === 'files.search' || method === 'files.searchPaths') {
+      if (method === 'files.searchPaths') {
+        const rawLimit =
+          typeof p.limit === 'number' && Number.isFinite(p.limit) && p.limit > 0
+            ? Math.trunc(p.limit)
+            : typeof p.maxResults === 'number' && Number.isFinite(p.maxResults) && p.maxResults > 0
+              ? Math.trunc(p.maxResults)
+              : 200
+        const query =
+          typeof p.query === 'string'
+            ? p.query
+            : typeof p.searchQuery === 'string'
+              ? p.searchQuery
+              : ''
+        const worktreeStr = typeof p.worktree === 'string' ? p.worktree : ''
+        const rawRoot = typeof p.rootPath === 'string' ? p.rootPath : ''
+        const listed = await localFsApi.listFiles!({
+          rootPath: rawRoot,
+          worktree: worktreeStr,
+          searchQuery: query,
+          maxResults: rawLimit + 1
+        } as never)
+        const truncated = listed.length > rawLimit
+        const sliced = truncated ? listed.slice(0, rawLimit) : listed
+        const snap = getOrchHubSnapshot()
+        const resolvedRoot =
+          rawRoot ||
+          snap.activeProject?.workspace ||
+          '/workspace'
+        const result: RuntimeFileListResult = {
+          worktree: worktreeStr,
+          rootPath: resolvedRoot,
+          files: sliced.map((relativePath) => ({
+            relativePath,
+            basename: relativePath.split('/').pop() ?? relativePath,
+            kind: /\.(png|jpe?g|gif|webp|pdf|zip|gz|tar|ico|woff2?|ttf|eot|wasm)$/i.test(
+              relativePath
+            )
+              ? 'binary'
+              : 'text'
+          })),
+          totalCount: listed.length,
+          truncated,
+          quickOpenSearchVersion: 2
+        }
+        return okRpc(result)
+      }
+
+      if (method === 'files.search') {
         return okRpc(await localFsApi.search!(p as never))
       }
 
@@ -2611,8 +3067,15 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         return okRpc({ eligible: false, reason: 'no_remote' })
       }
 
-      if (method === 'mcpServers.problems') {
-        return okRpc({ problems: [] })
+      if (method === 'mcpServers.problems' || method.startsWith('mcpServers.')) {
+        return okRpc({
+          servers: [],
+          problems: [],
+          agentFiles: { grok: false, cursor: false, droid: false, antigravity: false },
+          count: 0,
+          restartable: 0,
+          busy: 0
+        })
       }
 
       if (method === 'agentCliUpdate.check') {
@@ -2810,15 +3273,26 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         const rawSettings = (rawState?.settings ?? {}) as Record<string, unknown>
 
         const modelsResp = await fetchOrchModels(session.projectId, { agent: session.agentId })
+        const explicitAgentArg = typeof p.agent === 'string' ? p.agent.trim() : ''
         const requestedAgent =
-          (typeof p.agent === 'string' && p.agent.trim()) ||
+          explicitAgentArg ||
           session.stagedTargetSelection?.agent ||
           (member?.backend ? mapOrchBackendToOrcaAgent(member.backend) : 'claude')
         const targetBackend = requestedAgent ? mapOrcaAgentToOrchBackend(requestedAgent) : ''
         const filteredEntries = targetBackend
           ? modelsResp.models.filter((m) => (m.backend ?? '').toLowerCase() === targetBackend)
           : modelsResp.models
-        const chosenEntries = filteredEntries.length > 0 ? filteredEntries : modelsResp.models
+        // Include current-backend models first, followed by cross-harness catalog models so typed `/model <arg>` resolves across all 6 harnesses
+        const crossHarnessEntries = explicitAgentArg
+          ? filteredEntries
+          : [
+              ...filteredEntries,
+              ...modelsResp.models.filter(
+                (m) => !targetBackend || (m.backend ?? '').toLowerCase() !== targetBackend
+              )
+            ]
+        const chosenEntries =
+          crossHarnessEntries.length > 0 ? crossHarnessEntries : modelsResp.models
         const stagedModel = session.stagedTargetSelection?.options?.model
         const memberMatchesBackend =
           !targetBackend || (member?.backend ?? '').toLowerCase() === targetBackend
@@ -3000,13 +3474,41 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           mapOrchPermissionToOrcaMode(rawPerm, orcaAgent, member?.role)
 
         if (key === 'model' && value) {
-          const nextEffort = session.stagedTargetSelection?.options?.effort || member?.effort || ''
+          const catalog = await fetchOrchModels(session.projectId, {
+            agent: session.agentId
+          }).catch(() => ({ models: [] as OrchModelEntry[] }))
+          const resolvedEntry = resolveCatalogModelEntry(value, catalog.models)
+          const resolvedModelId = resolvedEntry?.id || value
+          const curEffort = session.stagedTargetSelection?.options?.effort || member?.effort || ''
+          const nextEffort =
+            resolvedEntry &&
+            Array.isArray(resolvedEntry.efforts) &&
+            resolvedEntry.efforts.length > 0 &&
+            curEffort &&
+            !resolvedEntry.efforts.includes(curEffort)
+              ? (resolvedEntry.default_effort || resolvedEntry.efforts[0] || '')
+              : curEffort
           await sendOrchCommand(
             'SwitchModel',
-            { agent: session.agentId, model: value, ...(nextEffort ? { effort: nextEffort } : {}) },
+            {
+              agent: session.agentId,
+              model: resolvedModelId,
+              ...(nextEffort ? { effort: nextEffort } : {})
+            },
             session.projectId
           )
           void refreshOrchProjectState(session.projectId)
+          return okRpc(
+            okMutation(session, {
+              key,
+              value: resolvedModelId,
+              options: {
+                model: resolvedModelId,
+                effort: nextEffort || (member?.effort ?? 'medium'),
+                [AGENT_CHAT_PERMISSION_MODE_OPTION_ID]: nextPermissionMode
+              }
+            })
+          )
         } else if (key === 'effort' && value) {
           const curModel = session.stagedTargetSelection?.options?.model || member?.model || ''
           await sendOrchCommand(
@@ -3146,29 +3648,48 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
 
       if (method === 'agentSession.conversationCommand') {
         const env = (p.envelope ?? {}) as { sessionId?: string }
-        const session = getOrCreateSessionState(env.sessionId ?? 'manager')
-        const cmd = String(p.command ?? '')
-        if (cmd === 'compact') {
-          await sendOrchCommand(
-            'CompactWorker',
-            {
-              agent: session.agentId,
-              ...(typeof p.instructions === 'string' && p.instructions.trim()
-                ? { note: p.instructions.trim() }
-                : {})
-            },
-            session.projectId
-          )
-        } else if (cmd === 'clear' || cmd === 'reset') {
+        const session = getOrCreateSessionState(
+          env.sessionId ?? (typeof p.sessionId === 'string' ? p.sessionId : 'manager')
+        )
+        const rawCmd = String(p.command ?? '').trim().toLowerCase()
+        const normalizedCmd: 'compact' | 'clear' = rawCmd === 'compact' ? 'compact' : 'clear'
+        try {
+          if (normalizedCmd === 'compact') {
+            await sendOrchCommand(
+              'CompactWorker',
+              {
+                agent: session.agentId,
+                ...(typeof p.instructions === 'string' && p.instructions.trim()
+                  ? { note: p.instructions.trim() }
+                  : {})
+              },
+              session.projectId
+            )
+            return okRpc(
+              okMutation(session, {
+                command: 'compact' as const,
+                state: 'completed' as const
+              })
+            )
+          }
           await sendOrchCommand('ResetSession', { agent: session.agentId }, session.projectId)
-          session.itemsById.clear()
-          session.localEchoItems.clear()
-          session.appliedWireSeqs.clear()
-          session.assistantSegmentByTurn.clear()
-          session.wireLatestSeq = 0
-          emitBatchToSession(session, [])
+          resetSessionClientJournalAndEmit(session)
+          return okRpc(
+            okMutation(session, {
+              command: 'clear' as const,
+              state: 'completed' as const
+            })
+          )
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err)
+          return okRpc(
+            okMutation(session, {
+              command: normalizedCmd,
+              state: 'unknown' as const,
+              error: errMsg
+            })
+          )
         }
-        return okRpc(okMutation(session, { accepted: true }))
       }
 
       if (method === 'agentSession.cancel') {
@@ -3176,7 +3697,10 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         const session = getOrCreateSessionState(env.sessionId ?? 'manager')
         await sendOrchCommand('CancelTurn', { agent: session.agentId }, session.projectId)
         session.isWorking = false
-        emitBatchToSession(session, [])
+        const rec = reconcileSessionQueueAndTurnState(session, { turnOutcome: 'interrupted' })
+        emitBatchToSession(session, rec.changedItems, {
+          removedItemIds: rec.removedItemIds
+        })
         return okRpc(
           okMutation(session, {
             ...(typeof p.turnId === 'string' ? { turnId: p.turnId } : {}),
@@ -3363,11 +3887,14 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         // Handle inline /reset, /compact, /model, /effort slash commands cleanly
         if (text === '/reset' || text === '/clear') {
           await sendOrchCommand('ResetSession', { agent: session.agentId }, session.projectId)
-          session.itemsById.clear()
-          session.localEchoItems.clear()
-          session.appliedWireSeqs.clear()
-          session.assistantSegmentByTurn.clear()
-          session.wireLatestSeq = 0
+          resetSessionClientJournalAndEmit(session)
+          return okRpc(
+            okMutation(session, {
+              clientMessageId,
+              command: 'clear' as const,
+              state: 'completed' as const
+            })
+          )
         } else if (text === '/compact' || text.startsWith('/compact ')) {
           const note = text.slice('/compact'.length).trim()
           await sendOrchCommand(
@@ -3378,9 +3905,14 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         } else if (text.startsWith('/model ')) {
           const modelArg = text.slice('/model '.length).trim()
           if (modelArg) {
+            const catalog = await fetchOrchModels(session.projectId, {
+              agent: session.agentId
+            }).catch(() => ({ models: [] as OrchModelEntry[] }))
+            const resolvedEntry = resolveCatalogModelEntry(modelArg, catalog.models)
+            const resolvedModelId = resolvedEntry?.id || modelArg
             await sendOrchCommand(
               'SwitchModel',
-              { agent: session.agentId, model: modelArg },
+              { agent: session.agentId, model: resolvedModelId },
               session.projectId
             )
             void refreshOrchProjectState(session.projectId)
@@ -3414,8 +3946,19 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
             }
           }
 
-          if (!isProjectPaused && p.delivery === 'queue-if-active' && session.isWorking) {
-            const queuedId = `q_${Date.now()}`
+          if (p.delivery === 'queue-if-active' && (session.isWorking || isProjectPaused)) {
+            const reply = await sendOrchCommand(
+              'Chat',
+              {
+                agent: session.agentId,
+                text,
+                delivery: 'send_next',
+                ...(skillNames.length > 0 ? { skills: skillNames } : {})
+              },
+              session.projectId
+            )
+            const orchMessageId = extractCommandReplyMessageId(reply)
+            const queuedId = `q_${Date.now()}_${session.queuedMessages.length}`
             const draft: AgentJournalQueuedDraft = {
               messageId: queuedId,
               position: session.queuedMessages.length,
@@ -3426,26 +3969,19 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
                 blocks: [{ type: 'text', text }]
               },
               rawText: text,
-              skillNames
+              skillNames,
+              ...(orchMessageId ? { orchMessageId } : {}),
+              createdAt: Date.now()
             }
             session.queuedMessages.push(draft)
-            await sendOrchCommand(
-              'Chat',
-              {
-                agent: session.agentId,
-                text,
-                delivery: 'send_next',
-                ...(skillNames.length > 0 ? { skills: skillNames } : {})
-              },
-              session.projectId
-            )
+            session.lastKnownPaused = isProjectPaused
             emitBatchToSession(session, [])
             return okRpc(
               okMutation(session, {
                 clientMessageId,
                 queued: {
                   messageId: queuedId,
-                  position: session.queuedMessages.length - 1,
+                  position: draft.position,
                   state: 'waiting' as const
                 }
               })
@@ -3493,7 +4029,17 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           isProjectPaused ||
           Boolean(sendProject?.paused) ||
           snapAfterSend.stateSnapshotsByProject[session.projectId]?.paused === true
+        const removedPausedIds: string[] = []
         if (isPausedAfterSend) {
+          session.lastKnownPaused = true
+          // Replace any older paused-status echo so repeated paused sends never stack duplicate bubbles
+          for (const key of Array.from(session.itemsById.keys())) {
+            if (key.startsWith('status:paused:local:')) {
+              session.itemsById.delete(key)
+              session.localEchoItems.delete(key)
+              removedPausedIds.push(key)
+            }
+          }
           const member = sendProject?.roster.find((m) => m.id === session.agentId)
           const agentLabel = member?.display || session.agentId
           const noticeText = `Run is paused — active turns finish normally; your message is queued and will dispatch when the run resumes (Project is paused — message queued for ${agentLabel}).`
@@ -3533,9 +4079,19 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           submittedSequence: seq
         }
         session.submissions.push(submission)
-        emitBatchToSession(session, emittedItems)
+        emitBatchToSession(session, emittedItems, { removedItemIds: removedPausedIds })
 
         return okRpc(okMutation(session, { clientMessageId, submission }))
+      }
+
+      if (method === 'agentSession.queuedMessagesResume') {
+        const env = (p.envelope ?? {}) as { sessionId?: string }
+        const session = getOrCreateSessionState(
+          env.sessionId ?? (typeof p.sessionId === 'string' ? p.sessionId : 'manager')
+        )
+        await sendOrchCommand('ResumeRun', {}, session.projectId)
+        void refreshOrchProjectState(session.projectId)
+        return okRpc(okMutation(session, { resumed: true }))
       }
 
       if (
@@ -3551,17 +4107,53 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         session.queuedMessages = targetId
           ? session.queuedMessages.filter((q) => q.messageId !== targetId)
           : []
+        reindexSessionQueuedMessages(session)
         for (const q of toSend) {
-          await sendOrchCommand(
-            'Chat',
-            {
-              agent: session.agentId,
-              text: q.rawText,
-              delivery: 'steer',
-              ...(q.skillNames.length > 0 ? { skills: q.skillNames } : {})
-            },
-            session.projectId
-          )
+          if (q.orchMessageId) {
+            if (session.isWorking) {
+              try {
+                await sendOrchCommand(
+                  'InsertWaitingMessage',
+                  {
+                    agent: session.agentId,
+                    message_id: q.orchMessageId
+                  },
+                  session.projectId
+                )
+              } catch {
+                await sendOrchCommand(
+                  'RemoveWaitingMessage',
+                  {
+                    agent: session.agentId,
+                    message_id: q.orchMessageId
+                  },
+                  session.projectId
+                ).catch(() => undefined)
+                await sendOrchCommand(
+                  'Chat',
+                  {
+                    agent: session.agentId,
+                    text: q.rawText,
+                    delivery: 'steer',
+                    ...(q.skillNames.length > 0 ? { skills: q.skillNames } : {})
+                  },
+                  session.projectId
+                )
+              }
+            }
+            // When idle (!session.isWorking), the backend's queued `send_next` message is already ready to dispatch; never re-send a duplicate Chat.
+          } else if (session.isWorking) {
+            await sendOrchCommand(
+              'Chat',
+              {
+                agent: session.agentId,
+                text: q.rawText,
+                delivery: 'steer',
+                ...(q.skillNames.length > 0 ? { skills: q.skillNames } : {})
+              },
+              session.projectId
+            )
+          }
         }
         emitBatchToSession(session, [])
         return okRpc(okMutation(session, { dispatched: true }))
@@ -3571,7 +4163,16 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         const env = (p.envelope ?? {}) as { sessionId?: string }
         const session = getOrCreateSessionState(env.sessionId ?? 'manager')
         const targetId = String(p.messageId ?? '')
+        const target = session.queuedMessages.find((q) => q.messageId === targetId)
         session.queuedMessages = session.queuedMessages.filter((q) => q.messageId !== targetId)
+        reindexSessionQueuedMessages(session)
+        if (target?.orchMessageId) {
+          await sendOrchCommand(
+            'RemoveWaitingMessage',
+            { agent: session.agentId, message_id: target.orchMessageId },
+            session.projectId
+          ).catch(() => undefined)
+        }
         emitBatchToSession(session, [])
         return okRpc(okMutation(session, { deleted: true }))
       }
@@ -3586,9 +4187,35 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           .map((b) => b.text!)
           .join('\n')
           .trim()
+        const existing = session.queuedMessages.find((q) => q.messageId === targetId)
+        let replacementOrchId = existing?.orchMessageId
+        if (existing?.orchMessageId && nextText) {
+          await sendOrchCommand(
+            'RemoveWaitingMessage',
+            { agent: session.agentId, message_id: existing.orchMessageId },
+            session.projectId
+          ).catch(() => undefined)
+          const rep = await sendOrchCommand(
+            'Chat',
+            {
+              agent: session.agentId,
+              text: nextText,
+              delivery: 'send_next',
+              ...(existing.skillNames.length > 0 ? { skills: existing.skillNames } : {})
+            },
+            session.projectId
+          )
+          replacementOrchId = extractCommandReplyMessageId(rep)
+        }
         session.queuedMessages = session.queuedMessages.map((q) =>
           q.messageId === targetId
-            ? { ...q, body: p.body as never, rawText: nextText, updatedAt: Date.now() }
+            ? {
+                ...q,
+                body: p.body as never,
+                rawText: nextText,
+                ...(replacementOrchId ? { orchMessageId: replacementOrchId } : {}),
+                updatedAt: Date.now()
+              }
             : q
         )
         emitBatchToSession(session, [])

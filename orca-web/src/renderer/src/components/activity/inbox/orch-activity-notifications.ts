@@ -1,10 +1,12 @@
 import { useSyncExternalStore } from 'react'
 import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { getUiLanguageTag } from '@/i18n/i18n'
 import type { OrchHubStoreSnapshot } from '@/web/orch-bridge/orch-hub-store'
+import { cleanOrchModelName } from '@/web/orch-bridge/orch-roster'
 import type { OrchCenterViewKind } from '@/web/orch-ui/orch-tab-actions'
 import type { WebDispatchedNotification } from '@/web/preload-api/app/web-notifications-api'
 
-export type OrchNotificationKind = 'gate' | 'error' | 'completion' | 'job' | 'dispatch'
+export type OrchNotificationKind = 'gate' | 'error' | 'completion' | 'job' | 'backup' | 'dispatch'
 export type OrchNotificationStatus = 'attention' | 'failed' | 'done'
 
 export type OrchNotificationTarget =
@@ -207,6 +209,19 @@ function compactText(value: unknown, maxLen = 180): string | null {
   return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean
 }
 
+function isZhLocale(): boolean {
+  return getUiLanguageTag().toLowerCase().startsWith('zh')
+}
+
+function extractTargetModelId(target: unknown): string {
+  if (typeof target === 'string') return target.trim()
+  if (isRecord(target)) {
+    const id = target.model_id ?? target.model ?? target.id
+    if (typeof id === 'string') return id.trim()
+  }
+  return ''
+}
+
 const FAILED_STATUSES = new Set(['error', 'failed', 'crashed', 'dead', 'lost'])
 const DONE_STATUSES = new Set(['done', 'completed', 'passed', 'accepted'])
 const ENDED_JOB_STATUSES = new Set(['ended', 'done', 'completed', 'failed', 'error', 'lost', 'stopped'])
@@ -215,6 +230,7 @@ const ENDED_JOB_STATUSES = new Set(['ended', 'done', 'completed', 'failed', 'err
  * Derive real Orch notifications from `useOrchHubStore()` + browser-dispatched notifications:
  * - Open question / pause / operational gates needing user input
  * - Agent and turn failures
+ * - Backup model failover transitions & completions (`rawAgent.switch` / `rawAgent.model_history`)
  * - Assignment and milestone completions
  * - Background job finishes and failures
  */
@@ -222,6 +238,7 @@ export function extractOrchNotifications(
   hub: Pick<OrchHubStoreSnapshot, 'activeProject' | 'activeProjectId' | 'stateSnapshotsByProject'>,
   dispatched: readonly WebDispatchedNotification[] = []
 ): OrchNotificationItem[] {
+  const zh = isZhLocale()
   const project = hub.activeProject
   const pid = project?.id || hub.activeProjectId || 'default'
   const projectLabel = project?.name || pid
@@ -244,17 +261,29 @@ export function extractOrchNotifications(
       const isPause = kind === 'pause'
       const title =
         kind === 'question'
-          ? `Question from ${agentId || 'manager'}`
+          ? zh
+            ? `来自 ${agentId || 'manager'} 的提问`
+            : `Question from ${agentId || 'manager'}`
           : isPause
-            ? 'Run paused'
+            ? zh
+              ? '运行已暂停'
+              : 'Run paused'
             : typeof gate.title === 'string' && gate.title.trim()
               ? gate.title.trim()
-              : `Attention needed (${agentId || projectLabel})`
+              : zh
+                ? `需要您关注（${agentId || projectLabel}）`
+                : `Attention needed (${agentId || projectLabel})`
       const detail =
         compactText(gate.text) ??
         compactText(gate.question) ??
         compactText(gate.reason) ??
-        (isPause ? 'Waiting for you to resume or inspect the run.' : 'Waiting for your response.')
+        (isPause
+          ? zh
+            ? '等待您恢复或检查当前运行。'
+            : 'Waiting for you to resume or inspect the run.'
+          : zh
+            ? '等待您的回复。'
+            : 'Waiting for your response.')
       const id = `gate:${pid}:${gateId}`
       items.set(id, {
         id,
@@ -264,7 +293,7 @@ export function extractOrchNotifications(
         title,
         detail,
         context: agentId ? `${projectLabel} · ${agentId}` : projectLabel,
-        badge: 'Needs you',
+        badge: zh ? '需要您处理' : 'Needs you',
         at: toTimestampMs(gate.created ?? gate.created_at ?? gate.at ?? gate.ts),
         agentId: agentId || undefined,
         target:
@@ -278,31 +307,97 @@ export function extractOrchNotifications(
       })
     }
 
-    // 2. Agent failures
+    // 2. Agent failures & backup model failovers
     const failedAgents = new Set<string>()
     for (const [agentId, raw] of toEntries(snap.agents)) {
+      const display = typeof raw.display === 'string' && raw.display.trim() ? raw.display.trim() : agentId
+
+      // 2a. Active backup failover switch
+      if (isRecord(raw.switch) && String(raw.switch.reason || '').toLowerCase() === 'backup') {
+        const rawTarget = extractTargetModelId(raw.switch.target)
+        const cleanModel = rawTarget ? cleanOrchModelName(rawTarget) || rawTarget : 'backup'
+        const id = `model-switch-active:${pid}:${agentId}:${rawTarget || cleanModel}`
+        items.set(id, {
+          id,
+          kind: 'backup',
+          status: 'attention',
+          todo: false,
+          title: zh
+            ? `${display} 正在故障切换至备用模型 ${cleanModel}`
+            : `${display} failing over to ${cleanModel}`,
+          detail:
+            compactText(raw.switch.trigger_error, 90) ??
+            (zh ? '主模型不可用，正在切换到备用模型。' : 'Primary model failed; switching to backup model.'),
+          context: `${projectLabel} · ${display}`,
+          badge: zh ? '故障切换' : 'Failover',
+          at: toTimestampMs(raw.switch.started_at ?? raw.updated_at),
+          agentId,
+          target: { type: 'agent', agentId }
+        })
+      }
+
+      // 2b. Completed backup failovers recorded in rawAgent.model_history
+      if (Array.isArray(raw.model_history)) {
+        for (const entry of raw.model_history) {
+          if (!isRecord(entry)) continue
+          if (String(entry.reason || '').toLowerCase() !== 'backup') continue
+          const rawModel =
+            typeof entry.model === 'string' && entry.model.trim()
+              ? entry.model.trim()
+              : typeof entry.model_id === 'string' && entry.model_id.trim()
+                ? entry.model_id.trim()
+                : ''
+          const cleanModel = rawModel ? cleanOrchModelName(rawModel) || rawModel : 'backup'
+          const detailErr = compactText(entry.detail, 90)
+          const id = `model-fallback:${pid}:${agentId}:${String(entry.at ?? '')}:${rawModel || cleanModel}`
+          items.set(id, {
+            id,
+            kind: 'backup',
+            status: 'done',
+            todo: false,
+            title: zh
+              ? `${display} 已切换至备用模型 ${cleanModel}`
+              : `${display} switched to backup ${cleanModel}`,
+            detail: detailErr
+              ? zh
+                ? `主模型失败（${detailErr}）；已切换备用模型继续执行。`
+                : `Primary model failed (${detailErr}); continuing on backup.`
+              : zh
+                ? '主模型失败；已切换备用模型继续执行。'
+                : 'Primary model failed; continuing on backup.',
+            context: `${projectLabel} · ${display}`,
+            badge: zh ? '备用生效' : 'Backup active',
+            at: toTimestampMs(entry.at),
+            agentId,
+            target: { type: 'agent', agentId }
+          })
+        }
+      }
+
       const status = String(raw.status || '').toLowerCase()
       const errorText = compactText(raw.error) ?? compactText(raw.last_error)
       if (!FAILED_STATUSES.has(status) && !errorText) continue
       failedAgents.add(agentId)
-      const display = typeof raw.display === 'string' && raw.display.trim() ? raw.display.trim() : agentId
       const id = `agent-error:${pid}:${agentId}`
       items.set(id, {
         id,
         kind: 'error',
         status: 'failed',
         todo: false,
-        title: `${display} failed`,
-        detail: errorText ?? compactText(raw.summary_phrase) ?? 'Agent turn reported an error.',
+        title: zh ? `${display} 执行失败` : `${display} failed`,
+        detail:
+          errorText ??
+          compactText(raw.summary_phrase) ??
+          (zh ? '智能体轮次报告了错误。' : 'Agent turn reported an error.'),
         context: `${projectLabel} · ${display}`,
-        badge: 'Failed',
+        badge: zh ? '失败' : 'Failed',
         at: toTimestampMs(raw.updated_at ?? raw.last_active ?? raw.ended_at),
         agentId,
         target: { type: 'agent', agentId }
       })
     }
 
-    // 2b. Turn failures (if not already covered by agent failure)
+    // 2c. Turn failures (if not already covered by agent failure)
     for (const [agentId, rawTurn] of toEntries(snap.turns)) {
       if (failedAgents.has(agentId)) continue
       const reply = isRecord(rawTurn.reply) ? rawTurn.reply : undefined
@@ -317,10 +412,10 @@ export function extractOrchNotifications(
         kind: 'error',
         status: 'failed',
         todo: false,
-        title: `${agentId} turn failed`,
-        detail: errorText ?? 'Turn terminated with an error.',
+        title: zh ? `${agentId} 轮次失败` : `${agentId} turn failed`,
+        detail: errorText ?? (zh ? '本轮因错误终止。' : 'Turn terminated with an error.'),
         context: `${projectLabel} · ${agentId}`,
-        badge: 'Failed',
+        badge: zh ? '失败' : 'Failed',
         at: toTimestampMs(rawTurn.ended ?? rawTurn.ended_at ?? rawTurn.at ?? rawTurn.started),
         agentId,
         target: { type: 'agent', agentId }
@@ -345,13 +440,19 @@ export function extractOrchNotifications(
         kind: 'completion',
         status: 'done',
         todo: false,
-        title: `Assignment completed: ${titleText}`,
+        title: zh ? `任务已完成：${titleText}` : `Assignment completed: ${titleText}`,
         detail:
           compactText(card.summary) ??
           compactText(card.description) ??
-          (assignees.length > 0 ? `Completed by ${assignees.join(', ')}` : 'Marked complete.'),
-        context: `${projectLabel} · Assignment Board`,
-        badge: 'Done',
+          (assignees.length > 0
+            ? zh
+              ? `由 ${assignees.join(', ')} 完成`
+              : `Completed by ${assignees.join(', ')}`
+            : zh
+              ? '已标记完成。'
+              : 'Marked complete.'),
+        context: `${projectLabel} · ${zh ? '任务板' : 'Assignment Board'}`,
+        badge: zh ? '已完成' : 'Done',
         at: toTimestampMs(card.completed_at ?? card.updated_at ?? card.updated),
         agentId: assignees[0],
         target: { type: 'view', view: 'board', targetId: cardId }
@@ -373,10 +474,10 @@ export function extractOrchNotifications(
         kind: 'completion',
         status: 'done',
         todo: false,
-        title: `Milestone completed: ${msTitle}`,
-        detail: compactText(ms.summary) ?? 'Milestone reached.',
-        context: `${projectLabel} · Run Inspector`,
-        badge: 'Milestone',
+        title: zh ? `里程碑已达成：${msTitle}` : `Milestone completed: ${msTitle}`,
+        detail: compactText(ms.summary) ?? (zh ? '已达成里程碑。' : 'Milestone reached.'),
+        context: `${projectLabel} · ${zh ? '运行检查器' : 'Run Inspector'}`,
+        badge: zh ? '里程碑' : 'Milestone',
         at: toTimestampMs(ms.completed_at ?? ms.updated_at),
         target: { type: 'inspector' }
       })
@@ -411,13 +512,29 @@ export function extractOrchNotifications(
         kind: 'job',
         status: failed ? 'failed' : 'done',
         todo: false,
-        title: failed ? `Job failed: ${label}` : `Job finished: ${label}`,
+        title: failed
+          ? zh
+            ? `后台任务失败：${label}`
+            : `Job failed: ${label}`
+          : zh
+            ? `后台任务结束：${label}`
+            : `Job finished: ${label}`,
         detail:
           compactText(job.error) ??
           compactText(job.command) ??
-          (exitCode !== undefined ? `Exit code ${exitCode}` : state ? `Status: ${state}` : null),
-        context: agentId ? `${projectLabel} · ${agentId}` : `${projectLabel} · Jobs`,
-        badge: failed ? 'Failed' : 'Job',
+          (exitCode !== undefined
+            ? zh
+              ? `退出码 ${exitCode}`
+              : `Exit code ${exitCode}`
+            : state
+              ? zh
+                ? `状态：${state}`
+                : `Status: ${state}`
+              : null),
+        context: agentId
+          ? `${projectLabel} · ${agentId}`
+          : `${projectLabel} · ${zh ? '任务' : 'Jobs'}`,
+        badge: failed ? (zh ? '失败' : 'Failed') : zh ? '任务' : 'Job',
         at: toTimestampMs(job.ended ?? job.ended_at ?? job.updated_at ?? job.started),
         agentId: agentId || undefined,
         target: agentId ? { type: 'agent', agentId } : { type: 'inspector' }
@@ -436,10 +553,12 @@ export function extractOrchNotifications(
             kind: 'gate',
             status: 'attention',
             todo: true,
-            title: `Question from ${member.display || member.id}`,
-            detail: compactText(member.summary_phrase) ?? 'Waiting for your response.',
+            title: zh
+              ? `来自 ${member.display || member.id} 的提问`
+              : `Question from ${member.display || member.id}`,
+            detail: compactText(member.summary_phrase) ?? (zh ? '等待您的回复。' : 'Waiting for your response.'),
             context: `${projectLabel} · ${member.display || member.id}`,
-            badge: 'Needs you',
+            badge: zh ? '需要您处理' : 'Needs you',
             agentId: member.id,
             target: { type: 'agent', agentId: member.id }
           })
@@ -453,10 +572,14 @@ export function extractOrchNotifications(
           kind: 'error',
           status: 'failed',
           todo: false,
-          title: `${member.display || member.id} failed`,
-          detail: compactText(member.summary_phrase) ?? 'Agent encountered an error.',
+          title: zh
+            ? `${member.display || member.id} 执行失败`
+            : `${member.display || member.id} failed`,
+          detail:
+            compactText(member.summary_phrase) ??
+            (zh ? '智能体遇到错误。' : 'Agent encountered an error.'),
           context: `${projectLabel} · ${member.display || member.id}`,
-          badge: 'Failed',
+          badge: zh ? '失败' : 'Failed',
           agentId: member.id,
           target: { type: 'agent', agentId: member.id }
         })

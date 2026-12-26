@@ -15,6 +15,7 @@ import {
   Pencil,
   Search,
   SquareTerminal,
+  Star,
   Trash2
 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -33,7 +34,14 @@ import {
   filePreviewKeys,
   openFileInBrowserTab
 } from '@/lib/browser/documents/file-preview'
+import { getUiLanguageTag } from '@/i18n/i18n'
 import { useTranslate } from '@/i18n/use-translate'
+import { isArtifactPath } from '@/web/orch-bridge/orch-artifacts-api'
+import { projectForWorktreePathOrId } from '@/web/orch-bridge/orch-hub-store'
+import {
+  requestOpenArtifactSelection,
+  useArtifactList
+} from '@/components/artifacts/ArtifactMark'
 import { LocalOnlyMenuHint } from '@/components/ui/local-only-menu-hint'
 import {
   getRevealInFileManagerLabel,
@@ -57,6 +65,43 @@ import { fileExplorerNodeTabRelativePath } from '../tree/file-explorer-directory
 import { appStoreActions } from '@/store/actions'
 
 const isMac = navigator.userAgent.includes('Mac')
+
+function OrchFileExplorerArtifactItems({
+  projectId,
+  relPath
+}: {
+  projectId: string
+  relPath: string
+}): React.JSX.Element {
+  const t = useTranslate()
+  const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
+  const { paths, busy, toggle } = useArtifactList(projectId)
+  const marked = Boolean(paths?.includes(relPath))
+
+  const handleToggle = useCallback(() => {
+    void toggle(relPath)
+  }, [relPath, toggle])
+
+  const handleViewInArtifacts = useCallback(() => {
+    requestOpenArtifactSelection(projectId, relPath)
+    appStoreActions.openArtifactsPage()
+  }, [projectId, relPath])
+
+  return (
+    <>
+      <ContextMenuItem disabled={busy || !paths} onSelect={handleToggle}>
+        <Star className={marked ? 'fill-current text-amber-500' : undefined} />
+        {marked
+          ? t('orch.artifacts.unmarkTitle', isZh ? '取消标记制品' : 'Unmark Artifact')
+          : t('orch.artifacts.mark', isZh ? '标记为制品' : 'Mark as Artifact')}
+      </ContextMenuItem>
+      <ContextMenuItem onSelect={handleViewInArtifacts}>
+        <Eye />
+        {t('orch.artifacts.viewInArtifacts', isZh ? '在制品中查看' : 'View in Artifacts')}
+      </ContextMenuItem>
+    </>
+  )
+}
 
 type FileExplorerRowContextMenuProps = Pick<
   FileExplorerRowProps,
@@ -172,6 +217,13 @@ function FileExplorerRowActions({
     void copyFileToOsClipboard(node, connectionId)
   }, [connectionId, node])
 
+  const artifactRelPath =
+    !node.isDirectory && selectionSize <= 1 ? fileExplorerNodeTabRelativePath(node) : ''
+  const artifactProject =
+    artifactRelPath && isArtifactPath(artifactRelPath)
+      ? projectForWorktreePathOrId(activeWorktreeId ?? node.path)
+      : null
+
   return (
     <>
       <ContextMenuItem
@@ -237,6 +289,12 @@ function FileExplorerRowActions({
           {t('auto.components.right.sidebar.FileExplorerRow.1d8e182c32', 'View File')}
         </ContextMenuItem>
       )}
+      {artifactProject ? (
+        <OrchFileExplorerArtifactItems
+          projectId={artifactProject.id}
+          relPath={artifactRelPath}
+        />
+      ) : null}
       {canOpenInOrcaBrowser && (
         <ContextMenuItem onSelect={handleOpenInOrcaBrowser}>
           <Globe />

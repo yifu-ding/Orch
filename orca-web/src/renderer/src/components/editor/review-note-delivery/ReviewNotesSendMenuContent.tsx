@@ -30,10 +30,25 @@ import { useAgentRowConversationName } from '@/components/dashboard/rows/use-age
 import { getAgentRowPrimaryText } from '../../../../../shared/agent-status/presentation/agent-row-primary-text'
 import type { LaunchSource } from '../../../../../shared/telemetry/schemas/telemetry-property-schemas'
 import { agentRowDisplayDotState } from '../../../../../shared/agent-row-dot-state'
-import { translate } from '@/i18n/i18n'
+import { translate, getUiLanguageTag } from '@/i18n/i18n'
 import { useTranslate, type Translate } from '@/i18n/use-translate'
 import { agentSendDisabledReasonLabel } from '@/lib/agent-session/messaging/agent-send-disabled-reason-label'
 import { addQuoteToAgent } from '@/components/native-chat/selection-quotes/native-chat-workspace-selection'
+import { appendQuoteToChatDraft } from '@/components/native-chat/drafts/native-chat-selection-quote-draft'
+import { structuredAgentSessionDraftScopeKey } from '@/components/native-chat/drafts/native-chat-draft-scope'
+import { requestNativeChatComposerFocus } from '@/lib/text-input/focus/native-chat-composer-focus-intent'
+import {
+  projectForWorktreePathOrId,
+  useOrchHubStore,
+  type OrchHubProject
+} from '@/web/orch-bridge/orch-hub-store'
+import {
+  mapOrchBackendToOrcaAgent,
+  orchSessionId,
+  type OrchRosterMember
+} from '@/web/orch-bridge/orch-roster'
+import { sendOrchCommand } from '@/web/orch-bridge/orch-url'
+import { openOrchAgentChatTab } from '@/web/orch-ui/orch-tab-actions'
 import React, { useCallback } from 'react'
 import { useNotesSendTargets } from './use-notes-send-targets'
 
@@ -166,6 +181,117 @@ export function ReviewNotesSendMenuContent({
         })
       },
       { explicitTarget: true, structured: target.messageTarget.kind === 'structured-session' }
+    )
+  }
+
+  const isOrchWebShell = Boolean(
+    (globalThis as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__
+  )
+  const orchSnap = useOrchHubStore()
+  const orchProject: OrchHubProject | null = isOrchWebShell
+    ? (projectForWorktreePathOrId(worktreeId) ?? orchSnap.activeProject)
+    : null
+
+  const deliverToOrchRosterMember = (member: OrchRosterMember): void => {
+    if (!orchProject || !prompt.trim()) return
+    const scopeKey = structuredAgentSessionDraftScopeKey(
+      orchSessionId(orchProject.id, member.id)
+    )
+    if (mode === 'add-to-chat') {
+      appendQuoteToChatDraft(scopeKey, prompt)
+      openOrchAgentChatTab(orchProject, member)
+      requestNativeChatComposerFocus(orchSessionId(orchProject.id, member.id))
+      onPromptDelivered?.()
+      return
+    }
+    if (canSendPrompt && !canSendPrompt()) {
+      return
+    }
+    openOrchAgentChatTab(orchProject, member)
+    runNotesSend(
+      async () => {
+        await sendOrchCommand(
+          'Chat',
+          {
+            agent: member.id,
+            text: prompt.trim(),
+            delivery: 'steer'
+          },
+          orchProject.id
+        )
+        return { status: 'sent' as const }
+      },
+      () => {
+        onPromptDelivered?.()
+      },
+      { explicitTarget: true, structured: true }
+    )
+  }
+
+  if (isOrchWebShell) {
+    const zh = Boolean(getUiLanguageTag()?.toLowerCase().startsWith('zh'))
+    const roster = orchProject?.roster ?? []
+    const roleLabel = (role: string): string => {
+      switch (role) {
+        case 'manager':
+          return t('orch.roles.manager', zh ? '总控' : 'Manager')
+        case 'worker':
+          return t('orch.roles.worker', zh ? '执行' : 'Worker')
+        case 'critic':
+          return t('orch.roles.critic', zh ? '审校' : 'Critic')
+        case 'monitor':
+          return t('orch.roles.monitor', zh ? '监控' : 'Monitor')
+        case 'fixer':
+          return t('orch.roles.fixer', zh ? '修复' : 'Fixer')
+        case 'auditor':
+          return t('orch.roles.auditor', zh ? '审计' : 'Auditor')
+        default:
+          return role
+      }
+    }
+    return (
+      <>
+        <DropdownMenuLabel>
+          {mode === 'add-to-chat'
+            ? t('components.native-chat.addSelectionToChat', zh ? '添加到对话' : 'Add to Chat')
+            : t(
+                'auto.components.editor.ReviewNotesSendMenuContent.03378aea75',
+                zh ? '发送批注至' : 'Send notes to'
+              )}
+        </DropdownMenuLabel>
+        {roster.length === 0 ? (
+          <DropdownMenuItem disabled>
+            {t('orch.reviewNotes.noRosterAgents', zh ? '暂无可用智能体' : 'No team agents available')}
+          </DropdownMenuItem>
+        ) : (
+          roster.map((member) => {
+            const orcaAgent = mapOrchBackendToOrcaAgent(member.backend)
+            const dotState =
+              member.status === 'working'
+                ? 'working'
+                : member.status === 'needs_you'
+                  ? 'permission'
+                  : 'idle'
+            return (
+              <DropdownMenuItem
+                key={member.id}
+                disabled={!hasPrompt}
+                data-testid={`orch-send-note-target-${member.id}`}
+                onSelect={() => deliverToOrchRosterMember(member)}
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <AgentTypeIcon agentType={orcaAgent} className="size-3.5 shrink-0" />
+                  <span className="truncate font-medium">{member.display || member.id}</span>
+                  <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">
+                    {roleLabel(member.role)}
+                  </span>
+                  <AgentStateDot state={dotState} className="shrink-0" />
+                </div>
+              </DropdownMenuItem>
+            )
+          })
+        )}
+      </>
     )
   }
 

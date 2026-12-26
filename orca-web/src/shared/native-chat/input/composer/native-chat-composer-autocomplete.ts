@@ -41,18 +41,23 @@ export type ComposerAutocomplete =
 
 const EMPTY_DISCOVERY: NativeChatSkillDiscoverySnapshot = { status: 'ready', skills: [] }
 
+function isOrchWebShellMode(): boolean {
+  return Boolean((globalThis as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__)
+}
+
 /** Whether the caret sits in a token that needs the skill catalog loaded. */
 export function isSkillPickerTriggered(
   before: string,
   profile: NativeChatAgentProfile | null
 ): boolean {
+  const orchWeb = isOrchWebShellMode()
   if (!profile) {
-    return false
+    return orchWeb && matchSkillSigil(before) !== null
   }
   return (
     LEADING_SLASH_TRIGGER.test(before) ||
     MID_PROMPT_SLASH_TRIGGER.test(before) ||
-    (profile.skillPrefix === '$' && matchSkillSigil(before) !== null)
+    ((profile.skillPrefix === '$' || orchWeb) && matchSkillSigil(before) !== null)
   )
 }
 
@@ -84,7 +89,8 @@ export function deriveComposerAutocomplete(
     )
   }
   // Mid-prompt slash tokens use the command menu without dispatch; dollar tokens open the agent’s skills-only menu.
-  const sigilQuery = profile?.skillPrefix === '$' ? matchSkillSigil(before) : null
+  const allowDollarSigil = profile?.skillPrefix === '$' || isOrchWebShellMode()
+  const sigilQuery = allowDollarSigil ? matchSkillSigil(before) : null
   const midQuery =
     sigilQuery ??
     (profile || (sessionSkills?.length ?? 0) > 0
@@ -144,12 +150,16 @@ function deriveSlashAutocomplete(
     return { mode: 'none' }
   }
   // Native reports establish availability independently of optional disk scanning.
-  const skillsEnabled = profile !== null || (sessionSkills?.length ?? 0) > 0
+  const orchWeb = isOrchWebShellMode()
+  const skillsEnabled =
+    profile !== null || (sessionSkills?.length ?? 0) > 0 || (orchWeb && prefix === '$')
+  const effectiveSkillSigil: '/' | '$' =
+    prefix === '$' ? '$' : (profile?.skillPrefix ?? '/')
   const items = buildNativeChatPickerItems(
     agentCommands,
     nativeChatPickerScannedSkills(profile, discovery.skills),
     query,
-    profile?.skillPrefix ?? '/',
+    effectiveSkillSigil,
     triggerPosition === 0 ? sessionSkills : sessionSkills?.filter((skill) => !skill.mcp),
     undefined,
     prefix,

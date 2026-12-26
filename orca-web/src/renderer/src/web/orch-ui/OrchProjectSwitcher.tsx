@@ -1,3 +1,4 @@
+import { useTranslate } from '@/i18n/use-translate'
 import React from 'react'
 import { Check, ChevronDown, FolderGit2, FolderPlus, GitBranch, Trash2 } from 'lucide-react'
 import {
@@ -22,6 +23,7 @@ import {
 } from './orch-tab-actions'
 
 export function OrchProjectSwitcher(): React.JSX.Element {
+  const tr = useTranslate()
   const { projects, activeProject } = useOrchHubStore()
 
   const handleSelectProject = async (project: OrchHubProject) => {
@@ -41,7 +43,7 @@ export function OrchProjectSwitcher(): React.JSX.Element {
         <button
           type="button"
           data-testid="orch-project-switcher"
-          aria-label="Switch project workspace"
+          aria-label={tr('orch.switcher.switchProjectWorkspace', "Switch project workspace")}
           className="ml-1 inline-flex h-7 max-w-[220px] items-center gap-1.5 rounded-md border border-border/70 bg-background/80 px-2 text-xs font-medium text-foreground shadow-2xs transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
         >
           <span
@@ -50,7 +52,7 @@ export function OrchProjectSwitcher(): React.JSX.Element {
               activeProject?.paused ? 'bg-amber-500' : 'bg-emerald-500'
             }`}
           />
-          <span className="truncate">{activeProject?.name ?? 'Select Project'}</span>
+          <span className="truncate">{activeProject?.name ?? tr('orch.switcher.selectProject', "Select Project")}</span>
           {activeProject?.branch ? (
             <span className="hidden items-center gap-0.5 truncate font-mono text-[10px] text-muted-foreground sm:inline-flex">
               <GitBranch className="size-2.5 shrink-0" />
@@ -63,7 +65,7 @@ export function OrchProjectSwitcher(): React.JSX.Element {
 
       <DropdownMenuContent align="start" sideOffset={6} className="w-72">
         <DropdownMenuLabel className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-          Projects & Workspaces
+          {tr('orch.switcher.projectsWorkspaces', "Projects & Workspaces")}
         </DropdownMenuLabel>
         {projects.map((project, idx) => {
           const isCurrent = project.id === activeProject?.id
@@ -92,7 +94,7 @@ export function OrchProjectSwitcher(): React.JSX.Element {
                 {!isCurrent && idx > 0 ? (
                   <button
                     type="button"
-                    aria-label={`Remove ${project.name} from hub`}
+                    aria-label={tr('orch.switcher.removeFromHub', "Remove {{value0}} from hub", { value0: project.name })}
                     onClick={(ev) => {
                       ev.preventDefault()
                       ev.stopPropagation()
@@ -115,7 +117,7 @@ export function OrchProjectSwitcher(): React.JSX.Element {
           className="gap-2 text-[13px] font-medium"
         >
           <FolderPlus className="size-3.5" />
-          Add Project…
+          {tr('orch.switcher.addProject', "Add Project…")}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

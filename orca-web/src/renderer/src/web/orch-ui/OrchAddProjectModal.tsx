@@ -1,3 +1,4 @@
+import { useTranslate } from '@/i18n/use-translate'
 import React, { useCallback, useEffect, useState } from 'react'
 import { Folder, FolderGit2, CornerLeftUp, Loader2, Sparkles } from 'lucide-react'
 import {
@@ -23,6 +24,7 @@ import {
 } from './orch-tab-actions'
 
 export function OrchAddProjectModal(): React.JSX.Element {
+  const tr = useTranslate()
   const [open, setOpen] = useState(false)
   const [currentPath, setCurrentPath] = useState('')
   const [parentPath, setParentPath] = useState('')
@@ -66,7 +68,7 @@ export function OrchAddProjectModal(): React.JSX.Element {
     e.preventDefault()
     const target = pathInput.trim() || currentPath.trim()
     if (!target) {
-      setError('Select or enter a workspace directory path.')
+      setError(tr('orch.projects.selectOrEnterAWorkspaceDirectory', "Select or enter a workspace directory path."))
       return
     }
     setAdding(true)
@@ -88,11 +90,11 @@ export function OrchAddProjectModal(): React.JSX.Element {
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogContent scrollable className="sm:max-w-[540px]">
+      <DialogContent phoneSheet busy={adding} size="form" scrollable className="sm:max-w-[540px]">
         <DialogHeader>
-          <DialogTitle>Add Project Workspace</DialogTitle>
+          <DialogTitle>{tr('orch.projects.addProjectWorkspace', "Add Project Workspace")}</DialogTitle>
           <DialogDescription>
-            Browse host directories or enter an absolute workspace path to attach to this Hub.
+            {tr('orch.projects.browseHostDirectoriesOrEnterAn', "Browse host directories or enter an absolute workspace path to attach to this Hub.")}
           </DialogDescription>
         </DialogHeader>
 
@@ -102,7 +104,7 @@ export function OrchAddProjectModal(): React.JSX.Element {
               value={pathInput}
               onChange={(e) => setPathInput(e.target.value)}
               placeholder="/path/to/workspace"
-              aria-label="Workspace directory path"
+              aria-label={tr('orch.projects.workspaceDirectoryPath', "Workspace directory path")}
               className="font-mono text-xs"
             />
             <Button
@@ -112,7 +114,7 @@ export function OrchAddProjectModal(): React.JSX.Element {
               disabled={browsing}
               onClick={() => void loadDirectory(pathInput.trim() || undefined)}
             >
-              Browse
+              {tr('orch.projects.browse', "Browse")}
             </Button>
           </div>
 
@@ -128,7 +130,7 @@ export function OrchAddProjectModal(): React.JSX.Element {
                   className="h-6 gap-1 px-1.5 text-xs"
                 >
                   <CornerLeftUp className="size-3" />
-                  Up
+                  {tr('orch.projects.up', "Up")}
                 </Button>
               ) : null}
             </div>
@@ -137,11 +139,11 @@ export function OrchAddProjectModal(): React.JSX.Element {
               {browsing ? (
                 <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
                   <Loader2 className="size-3.5 animate-spin" />
-                  Reading directory…
+                  {tr('orch.projects.readingDirectory', "Reading directory…")}
                 </div>
               ) : entries.length === 0 ? (
                 <div className="py-6 text-center text-xs text-muted-foreground">
-                  No subdirectories in this folder. Click Add Project to open{' '}
+                  {tr('orch.projects.noSubdirectoriesInThisFolderClick', "No subdirectories in this folder. Click Add Project to open")}{' '}
                   <span className="font-mono">{currentPath || pathInput}</span>.
                 </div>
               ) : (
@@ -197,7 +199,7 @@ export function OrchAddProjectModal(): React.JSX.Element {
                         }}
                         className="rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-background hover:text-foreground"
                       >
-                        Open
+                        {tr('orch.projects.open', "Open")}
                       </span>
                     </span>
                   </button>
@@ -210,17 +212,17 @@ export function OrchAddProjectModal(): React.JSX.Element {
             <Input
               value={projectName}
               onChange={(e) => setProjectName(e.target.value)}
-              placeholder="Optional display name"
-              aria-label="Optional project label"
+              placeholder={tr('orch.projects.optionalDisplayName', "Optional display name")}
+              aria-label={tr('orch.projects.optionalProjectLabel', "Optional project label")}
               className="text-xs"
             />
           </div>
 
           <label className="grid gap-1.5 text-sm font-medium">
-            Project Goal
+            {tr('orch.projects.projectGoal', "Project Goal")}
             <Textarea rows={3} value={goal} disabled={adding}
               onChange={(event) => setGoal(event.target.value)}
-              placeholder="What should this project achieve? (optional)" />
+              placeholder={tr('orch.projects.whatShouldThisProjectAchieveOptional', "What should this project achieve? (optional)")} />
           </label>
 
           {error ? (
@@ -231,10 +233,10 @@ export function OrchAddProjectModal(): React.JSX.Element {
 
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setOpen(false)}>
-              Cancel
+              {tr('orch.projects.cancel', "Cancel")}
             </Button>
             <Button type="submit" disabled={adding || !(pathInput.trim() || currentPath.trim())}>
-              {adding ? 'Adding…' : 'Add Project'}
+              {adding ? tr('orch.projects.adding', "Adding…") : tr('orch.projects.addProject', "Add Project")}
             </Button>
           </DialogFooter>
         </form>

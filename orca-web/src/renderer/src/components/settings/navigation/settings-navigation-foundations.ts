@@ -1,3 +1,4 @@
+import { isOrchWeb, unsupportedOrchSections } from '../orch/is-orch-web'
 import type { MutableRefObject } from 'react'
 import type { GlobalSettings } from '../../../../../shared/settings/global-settings-types'
 import type { SpeechModelState } from '../../../../../shared/speech/speech-types'
@@ -23,6 +24,7 @@ export function getSettingsSectionId(
   repoIdToRepresentative: Map<string, string>,
   sectionId?: string
 ): string {
+  if (isOrchWeb() && unsupportedOrchSections.has(pane)) return 'general'
   if (pane === 'bots' && sectionId) {
     return botSettingsSectionId(sectionId)
   }

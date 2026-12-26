@@ -61,7 +61,14 @@ _SECRET_BASENAMES = {
 }
 _SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".jks", ".keystore")
 _BLOCKED_DIRS = {".git", ".ssh", ".aws", ".gnupg"}
-_SKIP_SEARCH_DIRS = {".git", ".orch", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache", "dist", "build"}
+_HIDDEN_HARNESS_AND_TOOL_DIRS = {
+    ".agents", ".claude", ".codex", ".qoder", ".qwen", ".opencode", ".gemini", ".cursor",
+    ".vscode", ".idea", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".vitest",
+}
+_ORCH_DOCS = {"goal.md", "golden.md", "artifacts.json"}
+_SKIP_SEARCH_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
+
+
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico"}
 _HTML_EXTS = {".html", ".htm", ".xhtml"}
 _MD_EXTS = {".md", ".markdown"}
@@ -70,6 +77,24 @@ _DIFF_EXTS = {".diff", ".patch"}
 
 
 # --------------------------------------------------------------------------- safety helpers
+
+
+def _harness_dir(name: str) -> bool:
+    name = name.lower()
+    return name in _HIDDEN_HARNESS_AND_TOOL_DIRS or (name.startswith(".") and name.endswith("_cache"))
+
+
+def _private_orch_path(parts: Sequence[str], *, for_write: bool = False) -> bool:
+    lowered = tuple(part.lower() for part in parts)
+    if ".orch" not in lowered:
+        return False
+    if lowered[0] != ".orch" or ".orch" in lowered[1:]:
+        return True
+    if len(lowered) == 1:
+        return for_write
+    if lowered[1] == "skills":
+        return for_write
+    return len(lowered) != 2 or lowered[1] not in _ORCH_DOCS
 
 
 def _is_inside(child: Path, parent: Path) -> bool:
@@ -289,21 +314,78 @@ def _roster_jobs(state: Mapping[str, Any]) -> List[Dict[str, Any]]:
     return sorted(rows.values(), key=lambda j: (j["state"] != "running", -j["ended"]))
 
 
-def _assignment_summary(state: Mapping[str, Any], aid: str, agent: Mapping[str, Any]) -> str:
-    assignment = agent.get("assignment")
-    if isinstance(assignment, Mapping):
-        assignment = assignment.get("line") or assignment.get("text") or assignment.get("summary")
-    text = agent.get("assignment_summary") or assignment
-    if not text:
-        items = (state.get("work_board") or {}).get("items") or {}
-        assigned = [item for item in items.values() if aid in (item.get("assignees") or [])
-                    and item.get("status") not in ("done", "dropped")]
-        card = max(assigned, key=lambda item: item.get("status") == "current", default={})
-        text = card.get("title")
-    return " ".join(text.split()) if isinstance(text, str) else ""
+_DUTIES = {
+    "monitor": "Standing watch over active workers & background jobs",
+    "fixer": "On-demand troubleshooting & runtime repair",
+    "auditor": "Independent progress & rubric compliance audit",
+}
+_DONE = {"done", "completed", "passed", "archived"}
+_ACTIVE = {"current", "in_progress", "in-progress", "active", "review", "blocked", "running"}
+_ASSIGNED = _ACTIVE | {"next", "queued", "pending"}
 
 
-def build_team_roster(state_dict: Mapping[str, Any], *, jobs: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+def _plain_text(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    text = re.sub(r"!?\[([^\]]+)\]\([^)]*\)", r"\1", value)
+    text = re.sub(r"\*{1,3}([^\s*\n][^*\n]*)\*{1,3}", r"\1", text)
+    text = re.sub(r"(?m)^[ \t*#>]+", "", text)
+    return " ".join(text.replace("`", "").strip(" *").split())
+
+
+def _manager_summary(state: Mapping[str, Any], goal: str, cards: Sequence[Mapping[str, Any]]) -> str:
+    head = ""
+    for line in goal.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        head = _plain_text(re.sub(r"^\s*(?:[-+]|\d+[.)])\s+", "", line))
+        if head.strip(" -_="):
+            break
+        head = ""
+    milestones = (state.get("milestone_board") or {}).get("milestones") or state.get("milestones") or []
+    if isinstance(milestones, Mapping):
+        milestones = milestones.values()
+    current = next((_plain_text(m.get("title")) for m in milestones if m.get("status") == "current"), "")
+    parts = []
+    if cards:
+        done = sum(item.get("status") in _DONE for item in cards)
+        parts.append(f"{len(cards) - done} active · {done}/{len(cards)} done")
+    if current:
+        parts.insert(0, "Milestone: " + current[:65])
+    if head:
+        room = 160 - sum(len(part) + 3 for part in parts)
+        parts.insert(0, head[:min(100, room)].rstrip())
+    return " · ".join(parts) or "Coordinating project run"
+
+
+def _assignment_summary(state: Mapping[str, Any], aid: str, agent: Mapping[str, Any],
+                        paired: str, busy: bool, goal: str, cards: Sequence[Mapping[str, Any]]) -> str:
+    role = _norm_role(agent.get("role"))
+    if role == "manager":
+        return _manager_summary(state, goal, cards)
+    assignment = agent.get("assignment") or {}
+    line = _plain_text(assignment.get("line") if isinstance(assignment, Mapping) else assignment)
+    if role in _DUTIES:
+        return line if busy and line else _DUTIES[role]
+    assigned = (item for item in cards if aid in (item.get("assignees") or [])
+                and item.get("status", "pending") in _ASSIGNED)
+    card = max(assigned, key=lambda item: item.get("status") in _ACTIVE, default=None)
+    if card:
+        return ": ".join(str(x) for x in (card.get("id"), card.get("title")) if x)
+    if role == "critic":
+        writing = agent.get("status") == "writing"
+        review = (state.get("active_reviews") or {}).get(aid)
+        if review and (review.get("active") or writing):
+            return f"Reviewing {review.get('worker') or paired}".strip()
+        for item in cards:
+            if item.get("status") == "review" and paired and paired in (item.get("assignees") or []):
+                return f"Reviewing {item.get('title') or paired}"
+        return line if writing else ""
+    return line if busy else ""
+
+
+def build_team_roster(state_dict: Mapping[str, Any], *, jobs: Optional[List[Dict[str, Any]]] = None,
+                      goal_text: str = "") -> List[Dict[str, Any]]:
     """Build deterministic Team Roster ordering (`v2-orca-preload-wire-api.md` §2):
       1. `group = "manager"`: `Role.MANAGER`
       2. `group = "workers"`: `Role.WORKER` sorted numerically, each immediately followed by its paired
@@ -321,6 +403,10 @@ def build_team_roster(state_dict: Mapping[str, Any], *, jobs: Optional[List[Dict
         jobs = _roster_jobs(state_dict)
     known_jobs = {job["id"] for job in jobs}
     turns = state_dict.get("turns") or {}
+    goal_text = goal_text or (state_dict.get("run") or {}).get("goal") or ""
+    items = (state_dict.get("work_board") or {}).get("items") or {}
+    cards = [item for item in (items.values() if isinstance(items, Mapping) else items)
+             if isinstance(item, Mapping) and item.get("status") != "dropped"]
     gates = state_dict.get("gates") or {}
     questions = {g.get("agent") for g in gates.values()
                  if isinstance(g, Mapping) and g.get("kind") == "question" and not g.get("closed")
@@ -357,7 +443,12 @@ def build_team_roster(state_dict: Mapping[str, Any], *, jobs: Optional[List[Dict
         backups = a.get("backups") if a.get("backups") is not None else choices[1:]
         tools = a.get("tools") or []
         reply = (turns.get(aid) or {}).get("reply") or {}
-        summary = a.get("summary") or reply.get("split_summary") or {}
+        summary = a.get("summary") if isinstance(a.get("summary"), Mapping) else {}
+        split = reply.get("split_summary") if isinstance(reply.get("split_summary"), Mapping) else {}
+        phrase = a.get("summary_phrase") or summary.get("phrase") or split.get("phrase") or ""
+        last_report = _plain_text(summary.get("sentence") or split.get("sentence") or phrase)
+        busy = (bool(ids) or status in ("writing", "waiting_job", "waiting_for_job", "busy", "running")
+                or (turns.get(aid) or {}).get("status") == "running")
         switch = a.get("switch") or {}
         return {
             "id": aid,
@@ -375,13 +466,16 @@ def build_team_roster(state_dict: Mapping[str, Any], *, jobs: Optional[List[Dict
             "waiting_for_job": bool(ids or status in ("waiting_job", "waiting_for_job")),
             "open_job_ids": ids,
             "jobs": owned,
-            "assignment_summary": _assignment_summary(state_dict, aid, a),
+            "assignment_summary": _assignment_summary(state_dict, aid, a, paired_with, busy, goal_text, cards),
+            "last_report": last_report,
             "model_name": choice.get("model") or a.get("actual_model") or model,
             "backups": [mid for c in backups if (mid := _choice_id(c))],
-            "queued_model": _choice_id(a.get("queued_model") or switch.get("target")),
+            "queued_model": _choice_id(a.get("queued_model")),
+            "on_backup": bool(choice.get("name")),
+            "switching_model": _choice_id(switch.get("target")),
+            "switch_reason": switch.get("reason", ""),
             "active_tool": str(a.get("active_tool") or (tools[-1] if tools else "")),
-            "summary_phrase": str(a.get("summary_phrase") or
-                                  (summary.get("phrase") if isinstance(summary, Mapping) else "") or ""),
+            "summary_phrase": _plain_text(phrase),
             "pending_question": bool(a.get("pending_question") or aid in questions),
             "stopped_by_user": bool(a.get("stopped_by_user")),
         }
@@ -503,20 +597,9 @@ def _resolve_hub_fs_path(
     if any(p == ".." for p in parts):
         return None, "", 403, "forbidden"
 
-    # Lexical guard before resolution.
-    if _is_secret_path(parts):
+    # Apply the same policy to lexical paths and symlink targets.
+    if _is_secret_path(parts) or _private_orch_path(parts, for_write=for_write):
         return None, "", 403, "forbidden"
-    if parts[0].lower() == ".orch":
-        if len(parts) == 1:
-            if for_write:
-                return None, "", 403, "forbidden"
-        elif parts[1].lower() == "golden.md" and len(parts) == 2:
-            pass
-        elif parts[1].lower() == "skills":
-            if for_write:
-                return None, "", 403, "Use /api/skills to modify Orch skills"
-        else:
-            return None, "", 403, "forbidden"
 
     cand = ws.joinpath(*parts)
     try:
@@ -533,24 +616,11 @@ def _resolve_hub_fs_path(
 
     rel = resolved.relative_to(ws)
     rel_parts = rel.parts
-    if _is_secret_path(rel_parts):
+    if _is_secret_path(rel_parts) or _private_orch_path(rel_parts, for_write=for_write):
         return None, "", 403, "forbidden"
-    if rel_parts and rel_parts[0].lower() == ".orch":
-        if len(rel_parts) == 1:
-            if for_write:
-                return None, "", 403, "forbidden"
-        elif rel_parts[1].lower() == "golden.md" and len(rel_parts) == 2:
-            pass
-        elif rel_parts[1].lower() == "skills":
-            if for_write:
-                return None, "", 403, "Use /api/skills to modify Orch skills"
-        else:
-            return None, "", 403, "forbidden"
 
     if not allow_nonexistent and not cand.exists() and not cand.is_symlink():
         return None, "", 404, "not found"
-    if for_write and cand.is_symlink() and not _is_inside(resolved, ws):
-        return None, "", 403, "forbidden"
 
     return resolved, rel.as_posix(), 0, ""
 
@@ -584,7 +654,8 @@ def _entry_dict(ws: Path, path: Path, *, include_sha: bool = False) -> Optional[
     return item
 
 
-def fs_readdir(workspace: Optional[Path], rel_dir: str = "", *, show_hidden: bool = False) -> Tuple[int, Dict[str, Any]]:
+def fs_readdir(workspace: Optional[Path], rel_dir: str = "", *, show_hidden: bool = False,
+               include_harness_dirs: bool = False) -> Tuple[int, Dict[str, Any]]:
     """Single-directory hierarchical listing (`GET /api/hub/fs?action=readdir`)."""
     target, disp, err_code, err_msg = _resolve_hub_fs_path(
         workspace, rel_dir, allow_root=True, for_write=False, allow_nonexistent=False
@@ -596,16 +667,17 @@ def fs_readdir(workspace: Optional[Path], rel_dir: str = "", *, show_hidden: boo
     if not target.is_dir():
         return 400, {"ok": False, "error": "Target is not a directory"}
 
-    in_orch_root = (disp == ".orch")
+    if not include_harness_dirs and any(_harness_dir(part.lower()) for part in Path(disp).parts):
+        return 200, {"ok": True, "path": disp, "entries": []}
     entries: List[Dict[str, Any]] = []
     try:
         with os.scandir(target) as it:
             for de in it:
                 name = de.name
-                if not show_hidden and name.startswith("."):
+                if not show_hidden and name.startswith(".") and not (include_harness_dirs and _harness_dir(name)):
                     continue
                 low_name = name.lower()
-                if low_name in _BLOCKED_DIRS:
+                if low_name in _BLOCKED_DIRS or (not include_harness_dirs and _harness_dir(low_name)):
                     continue
                 if low_name.startswith((".orch-backup", ".orch-legacy")):
                     continue
@@ -614,10 +686,12 @@ def fs_readdir(workspace: Optional[Path], rel_dir: str = "", *, show_hidden: boo
                     rel_parts = child.relative_to(ws).parts
                 except ValueError:
                     continue
-                if _is_secret_path(rel_parts):
+                if _is_secret_path(rel_parts) or _private_orch_path(rel_parts):
                     continue
-                if in_orch_root and name.lower() not in ("golden.md", "skills"):
-                    continue
+                if de.is_symlink():
+                    _, actual, code, _ = _resolve_hub_fs_path(ws, child.relative_to(ws).as_posix())
+                    if code or (not include_harness_dirs and any(_harness_dir(p) for p in Path(actual).parts)):
+                        continue
                 item = _entry_dict(ws, child)
                 if item is not None:
                     entries.append(item)
@@ -660,85 +734,81 @@ def fs_stat(workspace: Optional[Path], rel_path: str) -> Tuple[int, Dict[str, An
     return 200, {"ok": True, "exists": True, "entry": entry}
 
 
-def fs_search(workspace: Optional[Path], query: str, *, limit: int = FS_SEARCH_DEFAULT_LIMIT) -> Tuple[int, Dict[str, Any]]:
-    """Fast filename & text content search within workspace (`GET /api/hub/fs?action=search`)."""
+def fs_search(workspace: Optional[Path], query: str, *, limit: int = FS_SEARCH_DEFAULT_LIMIT,
+              mode: str = "all", case_sensitive: bool = False, whole_word: bool = False,
+              regex: bool = False, include_harness_dirs: bool = False) -> Tuple[int, Dict[str, Any]]:
+    """Search path names and/or content. Coordinates refer to the original untrimmed line."""
     if workspace is None:
         return 400, {"ok": False, "error": "No workspace configured"}
     ws = Path(workspace).expanduser().resolve()
     if not ws.is_dir():
         return 404, {"ok": False, "error": "Workspace directory not found"}
-
-    q = (query or "").strip()
-    if not q:
-        return 200, {"ok": True, "results": []}
-    q_low = q.lower()
+    if mode not in ("files", "content", "all"):
+        return 400, {"ok": False, "error": "Invalid search mode"}
+    if not query:
+        return 200, {"ok": True, "results": [], "truncated": False}
+    pattern = query if regex else re.escape(query)
+    if whole_word:
+        pattern = r"(?<!\w)(?:" + pattern + r")(?!\w)"
+    try:
+        matcher = re.compile(pattern, 0 if case_sensitive else re.I)
+    except (re.error, RecursionError, OverflowError):
+        return 400, {"ok": False, "error": "Invalid regular expression"}
     cap = max(1, min(int(limit or FS_SEARCH_DEFAULT_LIMIT), FS_SEARCH_MAX_LIMIT))
-
-    file_hits: List[Dict[str, Any]] = []
-    content_hits: List[Dict[str, Any]] = []
+    files: List[Dict[str, Any]] = []
+    hits: List[Dict[str, Any]] = []
     walked = 0
 
-    for dirpath, dirnames, filenames in os.walk(ws, followlinks=False):
-        dirnames[:] = sorted(
-            d for d in dirnames
-            if d not in _SKIP_SEARCH_DIRS
-            and d.lower() not in _BLOCKED_DIRS
-            and not d.startswith(".")
-        )
-        for fname in sorted(filenames):
-            if fname.startswith("."):
+    def result(truncated: bool) -> Tuple[int, Dict[str, Any]]:
+        return 200, {"ok": True, "results": (files + hits)[:cap], "truncated": truncated}
+
+    for dirpath, dirs, names in os.walk(ws, followlinks=False):
+        directory = Path(dirpath)
+        parent = directory.relative_to(ws).parts
+        dirs[:] = sorted(d for d in dirs if d not in _SKIP_SEARCH_DIRS and d.lower() not in _BLOCKED_DIRS
+                         and (not d.startswith(".") or d in (".orch", ".github")
+                              or (include_harness_dirs and _harness_dir(d.lower())))
+                         and (parent != (".orch",) or d == "skills")
+                         and (not parent or d != ".orch"))
+        for name in sorted(names):
+            parts = (*parent, name)
+            if _is_secret_path(parts) or _private_orch_path(parts):
                 continue
             walked += 1
             if walked > FS_WALK_LIMIT:
-                break
-            fpath = Path(dirpath) / fname
-            try:
-                resolved = fpath.resolve()
-                if not _is_inside(resolved, ws) or not resolved.is_file():
-                    continue
-                rel = resolved.relative_to(ws)
-                if _is_secret_path(rel.parts):
-                    continue
-                rel_str = rel.as_posix()
-            except OSError:
+                return result(True)
+            path = directory / name
+            if path.is_symlink() or not path.is_file():
                 continue
-
-            if q_low in rel_str.lower() and len(file_hits) < cap:
-                file_hits.append({"path": rel_str, "line": 0, "preview": rel_str, "kind": "file"})
-
-            if len(file_hits) + len(content_hits) >= cap:
-                continue
-
-            ext = resolved.suffix.lower()
-            if ext in _IMAGE_EXTS:
+            rel = path.relative_to(ws).as_posix()
+            if mode != "content" and matcher.search(rel):
+                files.append({"path": rel, "line": 0, "preview": rel, "kind": "file"})
+                if len(files) > cap:
+                    return result(True)
+            if mode == "files" or path.suffix.lower() in _IMAGE_EXTS or len(hits) > cap:
                 continue
             try:
-                st = resolved.stat()
-                if st.st_size <= 0 or st.st_size > MAX_SEARCH_FILE_BYTES:
+                if not 0 < path.stat().st_size <= MAX_SEARCH_FILE_BYTES:
                     continue
-                raw = resolved.read_bytes()
+                raw = path.read_bytes()
             except OSError:
                 continue
             if b"\x00" in raw[:4096]:
                 continue
-            text = raw.decode("utf-8", errors="replace")
-            if q_low not in text.lower():
-                continue
-            for line_no, line in enumerate(text.splitlines(), 1):
-                if q_low in line.lower():
-                    content_hits.append({
-                        "path": rel_str,
-                        "line": line_no,
-                        "preview": line.strip()[:200],
-                        "kind": "content",
-                    })
-                    if len(file_hits) + len(content_hits) >= cap:
+            for number, line in enumerate(raw.decode("utf-8", errors="replace").splitlines(), 1):
+                for match in matcher.finditer(line):
+                    if match.end() == match.start():
+                        continue
+                    hits.append({"path": rel, "kind": "content", "line": number,
+                                 "column": match.start() + 1, "match_length": match.end() - match.start(),
+                                 "preview": line[:300]})
+                    if len(hits) > cap:
+                        if mode == "content":
+                            return result(True)
                         break
-        if walked > FS_WALK_LIMIT or (len(file_hits) >= cap):
-            break
-
-    results = (file_hits + content_hits)[:cap]
-    return 200, {"ok": True, "results": results}
+                if len(hits) > cap:
+                    break
+    return result(len(files) + len(hits) > cap)
 
 
 def fs_mutate(
@@ -1656,11 +1726,12 @@ class ProjectHub:
                 state_dict = {}
 
         jobs = _roster_jobs(state_dict)
+        goal = _read_goal(slot.workspace)
         return {
             "id": slot.id,
             "name": slot.name,
             "workspace": str(slot.workspace),
-            "goal": _read_goal(slot.workspace),
+            "goal": goal,
             "run_id": run_id,
             "run_dir": run_dir,
             "is_git": is_git,
@@ -1670,7 +1741,7 @@ class ProjectHub:
             "mode": slot.mode,
             "is_primary": slot.is_primary,
             "jobs": jobs,
-            "roster": build_team_roster(state_dict, jobs=jobs),
+            "roster": build_team_roster(state_dict, jobs=jobs, goal_text=goal),
         }
 
     def list_workspaces(self) -> Dict[str, Any]:

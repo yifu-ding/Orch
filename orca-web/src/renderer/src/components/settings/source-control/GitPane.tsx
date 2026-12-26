@@ -1,3 +1,4 @@
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
 import type { GlobalSettings } from '../../../../../shared/settings/global-settings-types'
 import type { SourceControlGroupOrder } from '../../../../../shared/ui-chrome/ui-chrome-types'
 import type { SourceControlAiSettingsPatch } from '../../../../../shared/source-control/ai/settings/source-control-ai-settings-types'
@@ -159,7 +160,7 @@ export function GitPane({
         updateSettings={updateSettings}
       />
     ) : null,
-    shouldShowAutoRenameBranchSetting(searchQuery, hasUnsavedBranchPromptChanges) ? (
+    !isOrchWeb() && shouldShowAutoRenameBranchSetting(searchQuery, hasUnsavedBranchPromptChanges) ? (
       <AutoRenameBranchFromWorkSetting
         key="auto-rename-branch-from-work"
         settings={settings}

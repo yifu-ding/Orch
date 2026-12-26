@@ -638,8 +638,13 @@ class Engine:
                 return [ok]
             return [C.OpenGate(C.Gate(C.new_id("pause", ev), C.GateKind.PAUSE, "Paused by user")), ok]
         if isinstance(ev, C.ResumeRun):
-            return [C.CloseGate(g.id, withdrawn=True) for g in snap.open_gates()
-                    if g.kind == C.GateKind.PAUSE] + [ok]
+            close = [C.CloseGate(g.id, withdrawn=True) for g in snap.open_gates() if g.kind == C.GateKind.PAUSE]
+            blocker = next((g for g in snap.open_gates() if g.kind == C.GateKind.OPERATIONAL), None)
+            if blocker:
+                detail = blocker.text or (blocker.words.values.get("why") if blocker.words else "")
+                why = f"Resolve operational issue first: {detail or blocker.cause or blocker.id}"
+                return close + [C.CommandReply(ev.id, False, data={"why": C.redact(why)})]
+            return close + [ok]
         if isinstance(ev, C.StopJobCommand):
             job = snap.jobs.get(ev.job_id)
             if not job or job.state != C.JobState.RUNNING or job.agent not in self.adapters:
@@ -669,8 +674,10 @@ class Engine:
         catalog = models.catalog_choices(self.settings)
         primary = a.choices[0] if a.choices else a.choice
         mid = cmd.model or primary.model_id
-        unchanged = mid == primary.model_id and (not cmd.effort or cmd.effort == primary.effort)
-        target = primary if unchanged else catalog.get(mid)
+        unchanged = (not a.on_backup and not a.queued_model and not a.switch and mid == a.choice.model_id
+                     and (not cmd.effort or cmd.effort == a.choice.effort))
+        restore_primary = a.on_backup and mid == primary.model_id and not cmd.effort
+        target = a.choice if unchanged else (primary if restore_primary else catalog.get(mid))
         if not target:
             raise ValueError("Choose a listed model")
         if unchanged and cmd.backups is None:
@@ -688,10 +695,11 @@ class Engine:
         if cmd.skills is not None:
             changes["skills"] = routing.checked_skills(snap, replace(a, choice=target), cmd.skills)
         if unchanged:
-            changes["choices"] = [primary] + backups
+            changes["choices"] = [a.choice] + backups
             actions = [C.CommandReply(cmd.id)]
         else:
-            choose = C.ChooseModel(a.id, cmd.at, cmd.id, model_id=mid, effort=cmd.effort)
+            # A blank ChooseModel ID selects the saved primary, including its effort and route.
+            choose = C.ChooseModel(a.id, cmd.at, cmd.id, model_id="" if restore_primary else mid, effort=cmd.effort)
             actions = models.module(self.settings).decide(snap, choose)
             if any(isinstance(x, C.CommandReply) and not x.ok for x in actions):
                 return actions
@@ -737,6 +745,12 @@ class Engine:
                     LOG.error("%s", reason)
         if not locked and isinstance(ev, C.UserCommand) and ev.handler == "engine":
             prior.extend(self._engine_command(ev, snap))
+        if isinstance(ev, C.CriticAdd) and ev.inherit_worker_model:
+            # Restored slots already exist. Stage the ordered chain for Store's SaveChoice,
+            # exactly as with SwitchModel. New slots receive their chain through AddWorker.
+            for action in prior:
+                if isinstance(action, C.SaveChoice) and action.agent in snap.agents:
+                    self.store.set_agent(action.agent, pending_backups=action.inherited_backups)
         self._perform(self.store.apply(ev, prior))
         if any(isinstance(action, C.MirrorProgress) for action in prior):
             self._sync_mirror_selection()
@@ -1139,6 +1153,8 @@ class Engine:
                 return [C.CommandReply(ev.id, ok=False, data={"why": why})]
             return [C.InterruptTurn(ev.agent, ev.turn_id, ev.id)]
         if isinstance(ev, C.InsertWaitingMessage):
+            if not ev.turn_id and ev.agent in snap.turns:
+                ev = replace(ev, turn_id=snap.turns[ev.agent].id)
             m = snap.messages.get(ev.message_id)
             if (not m or m.recipient != ev.agent or not snap.can_insert(m)
                     or snap.turns[ev.agent].id != ev.turn_id):
@@ -1297,15 +1313,23 @@ class Engine:
         elif isinstance(a, C.SmokeTest):
             return self._smoke(intent, a.agent, a.choice)
         elif isinstance(a, C.SaveChoice):
-            models.save_choice(self._agent_yaml(a.agent), a.choice)
+            path = self._agent_yaml(a.agent)
+            if a.inherited_backups is None:
+                models.save_choice(path, a.choice)
+            elif path.is_file() and a.choice.model_id and all(c.model_id for c in a.inherited_backups):
+                # Paired critics without a YAML file and inline choices live in the run state.
+                models.save_choice(path, a.choice, backups=[c.model_id for c in a.inherited_backups])
         elif isinstance(a, C.AddWorker):
             from .. import config
             add = getattr(config, "add_worker", None)
             if add is None:
                 raise ValueError("orch.config.add_worker is unavailable")
             try:
-                add(Path(self.store.snapshot().run.workspace), a.like, a.agent.id,
-                    **({"role": "fixer"} if a.agent.role == C.Role.FIXER else {}))
+                snap = self.store.snapshot()
+                role = "fixer" if a.agent.role == C.Role.FIXER else ""
+                if a.agent.role == C.Role.CRITIC and a.like in snap.agents and snap.agents[a.like].role == C.Role.WORKER:
+                    role = "verifier"  # First Critic, explicitly inheriting from a Worker template.
+                add(Path(snap.run.workspace), a.like, a.agent.id, **({"role": role} if role else {}))
             except config.ConfigError as exc:  # a critic of a pair keeps its choices in the state (docs/pairs.md)
                 if a.agent.role != C.Role.CRITIC:
                     raise ValueError(str(exc)) from exc

@@ -1,3 +1,4 @@
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
 import { useTranslate } from '@/i18n/use-translate'
 import { SettingsGroup } from '../section-layout/SettingsGroup'
 import { SettingsNavigationRow } from '../form-controls/SettingsNavigationRow'
@@ -15,10 +16,10 @@ export function GeneralSearchResults({
 }): React.JSX.Element {
   const t = useTranslate()
   const descriptors = [
-    ...getGeneralWorkspaceSearchDescriptors(),
+    ...(isOrchWeb() ? [] : getGeneralWorkspaceSearchDescriptors()),
     ...getGeneralEditorSearchDescriptors()
   ]
-  const pages: GeneralSubPage[] = ['folder', 'worktrees', 'open-in', 'editor']
+  const pages: GeneralSubPage[] = isOrchWeb() ? ['editor'] : ['folder', 'worktrees', 'open-in', 'editor']
   return (
     <>
       {pages.map((page) => {

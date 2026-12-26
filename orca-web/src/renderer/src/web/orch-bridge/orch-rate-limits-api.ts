@@ -1,16 +1,24 @@
 import type { PreloadApi } from '../../../../preload/api-types'
 import { createEmptyRateLimitState } from '../../../../shared/agent-usage/rate-limits/rate-limit-state-factory'
-import type { ProviderRateLimits, RateLimitState, RateLimitWindow } from '../../../../shared/agent-usage/rate-limits/rate-limit-types'
+import type {
+  ProviderApiSpend,
+  ProviderRateLimits,
+  RateLimitState,
+  RateLimitWindow
+} from '../../../../shared/agent-usage/rate-limits/rate-limit-types'
 import { getActiveOrchProjectId, orchFetchJson, subscribeActiveOrchProjectId } from './orch-url'
-import type { OrchAccountsResponse, OrchUsageCounter } from './orch-skills-accounts-api'
+import type { OrchAccountsResponse, OrchApiSpend, OrchUsageCounter } from './orch-skills-accounts-api'
 
 type Accounts = Pick<OrchAccountsResponse, 'providers' | 'usage'>
-type OrchReading = Pick<ProviderRateLimits, 'session' | 'weekly' | 'monthly' | 'planType'> & {
+export type OrchReading = Pick<ProviderRateLimits, 'session' | 'weekly' | 'monthly' | 'planType'> & {
   backend: string
   label: string
   account?: string
   tier?: string
+  installed: boolean
   loggedIn: boolean
+  apiSpend?: ProviderApiSpend | null
+  turnsToday?: number
 }
 
 // Qwen and Qoder have no native Orca provider key. Keep their readings under their own names.
@@ -26,44 +34,113 @@ function counter(value: OrchUsageCounter | undefined, minutes: number): RateLimi
   }
 }
 
+function parseApiSpend(raw: OrchApiSpend | undefined): ProviderApiSpend | null {
+  if (!raw) return null
+  const tokens = typeof raw.tokens === 'number' && Number.isFinite(raw.tokens) ? Math.max(0, Math.round(raw.tokens)) : 0
+  const costUsd = typeof raw.cost_usd === 'number' && Number.isFinite(raw.cost_usd) ? raw.cost_usd : null
+  if (tokens <= 0 && costUsd === null) return null
+  return {
+    day: raw.day || new Date().toISOString().slice(0, 10),
+    costUsd,
+    partlyUnpriced: !raw.prices_known,
+    tokens,
+    pricesKnown: Boolean(raw.prices_known)
+  }
+}
+
 export function mapOrchRateLimits(accounts: Accounts): OrchUsageState {
   const state: OrchUsageState = { ...createEmptyRateLimitState(), orchProviders: [] }
   for (const provider of accounts.providers ?? []) {
     const { backend, label } = provider
     const usage = accounts.usage?.[backend]
-    const loggedIn = provider.logged_in || !!usage?.logged_in
-    const hasUsage = usage?.session || usage?.weekly || usage?.monthly
-    if (!loggedIn && !provider.installed && !usage?.plan && !usage?.tier && !hasUsage) continue
-    const account = provider.accounts?.find((a) => a.active || a.id === provider.active_account_id)
+    const loggedIn = Boolean(provider.logged_in || usage?.logged_in)
+    const installed = Boolean(provider.installed)
     const windows = {
       planType: usage?.plan || usage?.tier || null,
       session: counter(usage?.session, 300),
       weekly: counter(usage?.weekly, 10080),
       monthly: counter(usage?.monthly, 43200)
     }
+    const hasUsage = Boolean(windows.session || windows.weekly || windows.monthly)
+    const apiSpend = parseApiSpend(usage?.api_spend)
+    if (!loggedIn && !installed && !usage?.plan && !usage?.tier && !hasUsage && !apiSpend) continue
+    const account = provider.accounts?.find((a) => a.active || a.id === provider.active_account_id)
     state.orchProviders.push({
-      ...windows, backend, label: label || backend, tier: usage?.tier, loggedIn,
-      account: account?.email || account?.label
+      ...windows,
+      backend,
+      label: label || backend,
+      tier: usage?.tier,
+      installed,
+      loggedIn,
+      account: account?.email || account?.label,
+      apiSpend,
+      turnsToday: usage?.api_spend?.turns_today
     })
     const key = backend === 'agy' ? 'antigravity' : backend === 'opencode' ? 'opencodeGo' : backend
     if (key === 'claude' || key === 'codex' || key === 'antigravity' || key === 'opencodeGo') {
       const accountId = account?.id || provider.active_account_id || null
-      const reading: ProviderRateLimits = {
-        ...windows, provider: key === 'opencodeGo' ? 'opencode-go' : key,
-        status: loggedIn || hasUsage || windows.planType ? 'ok' : 'unavailable',
-        error: null, updatedAt: usage?.updated_at ?? Date.now(),
-        usageMetadata: {
-          source: 'cli',
-          ...(key === 'claude' || key === 'codex'
-            ? { readingAccount: { accountId, runtime: 'host' as const, wslDistro: null } }
-            : key === 'antigravity' ? { account: { id: accountId, email: account?.email || null } } : {})
+      const accountMeta =
+        key === 'claude' || key === 'codex'
+          ? { readingAccount: { accountId, runtime: 'host' as const, wslDistro: null } }
+          : key === 'antigravity'
+            ? { account: { id: accountId, email: account?.email || null } }
+            : {}
+
+      let reading: ProviderRateLimits
+      if (hasUsage) {
+        reading = {
+          ...windows,
+          provider: key === 'opencodeGo' ? 'opencode-go' : key,
+          status: 'ok',
+          error: null,
+          updatedAt: usage?.updated_at ?? Date.now(),
+          usageMetadata: {
+            source: 'cli',
+            ...accountMeta
+          }
+        }
+      } else if (apiSpend) {
+        reading = {
+          ...windows,
+          provider: key === 'opencodeGo' ? 'opencode-go' : key,
+          status: 'ok',
+          error: null,
+          updatedAt: usage?.updated_at ?? Date.now(),
+          apiSpend,
+          usageMetadata: {
+            source: 'cli',
+            apiKeyBilling: true,
+            ...accountMeta
+          }
+        }
+      } else {
+        reading = {
+          ...windows,
+          provider: key === 'opencodeGo' ? 'opencode-go' : key,
+          status: 'unavailable',
+          error: loggedIn
+            ? 'Local CLI ready — no quota endpoint exposed (0 tokens recorded today)'
+            : 'Not signed in',
+          updatedAt: usage?.updated_at ?? Date.now(),
+          usageMetadata: {
+            source: 'cli',
+            failureKind: loggedIn ? 'usage-unavailable' : 'missing-credentials',
+            ...accountMeta
+          }
         }
       }
+
       state[key] = reading
+      if (key === 'opencodeGo' && (loggedIn || hasUsage || apiSpend)) {
+        state.opencodeGoApiKeyConfigured = true
+      }
       if (key === 'antigravity') {
-        state.antigravityAccounts = (provider.accounts ?? []).map(a => ({
-          accountId: a.id, email: a.email ?? null, displayName: a.label,
-          active: a.id === accountId, rateLimits: a.id === accountId ? reading : null
+        state.antigravityAccounts = (provider.accounts ?? []).map((a) => ({
+          accountId: a.id,
+          email: a.email ?? null,
+          displayName: a.label,
+          active: a.id === accountId,
+          rateLimits: a.id === accountId ? reading : null
         }))
       }
     }

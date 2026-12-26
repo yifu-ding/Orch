@@ -1,3 +1,4 @@
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
 import { projectGroupHookOwner } from '../../../../../shared/workspace-setup/hooks/workspace-hook-owner'
 import { getRepositoryGitHooksSearchEntries } from '@/components/settings/repository/hooks/repository-git-hooks-search-entries'
 import { getAdvancedPaneSearchEntries } from '@/components/settings/advanced/advanced-search'
@@ -177,7 +178,7 @@ export function buildProjectSettingsSections(
 ): SettingsNavSection[] {
   // Collapse host-specific repo rows to one project entry using the same inputs as settings panes.
   const projectSettingsTitle = t('settings.breadcrumb.projectSettings', 'Project Settings')
-  const projectSettingsDescription = t(
+  const projectSettingsDescription = isOrchWeb() ? t('orch.projects.workspace', 'Workspace') : t(
     'settings.projects.overviewDescription',
     'Choose a project to edit repositories, secrets, hooks and workspace defaults.'
   )
@@ -195,7 +196,7 @@ export function buildProjectSettingsSections(
       ],
       group: 'repositories'
     },
-    ...projectGroups.flatMap((group) => {
+    ...(isOrchWeb() ? [] : projectGroups).flatMap((group) => {
       const owner = projectGroupHookOwner(group)
       return owner
         ? [
@@ -222,7 +223,7 @@ export function buildProjectSettingsSections(
               value0: hostCount
             })
           : (setups[0]?.path ?? representativeRepo.path)
-      const searchEntries = getRepositoryPaneSearchEntries(
+      const searchEntries = isOrchWeb() ? [{title: t('orch.projects.goal', 'Project Goal')}] : getRepositoryPaneSearchEntries(
         representativeRepo,
         // Local projects live on this desktop, whichever host the Settings scope shows.
         { windowsRuntimeSupported: isLocalWindowsHost },

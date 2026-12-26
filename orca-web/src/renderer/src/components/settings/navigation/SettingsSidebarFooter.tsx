@@ -1,3 +1,4 @@
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
 import { Folders } from 'lucide-react'
 import { PROJECT_SETTINGS_SECTION_ID } from './settings-navigation-types'
 import { useTranslate } from '@/i18n/use-translate'
@@ -22,6 +23,7 @@ export function SettingsSidebarFooter({
   navItemClassName: (active: boolean) => string
 }): React.JSX.Element {
   const t = useTranslate()
+  if (isOrchWeb()) return <></>
   const projectsActive = activeSectionId === PROJECT_SETTINGS_SECTION_ID
   return (
     <div className="flex shrink-0 flex-col gap-0.5 border-t border-worktree-sidebar-border px-3 py-2">

@@ -15,7 +15,12 @@ Provides:
 """
 from __future__ import annotations
 
+import fnmatch
 import json
+import math
+import sqlite3
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
+from contextlib import closing
 import os
 import re
 import shutil
@@ -130,6 +135,8 @@ _PROBE_CACHE_LOCK = threading.Lock()
 _VERSION_CACHE: Dict[Tuple[str, str], Tuple[float, str]] = {}
 _CLI_MODELS_CACHE: Dict[Tuple[str, str, str], Tuple[float, List[ModelInfo]]] = {}
 _CACHE_TTL_S = 300.0
+_DAILY_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="orch-usage")
+_DAILY_CACHE: Dict[Tuple[str, str, str], Tuple[float, Future]] = {}
 
 
 def clear_discovery_caches() -> None:
@@ -137,6 +144,7 @@ def clear_discovery_caches() -> None:
     with _PROBE_CACHE_LOCK:
         _VERSION_CACHE.clear()
         _CLI_MODELS_CACHE.clear()
+        _DAILY_CACHE.clear()
 
 
 def mask_api_key(value: str) -> str:
@@ -381,19 +389,12 @@ def _discover_backend_profiles(
 
     elif backend == "qoder":
         user_file = home_dir / ".qoder" / ".auth" / "user"
-        if _nonempty_file(user_file):
-            email = ""
-            label = "Local Qoder session"
-            udata = _read_json_safe(user_file)
-            if isinstance(udata, dict):
-                # Read strictly non-secret display fields only.
-                raw_email = udata.get("email") or udata.get("mail") or ""
-                raw_name = udata.get("name") or udata.get("username") or udata.get("nickname") or ""
-                if isinstance(raw_email, str) and "@" in raw_email:
-                    email = raw_email.strip()
-                if isinstance(raw_name, str) and raw_name.strip():
-                    label = raw_name.strip()
-            add_profile("default", label, email, "cli_login")
+        # The login blob is opaque. Its presence is enough, never decode credentials.
+        try:
+            if user_file.is_file() and user_file.stat().st_size > 32:
+                add_profile("default", "Local Qoder session", "", "cli_login")
+        except OSError:
+            pass
         if env.get("QODER_API_KEY"):
             add_profile("env-api-key", "Environment Qoder key", "", "api_key")
 
@@ -1040,44 +1041,224 @@ def _usage_window(value: Any, minutes: int) -> Optional[Dict[str, Any]]:
     }
 
 
-def _codex_usage_tail(root: Path) -> Optional[Dict[str, Any]]:
-    """Codex caches rate_limits in token_count events. Bound both directory and tail reads."""
-    directory = root / "sessions"
+def _log_paths(root: Path, pattern: str, since: float = 0) -> List[Path]:
+    """Only traverse known log locations. Do not follow links to unrelated files."""
+    paths = [root]
+    for part in pattern.split("/"):
+        found = []
+        for directory in paths:
+            try:
+                if not any(ch in part for ch in "*?"):
+                    child = directory / part
+                    if not child.is_symlink():
+                        found.append(child)
+                    continue
+                with os.scandir(directory) as entries:
+                    found.extend(Path(e.path) for e in entries if not e.is_symlink() and fnmatch.fnmatchcase(e.name, part))
+            except OSError:
+                continue
+        paths = found
+    files = []
+    for path in paths:
+        try:
+            mtime = path.stat().st_mtime
+            if mtime >= since and path.is_file():
+                files.append((mtime, path))
+        except OSError:
+            continue
+    return [path for _, path in sorted(files, reverse=True)]
+
+
+def _log_lines(path: Path, *, tail: bool) -> Iterable[bytes]:
+    """Newest records first, keeping only a block and one incomplete line in memory."""
+    with path.open("rb") as stream:
+        end = os.fstat(stream.fileno()).st_size
+        block = 256 << 10
+        fragments: List[bytes] = []
+        while end:
+            start = max(0, end - block)
+            stream.seek(start)
+            lines = stream.read(end - start).split(b"\n")
+            if start and len(lines) == 1:
+                fragments.append(lines[0])
+            else:
+                if fragments:
+                    lines[-1] += b"".join(reversed(fragments))
+                    fragments.clear()
+                if start:
+                    fragments.append(lines.pop(0))
+                yield from reversed(lines)
+            if tail:
+                break
+            end = start
+
+
+def _usage_records(path: Path, marker: bytes, *, tail: bool = False) -> Iterable[dict]:
+    """Skip partial writes and non-counter events."""
     try:
-        for length in (4, 2, 2):  # sessions/YYYY/MM/DD
-            with os.scandir(directory) as entries:
-                latest = max((e.name for e in islice(entries, 128)
-                              if len(e.name) == length and e.name.isdigit()
-                              and e.is_dir(follow_symlinks=False)), default="")
-            if not latest:
-                return None
-            directory /= latest
-        with os.scandir(directory) as entries:
-            latest = max((e.name for e in islice(entries, 512)
-                          if e.name.startswith("rollout-") and e.name.endswith(".jsonl")
-                          and e.is_file(follow_symlinks=False)), default="")
-        if not latest:
-            return None
-        with (directory / latest).open("rb") as file:
-            file.seek(max(0, file.seek(0, os.SEEK_END) - 262144))
-            lines = file.read(262144).splitlines()
-        for line in reversed(lines):
-            if b'"token_count"' not in line or b'"rate_limits"' not in line:
+        for line in _log_lines(path, tail=tail):
+            if marker not in line:
                 continue
             try:
-                event = json.loads(line)
+                obj = json.loads(line)
             except (ValueError, RecursionError):
                 continue
-            if not isinstance(event, dict) or event.get("type") != "event_msg":
-                continue
-            payload = event.get("payload")
-            if isinstance(payload, dict) and payload.get("type") == "token_count":
-                limits = payload.get("rate_limits")
-                if isinstance(limits, dict):
-                    return limits
+            if isinstance(obj, dict):
+                yield obj
     except OSError:
-        pass
+        return
+
+
+def _codex_counts(path: Path, *, tail: bool = False) -> Iterable[dict]:
+    for event in _usage_records(path, b'"token_count"', tail=tail):
+        payload = event.get("payload")
+        if (event.get("type", "event_msg") == "event_msg" and isinstance(payload, dict)
+                and payload.get("type") == "token_count"):
+            yield payload
+
+
+def _codex_usage_tail(root: Path) -> Optional[Dict[str, Any]]:
+    """A custom provider can report null limits while an older OAuth rollout has real windows."""
+    if root.is_symlink():
+        return None
+    # Walk date folders newest first, including yesterday when today has fewer than eight.
+    def recent(directory: Path, levels: Tuple[int, ...]) -> Iterable[Path]:
+        if not levels:
+            yield from _log_paths(directory, "rollout-*.jsonl")
+            return
+        try:
+            with os.scandir(directory) as entries:
+                folders = sorted((e.name for e in entries if len(e.name) == levels[0] and e.name.isdigit()
+                                  and e.is_dir(follow_symlinks=False)), reverse=True)
+        except OSError:
+            return
+        for name in folders:
+            yield from recent(directory / name, levels[1:])
+
+    sessions = root / "sessions"
+    if not sessions.is_symlink():
+        for path in islice(recent(sessions, (4, 2, 2)), 8):
+            for payload in _codex_counts(path, tail=True):
+                limits = payload.get("rate_limits")
+                if isinstance(limits, dict) and (limits.get("primary") or limits.get("secondary")):
+                    return limits
     return None
+
+
+def _empty_spend(day: str) -> Dict[str, Any]:
+    return {backend: {"day": day, "tokens": 0, "cost_usd": None, "prices_known": False, "turns_today": 0}
+            for backend in SUPPORTED_BACKENDS}
+
+
+def _tokens(value: Any) -> int:
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    return value if type(value) is int and value > 0 else 0
+
+
+def _today(stamp: Any, day: str) -> bool:
+    if not stamp:  # Some versions only have a file date.
+        return True
+    try:
+        dt = (datetime.fromtimestamp(stamp) if isinstance(stamp, (int, float))
+              else datetime.fromisoformat(stamp.replace("Z", "+00:00")))
+        return dt.astimezone().date().isoformat() == day
+    except (AttributeError, TypeError, OverflowError, OSError, ValueError):
+        return False
+
+
+def _scan_daily(home: Path, workspace: Optional[Path], day: str) -> Dict[str, Any]:
+    start = datetime.fromisoformat(day).timestamp()
+    rows = _empty_spend(day)
+    seen = set()
+    for path in _log_paths(home, ".claude/projects/*/*.jsonl", start)[:40]:
+        for event in _usage_records(path, b'"usage"'):
+            message = event.get("message")
+            if not isinstance(message, dict) or not _today(event.get("timestamp"), day):
+                continue
+            mid, usage = message.get("id"), message.get("usage")
+            if not isinstance(usage, dict) or not isinstance(mid, str) or not mid or mid in seen:
+                continue
+            seen.add(mid)
+            rows["claude"]["tokens"] += sum(_tokens(usage.get(k)) for k in (
+                "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"))
+            rows["claude"]["turns_today"] += 1
+
+    for path in _log_paths(home, ".codex/sessions/" + day.replace("-", "/") + "/rollout-*.jsonl"):
+        for payload in _codex_counts(path):
+            info = payload.get("info")
+            usage = info.get("total_token_usage") if isinstance(info, dict) else None
+            if isinstance(usage, dict) and "total_tokens" in usage:
+                rows["codex"]["tokens"] += _tokens(usage["total_tokens"])
+                rows["codex"]["turns_today"] += 1
+                break  # cumulative through the final sample
+
+    for db in _log_paths(home, ".local/share/opencode/opencode.db"):
+        try:
+            with closing(sqlite3.connect(db.absolute().as_uri() + "?mode=ro", uri=True, timeout=0)) as conn:
+                tokens, cost, count = conn.execute("""
+                    SELECT sum(json_extract(data, '$.tokens.total')), sum(json_extract(data, '$.cost')),
+                           count(json_extract(data, '$.tokens.total'))
+                    FROM message WHERE time_created >= ? AND json_valid(data)
+                """, (int(start * 1000),)).fetchone()
+                known = bool(cost and math.isfinite(cost) and cost > 0)
+                rows["opencode"].update(tokens=_tokens(tokens), cost_usd=float(cost) if known else None,
+                                        prices_known=known, turns_today=count)
+        except sqlite3.Error:
+            pass  # CLI may be upgrading or holding its DB
+
+    for path in _log_paths(home, f".qwen/usage/token-usage-{day[:7]}.jsonl"):
+        try:
+            large = path.stat().st_size > 2 << 20
+        except OSError:
+            continue
+        for event in _usage_records(path, b'"totalTokens"', tail=large):
+            if event.get("localDate") == day:
+                rows["qwen"]["tokens"] += _tokens(event.get("totalTokens"))
+                rows["qwen"]["turns_today"] += 1
+
+    if workspace:
+        local = _empty_spend(day)
+        for path in _log_paths(workspace, ".orch/runs/*/*/rounds/r*/turns.jsonl", start):
+            for event in _usage_records(path, b'"backend"'):
+                backend = event.get("backend")
+                if not isinstance(backend, str) or backend not in rows:
+                    continue
+                if not _today(event.get("ended_at") or event.get("started_at"), day):
+                    continue
+                meta = event.get("meta")
+                usage = meta.get("usage") if isinstance(meta, dict) else None
+                if not isinstance(usage, dict):
+                    continue
+                total = _tokens(usage.get("total_tokens"))
+                local[backend]["tokens"] += total or (_tokens(usage.get("input_tokens")) +
+                                                       _tokens(usage.get("output_tokens")))
+                local[backend]["turns_today"] += 1
+        for backend, counters in local.items():
+            for key in ("tokens", "turns_today"):
+                rows[backend][key] = max(rows[backend][key], counters[key])
+    return rows
+
+
+def _collect_daily_token_usage(home: Path, workspace: Optional[Path]) -> Dict[str, Any]:
+    """Share a cold scan per workspace. Slow disks must never hold up the accounts response."""
+    now = time.monotonic()
+    day = datetime.now().date().isoformat()
+    key = (str(home), str(workspace), day)
+    with _PROBE_CACHE_LOCK:
+        for old, (expiry, job) in list(_DAILY_CACHE.items()):
+            if expiry <= now and job.done():
+                del _DAILY_CACHE[old]
+        if key not in _DAILY_CACHE:
+            job = _DAILY_POOL.submit(_scan_daily, Path(home), Path(workspace) if workspace else None, day)
+            _DAILY_CACHE[key] = (now + 30, job)
+        future = _DAILY_CACHE[key][1]
+    try:
+        result = future.result(timeout=max(0, now + 0.032 - time.monotonic()))
+    except FutureTimeout:
+        # The ongoing scan fills the cache for the next poll.
+        return _empty_spend(day)
+    return {backend: dict(row) for backend, row in result.items()}
 
 
 def _cached_usage(home: Path, providers: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
@@ -1096,7 +1277,7 @@ def _cached_usage(home: Path, providers: Sequence[Mapping[str, Any]]) -> Dict[st
             files.insert(0, home / ".claude.json")
         for path in files + ([None] if backend == "codex" else []):
             if path is None:
-                if row.get("session") or row.get("weekly") or not provider["logged_in"]:
+                if row.get("session") or row.get("weekly"):
                     continue
                 data = _codex_usage_tail(root)
             else:
@@ -1141,10 +1322,14 @@ def get_accounts_payload(
 ) -> Dict[str, Any]:
     """Build the complete `GET /api/hub/accounts` response payload (strictly secret-free)."""
     providers = discover_providers(home_dir=home_dir, which_fn=which_fn, run_fn=run_fn, env=env)
+    home = Path(home_dir).expanduser() if home_dir else Path.home()
+    usage = _cached_usage(home, providers)
+    for backend, spend in _collect_daily_token_usage(home, workspace).items():
+        usage[backend]["api_spend"] = spend
     return {
         "ok": True,
         "providers": providers,
-        "usage": _cached_usage(Path(home_dir).expanduser() if home_dir else Path.home(), providers),
+        "usage": usage,
         "naming_model": get_naming_model(workspace, settings),
         "channels": list_channels(workspace, settings),
     }

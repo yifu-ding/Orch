@@ -1,3 +1,4 @@
+import { useTranslate } from '@/i18n/use-translate'
 import React, { useMemo, useState } from 'react'
 import {
   Columns2,
@@ -45,6 +46,7 @@ export function OrchMobileNav({
   onToggleRoster,
   onToggleRightSidebar
 }: OrchMobileNavProps): React.JSX.Element {
+  const tr = useTranslate()
   const { activeProject, activeProjectId, projects, stateSnapshotsByProject } = useOrchHubStore()
   const [moreOpen, setMoreOpen] = useState(false)
 
@@ -113,7 +115,7 @@ export function OrchMobileNav({
 
   return (
     <nav
-      aria-label="Mobile navigation"
+      aria-label={tr('orch.mobile.mobileNavigation', "Mobile navigation")}
       data-testid="orch-mobile-nav"
       data-active-surface={activeSurface}
       className="z-40 grid shrink-0 grid-cols-5 items-center gap-0.5 border-t border-border bg-background/95 px-1.5 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom,0px))] backdrop-blur-md md:hidden"
@@ -121,7 +123,7 @@ export function OrchMobileNav({
       <button
         type="button"
         data-testid="orch-mobile-nav-chat"
-        aria-label="Chat"
+        aria-label={tr('orch.mobile.chat', "Chat")}
         aria-current={activeSurface === 'chat' ? 'page' : undefined}
         className={tabButtonClass(activeSurface === 'chat')}
         onClick={handleChatClick}
@@ -131,18 +133,18 @@ export function OrchMobileNav({
           {openQuestionCount > 0 ? (
             <span
               data-testid="orch-mobile-nav-question-dot"
-              aria-label={`${openQuestionCount} pending questions`}
+              aria-label={tr('orch.mobile.pendingQuestions', "{{value0}} pending questions", { value0: openQuestionCount })}
               className="absolute -top-0.5 -right-1 size-2 rounded-full bg-status-warning ring-2 ring-background"
             />
           ) : null}
         </span>
-        <span>Chat</span>
+        <span>{tr('orch.mobile.chat', "Chat")}</span>
       </button>
 
       <button
         type="button"
         data-testid="orch-mobile-nav-roster"
-        aria-label="Team"
+        aria-label={tr('orch.mobile.team', "Team")}
         aria-current={activeSurface === 'roster' ? 'page' : undefined}
         className={tabButtonClass(activeSurface === 'roster')}
         onClick={() => {
@@ -161,13 +163,13 @@ export function OrchMobileNav({
             </span>
           ) : null}
         </span>
-        <span>Team</span>
+        <span>{tr('orch.mobile.team', "Team")}</span>
       </button>
 
       <button
         type="button"
         data-testid="orch-mobile-nav-board"
-        aria-label="Board"
+        aria-label={tr('orch.mobile.board', "Board")}
         aria-current={activeSurface === 'board' ? 'page' : undefined}
         className={tabButtonClass(activeSurface === 'board')}
         onClick={() => {
@@ -176,13 +178,13 @@ export function OrchMobileNav({
         }}
       >
         <Kanban className="size-4" aria-hidden="true" />
-        <span>Board</span>
+        <span>{tr('orch.mobile.board', "Board")}</span>
       </button>
 
       <button
         type="button"
         data-testid="orch-mobile-nav-files"
-        aria-label="Files"
+        aria-label={tr('orch.mobile.files', "Files")}
         aria-current={activeSurface === 'files' ? 'page' : undefined}
         className={tabButtonClass(activeSurface === 'files')}
         onClick={() => {
@@ -191,7 +193,7 @@ export function OrchMobileNav({
         }}
       >
         <FolderOpen className="size-4" aria-hidden="true" />
-        <span>Files</span>
+        <span>{tr('orch.mobile.files', "Files")}</span>
       </button>
 
       <Popover open={moreOpen} onOpenChange={setMoreOpen}>
@@ -199,13 +201,13 @@ export function OrchMobileNav({
           <button
             type="button"
             data-testid="orch-mobile-nav-more"
-            aria-label="More"
+            aria-label={tr('orch.mobile.more', "More")}
             aria-expanded={moreOpen}
             aria-current={activeSurface === 'more' ? 'page' : undefined}
             className={tabButtonClass(activeSurface === 'more' || moreOpen)}
           >
             <MoreHorizontal className="size-4" aria-hidden="true" />
-            <span>More</span>
+            <span>{tr('orch.mobile.more', "More")}</span>
           </button>
         </PopoverTrigger>
         <PopoverContent
@@ -218,18 +220,18 @@ export function OrchMobileNav({
         >
           <div className="flex items-center justify-between gap-2 px-2 py-1.5">
             <span className="truncate text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-              {project?.name ? project.name : 'Workspace'}
+              {project?.name ? project.name : tr('orch.mobile.workspace', "Workspace")}
             </span>
             {paused ? (
               <Badge variant="compactWarning" className="text-[10px]">
-                Paused
+                {tr('orch.mobile.paused', "Paused")}
               </Badge>
             ) : null}
           </div>
 
           <Separator className="my-1" />
 
-          <div role="menu" aria-label="More workspace destinations" className="space-y-0.5">
+          <div role="menu" aria-label={tr('orch.mobile.moreWorkspaceDestinations', "More workspace destinations")} className="space-y-0.5">
             <button
               type="button"
               role="menuitem"
@@ -239,7 +241,7 @@ export function OrchMobileNav({
             >
               <span className="inline-flex items-center gap-2">
                 <SlidersHorizontal className="size-3.5 text-muted-foreground" />
-                <span>Inspector</span>
+                <span>{tr('orch.mobile.inspector', "Inspector")}</span>
               </span>
               {openQuestionCount > 0 ? (
                 <Badge variant="compactWarning" className="tabular-nums">
@@ -257,7 +259,7 @@ export function OrchMobileNav({
             >
               <span className="inline-flex items-center gap-2">
                 <GitBranch className="size-3.5 text-muted-foreground" />
-                <span>Git Changes</span>
+                <span>{tr('orch.mobile.gitChanges', "Git Changes")}</span>
               </span>
             </button>
 
@@ -270,7 +272,7 @@ export function OrchMobileNav({
             >
               <span className="inline-flex items-center gap-2">
                 <Network className="size-3.5 text-muted-foreground" />
-                <span>Rubrics</span>
+                <span>{tr('orch.mobile.rubrics', "Rubrics")}</span>
               </span>
             </button>
 
@@ -283,7 +285,7 @@ export function OrchMobileNav({
             >
               <span className="inline-flex items-center gap-2">
                 <Columns2 className="size-3.5 text-muted-foreground" />
-                <span>Mirror</span>
+                <span>{tr('orch.mobile.mirror', "Mirror")}</span>
               </span>
             </button>
 
@@ -296,7 +298,7 @@ export function OrchMobileNav({
             >
               <span className="inline-flex items-center gap-2">
                 <ScrollText className="size-3.5 text-muted-foreground" />
-                <span>Message Log</span>
+                <span>{tr('orch.mobile.messageLog', "Message Log")}</span>
               </span>
             </button>
 
@@ -311,7 +313,7 @@ export function OrchMobileNav({
             >
               <span className="inline-flex items-center gap-2">
                 <TerminalSquare className="size-3.5 text-muted-foreground" />
-                <span>Terminal</span>
+                <span>{tr('orch.mobile.terminal', "Terminal")}</span>
               </span>
             </button>
 
@@ -324,7 +326,7 @@ export function OrchMobileNav({
             >
               <span className="inline-flex items-center gap-2">
                 <Settings className="size-3.5 text-muted-foreground" />
-                <span>Settings</span>
+                <span>{tr('orch.mobile.settings', "Settings")}</span>
               </span>
             </button>
           </div>

@@ -1,3 +1,4 @@
+import { translate } from '@/i18n/i18n'
 import { useSyncExternalStore } from 'react'
 
 export const ORCH_ONBOARDING_STORAGE_KEY = 'orch.v2.onboarding.v1'
@@ -27,116 +28,120 @@ export type OrchOnboardingStep = {
   actionLabel: string
 }
 
-export const ORCH_ONBOARDING_STEPS: readonly OrchOnboardingStep[] = [
+export function localizedSteps(): readonly OrchOnboardingStep[] {
+  return [
   {
     id: 'projects-goal',
     order: 1,
     section: 'workspace',
-    title: 'Projects & Goal',
-    shortTitle: 'Projects & Goal',
-    subtitle: 'Switch workspaces in one hub and anchor every run to a clear Goal.',
+    title: translate('orch.onboarding.steps.projectsGoal', "Projects & Goal"),
+    shortTitle: translate('orch.onboarding.steps.projectsGoal', "Projects & Goal"),
+    subtitle: translate('orch.onboarding.steps.switchWorkspacesInOneHubAnd', "Switch workspaces in one hub and anchor every run to a clear Goal."),
     description:
-      'Use the top-left Multi-Project Hub switcher to move between active projects without restarting the server, or attach a new local workspace with an initial Goal saved to .orch/goal.md.',
-    workflowBadges: ['Top-left Hub Switcher', 'Add Project Browser', '.orch/goal.md'],
+      translate('orch.onboarding.steps.hub', 'Use the top-left Multi-Project Hub switcher to move between active projects without restarting the server, or attach a new local workspace with an initial Goal saved to .orch/goal.md.'),
+    workflowBadges: [translate('orch.onboarding.steps.topLeftHubSwitcher', "Top-left Hub Switcher"), translate('orch.onboarding.steps.addProjectBrowser', "Add Project Browser"), '.orch/goal.md'],
     takeaways: [
-      'Switch between multiple Orch workspaces from a single running service while keeping URLs reverse-proxy safe.',
-      'Browse host folders in Add Project and define an initial Project Goal so Manager starts aligned.',
-      'Revisit or edit workspace files like .orch/golden.md and milestones.md anytime from Inspector or Files.'
+      translate('orch.onboarding.steps.switchBetweenMultipleOrchWorkspacesFrom', "Switch between multiple Orch workspaces from a single running service while keeping URLs reverse-proxy safe."),
+      translate('orch.onboarding.steps.browseHostFoldersInAddProject', "Browse host folders in Add Project and define an initial Project Goal so Manager starts aligned."),
+      translate('orch.onboarding.steps.revisitOrEditWorkspaceFilesLike', "Revisit or edit workspace files like .orch/golden.md and milestones.md anytime from Inspector or Files.")
     ],
-    tip: 'Your initial Goal is persisted in .orch/goal.md and injected into Manager context automatically.',
-    actionLabel: 'Open Add Project'
+    tip: translate('orch.onboarding.steps.yourInitialGoalIsPersistedIn', "Your initial Goal is persisted in .orch/goal.md and injected into Manager context automatically."),
+    actionLabel: translate('orch.onboarding.steps.openAddProject', "Open Add Project")
   },
   {
     id: 'team-roster',
     order: 2,
     section: 'workspace',
-    title: 'Team Roster & Model Cards',
-    shortTitle: 'Team Roster & Models',
-    subtitle: 'Inspect paired Workers + Critics, live job waits, and immediate or queued model switches.',
+    title: translate('orch.onboarding.steps.teamRosterModelCards', "Team Roster & Model Cards"),
+    shortTitle: translate('orch.onboarding.steps.teamRosterModels', "Team Roster & Models"),
+    subtitle: translate('orch.onboarding.steps.inspectPairedWorkersCriticsLiveJob', "Inspect paired Workers + Critics, live job waits, and immediate or queued model switches."),
     description:
-      'The left Team Roster orders Manager, Workers paired with Critics, and Support agents (including the Auxiliary Naming Model). Right-click any Model Card or click its Info icon to inspect details, switch models with backup chains, or manage sessions.',
-    workflowBadges: ['Manager -> Workers + Critics', 'Orange Waiting · Job', 'SwitchModel + Backups'],
+      translate('orch.onboarding.steps.theLeftTeamRosterOrdersManager', "The left Team Roster orders Manager, Workers paired with Critics, and Support agents (including the Auxiliary Naming Model). Right-click any Model Card or open Agent Settings from the composer to inspect details, switch models with backup chains, or manage sessions."),
+    workflowBadges: [translate('orch.onboarding.steps.managerWorkersCritics', "Manager -> Workers + Critics"), translate('orch.onboarding.steps.orangeWaitingJob', "Orange Waiting · Job"), translate('orch.onboarding.steps.switchmodelBackups', "SwitchModel + Backups")],
     takeaways: [
-      'Workers waiting on background tasks show an orange Waiting · Job status badge and resume automatically when jobs finish.',
-      'Model switching confirms Immediate (when idle) vs Queued after current turn (when busy) and lets you edit the backup failover chain.',
-      'Configure the Support Auxiliary Naming Model to auto-name Assignments and inspect live Team Status from the roster header.'
+      translate('orch.onboarding.steps.workersWaitingOnBackgroundTasksShow', "Workers waiting on background tasks show an orange Waiting · Job status badge and resume automatically when jobs finish."),
+      translate('orch.onboarding.steps.modelSwitchingConfirmsImmediateWhenIdle', "Model switching confirms Immediate (when idle) vs Queued after current turn (when busy) and lets you edit the backup failover chain."),
+      translate('orch.onboarding.steps.configureTheSupportAuxiliaryNamingModel', "Configure the Support Auxiliary Naming Model to auto-name Assignments and inspect live Team Status from the roster header.")
     ],
-    tip: 'Closing a chat tab never stops or closes the underlying agent—reopen it anytime from the Team Roster.',
-    actionLabel: 'Open Manager & Roster'
+    tip: translate('orch.onboarding.steps.closingAChatTabNeverStops', "Closing a chat tab never stops or closes the underlying agent—reopen it anytime from the Team Roster."),
+    actionLabel: translate('orch.onboarding.steps.openManagerRoster', "Open Manager & Roster")
   },
   {
     id: 'rubric-night-mode',
     order: 3,
     section: 'workflows',
-    title: 'Rubric Mind-Map & Day / Night Mode',
-    shortTitle: 'Rubric & Day/Night',
-    subtitle: 'Co-edit evaluation criteria visually and switch between human approval and autonomous runs.',
+    title: translate('orch.onboarding.steps.rubricMindMapDayNightMode', "Rubric Mind-Map & Day / Night Mode"),
+    shortTitle: translate('orch.onboarding.steps.rubricDayNight', "Rubric & Day/Night"),
+    subtitle: translate('orch.onboarding.steps.coEditEvaluationCriteriaVisuallyAnd', "Co-edit evaluation criteria visually and switch between human approval and autonomous runs."),
     description:
-      'Open the Rubric center tab to refine acceptance criteria with Manager in an interactive mind-map. Expand to fullscreen for complex trees and toggle Day Mode (human approval required) vs Night Mode (audited autonomous revisions).',
-    workflowBadges: ['Mind-Map Co-Editor', 'Fullscreen Toggle', 'Day Approval / Night Auto'],
+      translate('orch.onboarding.steps.openTheRubricCenterTabTo', "Open the Rubric center tab to refine acceptance criteria with Manager in an interactive mind-map. Expand to fullscreen for complex trees and use Run Inspector to switch between Day Mode (human approval required) vs Night Mode (audited autonomous revisions)."),
+    workflowBadges: [translate('orch.onboarding.steps.mindMapCoEditor', "Mind-Map Co-Editor"), translate('orch.onboarding.steps.fullscreenToggle', "Fullscreen Toggle"), translate('orch.onboarding.steps.dayApprovalNightAuto', "Day Approval / Night Auto")],
     takeaways: [
-      'Use Tab to add a child criterion, Enter for a sibling, F2 or double-click to edit, and Fullscreen for spacious editing.',
-      'In Day Mode, Manager proposals wait for your explicit Approve or Reject before activating.',
-      'Toggle Night Mode directly in the Rubric toolbar to allow autonomous audited revisions with a revision reason.'
+      translate('orch.onboarding.steps.useTabToAddAChild', "Use Tab to add a child criterion, Enter for a sibling, F2 or double-click to edit, and Fullscreen for spacious editing."),
+      translate('orch.onboarding.steps.inDayModeManagerProposalsWait', "In Day Mode, Manager proposals wait for your explicit Approve or Reject before activating."),
+      translate('orch.onboarding.steps.toggleNightModeInRunInspector', "Toggle Night Mode in Run Inspector to allow autonomous audited revisions with a revision reason.")
     ],
-    tip: 'Keyboard shortcuts inside the Rubric mind-map respect Cmd/Ctrl browser shortcuts like page refresh and tab switching.',
-    actionLabel: 'Open Rubric Mind-Map'
+    tip: translate('orch.onboarding.steps.keyboardShortcutsInsideTheRubricMind', "Keyboard shortcuts inside the Rubric mind-map respect Cmd/Ctrl browser shortcuts like page refresh and tab switching."),
+    actionLabel: translate('orch.onboarding.steps.openRubricMindMap', "Open Rubric Mind-Map")
   },
   {
     id: 'assignment-board',
     order: 4,
     section: 'workflows',
-    title: 'Assignment Board (DAG)',
-    shortTitle: 'Assignment Board',
-    subtitle: 'Track parallel and sequential work stages synced live from Manager.',
+    title: translate('orch.onboarding.steps.assignmentBoardDAG', "Assignment Board (DAG)"),
+    shortTitle: translate('orch.onboarding.steps.assignmentBoard', "Assignment Board"),
+    subtitle: translate('orch.onboarding.steps.trackParallelAndSequentialWorkStages', "Track parallel and sequential work stages synced live from Manager."),
     description:
-      'The Assignment Board visualizes tasks and dependencies as parallel or sequential stages. Card statuses stay auto-synced with Manager updates, and manual "+ New Assignment" lets you choose whether to notify Manager immediately.',
-    workflowBadges: ['Parallel & Sequential DAG', 'Auto-Synced Status', 'Optional Notify Manager'],
+      translate('orch.onboarding.steps.theAssignmentBoardVisualizesTasksAnd', "The Assignment Board visualizes tasks and dependencies as parallel or sequential stages. Card statuses stay auto-synced with Manager updates, and manual \"+ New Assignment\" lets you choose whether to notify Manager immediately."),
+    workflowBadges: [translate('orch.onboarding.steps.parallelSequentialDAG', "Parallel & Sequential DAG"), translate('orch.onboarding.steps.autoSyncedStatus', "Auto-Synced Status"), translate('orch.onboarding.steps.optionalNotifyManager', "Optional Notify Manager")],
     takeaways: [
-      'Reorder cards within branches or adjust dependencies with conflict-safe flow revisions.',
-      'Statuses update live from Manager upsert_assignment tool calls—no manual bookkeeping required.',
-      'Toggle "Notify Manager" when adding a manual assignment to either brief Manager right away or save silently to the board.'
+      translate('orch.onboarding.steps.reorderCardsWithinBranchesOrAdjust', "Reorder cards within branches or adjust dependencies with conflict-safe flow revisions."),
+      translate('orch.onboarding.steps.statusesUpdateLiveFromManagerUpsert', "Statuses update live from Manager upsert_assignment tool calls—no manual bookkeeping required."),
+      translate('orch.onboarding.steps.toggleNotifyManagerWhenAddingA', "Toggle \"Notify Manager\" when adding a manual assignment to either brief Manager right away or save silently to the board.")
     ],
-    tip: 'Click any assignment card to inspect linked Rubrics, Mirror comparisons, or open the assigned Worker chat.',
-    actionLabel: 'Open Assignment Board'
+    tip: translate('orch.onboarding.steps.clickAnyAssignmentCardToInspect', "Click any assignment card to inspect linked Rubrics, Mirror comparisons, or open the assigned Worker chat."),
+    actionLabel: translate('orch.onboarding.steps.openAssignmentBoard', "Open Assignment Board")
   },
   {
     id: 'discussion-gates',
     order: 5,
     section: 'workflows',
-    title: 'Discussion Mode & Gates',
-    shortTitle: 'Discussion & Gates',
-    subtitle: 'Answer Needs you questions inline or step into a private Discussion with Manager.',
+    title: translate('orch.onboarding.steps.discussionModeGates', "Discussion Mode & Gates"),
+    shortTitle: translate('orch.onboarding.steps.discussionGates', "Discussion & Gates"),
+    subtitle: translate('orch.onboarding.steps.answerNeedsYouQuestionsInlineOr', "Answer Needs you questions inline or step into a private Discussion with Manager."),
     description:
-      'Whenever Manager or a Worker calls ask(), the question appears both in the top Needs you bar and inline in chat. Answer directly with an option or custom text, or click Discuss to refine the plan privately before applying.',
-    workflowBadges: ['Needs You Bar + Inline Card', 'Private Discussion', 'Apply Discussion'],
+      translate('orch.onboarding.steps.wheneverManagerOrAWorkerCalls', "Whenever Manager or a Worker calls ask(), the question appears both in the top Needs you bar and inline in chat. Answer directly with an option or custom text, or click Discuss to refine the plan privately before applying."),
+    workflowBadges: [translate('orch.onboarding.steps.needsYouBarInlineCard', "Needs You Bar + Inline Card"), translate('orch.onboarding.steps.privateDiscussion', "Private Discussion"), translate('orch.onboarding.steps.applyDiscussion', "Apply Discussion")],
     takeaways: [
-      'Answer pending questions from either the top Needs you popover or the inline chat prompt card—both resolve immediately.',
-      'In Discussion Mode, Manager can edit docs and boards with you without dispatching premature worker messages.',
-      'Click Apply Discussion (with optional closing instructions, or empty) to resume Live execution cleanly.'
+      translate('orch.onboarding.steps.answerPendingQuestionsFromEitherThe', "Answer pending questions from either the top Needs you popover or the inline chat prompt card—both resolve immediately."),
+      translate('orch.onboarding.steps.inDiscussionModeManagerCanEdit', "In Discussion Mode, Manager can edit docs and boards with you without dispatching premature worker messages."),
+      translate('orch.onboarding.steps.clickApplyDiscussionWithOptionalClosing', "Click Apply Discussion (with optional closing instructions, or empty) to resume Live execution cleanly.")
     ],
-    tip: 'Pausing a run opens a PAUSE gate without killing in-flight turns; messages you send while paused queue safely.',
-    actionLabel: 'Open Inspector & Discussion'
+    tip: translate('orch.onboarding.steps.pausingARunOpensAPAUSE', "Pausing a run opens a PAUSE gate without killing in-flight turns; messages you send while paused queue safely."),
+    actionLabel: translate('orch.onboarding.steps.openInspectorDiscussion', "Open Inspector & Discussion")
   },
   {
     id: 'artifacts',
     order: 6,
     section: 'workflows',
-    title: 'Artifacts & Deliverables',
-    shortTitle: 'Artifacts & Preview',
-    subtitle: 'Pin key Markdown reports and HTML deliverables for 1-click review.',
+    title: translate('orch.onboarding.steps.artifactsDeliverables', "Artifacts & Deliverables"),
+    shortTitle: translate('orch.onboarding.steps.artifactsPreview', "Artifacts & Preview"),
+    subtitle: translate('orch.onboarding.steps.pinKeyMarkdownReportsAndHTML', "Pin key Markdown reports and HTML deliverables for 1-click review."),
     description:
-      'Mark any .md or .html file as an Artifact directly from the editor header or the Artifacts page. Browse all marked deliverables in one dedicated view with formatted Markdown and safe HTML previews.',
-    workflowBadges: ['.md & .html Files', '★ Mark as Artifact', 'Artifacts Preview'],
+      translate('orch.onboarding.steps.markAnyMdOrHtmlFile', "Mark any .md or .html file as an Artifact directly from the editor header or the Artifacts page. Browse all marked deliverables in one dedicated view with formatted Markdown and safe HTML previews."),
+    workflowBadges: [translate('orch.onboarding.steps.mdHtmlFiles', ".md & .html Files"), translate('orch.onboarding.steps.markAsArtifact', "★ Mark as Artifact"), translate('orch.onboarding.steps.artifactsPreviewLabel', "Artifacts Preview")],
     takeaways: [
-      'Click "Mark as Artifact" in the top-right bar of any Markdown or HTML editor tab to pin it to the project.',
-      'Open the Artifacts tab to filter, preview, or jump back into the editor for any marked deliverable.',
-      'Artifact markers persist in .orch/artifacts.json so your deliverables stay organized across refreshes and proxies.'
+      translate('orch.onboarding.steps.pin', 'Click "Mark as Artifact" in the top-right bar of any Markdown or HTML editor tab to pin it to the project.'),
+      translate('orch.onboarding.steps.openTheArtifactsTabToFilter', "Open the Artifacts tab to filter, preview, or jump back into the editor for any marked deliverable."),
+      translate('orch.onboarding.steps.artifactMarkersPersistInOrchArtifacts', "Artifact markers persist in .orch/artifacts.json so your deliverables stay organized across refreshes and proxies.")
     ],
-    tip: 'Use the "+ Mark File as Artifact" picker inside the Artifacts tab to curate reports without hunting through folders.',
-    actionLabel: 'Open Artifacts Tab'
+    tip: translate('orch.onboarding.steps.useTheMarkFileAsArtifact', "Use the \"+ Mark File as Artifact\" picker inside the Artifacts tab to curate reports without hunting through folders."),
+    actionLabel: translate('orch.onboarding.steps.openArtifactsTab', "Open Artifacts Tab")
   }
 ] as const
+
+}
+export const ORCH_ONBOARDING_STEPS = localizedSteps()
 
 export const ORCH_ONBOARDING_STEP_IDS: readonly OrchOnboardingStepId[] = ORCH_ONBOARDING_STEPS.map(
   (step) => step.id

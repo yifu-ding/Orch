@@ -62,6 +62,13 @@ export type OrchCustomChannel = {
 }
 
 export type OrchUsageCounter = { used_percent: number; window_minutes?: number; resets_at?: number | null }
+export type OrchApiSpend = {
+  day: string
+  tokens: number
+  cost_usd: number | null
+  prices_known: boolean
+  turns_today?: number
+}
 export type OrchAccountsResponse = {
   usage?: Record<string, {
     plan?: string
@@ -71,6 +78,7 @@ export type OrchAccountsResponse = {
     session?: OrchUsageCounter
     weekly?: OrchUsageCounter
     monthly?: OrchUsageCounter
+    api_spend?: OrchApiSpend
   }>
   ok: boolean
   providers: OrchProviderAccountInfo[]
@@ -177,10 +185,22 @@ export async function deleteOrchManagedSkill(args: {
   })
 }
 
+const cachedAccountsByProject = new Map<string, OrchAccountsResponse>()
+
+export function getCachedOrchAccounts(projectId?: string): OrchAccountsResponse | null {
+  const pid = projectId ?? getOrchHubSnapshot().activeProjectId
+  if (!pid) return null
+  return cachedAccountsByProject.get(pid) ?? null
+}
+
 export async function fetchOrchAccounts(projectId?: string): Promise<OrchAccountsResponse> {
   const pid = projectId ?? getOrchHubSnapshot().activeProjectId
   try {
-    return await orchFetchJson<OrchAccountsResponse>('hub/accounts', { project: pid })
+    const res = await orchFetchJson<OrchAccountsResponse>('hub/accounts', { project: pid })
+    if (pid && res && res.ok !== false) {
+      cachedAccountsByProject.set(pid, res)
+    }
+    return res
   } catch {
     return { ok: false, providers: [], channels: [] }
   }
@@ -310,7 +330,8 @@ export function createOrchSkillsPreloadApi(): NonNullable<Partial<PreloadApi>['s
         'claude',
         'codex',
         'antigravity',
-        'opencode'
+        'opencode',
+        'qwen-code'
       ]
       const sources: SkillDiscoverySource[] = baseSourceSpecs.flatMap((spec) =>
         owners.map((owner) => ({

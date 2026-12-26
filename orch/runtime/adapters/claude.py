@@ -373,6 +373,11 @@ class ClaudeAdapter(BaseAdapter):
         if o.get("permission_mode"):  # only what the agent's own configuration asks for
             raw_pm = str(o["permission_mode"])
             mapped_pm = self.PERMISSION_MODES.get(raw_pm, raw_pm)
+            if (self.backend == "claude" and mapped_pm == "bypassPermissions"
+                    and hasattr(os, "geteuid") and os.geteuid() == 0):
+                # Claude Code CLI exits with an error if `--permission-mode bypassPermissions`
+                # is invoked under UID 0 (root); `auto` grants headless autonomous execution safely.
+                mapped_pm = "auto"
             cmd += ["--permission-mode", mapped_pm]
         else:
             mapped_pm = ""
@@ -1025,6 +1030,13 @@ class ClaudeAdapter(BaseAdapter):
                                     change=SessionChange.DIFFERENT if self._sid else SessionChange.NEW))
                 self._sid = sid
             out += self._report_model(e.get("model") if self.reports_init_model else "")
+            if self.spec and extract_spec_mcp(self.spec):
+                servers = e.get("mcp_servers")
+                if isinstance(servers, list) and any(
+                    isinstance(s, dict) and s.get("name") == "orch" and s.get("status") == "failed"
+                    for s in servers
+                ):
+                    self._reload_on_next_send = True
             # Both direct and control-mode Qwen send init per prompt, before inference.
             # Control readiness only governs whether the turn can be interrupted.
             if self.backend == "qwen" and not self._open and not self._compacting:
@@ -1553,7 +1565,27 @@ class QwenAdapter(ClaudeAdapter):
         allowed = self._list(o.get("allowed_tools"))
         if mcp_path and allowed and "mcp__orch__*" not in allowed:
             allowed = [*allowed, "mcp__orch__*"]
-        disallowed = list(self.NO_BACKGROUND) + ([] if terminal else ["ask_user_question"]) + self._list(o.get("disallowed_tools"))
+        qwen_tool_aliases = {
+            "Bash": "run_shell_command",
+            "Read": "read_file",
+            "Write": "write_file",
+            "Edit": "edit",
+            "Glob": "glob",
+            "Grep": "grep_search",
+            "WebFetch": "web_fetch",
+            "WebSearch": "web_search",
+            "Task": "agent",
+            "NotebookEdit": "notebook_edit",
+            "AskUserQuestion": "ask_user_question",
+        }
+        mapped_disallowed: List[str] = []
+        for raw_tool in self._list(o.get("disallowed_tools")):
+            t_name = qwen_tool_aliases.get(raw_tool, raw_tool)
+            if t_name not in mapped_disallowed:
+                mapped_disallowed.append(t_name)
+        disallowed = list(self.NO_BACKGROUND) + ([] if terminal else ["ask_user_question"]) + [
+            t_name for t_name in mapped_disallowed if t_name != "ask_user_question"
+        ]
         for flag, tools in (("--allowed-tools", allowed),
                             ("--exclude-tools", disallowed)):
             for t in tools:

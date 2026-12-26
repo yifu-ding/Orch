@@ -33,6 +33,7 @@ type ActivePtySocket = {
   readyResolve: (() => void) | null
   seq: number
   replayBuffer: string
+  unflushedReplay: string
 }
 
 const MAX_REPLAY_CHARS = 65536
@@ -59,9 +60,30 @@ export function createOrchPtyApi(): NonNullable<Partial<PreloadApi>['pty']> {
     const entry = sessions.get(id)
     if (entry) {
       entry.replayBuffer = (entry.replayBuffer + data).slice(-MAX_REPLAY_CHARS)
+      if (dataListeners.size === 0) {
+        entry.unflushedReplay = (entry.unflushedReplay + data).slice(-MAX_REPLAY_CHARS)
+        return
+      }
+      entry.unflushedReplay = ''
     }
     const seq = entry ? ++entry.seq : 1
     const payload: PtyDataEvent = { id, data, seq, rawLength: data.length }
+    for (const listener of dataListeners) {
+      listener(payload)
+    }
+  }
+
+  function flushPendingReplayForSession(entry: ActivePtySocket): void {
+    if (entry.closed || !entry.unflushedReplay || dataListeners.size === 0) return
+    const pending = entry.unflushedReplay
+    entry.unflushedReplay = ''
+    const seq = ++entry.seq
+    const payload: PtyDataEvent = {
+      id: entry.id,
+      data: pending,
+      seq,
+      rawLength: pending.length
+    }
     for (const listener of dataListeners) {
       listener(payload)
     }
@@ -192,6 +214,11 @@ export function createOrchPtyApi(): NonNullable<Partial<PreloadApi>['pty']> {
       if (existing.ws?.readyState === WebSocket.OPEN) {
         existing.ws.send(JSON.stringify({ type: 'resize', cols, rows }))
       }
+      if (existing.unflushedReplay) {
+        queueMicrotask(() => {
+          flushPendingReplayForSession(existing)
+        })
+      }
       return {
         id: existing.id,
         incarnationId: existing.incarnationId,
@@ -223,7 +250,8 @@ export function createOrchPtyApi(): NonNullable<Partial<PreloadApi>['pty']> {
       pendingWrites: [],
       readyResolve: null,
       seq: 0,
-      replayBuffer: ''
+      replayBuffer: '',
+      unflushedReplay: ''
     }
     sessions.set(id, entry)
     await openSocket(entry)
@@ -281,13 +309,16 @@ export function createOrchPtyApi(): NonNullable<Partial<PreloadApi>['pty']> {
       if (!existing) {
         return { state: 'unknown' as const }
       }
+      // `attachPane` hands `replay` directly to the caller, so clear `unflushedReplay` to avoid double-delivery on `onData`.
+      const initialReplay = existing.replayBuffer
+      existing.unflushedReplay = ''
       return {
         state: 'attached' as const,
         terminal: {
           id: existing.id,
           incarnationId: existing.incarnationId,
           isReattach: true,
-          replay: existing.replayBuffer,
+          replay: initialReplay,
           effectiveShellOverride: '/bin/bash'
         }
       }
@@ -428,6 +459,11 @@ export function createOrchPtyApi(): NonNullable<Partial<PreloadApi>['pty']> {
     resetRendererDeliveryDebug: () => Promise.resolve(),
     onData: (cb) => {
       dataListeners.add(cb)
+      for (const entry of sessions.values()) {
+        if (entry.unflushedReplay) {
+          flushPendingReplayForSession(entry)
+        }
+      }
       return () => dataListeners.delete(cb)
     },
     onReplay: (cb) => {

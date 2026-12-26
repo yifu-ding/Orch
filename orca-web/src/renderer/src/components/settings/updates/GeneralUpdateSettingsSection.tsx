@@ -80,25 +80,38 @@ function OrchMainBranchUpdatesSection({
       const latest = getLastOrchUpdateCheck()
       setCheckInfo(latest)
       if (latest && latest.ok === false) {
-        setLocalError(latest.error || 'Could not check origin/main.')
+        setLocalError(latest.error || t('orch.updater.originError', 'Could not check origin/main.'))
       }
     } catch (error) {
-      setLocalError(readIpcErrorDetail(error) ?? 'Could not check for updates.')
+      setLocalError(readIpcErrorDetail(error) ?? t('orch.updater.checkError', 'Could not check for updates.'))
     } finally {
       setChecking(false)
     }
   }
 
   const handlePullAndRestart = async (): Promise<void> => {
+    if (
+      applying ||
+      (typeof window !== 'undefined' &&
+        typeof window.confirm === 'function' &&
+        !window.confirm(
+          t(
+            'orch.updater.confirm',
+            'Restart Orch to apply the update? Active connections will be interrupted.'
+          )
+        ))
+    ) {
+      return
+    }
     setApplying(true)
     setLocalError(null)
     try {
       const res = await window.api.updater.quitAndInstall()
       if (!res?.accepted) {
-        setLocalError('Update request was not accepted.')
+        setLocalError(t('orch.updater.rejected', 'Update request was not accepted.'))
       }
     } catch (error) {
-      setLocalError(readIpcErrorDetail(error) ?? 'Failed to start Orch main-branch update.')
+      setLocalError(readIpcErrorDetail(error) ?? t('orch.updater.startError', 'Failed to start Orch main-branch update.'))
     } finally {
       setApplying(false)
     }

@@ -9,6 +9,8 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { cn } from '@/lib/class-names'
+import { getUiLanguageTag } from '@/i18n/i18n'
 import { useTranslate } from '@/i18n/use-translate'
 import { useAppStore } from '@/store'
 import type { AppState } from '@/store/types'
@@ -90,6 +92,8 @@ export function executeOrchBatchClose(
 }
 
 export function OrchCloseTabItems({ anchorId }: { anchorId: string }) {
+  const t = useTranslate()
+  const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
   const canCloseSaved = useAppStore((s) => orchCloseTargets(s, anchorId, 'saved').length > 0)
   const canCloseAgents = useAppStore((s) => orchCloseTargets(s, anchorId, 'agents').length > 0)
   function close(kind: 'saved' | 'agents') {
@@ -102,19 +106,29 @@ export function OrchCloseTabItems({ anchorId }: { anchorId: string }) {
   return (
     <>
       <ContextMenuItem disabled={!canCloseSaved} onSelect={() => close('saved')}>
-        <Files /> Close Saved
+        <Files /> {t('orch.tabBar.closeSaved', isZh ? '关闭已保存标签' : 'Close Saved')}
       </ContextMenuItem>
       <ContextMenuItem disabled={!canCloseAgents} onSelect={() => close('agents')}>
-        <MessageSquareX /> Close Agent Tabs
+        <MessageSquareX />{' '}
+        {t('orch.tabBar.closeAgentTabs', isZh ? '关闭智能体标签' : 'Close Agent Tabs')}
       </ContextMenuItem>
       <p className="max-w-56 px-2 py-1 text-[11px] whitespace-normal text-muted-foreground">
-        Closing tabs never stops or closes running agents
+        {t(
+          'orch.tabBar.closeTabsNote',
+          isZh
+            ? '关闭标签页不会停止或删除运行中的智能体'
+            : 'Closing tabs never stops or closes running agents'
+        )}
       </p>
     </>
   )
 }
 
-export function OrchTabBarBatchCloseMenu({
+/**
+ * Shared dropdown items for batch-closing tabs in a group (used both in desktop `Tab actions`
+ * and inside `TabGroupPaneActionsMenu` so narrow/mobile viewports display a single `...` menu).
+ */
+export function OrchBatchCloseDropdownItems({
   worktreeId,
   groupId,
   activeUnifiedTabId
@@ -122,8 +136,9 @@ export function OrchTabBarBatchCloseMenu({
   worktreeId: string
   groupId: string
   activeUnifiedTabId: string | null
-}): React.JSX.Element | null {
+}): React.JSX.Element {
   const t = useTranslate()
+  const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
   const savedCount = useAppStore(
     (s) => orchBatchCloseTargets(s, worktreeId, groupId, 'saved', activeUnifiedTabId).length
   )
@@ -137,7 +152,78 @@ export function OrchTabBarBatchCloseMenu({
     (s) => orchBatchCloseTargets(s, worktreeId, groupId, 'all', activeUnifiedTabId).length
   )
 
-  const label = t('orch.tabBar.tabActions', 'Tab actions')
+  return (
+    <>
+      <DropdownMenuItem
+        disabled={savedCount === 0}
+        onSelect={() => executeOrchBatchClose(worktreeId, groupId, 'saved', activeUnifiedTabId)}
+      >
+        <Files className="size-3.5 shrink-0" />
+        <span className="flex-1">
+          {t('orch.tabBar.closeSaved', isZh ? '关闭已保存标签' : 'Close Saved')}
+        </span>
+        {savedCount > 0 ? (
+          <span className="text-[11px] tabular-nums text-muted-foreground">{savedCount}</span>
+        ) : null}
+      </DropdownMenuItem>
+      <DropdownMenuItem
+        disabled={agentCount === 0}
+        onSelect={() => executeOrchBatchClose(worktreeId, groupId, 'agents', activeUnifiedTabId)}
+      >
+        <MessageSquareX className="size-3.5 shrink-0" />
+        <span className="flex-1">
+          {t('orch.tabBar.closeAgentTabs', isZh ? '关闭智能体标签' : 'Close Agent Tabs')}
+        </span>
+        {agentCount > 0 ? (
+          <span className="text-[11px] tabular-nums text-muted-foreground">{agentCount}</span>
+        ) : null}
+      </DropdownMenuItem>
+      <DropdownMenuSeparator />
+      <DropdownMenuItem
+        disabled={othersCount === 0}
+        onSelect={() => executeOrchBatchClose(worktreeId, groupId, 'others', activeUnifiedTabId)}
+      >
+        <CopyX className="size-3.5 shrink-0" />
+        <span className="flex-1">
+          {t('orch.tabBar.closeOthers', isZh ? '关闭其他标签' : 'Close Others')}
+        </span>
+      </DropdownMenuItem>
+      <DropdownMenuItem
+        disabled={allCount === 0}
+        onSelect={() => executeOrchBatchClose(worktreeId, groupId, 'all', activeUnifiedTabId)}
+      >
+        <ListX className="size-3.5 shrink-0" />
+        <span className="flex-1">
+          {t('orch.tabBar.closeAll', isZh ? '关闭全部标签' : 'Close All')}
+        </span>
+      </DropdownMenuItem>
+      <DropdownMenuSeparator />
+      <p className="max-w-56 px-2 py-1 text-[11px] whitespace-normal text-muted-foreground">
+        {t(
+          'orch.tabBar.closeTabsNote',
+          isZh
+            ? '关闭标签页不会停止或删除运行中的智能体'
+            : 'Closing tabs never stops or closes running agents'
+        )}
+      </p>
+    </>
+  )
+}
+
+export function OrchTabBarBatchCloseMenu({
+  worktreeId,
+  groupId,
+  activeUnifiedTabId,
+  className
+}: {
+  worktreeId: string
+  groupId: string
+  activeUnifiedTabId: string | null
+  className?: string
+}): React.JSX.Element | null {
+  const t = useTranslate()
+  const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
+  const label = t('orch.tabBar.tabActions', isZh ? '标签页操作' : 'Tab actions')
 
   return (
     <DropdownMenu modal={false}>
@@ -147,7 +233,11 @@ export function OrchTabBarBatchCloseMenu({
             <button
               type="button"
               data-orch-tab-actions-trigger="true"
-              className="my-auto ml-0.5 flex h-pill w-pill shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-pill-hover-bg hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              className={cn(
+                // Hidden on narrow/mobile viewports (< 768px) where TabGroupPaneActionsMenu serves as the single `...` button.
+                'my-auto ml-0.5 hidden h-pill w-pill shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-pill-hover-bg hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring md:inline-flex',
+                className
+              )}
               style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
               aria-label={label}
               title={label}
@@ -165,48 +255,11 @@ export function OrchTabBarBatchCloseMenu({
         sideOffset={6}
         className="w-56 max-w-[calc(100vw-1rem)]"
       >
-        <DropdownMenuItem
-          disabled={savedCount === 0}
-          onSelect={() => executeOrchBatchClose(worktreeId, groupId, 'saved', activeUnifiedTabId)}
-        >
-          <Files className="size-3.5 shrink-0" />
-          <span className="flex-1">{t('orch.tabBar.closeSaved', 'Close Saved')}</span>
-          {savedCount > 0 ? (
-            <span className="text-[11px] tabular-nums text-muted-foreground">{savedCount}</span>
-          ) : null}
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          disabled={agentCount === 0}
-          onSelect={() => executeOrchBatchClose(worktreeId, groupId, 'agents', activeUnifiedTabId)}
-        >
-          <MessageSquareX className="size-3.5 shrink-0" />
-          <span className="flex-1">{t('orch.tabBar.closeAgentTabs', 'Close Agent Tabs')}</span>
-          {agentCount > 0 ? (
-            <span className="text-[11px] tabular-nums text-muted-foreground">{agentCount}</span>
-          ) : null}
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
-          disabled={othersCount === 0}
-          onSelect={() => executeOrchBatchClose(worktreeId, groupId, 'others', activeUnifiedTabId)}
-        >
-          <CopyX className="size-3.5 shrink-0" />
-          <span className="flex-1">{t('orch.tabBar.closeOthers', 'Close Others')}</span>
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          disabled={allCount === 0}
-          onSelect={() => executeOrchBatchClose(worktreeId, groupId, 'all', activeUnifiedTabId)}
-        >
-          <ListX className="size-3.5 shrink-0" />
-          <span className="flex-1">{t('orch.tabBar.closeAll', 'Close All')}</span>
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <p className="px-2 py-1 text-[11px] whitespace-normal text-muted-foreground">
-          {t(
-            'orch.tabBar.closeTabsNote',
-            'Closing tabs never stops or closes running agents'
-          )}
-        </p>
+        <OrchBatchCloseDropdownItems
+          worktreeId={worktreeId}
+          groupId={groupId}
+          activeUnifiedTabId={activeUnifiedTabId}
+        />
       </DropdownMenuContent>
     </DropdownMenu>
   )

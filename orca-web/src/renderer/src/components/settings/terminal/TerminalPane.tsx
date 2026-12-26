@@ -290,7 +290,7 @@ export function TerminalPane({
 
   const visibleSections = [
     defaultShellSection,
-    isWindows &&
+    !orchWebMode && isWindows &&
     matchesSettingsSearch(searchQuery, getTerminalWindowsAdministratorSearchEntry()) ? (
       <SettingsGroup
         key="windows-administrator"

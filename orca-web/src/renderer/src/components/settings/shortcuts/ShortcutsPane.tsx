@@ -1,3 +1,4 @@
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
 import { shallow } from '@/store/shallow'
 import { useAppStoreWithHostStatuses } from '@/store/slices/runtime-status/views/use-runtime-status-view'
 import React, { useMemo, useRef, useState } from 'react'
@@ -208,7 +209,7 @@ export function ShortcutsPane(): React.JSX.Element {
               {t('auto.components.settings.ShortcutsPane.4b7ae34062', 'directly.')}
             </>
           }
-          action={<KeybindingsFileActions />}
+          action={isOrchWeb() ? undefined : <KeybindingsFileActions />}
         />
 
         <KeybindingFileDiagnostics diagnostics={keybindingSnapshot?.diagnostics ?? []} />

@@ -2,6 +2,8 @@ import React, { useState } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { getUiLanguageTag, translate } from '@/i18n/i18n'
+import { useTranslate, type Translate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
 import type { AgentJournalTypedBy } from '../../../../shared/agent-session/journal/agent-journal-typed-by'
 import type { AgentMessageSource } from '../../../../shared/agent-session/journal/agent-session-message-source'
@@ -9,6 +11,35 @@ import {
   mapOrchBackendToOrcaAgent,
   type OrchRosterMember
 } from '../orch-bridge/orch-roster'
+
+function isChineseUiLanguage(): boolean {
+  try {
+    return Boolean(getUiLanguageTag()?.toLowerCase().startsWith('zh'))
+  } catch {
+    return false
+  }
+}
+
+export function formatLocalizedOrchAttributionBadge(
+  attribution: Pick<OrchResolvedInputAttribution, 'senderRole' | 'senderDisplay' | 'badgeLabel'>,
+  t: Translate = translate
+): string {
+  const zh = isChineseUiLanguage()
+  if (attribution.senderRole === 'user') {
+    return t('orch.inputAttribution.fromUser', zh ? '来自用户' : 'From User')
+  }
+  if (attribution.senderRole === 'system') {
+    return t('orch.inputAttribution.system', zh ? '系统' : 'System')
+  }
+  if (attribution.senderRole === 'manager') {
+    return t('orch.inputAttribution.fromManager', zh ? '来自总控 (Manager)' : 'From Manager')
+  }
+  return t(
+    'orch.inputAttribution.fromAgent',
+    zh ? '来自 {{name}}' : 'From {{name}}',
+    { name: attribution.senderDisplay }
+  )
+}
 
 export const ORCH_INPUT_COLLAPSE_LINE_LIMIT = 10
 export const ORCH_INPUT_COLLAPSE_CHAR_LIMIT = 600
@@ -148,13 +179,19 @@ export function buildOrchAgentMessageSource(
 }
 
 export function buildOrchUserTypedBy(targetAgentId?: string): AgentJournalTypedBy {
+  const zh = isChineseUiLanguage()
+  const account = translate('orch.inputAttribution.fromUser', zh ? '来自用户' : 'From User')
+  const computer =
+    targetAgentId && targetAgentId !== 'manager'
+      ? translate('orch.inputAttribution.directChat', zh ? '直聊' : 'Direct chat')
+      : translate('orch.inputAttribution.web', zh ? '网页' : 'Web')
   return {
     by: 'device',
     deviceId: 'orch-user',
-    account: 'From User',
+    account,
     accountId: 'orch-user',
     own: false,
-    computer: targetAgentId && targetAgentId !== 'manager' ? 'Direct chat' : 'Web'
+    computer
   }
 }
 
@@ -171,7 +208,13 @@ export function stripRedundantSenderLeadLine(
       attribution.badgeLabel,
       `from ${attribution.senderId}`,
       `from ${attribution.senderDisplay}`,
-      `from the ${attribution.senderRole}`
+      `from the ${attribution.senderRole}`,
+      `来自 ${attribution.senderId}`,
+      `来自${attribution.senderId}`,
+      `来自 ${attribution.senderDisplay}`,
+      `来自${attribution.senderDisplay}`,
+      '来自总控',
+      '来自总控 (manager)'
     ].map((s) => s.trim().toLowerCase())
   )
   if (candidates.has(first) && lines.length > 1) {
@@ -217,11 +260,20 @@ export function OrchInputAttributionCard({
   defaultExpanded = false,
   className
 }: OrchInputAttributionCardProps): React.JSX.Element {
+  const t = useTranslate()
+  const zh = isChineseUiLanguage()
   const collapsible = shouldCollapseOrchInput(text)
   const [expanded, setExpanded] = useState(defaultExpanded || !collapsible)
   const lineCount = text.split('\n').length
   const shownText =
     collapsible && !expanded ? summarizeOrchCollapsedPreview(text) : text
+  const localizedBadge = formatLocalizedOrchAttributionBadge(attribution, t)
+  const showLessLabel = t('orch.inputAttribution.showLess', zh ? '收起' : 'Show less')
+  const showAllLabel = t(
+    'orch.inputAttribution.showAllLines',
+    zh ? '展开全部 ({{count}} 行)' : 'Show all ({{count}} lines)',
+    { count: lineCount }
+  )
 
   return (
     <div
@@ -239,7 +291,7 @@ export function OrchInputAttributionCard({
           data-testid="orch-input-attribution-badge"
           className="px-1.5 py-0 text-[11px] font-medium"
         >
-          {attribution.badgeLabel}
+          {localizedBadge}
         </Badge>
         {collapsible ? (
           <Button
@@ -253,12 +305,12 @@ export function OrchInputAttributionCard({
             {expanded ? (
               <>
                 <ChevronDown className="size-3" aria-hidden="true" />
-                <span>Show less</span>
+                <span>{showLessLabel}</span>
               </>
             ) : (
               <>
                 <ChevronRight className="size-3" aria-hidden="true" />
-                <span>Show all ({lineCount} lines)</span>
+                <span>{showAllLabel}</span>
               </>
             )}
           </Button>
@@ -266,6 +318,7 @@ export function OrchInputAttributionCard({
       </div>
       <div
         data-testid="orch-input-body"
+        data-native-chat-quote-source=""
         className="whitespace-pre-wrap break-words text-[13px] leading-relaxed"
       >
         {shownText}

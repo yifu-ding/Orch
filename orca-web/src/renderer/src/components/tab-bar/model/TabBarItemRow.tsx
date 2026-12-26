@@ -4,6 +4,7 @@ import type { GitFileStatus } from '../../../../../shared/git/status/git-status-
 import type { OpenFile } from '../../../store/slices/editor/types/open-file'
 import SortableTab from '../terminal-tabs/SortableTab'
 import TerminalSortableTab from '../terminal-tabs/TerminalSortableTab'
+import { parseOrchCenterViewEntityId } from '@/web/orch-ui/orch-tab-actions'
 import EditorFileTab from '../editor-tabs/EditorFileTab'
 import BrowserTab from '../browser-tabs/BrowserTab'
 import type { DropIndicator } from '../strip/drop-indicator'
@@ -384,10 +385,19 @@ function TabBarItemRow({
     }
     return <EditorFileTab {...fileTabProps} file={simulatorFile} onMakePermanent={() => {}} />
   }
+  const orchCenterView = effectiveItem.data.filePath?.startsWith('orch-view::')
+    ? parseOrchCenterViewEntityId(effectiveItem.data.filePath)
+    : null
+  const resolvedEditorFile = orchCenterView
+    ? {
+        ...effectiveItem.data,
+        relativePath: t(`orch.tabBar.${orchCenterView.kind}`, orchCenterView.title)
+      }
+    : effectiveItem.data
   return (
     <EditorFileTab
       {...fileTabProps}
-      file={effectiveItem.data}
+      file={resolvedEditorFile}
       onMakePermanent={() =>
         actions.makePreviewFilePermanent(effectiveItem.data.id, effectiveItem.data.tabId)
       }

@@ -48,11 +48,12 @@ export function OrchContextCompactionCard(): React.JSX.Element {
   const parsedThreshold = Number(thresholdPct)
   const parsedIdleMinutes = Number(idleMinutes)
   const valid =
+    !!activeProjectId && thresholdPct.trim() !== '' && idleMinutes.trim() !== '' &&
     Number.isFinite(parsedThreshold) &&
     parsedThreshold >= 0 &&
     parsedThreshold <= 100 &&
     Number.isFinite(parsedIdleMinutes) &&
-    parsedIdleMinutes >= 0
+    parsedIdleMinutes >= 0 && parsedIdleMinutes <= 1440
 
   const dirty =
     parsedThreshold !== serverThreshold || parsedIdleMinutes !== serverIdleMinutes
@@ -157,7 +158,7 @@ export function OrchContextCompactionCard(): React.JSX.Element {
               className="w-20 text-right tabular-nums"
               density="compact"
             />
-            <span className="text-xs text-muted-foreground">min</span>
+            <span className="text-xs text-muted-foreground">{t('orch.terms.minutes', 'min')}</span>
           </div>
         }
       />
@@ -169,7 +170,7 @@ export function OrchContextCompactionCard(): React.JSX.Element {
                 feedback.tone === 'error' ? 'text-destructive' : 'text-muted-foreground'
               }
             >
-              {feedback.text}
+              {feedback.tone === 'ok' ? t('orch.settings.compaction.saved', 'Context and compaction settings saved.') : feedback.text}
             </span>
           ) : (
             <span className="text-muted-foreground">

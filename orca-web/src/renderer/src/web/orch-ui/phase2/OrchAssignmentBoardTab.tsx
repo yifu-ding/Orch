@@ -38,11 +38,11 @@ type BoardAction =
   | (Move & { action: 'move'; target_id: string; mode: MoveMode })
 
 // The shared catalog is outside this module. Supply localized defaults for new Orch keys.
-export function useBoardTranslation() {
+export function useBoardTranslation(scope = 'board') {
   const translate = useTranslate()
   const chinese = getUiLanguageTag()?.startsWith('zh')
   return (key: string, english: string, zh: string) =>
-    translate('orch.assignmentBoard.' + key, chinese ? zh : english)
+    translate('orch.' + scope + '.' + key, chinese ? zh : english)
 }
 
 const WIDTH = 308
@@ -181,9 +181,10 @@ function ProjectBoard({
     const labels: Record<string, string> = {
       current: '进行中', active: '活跃', in_progress: '进行中', running: '运行中',
       pending: '待开始', queued: '排队中', done: '已完成', completed: '已完成',
-      passed: '已通过', failed: '失败', blocked: '受阻', 'in-progress': '进行中'
+      passed: '已通过', failed: '失败', blocked: '受阻', cancelled: '已取消', paused: '已暂停', review: '评审', 'in-progress': '进行中'
     }
-    return t('status.' + status, status, labels[status] ?? '其他')
+    if (!labels[status]) return t('other', 'Other', '其他')
+    return t('states.' + status, status.replaceAll('_', ' '), labels[status])
   }
   const modes = {
     before: t('before', 'before', '之前'),
@@ -195,7 +196,7 @@ function ProjectBoard({
   const [preview, setPreview] = useState<{ revision: string; graph: Graph }>()
   const [draft, setDraft] = useState<Draft>()
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState<((translate: ReturnType<typeof useBoardTranslation>) => string) | null>(null)
   const [loadFailed, setLoadFailed] = useState(false)
 
   useEffect(() => {
@@ -235,7 +236,7 @@ function ProjectBoard({
     setDetailsId('')
     setNotifyManager(false)
     setMoving(undefined)
-    setError('')
+    setError(null)
     setDraft({
       id: item?.id,
       title: item?.title ?? '',
@@ -246,14 +247,14 @@ function ProjectBoard({
 
   function closeEditor() {
     setDraft(undefined)
-    setError('')
+    setError(null)
   }
 
   async function refreshConflict() {
     setPreview(undefined)
     const refreshed = await refreshOrchProjectState(projectId)
     if (refreshed === null) {
-      setError(t('refreshError', 'Board changed. Could not refresh the board. Reload to continue.', '任务板已更改，刷新失败。请重新加载。'))
+      setError(() => t => t('refreshError', 'Board changed. Could not refresh the board. Reload to continue.', '任务板已更改，刷新失败。请重新加载。'))
       return
     }
     if (draft) {
@@ -261,21 +262,21 @@ function ProjectBoard({
       const latest = refreshed.work_board as WorkBoard | undefined
       const current = draft.id ? latest?.items[draft.id] : undefined
       if (draft.id && (!current || current.status === 'dropped')) {
-        setError(t('removed', 'This assignment was removed. Copy your draft before closing.', '任务已移除，请在关闭前复制草稿。'))
+        setError(() => t => t('removed', 'This assignment was removed. Copy your draft before closing.', '任务已移除，请在关闭前复制草稿。'))
         return
       }
       setDraft({ ...draft, flow_revision: latest?.flow_revision })
       const summary = current ? [current.title, current.description].filter(Boolean).join(' — ') : ''
-      setError(t('review', 'Board changed. Review your draft before saving again.', '任务板已更新，请核对草稿后重新保存。') + (summary ? ' · ' + summary : ''))
+      setError(() => t => t('review', 'Board changed. Review your draft before saving again.', '任务板已更新，请核对草稿后重新保存。') + (summary ? ' · ' + summary : ''))
     } else {
-      setError(t('retryFlow', 'Board changed. Review the refreshed flow and retry.', '任务板已更新，请核对流程后重试。'))
+      setError(() => t => t('retryFlow', 'Board changed. Review the refreshed flow and retry.', '任务板已更新，请核对流程后重试。'))
     }
   }
 
   async function submit(body: BoardAction) {
     if (busy) return
     setBusy(true)
-    setError('')
+    setError(null)
     setMoving(undefined)
     try {
       if ((body.flow_revision ?? '') !== revision) {
@@ -291,17 +292,17 @@ function ProjectBoard({
             text: t('created', 'New assignment created on Assignment Board: ', '任务板已创建新任务：') + body.title
           }, projectId)
         } catch (error) {
-          setError(t('notifyError', 'Assignment saved. Could not notify Manager. ' + String(error), '任务已保存，但未能通知管理者。'))
+          setError(() => t => t('notifyError', 'Assignment saved. Could not notify Manager. ' + String(error), '任务已保存，但未能通知管理者。'))
         }
       }
       if ((await refreshOrchProjectState(projectId)) === null) {
-        setError(t('refreshSaved', 'Saved. Could not refresh the board. Reload to continue.', '已保存，刷新失败。请重新加载。'))
+        setError(() => t => t('refreshSaved', 'Saved. Could not refresh the board. Reload to continue.', '已保存，刷新失败。请重新加载。'))
       }
     } catch (err) {
       if (err instanceof OrchHttpError && (err.status === 409 || /stale|flow_revision/i.test(err.message))) {
         await refreshConflict()
       } else {
-        setError(t('saveError', err instanceof Error ? err.message : String(err), '无法保存任务，请重试。'))
+        setError(() => t => t('saveError', err instanceof Error ? err.message : String(err), '无法保存任务，请重试。'))
       }
     } finally {
       setBusy(false)
@@ -312,13 +313,18 @@ function ProjectBoard({
   function place(target: string, mode: MoveMode) {
     if (!moving || busy || moving.id === target) return
     if (moving.flow_revision === revision) {
-      setPreview({ revision, graph: moveStage(ids, after, moving.id, target, mode) })
+      try {
+        setPreview({ revision, graph: moveStage(ids, after, moving.id, target, mode) })
+      } catch {
+        setError(() => t => t('invalidMove', 'Invalid move. Check dependencies.', '移动无效，请检查依赖项。'))
+        return
+      }
     }
     void submit({ action: 'move', ...moving, target_id: target, mode })
   }
 
   const alert = error && (
-    <p role="alert" className="px-3 py-2 text-xs wrap-anywhere text-destructive">{error}</p>
+    <p role="alert" className="px-3 py-2 text-xs wrap-anywhere text-destructive">{error(t)}</p>
   )
 
   return (
@@ -363,12 +369,18 @@ function ProjectBoard({
                 {details.description || t('noDescription', 'No description', '暂无描述')}
               </DialogDescription>
             </DialogHeader>
-            <div className="grid gap-2 text-sm">
-              <p>{t('status', 'Status', '状态')} · {statusText(details.status)}</p>
-              <p>{t('workers', 'Workers', '执行者')} · {details.assignees?.join(', ') || '—'}</p>
-              <p>{t('dependencies', 'Dependencies', '依赖项')} · {after[details.id]?.map(id =>
-                [id, cards[id]?.title].join(' · ')).join(', ') || '—'}</p>
-            </div>
+            <dl className="grid grid-cols-[auto_1fr] items-center gap-3 text-sm [&_dt]:text-muted-foreground">
+              <dt>{t('status', 'Status', '状态')}</dt>
+              <dd><Badge variant={statusVariant(details.status || 'pending')}>{statusText(details.status)}</Badge></dd>
+              <dt>{t('workers', 'Workers', '执行者')}</dt>
+              <dd className="flex flex-wrap gap-1">{details.assignees?.length ? details.assignees.map(id =>
+                <Button key={id} size="xs" variant="outline" className="rounded-full" disabled={!onOpenAgentChat}
+                  onClick={() => { setDetailsId(''); onOpenAgentChat?.(id) }}>{id}</Button>) : t('none', 'None', '无')}</dd>
+              <dt className={after[details.id]?.length === 1 ? 'sr-only' : ''}>{t('dependencies', 'Dependencies', '依赖项')}</dt>
+              <dd className="flex min-w-0 flex-wrap gap-1">{after[details.id]?.length ? after[details.id].map(id =>
+                <Button key={id} size="xs" variant="secondary" disabled={!cards[id]} className="h-auto max-w-full whitespace-normal text-left"
+                  onClick={() => setDetailsId(id)}>{[after[details.id]?.length === 1 && t('dependencies', 'Dependencies', '依赖项'), id, cards[id]?.title].filter(Boolean).join(' · ')}</Button>) : t('none', 'None', '无')}</dd>
+            </dl>
             <DialogFooter>
               <Button variant="outline" disabled={!onOpenRubric} onClick={() => {
                 setDetailsId('')
@@ -441,7 +453,7 @@ function ProjectBoard({
             const selected = moving?.id === id
             function start() {
               setMoving({ id, flow_revision: revision })
-              setError('')
+              setError(null)
             }
             return (
               <Card
@@ -538,7 +550,7 @@ function ProjectBoard({
                           place(id, mode)
                         }}
                       >
-                        {mode}
+                        {modes[mode]}
                       </Button>
                     ))}
                   </div>

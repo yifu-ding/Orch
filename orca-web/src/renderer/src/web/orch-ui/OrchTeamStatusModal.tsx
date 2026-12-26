@@ -22,7 +22,8 @@ import {
   DialogTitle
 } from '@/components/ui/dialog'
 import { cn } from '@/lib/class-names'
-import { useTranslate } from '@/i18n/use-translate'
+import { getUiLanguageTag } from '@/i18n/i18n'
+import { useTranslate, type Translate } from '@/i18n/use-translate'
 import {
   refreshOrchProjectState,
   useOrchHubStore,
@@ -32,6 +33,7 @@ import {
   agentIsBusy,
   groupAndSortOrchRoster,
   openJobIds,
+  stripOrchMarkdown,
   waitingForJob,
   type OrchRosterMember
 } from '../orch-bridge/orch-roster'
@@ -56,13 +58,21 @@ export type OrchTeamStatusModalProps = {
   projectId?: string
 }
 
+function isZhLocale(): boolean {
+  return getUiLanguageTag().toLowerCase().startsWith('zh')
+}
+
+function tr(t: Translate, key: string, en: string, zh: string): string {
+  return t(key, isZhLocale() ? zh : en)
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function cleanText(value: unknown, maxLen = 280): string | null {
   if (typeof value !== 'string') return null
-  const normalized = value.replace(/\s+/g, ' ').trim()
+  const normalized = stripOrchMarkdown(value)
   if (!normalized) return null
   return normalized.length > maxLen ? `${normalized.slice(0, maxLen - 1)}…` : normalized
 }
@@ -75,14 +85,18 @@ function extractTextField(raw: unknown): string | null {
     cleanText(raw.summary, 200) ??
     cleanText(raw.description, 200) ??
     cleanText(raw.body, 200) ??
-    cleanText(raw.text, 200)
+    cleanText(raw.text, 200) ??
+    cleanText(raw.line, 200)
   if (title && summary && !summary.toLowerCase().startsWith(title.toLowerCase())) {
     return `${title} — ${summary}`
   }
   return title ?? summary
 }
 
-function collectWorkItems(snapshot: Record<string, unknown> | undefined): Record<string, unknown>[] {
+const DONE_STATUSES = new Set(['done', 'completed', 'passed', 'archived'])
+const ACTIVE_STATUSES = new Set(['current', 'in_progress', 'active', 'running', 'working', 'review', 'blocked'])
+
+function collectAllWorkItems(snapshot: Record<string, unknown> | undefined): Record<string, unknown>[] {
   if (!snapshot) return []
   const workBoard = isRecord(snapshot.work_board) ? snapshot.work_board : undefined
   const raw = workBoard?.items ?? snapshot.assignments
@@ -97,18 +111,122 @@ function collectWorkItems(snapshot: Record<string, unknown> | undefined): Record
   return []
 }
 
-const DONE_STATUSES = new Set(['done', 'completed', 'passed', 'archived'])
-const ACTIVE_STATUSES = new Set(['in_progress', 'active', 'running', 'working', 'review'])
+function collectWorkItems(snapshot: Record<string, unknown> | undefined): Record<string, unknown>[] {
+  return collectAllWorkItems(snapshot).filter((item) => {
+    const status = String(item.status || '').toLowerCase()
+    return !DONE_STATUSES.has(status) && status !== 'dropped'
+  })
+}
+
+function extractGoalHeadline(goalRaw: unknown): string | null {
+  if (typeof goalRaw !== 'string') return null
+  for (const rawLine of goalRaw.split(/\r?\n/)) {
+    const trimmed = rawLine.trim()
+    if (!trimmed) continue
+    // Skip pure markdown divider lines or bare top-level generic headers
+    if (/^[-*_]{3,}$/.test(trimmed)) continue
+    if (/^#+\s*(?:goal|project\s+goal|目标|项目目标)\s*$/i.test(trimmed)) continue
+    const cleaned = cleanText(trimmed, 100)
+    if (cleaned) return cleaned
+  }
+  return null
+}
+
+function buildManagerCoordinatorSummary(
+  snapshot: Record<string, unknown> | undefined,
+  projectGoal?: string
+): string {
+  const zh = isZhLocale()
+  const run = isRecord(snapshot?.run) ? snapshot.run : undefined
+  const goalHead =
+    extractGoalHeadline(projectGoal) ??
+    extractGoalHeadline(run?.goal) ??
+    extractGoalHeadline(snapshot?.goal)
+
+  const milestoneBoard = isRecord(snapshot?.milestone_board) ? snapshot.milestone_board : undefined
+  const rawMilestones = milestoneBoard?.milestones ?? snapshot?.milestones
+  const milestones: Record<string, unknown>[] = Array.isArray(rawMilestones)
+    ? rawMilestones.filter(isRecord)
+    : isRecord(rawMilestones)
+      ? Object.values(rawMilestones).filter(isRecord)
+      : []
+  const currentMilestone = milestones.find((m) =>
+    ['current', 'in_progress', 'active'].includes(String(m.status || '').toLowerCase())
+  )
+  const milestoneTitle = currentMilestone ? cleanText(currentMilestone.title, 70) : null
+
+  const allItems = collectAllWorkItems(snapshot).filter(
+    (item) => String(item.status || '').toLowerCase() !== 'dropped'
+  )
+  const total = allItems.length
+  const doneCount = allItems.filter((item) =>
+    DONE_STATUSES.has(String(item.status || '').toLowerCase())
+  ).length
+  const activeCount = total - doneCount
+
+  const parts: string[] = []
+  if (goalHead) parts.push(goalHead)
+  if (milestoneTitle && (!goalHead || !goalHead.toLowerCase().includes(milestoneTitle.toLowerCase()))) {
+    parts.push(zh ? `里程碑：${milestoneTitle}` : `Milestone: ${milestoneTitle}`)
+  }
+  if (total > 0) {
+    parts.push(
+      zh
+        ? `${activeCount} 进行中 · ${doneCount}/${total} 已完成`
+        : `${activeCount} active · ${doneCount}/${total} done`
+    )
+  }
+  if (parts.length > 0) {
+    const joined = parts.join(' · ')
+    return joined.length > 160 ? `${joined.slice(0, 159)}…` : joined
+  }
+  return zh ? '协调项目运行' : 'Coordinating project run'
+}
+
+function standingDutySummary(role: string): string | null {
+  const zh = isZhLocale()
+  switch (role.toLowerCase()) {
+    case 'monitor':
+      return zh
+        ? '监控活跃执行者与后台任务'
+        : 'Standing watch over active workers & background jobs'
+    case 'fixer':
+      return zh
+        ? '按需故障排查与运行时修复'
+        : 'On-demand troubleshooting & runtime repair'
+    case 'auditor':
+      return zh
+        ? '独立进度与评审标准合规审计'
+        : 'Independent progress & rubric compliance audit'
+    default:
+      return null
+  }
+}
+
+function normalizeForDedup(text: string | null | undefined): string {
+  if (!text) return ''
+  return stripOrchMarkdown(text)
+    .replace(/(?:\.{2,3}|…)+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+}
 
 /**
- * Resolve a clean, human-readable Assignment Summary for an agent without leaking model names or raw status.md dumps.
+ * Resolve a clean, human-readable Assignment Summary for an agent without leaking model names,
+ * raw status.md dumps, or falling back to chat output reports (`last_report` / `summary_phrase`).
  */
 export function resolveAgentAssignmentSummary(
   member: OrchRosterMember & { assignment_summary?: string },
-  snapshot: Record<string, unknown> | undefined
+  snapshot: Record<string, unknown> | undefined,
+  projectGoal?: string
 ): string | null {
-  // Match assigned work_board cards (prefer active / non-done cards).
-  const cards = collectWorkItems(snapshot).filter((card) => {
+  const role = (member.role || 'worker').toLowerCase()
+  const zh = isZhLocale()
+
+  // Match active (non-done, non-dropped) assigned work_board cards.
+  const activeCards = collectWorkItems(snapshot)
+  const cards = activeCards.filter((card) => {
     const assignees = Array.isArray(card.assignees)
       ? card.assignees.filter((a): a is string => typeof a === 'string')
       : typeof card.assignee === 'string'
@@ -121,7 +239,7 @@ export function resolveAgentAssignmentSummary(
     const sorted = cards.slice().sort((a, b) => {
       const sa = String(a.status || '').toLowerCase()
       const sb = String(b.status || '').toLowerCase()
-      const rank = (s: string) => (ACTIVE_STATUSES.has(s) ? 0 : DONE_STATUSES.has(s) ? 2 : 1)
+      const rank = (s: string) => (ACTIVE_STATUSES.has(s) ? 0 : 1)
       return rank(sa) - rank(sb)
     })
     return extractTextField(sorted[0])
@@ -153,37 +271,53 @@ export function resolveAgentAssignmentSummary(
 
   if (bestCardSummary) return bestCardSummary
 
-  const turnsMap = isRecord(snapshot?.turns) ? snapshot.turns : undefined
-  const rawTurnVal = turnsMap?.[member.id]
-  const rawTurn = isRecord(rawTurnVal) ? rawTurnVal : undefined
-  if (rawTurn) {
-    const reply = isRecord(rawTurn.reply) ? rawTurn.reply : undefined
-    const splitSummary = isRecord(reply?.split_summary) ? reply.split_summary : undefined
-    const fromTurn =
-      extractTextField(rawTurn.assignment) ??
-      extractTextField(rawTurn.input) ??
-      cleanText(splitSummary?.sentence) ??
-      cleanText(splitSummary?.phrase)
-    if (fromTurn) return fromTurn
+  // Role-specific truthful fallbacks (never fall back to reply/split_summary/summary_phrase!)
+  if (role === 'manager') {
+    return buildManagerCoordinatorSummary(snapshot, projectGoal)
   }
 
-  const fromAgentLastInput = rawAgent
-    ? extractTextField(rawAgent.last_input) ??
-      extractTextField(isRecord(rawAgent.summary) ? rawAgent.summary.sentence : undefined)
-    : null
-  if (fromAgentLastInput) return fromAgentLastInput
+  if (role === 'critic') {
+    const activeReviews = isRecord(snapshot?.active_reviews) ? snapshot.active_reviews : undefined
+    const rev = isRecord(activeReviews?.[member.id]) ? (activeReviews?.[member.id] as Record<string, unknown>) : undefined
+    const revWorker = typeof rev?.worker === 'string' && rev.worker.trim() ? rev.worker.trim() : member.paired_with
+    if (rev && (rev.active === true || agentIsBusy(member)) && revWorker) {
+      return zh ? `评审 ${revWorker}` : `Reviewing ${revWorker}`
+    }
+    if (member.paired_with) {
+      const reviewCard = activeCards.find((card) => {
+        const st = String(card.status || '').toLowerCase()
+        const assignees = Array.isArray(card.assignees)
+          ? card.assignees.filter((a): a is string => typeof a === 'string')
+          : []
+        return st === 'review' && assignees.includes(member.paired_with)
+      })
+      const reviewTitle = reviewCard ? cleanText(reviewCard.title, 120) : null
+      if (reviewTitle) {
+        return zh ? `评审 ${reviewTitle}` : `Reviewing ${reviewTitle}`
+      }
+    }
+    return null
+  }
 
-  return cleanText(member.summary_phrase)
+  const duty = standingDutySummary(role)
+  if (duty) return duty
+
+  return null
 }
 
-function roleBadgeLabel(member: OrchRosterMember): string {
+function roleBadgeLabel(member: OrchRosterMember, t: Translate): string {
   const role = (member.role || 'worker').toLowerCase()
-  if (role === 'manager') return 'Manager'
+  if (role === 'manager') return tr(t, 'orch.roles.manager', 'Manager', '管理者')
   if (role === 'worker') {
-    const tier = (member.tier || '').toLowerCase() === 'deep' ? 'Deep' : 'Fast'
-    return `Worker · ${tier}`
+    const isDeep = (member.tier || '').toLowerCase() === 'deep'
+    return isDeep
+      ? tr(t, 'orch.roles.workerDeep', 'Worker · Deep', '执行者 · 深度')
+      : tr(t, 'orch.roles.workerFast', 'Worker · Fast', '执行者 · 快速')
   }
-  if (role === 'critic') return 'Critic'
+  if (role === 'critic') return tr(t, 'orch.roles.critic', 'Critic', '评审者')
+  if (role === 'monitor') return tr(t, 'orch.roles.monitor', 'Monitor', '监控')
+  if (role === 'fixer') return tr(t, 'orch.roles.fixer', 'Fixer', '修复')
+  if (role === 'auditor') return tr(t, 'orch.roles.auditor', 'Auditor', '审计')
   return role.charAt(0).toUpperCase() + role.slice(1)
 }
 
@@ -201,50 +335,88 @@ function roleDotColor(role: string): string {
 }
 
 type StatusPresentation = {
+  kind: 'stopped' | 'failed' | 'needs_you' | 'waiting_job' | 'working' | 'idle'
   label: string
   variant: 'success' | 'warning' | 'destructive' | 'compactMuted' | 'secondary'
   pulse?: boolean
 }
 
-function resolveStatusPresentation(member: OrchRosterMember): StatusPresentation {
+function resolveStatusPresentation(member: OrchRosterMember, t: Translate): StatusPresentation {
   const status = (member.status || 'idle').toLowerCase()
   if (member.stopped_by_user || status === 'stopped') {
-    return { label: 'Stopped', variant: 'compactMuted' }
+    return {
+      kind: 'stopped',
+      label: tr(t, 'orch.status.stopped', 'Stopped', '已停止'),
+      variant: 'compactMuted'
+    }
   }
   if (['error', 'failed', 'crashed', 'dead'].includes(status)) {
-    return { label: 'Failed', variant: 'destructive' }
+    return {
+      kind: 'failed',
+      label: tr(t, 'orch.status.failed', 'Failed', '失败'),
+      variant: 'destructive'
+    }
   }
   if (member.pending_question) {
-    return { label: 'Needs you', variant: 'warning' }
+    return {
+      kind: 'needs_you',
+      label: tr(t, 'orch.status.needsYou', 'Needs you', '需要您处理'),
+      variant: 'warning'
+    }
   }
   if (waitingForJob(member)) {
-    return { label: 'Waiting · Job', variant: 'warning' }
+    return {
+      kind: 'waiting_job',
+      label: tr(t, 'orch.status.waitingJob', 'Waiting · Job', '等待任务'),
+      variant: 'warning'
+    }
   }
   if (['writing', 'running', 'working', 'busy', 'switching'].includes(status)) {
-    return { label: 'Working', variant: 'success', pulse: true }
+    return {
+      kind: 'working',
+      label: tr(t, 'orch.status.working', 'Working', '工作中'),
+      variant: 'success',
+      pulse: true
+    }
   }
-  return { label: 'Idle', variant: 'compactMuted' }
+  return {
+    kind: 'idle',
+    label: tr(t, 'orch.status.idle', 'Idle', '空闲'),
+    variant: 'compactMuted'
+  }
 }
 
 function AgentStatusRow({
   member,
   assignmentSummary,
   indented = false,
-  onOpenChat
+  onOpenChat,
+  t
 }: {
   member: OrchRosterMember
   assignmentSummary: string | null
   indented?: boolean
   onOpenChat: (member: OrchRosterMember) => void
+  t: Translate
 }): React.JSX.Element {
-  const status = resolveStatusPresentation(member)
+  const zh = isZhLocale()
+  const status = resolveStatusPresentation(member, t)
   const jobs = openJobIds(member)
-  const secondaryPhrase =
-    member.summary_phrase &&
-    assignmentSummary &&
-    member.summary_phrase.trim() !== assignmentSummary.trim()
-      ? member.summary_phrase.trim()
-      : null
+  const isSupportRole = member.group === 'support' || ['monitor', 'fixer', 'auditor'].includes((member.role || '').toLowerCase())
+
+  const rawSecondary = cleanText(member.last_report || member.summary_phrase || '', 220)
+  const normAssign = normalizeForDedup(assignmentSummary)
+  const normSecondary = normalizeForDedup(rawSecondary)
+  const isDuplicateReport =
+    Boolean(normAssign && normSecondary) &&
+    (normSecondary === normAssign ||
+      normAssign.startsWith(normSecondary) ||
+      normSecondary.startsWith(normAssign))
+  const secondaryPhrase = rawSecondary && !isDuplicateReport ? rawSecondary : null
+
+  const fieldLabel = isSupportRole
+    ? tr(t, 'orch.teamStatus.duty', 'Duty', '职责')
+    : tr(t, 'orch.teamStatus.assignment', 'Assignment', '任务')
 
   return (
     <button
@@ -271,11 +443,11 @@ function AgentStatusRow({
           </span>
         </span>
         <Badge variant="compactOutline" className="text-[10px]">
-          {roleBadgeLabel(member)}
+          {roleBadgeLabel(member, t)}
         </Badge>
         {member.role === 'critic' && member.paired_with ? (
           <span className="text-[11px] text-muted-foreground">
-            paired with {member.paired_with}
+            {zh ? `配对 ${member.paired_with}` : `paired with ${member.paired_with}`}
           </span>
         ) : null}
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
@@ -288,13 +460,19 @@ function AgentStatusRow({
           {jobs.length > 0 ? (
             <Badge variant="compactWarning" className="gap-1 text-[10px]">
               <Briefcase className="size-2.5" aria-hidden />
-              <span>{jobs.length === 1 ? jobs[0] : `${jobs.length} jobs`}</span>
+              <span>
+                {jobs.length === 1
+                  ? jobs[0]
+                  : zh
+                    ? `${jobs.length} 个任务`
+                    : `${jobs.length} jobs`}
+              </span>
             </Badge>
           ) : null}
           <Badge variant={status.variant} className="text-[11px]">
-            {status.label === 'Needs you' ? (
+            {status.kind === 'needs_you' ? (
               <CircleHelp className="size-3" aria-hidden />
-            ) : status.label === 'Failed' ? (
+            ) : status.kind === 'failed' ? (
               <AlertCircle className="size-3" aria-hidden />
             ) : null}
             {status.label}
@@ -308,7 +486,7 @@ function AgentStatusRow({
 
       <div className="flex items-start gap-2 pl-4">
         <span className="shrink-0 pt-0.5 text-[10px] font-semibold tracking-wide text-muted-foreground uppercase">
-          Assignment
+          {fieldLabel}
         </span>
         <p
           data-orch-assignment-summary={member.id}
@@ -317,12 +495,16 @@ function AgentStatusRow({
             assignmentSummary ? 'text-foreground/90' : 'italic text-muted-foreground'
           )}
         >
-          {assignmentSummary ?? 'No active assignment'}
+          {assignmentSummary ??
+            tr(t, 'orch.teamStatus.noActiveAssignment', 'No active assignment', '暂无活动任务')}
         </p>
       </div>
 
       {secondaryPhrase ? (
-        <div className="flex items-center gap-1.5 pl-4 text-[11px] text-muted-foreground">
+        <div
+          data-orch-last-report={member.id}
+          className="flex items-center gap-1.5 pl-4 text-[11px] text-muted-foreground"
+        >
           <Clock className="size-3 shrink-0" aria-hidden />
           <span className="min-w-0 truncate">{secondaryPhrase}</span>
         </div>
@@ -338,6 +520,7 @@ export function OrchTeamStatusModal({
   projectId: propProjectId
 }: OrchTeamStatusModalProps = {}): React.JSX.Element {
   const t = useTranslate()
+  const zh = isZhLocale()
   const { activeProject, activeProjectId, projects, stateSnapshotsByProject } = useOrchHubStore()
   const [internalOpen, setInternalOpen] = useState(false)
   const [eventProjectId, setEventProjectId] = useState<string | undefined>(undefined)
@@ -431,6 +614,10 @@ export function OrchTeamStatusModal({
     [project, setOpen]
   )
 
+  const managerHeading = tr(t, 'orch.teamStatus.manager', 'Manager', '管理者')
+  const workersHeading = tr(t, 'orch.teamStatus.workersAndCritics', 'Workers & Critics', '执行者与评审者')
+  const supportHeading = tr(t, 'orch.teamStatus.support', 'Support', '支持角色')
+
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent
@@ -441,7 +628,7 @@ export function OrchTeamStatusModal({
           <div className="flex flex-wrap items-center gap-2">
             <Users className="size-4 text-muted-foreground" aria-hidden />
             <DialogTitle className="text-base font-semibold">
-              {t('orch.teamStatus.title', 'Team Status')}
+              {tr(t, 'orch.teamStatus.title', 'Team Status', '团队状态')}
             </DialogTitle>
             {project?.name ? (
               <Badge variant="compactOutline">{project.name}</Badge>
@@ -452,16 +639,20 @@ export function OrchTeamStatusModal({
               ) : (
                 <Play className="size-2.5" aria-hidden />
               )}
-              {runMeta.paused ? 'Paused' : 'Running'}
+              {runMeta.paused
+                ? tr(t, 'orch.status.paused', 'Paused', '已暂停')
+                : tr(t, 'orch.status.running', 'Running', '运行中')}
             </Badge>
             {runMeta.night ? (
               <Badge variant="secondary" className="gap-1">
                 <Moon className="size-2.5" aria-hidden />
-                Night Mode
+                {tr(t, 'orch.runMode.night', 'Night Mode', '夜间模式')}
               </Badge>
             ) : null}
             {runMeta.inDiscussion ? (
-              <Badge variant="warning">Discussion Mode</Badge>
+              <Badge variant="warning">
+                {tr(t, 'orch.runMode.discussion', 'Discussion Mode', '讨论模式')}
+              </Badge>
             ) : null}
             <Button
               type="button"
@@ -472,13 +663,15 @@ export function OrchTeamStatusModal({
               onClick={() => void handleRefresh()}
             >
               <RefreshCw className={cn('size-3', refreshing && 'animate-spin')} />
-              {t('orch.teamStatus.refresh', 'Refresh')}
+              {tr(t, 'orch.teamStatus.refresh', 'Refresh', '刷新')}
             </Button>
           </div>
           <DialogDescription className="text-xs text-muted-foreground">
             {runMeta.totalCount === 0
-              ? t('orch.teamStatus.emptyRoster', 'No active agents in this project.')
-              : `${runMeta.totalCount} agents · ${runMeta.workingCount} working · ${runMeta.waitingCount} waiting · Click an agent to open its chat.`}
+              ? tr(t, 'orch.teamStatus.emptyRoster', 'No active agents in this project.', '当前项目暂无活跃智能体。')
+              : zh
+                ? `${runMeta.totalCount} 个智能体 · ${runMeta.workingCount} 个工作中 · ${runMeta.waitingCount} 个等待中 · 点击智能体打开对话。`
+                : `${runMeta.totalCount} agents · ${runMeta.workingCount} working · ${runMeta.waitingCount} waiting · Click an agent to open its chat.`}
           </DialogDescription>
         </DialogHeader>
 
@@ -487,29 +680,32 @@ export function OrchTeamStatusModal({
             <div className="flex flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-border py-10 text-center">
               <Users className="size-5 text-muted-foreground" aria-hidden />
               <p className="text-sm font-medium text-foreground">
-                {t('orch.teamStatus.noAgents', 'No active team members')}
+                {tr(t, 'orch.teamStatus.noAgents', 'No active team members', '暂无活跃团队成员')}
               </p>
               <p className="text-xs text-muted-foreground">
-                {t(
+                {tr(
+                  t,
                   'orch.teamStatus.noAgentsHint',
-                  'Use + Add Agent in the Team Roster to spin up workers or critics.'
+                  'Use + Add Agent in the Team Roster to spin up workers or critics.',
+                  '使用团队列表中的 + 添加智能体 来启动执行者或评审者。'
                 )}
               </p>
             </div>
           ) : (
             <>
               {grouped.manager.length > 0 ? (
-                <section aria-label="Manager" className="space-y-2">
+                <section aria-label={managerHeading} className="space-y-2">
                   <h3 className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-                    Manager
+                    {managerHeading}
                   </h3>
                   <div className="space-y-2">
                     {grouped.manager.map((member) => (
                       <AgentStatusRow
                         key={member.id}
                         member={member}
-                        assignmentSummary={resolveAgentAssignmentSummary(member, snapshot)}
+                        assignmentSummary={resolveAgentAssignmentSummary(member, snapshot, project?.goal)}
                         onOpenChat={handleOpenChat}
+                        t={t}
                       />
                     ))}
                   </div>
@@ -517,9 +713,9 @@ export function OrchTeamStatusModal({
               ) : null}
 
               {grouped.workerPairs.length > 0 ? (
-                <section aria-label="Workers and Critics" className="space-y-2">
+                <section aria-label={workersHeading} className="space-y-2">
                   <h3 className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-                    Workers &amp; Critics
+                    {workersHeading}
                   </h3>
                   <div className="space-y-2">
                     {grouped.workerPairs.map((pair, idx) => (
@@ -530,16 +726,18 @@ export function OrchTeamStatusModal({
                         {pair.worker ? (
                           <AgentStatusRow
                             member={pair.worker}
-                            assignmentSummary={resolveAgentAssignmentSummary(pair.worker, snapshot)}
+                            assignmentSummary={resolveAgentAssignmentSummary(pair.worker, snapshot, project?.goal)}
                             onOpenChat={handleOpenChat}
+                            t={t}
                           />
                         ) : null}
                         {pair.critic ? (
                           <AgentStatusRow
                             member={pair.critic}
-                            assignmentSummary={resolveAgentAssignmentSummary(pair.critic, snapshot)}
+                            assignmentSummary={resolveAgentAssignmentSummary(pair.critic, snapshot, project?.goal)}
                             indented={Boolean(pair.worker)}
                             onOpenChat={handleOpenChat}
+                            t={t}
                           />
                         ) : null}
                       </div>
@@ -549,17 +747,18 @@ export function OrchTeamStatusModal({
               ) : null}
 
               {grouped.support.length > 0 ? (
-                <section aria-label="Support" className="space-y-2">
+                <section aria-label={supportHeading} className="space-y-2">
                   <h3 className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-                    Support
+                    {supportHeading}
                   </h3>
                   <div className="space-y-2">
                     {grouped.support.map((member) => (
                       <AgentStatusRow
                         key={member.id}
                         member={member}
-                        assignmentSummary={resolveAgentAssignmentSummary(member, snapshot)}
+                        assignmentSummary={resolveAgentAssignmentSummary(member, snapshot, project?.goal)}
                         onOpenChat={handleOpenChat}
+                        t={t}
                       />
                     ))}
                   </div>

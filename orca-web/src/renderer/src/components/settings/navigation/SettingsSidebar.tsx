@@ -1,3 +1,4 @@
+import { isOrchWeb } from '../orch/is-orch-web'
 import type { KeyboardEvent, RefObject } from 'react'
 import { useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ArrowLeft } from 'lucide-react'
@@ -291,9 +292,13 @@ export function SettingsSidebar({
             <SettingsSidebarPageGroups groups={pageGroups} {...pageNav} />
 
             <div className="space-y-1">
-              <p className="px-3 text-xs font-medium text-worktree-sidebar-foreground/65">
+              <div className="flex items-center justify-between px-3 text-xs font-medium text-worktree-sidebar-foreground/65">
                 {t('auto.components.settings.SettingsSidebar.5c9669ff9c', 'Projects')}
-              </p>
+                {isOrchWeb() && <Button variant="outline" size="xs"
+                  onClick={() => window.dispatchEvent(new CustomEvent('orch:open-add-project'))}>
+                  + {t('orch.projects.add', 'Add')}
+                </Button>}
+              </div>
 
               {projectTree.length > 0 ? (
                 <div className="flex flex-col gap-0.5">

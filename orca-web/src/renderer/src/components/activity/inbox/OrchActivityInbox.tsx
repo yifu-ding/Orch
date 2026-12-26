@@ -2,6 +2,7 @@ import React, { useCallback, useMemo, useState, useSyncExternalStore } from 'rea
 import { createPortal } from 'react-dom'
 import {
   AlertCircle,
+  ArrowRightLeft,
   Bell,
   Briefcase,
   CheckCheck,
@@ -18,6 +19,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Toggle } from '@/components/ui/toggle'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { getUiLanguageTag } from '@/i18n/i18n'
 import { useTranslate } from '@/i18n/use-translate'
 import { useOrchHubStore } from '@/web/orch-bridge/orch-hub-store'
 import {
@@ -66,6 +68,8 @@ function notificationAvatar(item: OrchNotificationItem): React.JSX.Element {
       )
     case 'completion':
       return <CheckCircle2 className="size-3.5 text-emerald-500" aria-hidden />
+    case 'backup':
+      return <ArrowRightLeft className="size-3.5 text-amber-500" aria-hidden />
     default:
       return <Bell className="size-3.5 text-muted-foreground" aria-hidden />
   }
@@ -95,6 +99,7 @@ export function OrchActivityInbox({
   fullPage?: boolean
 }): React.JSX.Element {
   const t = useTranslate()
+  const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
   const hub = useOrchHubStore()
   const marks = useOrchInboxMarks()
   const dispatched = useSyncExternalStore(
@@ -116,7 +121,7 @@ export function OrchActivityInbox({
   const allItems = useMemo(
     () =>
       extractOrchNotifications(hub, dispatched).filter((item) => !marks.clearedIds.has(item.id)),
-    [hub, dispatched, marks.clearedIds]
+    [hub, dispatched, marks.clearedIds, t]
   )
 
   const unreadsOnly = readFilter === 'unread'
@@ -193,10 +198,10 @@ export function OrchActivityInbox({
   }, [setUnreadsOnly])
 
   const statusLabels: Record<ActivityInboxStatusFilter, string> = {
-    all: t('activityInbox.statusAll', 'All'),
-    attention: t('activityInbox.statusAttention', 'Needs you'),
-    done: t('activityInbox.statusDone', 'Done'),
-    failed: t('activityInbox.statusFailed', 'Failed')
+    all: t('activityInbox.statusAll', isZh ? '全部' : 'All'),
+    attention: t('activityInbox.statusAttention', isZh ? '需要您处理' : 'Needs you'),
+    done: t('activityInbox.statusDone', isZh ? '已完成' : 'Done'),
+    failed: t('activityInbox.statusFailed', isZh ? '失败' : 'Failed')
   }
 
   const hasRows = allItems.length > 0
@@ -222,7 +227,11 @@ export function OrchActivityInbox({
             </span>
           ) : null}
           <span role="status" className="sr-only">
-            {visibleItems.length === 1 ? '1 item' : `${visibleItems.length} items`}
+            {isZh
+              ? `${visibleItems.length} 项`
+              : visibleItems.length === 1
+                ? '1 item'
+                : `${visibleItems.length} items`}
           </span>
         </>,
         countTarget
@@ -245,7 +254,7 @@ export function OrchActivityInbox({
           <div className="flex items-center gap-2">
             <Bell className="size-4 text-muted-foreground" aria-hidden />
             <h2 className="text-sm font-semibold text-foreground">
-              {t('appRail.activity', 'Activity')}
+              {t('appRail.activity', isZh ? '活动通知' : 'Activity')}
             </h2>
             {visibleItems.length > 0 ? (
               <span className="text-xs tabular-nums text-muted-foreground">
@@ -261,7 +270,10 @@ export function OrchActivityInbox({
             onClick={handleMarkAllRead}
           >
             <CheckCheck className="size-3.5" />
-            {t('auto.components.activity.ActivityPrototypePage.023ff75afe', 'Mark all read')}
+            {t(
+              'auto.components.activity.ActivityPrototypePage.023ff75afe',
+              isZh ? '全部标为已读' : 'Mark all read'
+            )}
           </Button>
         </div>
       ) : null}
@@ -275,7 +287,9 @@ export function OrchActivityInbox({
               onPressedChange={setUnreadsOnly}
             >
               <MessageSquareDot className="size-3" />
-              <span className="truncate">{t('activityInbox.unreads', 'Unreads')}</span>
+              <span className="truncate">
+                {t('activityInbox.unreads', isZh ? '未读' : 'Unreads')}
+              </span>
             </Toggle>
             <ActivityInboxStatusFilterMenu
               statusFilter={statusFilter}
@@ -289,7 +303,7 @@ export function OrchActivityInbox({
                     variant="chip-filter"
                     size="icon-toolbar-compact"
                     pressed={searchOpen || searchQuery.length > 0}
-                    aria-label={t('activityInbox.search', 'Search activity')}
+                    aria-label={t('activityInbox.search', isZh ? '搜索活动' : 'Search activity')}
                     onPressedChange={(open) => {
                       setSearchOpen(open)
                       if (open) {
@@ -303,7 +317,7 @@ export function OrchActivityInbox({
                   </Toggle>
                 </TooltipTrigger>
                 <TooltipContent side="top" sideOffset={4}>
-                  {t('activityInbox.search', 'Search activity')}
+                  {t('activityInbox.search', isZh ? '搜索活动' : 'Search activity')}
                 </TooltipContent>
               </Tooltip>
             </div>
@@ -349,7 +363,13 @@ export function OrchActivityInbox({
                   context={item.context}
                   badge={item.badge}
                   readState={readState}
-                  readLabel={item.todo ? undefined : unread ? 'Unread' : 'Read'}
+                  readLabel={
+                    item.todo
+                      ? undefined
+                      : unread
+                        ? t('orch.activityInbox.unread', isZh ? '未读' : 'Unread')
+                        : t('orch.activityInbox.read', isZh ? '已读' : 'Read')
+                  }
                   onOpen={() => handleOpenItem(item)}
                   actions={
                     <>
@@ -358,7 +378,11 @@ export function OrchActivityInbox({
                           type="button"
                           variant="ghost"
                           size="icon-xs"
-                          aria-label={unread ? 'Mark read' : 'Mark unread'}
+                          aria-label={
+                            unread
+                              ? t('orch.activityInbox.markRead', isZh ? '标为已读' : 'Mark read')
+                              : t('orch.activityInbox.markUnread', isZh ? '标为未读' : 'Mark unread')
+                          }
                           onClick={(event) => {
                             event.stopPropagation()
                             if (unread) {
@@ -386,7 +410,10 @@ export function OrchActivityInbox({
                           type="button"
                           variant="ghost"
                           size="icon-xs"
-                          aria-label="Clear notification"
+                          aria-label={t(
+                            'orch.activityInbox.clearNotification',
+                            isZh ? '清除通知' : 'Clear notification'
+                          )}
                           onClick={(event) => {
                             event.stopPropagation()
                             handleClearItem(item)
@@ -407,7 +434,9 @@ export function OrchActivityInbox({
             onShowRead={unreadsOnly && hasRows ? () => setUnreadsOnly(false) : undefined}
             detail={t(
               'orch.activityInbox.emptyDetail',
-              'Open questions, agent failures, completed assignments and finished jobs show up here.'
+              isZh
+                ? '待回答的问题、智能体失败、已完成的任务和结束的后台任务会显示在这里。'
+                : 'Open questions, agent failures, completed assignments and finished jobs show up here.'
             )}
           />
         )}

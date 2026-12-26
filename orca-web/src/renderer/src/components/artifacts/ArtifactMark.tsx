@@ -1,9 +1,41 @@
 import { useEffect, useState } from 'react'
 import { Star } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { getUiLanguageTag } from '@/i18n/i18n'
+import { useTranslate } from '@/i18n/use-translate'
 import { createOrchArtifactsPreloadApi } from '@/web/orch-bridge/orch-artifacts-api'
 
 export const artifacts = createOrchArtifactsPreloadApi()
+
+type PendingArtifactSelection = { project: string; path: string }
+let pendingSelection: PendingArtifactSelection | null = null
+const selectionListeners = new Set<(req: PendingArtifactSelection) => void>()
+
+export function requestOpenArtifactSelection(project: string, path: string): void {
+  const req = { project, path }
+  pendingSelection = req
+  for (const listener of selectionListeners) {
+    listener(req)
+  }
+}
+
+export function consumePendingArtifactSelection(project: string): string | null {
+  if (pendingSelection && pendingSelection.project === project) {
+    const path = pendingSelection.path
+    pendingSelection = null
+    return path
+  }
+  return null
+}
+
+export function subscribeArtifactSelectionRequests(
+  listener: (req: PendingArtifactSelection) => void
+): () => void {
+  selectionListeners.add(listener)
+  return () => {
+    selectionListeners.delete(listener)
+  }
+}
 
 export function useArtifactList(project: string) {
   const [paths, setPaths] = useState<string[]>()
@@ -44,17 +76,32 @@ export function useArtifactList(project: string) {
 }
 
 export function ArtifactMark({ project, path }: { project: string; path: string }) {
+  const t = useTranslate()
+  const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
   const { paths, busy, error, toggle, refresh } = useArtifactList(project)
   const marked = paths?.includes(path)
+  const markLabel = t('orch.artifacts.mark', isZh ? '标记为制品' : 'Mark as Artifact')
+  const artifactLabel = t('orch.artifacts.marked', isZh ? '制品' : 'Artifact')
+  const unmarkTitle = t('orch.artifacts.unmarkTitle', isZh ? '取消标记制品' : 'Unmark artifact')
   return (
     <div className="flex shrink-0 items-center justify-end gap-2 border-b px-2 py-1">
       {error && <span role="alert" className="truncate text-xs text-destructive">{error}</span>}
-      {error && <Button size="xs" variant="ghost" onClick={refresh}>Retry</Button>}
-      <Button size="xs" variant={marked ? 'secondary' : 'outline'} className="rounded-full"
-        disabled={!paths || busy} aria-pressed={!!marked} onClick={() => void toggle(path)}
-        title={marked ? 'Unmark artifact' : 'Mark as Artifact'}>
+      {error && (
+        <Button size="xs" variant="ghost" onClick={refresh}>
+          {t('orch.common.retry', isZh ? '重试' : 'Retry')}
+        </Button>
+      )}
+      <Button
+        size="xs"
+        variant={marked ? 'secondary' : 'outline'}
+        className="rounded-full"
+        disabled={!paths || busy}
+        aria-pressed={!!marked}
+        onClick={() => void toggle(path)}
+        title={marked ? unmarkTitle : markLabel}
+      >
         <Star className={marked ? 'fill-current text-amber-500' : ''} />
-        {marked ? 'Artifact' : 'Mark as Artifact'}
+        {marked ? artifactLabel : markLabel}
       </Button>
     </div>
   )

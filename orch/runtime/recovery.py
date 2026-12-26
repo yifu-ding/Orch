@@ -37,11 +37,29 @@ NAME = "recovery"
 P, T, H, O, C, D, F = (SwitchStep.PENDING, SwitchStep.TESTING, SwitchStep.HANDOVER, SwitchStep.OPENING,
                        SwitchStep.CONFIRMING, SwitchStep.DONE, SwitchStep.FAILED)
 WORKING = (Role.MANAGER, Role.CRITIC, Role.WORKER)  # the roles with a handover, notices and gates
-GATES = (GateCause.ALL_FAILED, GateCause.AGENT_FAILED, GateCause.BILLING, GateCause.MISSING_CLI)
+GATES = (GateCause.ALL_FAILED, GateCause.AGENT_FAILED, GateCause.BILLING, GateCause.MISSING_CLI, GateCause.USER_ACTION)
 CONTINUES = (TextKey.RETRY_CONTINUE, TextKey.RESTART_CONTINUE)
 OWN = CONTINUES + (TextKey.MESSAGE_AGAIN, TextKey.HANDOVER_WRITE, TextKey.HANDOVER_INSTRUCTION,
                    TextKey.MANAGER_TAKEOVER, TextKey.SESSION_RETURN, TextKey.SESSION_FRESH)  # never sent again
 _REMINDER = re.compile(r"\s*<system-reminder>.*?</system-reminder>\s*", re.S)
+
+
+# Older adapters report authentication failures as OTHER or BILLING.
+_AUTH_ERROR = re.compile(r"\b(?:401|403|unauthorized|unauthenticated|authentication[_ ](?:failed|error)|"
+                         r"invalid[_ ](?:api[_ ]?key|access[_ ]token)|incorrect api key)\b", re.I)
+
+
+def _failure_class(error: ErrorClass, why: str) -> ErrorClass:
+    if error in (ErrorClass.OTHER, ErrorClass.BILLING, ErrorClass.TRANSIENT) and _AUTH_ERROR.search(why or ""):
+        return ErrorClass.AUTH
+    return error
+
+
+def _auth_channel(c: Choice) -> Tuple[str, str, str, str]:
+    # The account catalog uses backend.channel.model IDs. Never compare secret env values.
+    parts = c.model_id.split(".", 2)
+    channel = parts[1] if len(parts) == 3 and parts[0] == c.backend else ""
+    return c.backend, c.provider, c.session_key, channel
 
 
 class _Module:
@@ -272,6 +290,7 @@ class _Decide:
     def failure(self, a: Agent, error: ErrorClass, why: str, turn: str = "", after: float = 0.0,
                 hold: bool = False) -> None:
         """One failed try. turn: the turn it cut off; hold: a try without a turn."""
+        error = _failure_class(error, why)
         sw = a.switch
         if sw is not None and (sw.step in (O, C) or sw.step == H and sw.handover_by != a.id):  # the new one is open
             return self.switch_failed(a, sw, error, why, after, hold)
@@ -294,7 +313,7 @@ class _Decide:
             if self.blocked(a):  # a user terminal owns this session until it closes
                 return self.retry(a, replace(state, until=self.now))
             return self.new_session(a, state)
-        if error in (ErrorClass.BILLING, ErrorClass.MISSING_CLI):
+        if error in (ErrorClass.AUTH, ErrorClass.BILLING, ErrorClass.MISSING_CLI):
             return self.choice_failed(a, state)
         if why == FailCause.FROZEN.value:  # SIL-4: frozen again after its one restart: no retry here, a backup or failed
             return self.choice_failed(a, state)
@@ -422,6 +441,8 @@ class _Decide:
         for c in a.choices:
             if c.label in tried or c.same(failed) or c.same(a.choice):
                 continue
+            if error == ErrorClass.AUTH and _auth_channel(c) == _auth_channel(failed):
+                continue
             if error == ErrorClass.MISSING_CLI and c.backend == failed.backend:
                 continue
             if error == ErrorClass.BILLING and (c.backend, c.provider, c.session_key) == (
@@ -452,7 +473,9 @@ class _Decide:
             self.send(USER, TextKey.NOTE_AGENT_FAILED, {"agent": a.id, "why": why}, kind=ToUser)
         values: Dict[str, Any] = {"agent": a.id, "why": why}
         one = len(state.tried) == 1
-        if one and state.error in (ErrorClass.BILLING, ErrorClass.MISSING_CLI):
+        if state.error == ErrorClass.AUTH:
+            cause, key = GateCause.USER_ACTION, TextKey.GATE_AGENT_FAILED
+        elif one and state.error in (ErrorClass.BILLING, ErrorClass.MISSING_CLI):
             billing = state.error == ErrorClass.BILLING
             cause, key = ((GateCause.BILLING, TextKey.GATE_BILLING) if billing
                           else (GateCause.MISSING_CLI, TextKey.GATE_MISSING_CLI))
@@ -585,7 +608,7 @@ class _Decide:
     def test_failed(self, a: Agent, sw: Switch, ev: SmokeResult) -> None:
         if sw.reason != SwitchReason.USER:
             r = a.retry or RetryState()
-            error = ev.error or ErrorClass.OTHER
+            error = _failure_class(ev.error or ErrorClass.OTHER, ev.why)
             return self.choice_failed(a, RetryState(0, 0.0, error, ev.why, sw.turn or r.turn, list(r.tried)), sw)
         self.give_up(a, sw, ev.why)
 

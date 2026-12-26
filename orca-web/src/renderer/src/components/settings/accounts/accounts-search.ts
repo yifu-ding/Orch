@@ -1,3 +1,4 @@
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
 import { getAccountsMistralVibeSearchEntries } from './providers/mistral-vibe-accounts-search'
 import type { SettingsSearchEntry } from '../search/settings-search'
 import { translate } from '@/i18n/i18n'
@@ -249,6 +250,10 @@ const getAccountsPaneSearchEntriesWithZcodeCli = createLocalizedCatalog(() =>
 export function getAccountsPaneSearchEntries(options?: {
   includeZcodeCliSetup?: boolean
 }): SettingsSearchEntry[] {
+  if (isOrchWeb()) return [
+    ['profiles', 'Installed CLI Harnesses'], ['channels', 'Custom API Key & Proxy Channels'],
+    ['naming', 'Auxiliary Naming Model'], ['backups', 'Backup Models'], ['catalog', 'Model Catalog']
+  ].map(([id, label]) => ({title: translate('orch.accounts.' + id, label), targetSectionId: 'orch-' + id}))
   return options?.includeZcodeCliSetup
     ? getAccountsPaneSearchEntriesWithZcodeCli()
     : getAccountsPaneSearchEntriesWithoutZcodeCli()

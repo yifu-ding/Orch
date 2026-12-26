@@ -127,7 +127,7 @@ export function GeneralPane(props: GeneralPaneProps): React.JSX.Element {
   )
   const showAbout = !props.subPage && aboutMatches
   useEffect(() => {
-    if (showAbout && !remoteUpdatesRequested.current) {
+    if (!isOrchWebMode() && showAbout && !remoteUpdatesRequested.current) {
       remoteUpdatesRequested.current = true
       // Passive check: an options-less check keeps earlier failure details; the server list
       // reports its own check's failure.
@@ -155,7 +155,7 @@ function GeneralPaneView({
   const t = useTranslate()
   // This owner survives search presentation changes, but ends when its selected page is left.
   const openInDraft = useOpenInMenuDraft(props.settings.openInApplications)
-  if (query.trim() === '' && subPage) {
+  if (query.trim() === '' && subPage && (!isOrchWebMode() || subPage === 'editor')) {
     return subPage === 'editor' ? (
       <GeneralEditorSettingsSection {...props} />
     ) : (

@@ -326,8 +326,8 @@ export const NativeChatComposerActions = memo(function NativeChatComposerActions
       ? [
           {
             id: 'context',
-            // A room's ring holds its place: folding it away would move it, or leave an empty menu.
-            priority: room?.holdsContextUsage ? undefined : 0,
+            // A room's ring (and Orch's context ring) holds its place: folding it away would hide it with no overflow item.
+            priority: room?.holdsContextUsage || owner ? undefined : 0,
             content: contextUsage ? (
               <NativeChatContextUsageRing usage={contextUsage} />
             ) : (

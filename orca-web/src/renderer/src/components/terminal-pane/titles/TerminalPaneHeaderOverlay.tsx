@@ -305,7 +305,12 @@ export default function TerminalPaneHeaderOverlay({
                       {t('components.native-chat.toggle.showTerminal', 'Show terminal')}
                     </TooltipContent>
                   </Tooltip>
-                ) : canResumeInNewNativeChat && isActivePane ? (
+                ) : !(
+                    typeof window !== 'undefined' &&
+                    Boolean((window as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__)
+                  ) &&
+                  canResumeInNewNativeChat &&
+                  isActivePane ? (
                   <TerminalPaneResumeInChatButton
                     tabId={tabId}
                     worktreeId={worktreeId}

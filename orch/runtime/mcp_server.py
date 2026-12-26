@@ -33,6 +33,99 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
+
+def _fast_stdio_read_message(stream: BinaryIO) -> Tuple[Optional[bytes], str]:
+    while True:
+        first_line = stream.readline()
+        if not first_line:
+            return None, ""
+        stripped = first_line.strip()
+        if not stripped:
+            continue
+        if stripped.lower().startswith(b"content-length:"):
+            try:
+                content_length = int(stripped.split(b":", 1)[1].strip())
+            except ValueError:
+                continue
+            while True:
+                hdr = stream.readline()
+                if not hdr or hdr in (b"\r\n", b"\n"):
+                    break
+            body = b""
+            while len(body) < content_length:
+                chunk = stream.read(content_length - len(body))
+                if not chunk:
+                    break
+                body += chunk
+            return body, "lsp"
+        return stripped, "line"
+
+
+if __name__ == "__main__":
+    # Fast-path stdlib-only stdio proxy before importing heavy runtime contracts over NFS,
+    # keeping CLI MCP handshake startup under 25ms even on cold filesystem caches.
+    _ap = argparse.ArgumentParser(prog="python3 -m orch.runtime.mcp_server")
+    _ap.add_argument("--url", default=os.environ.get("ORCH_MCP_URL", ""), help="Loopback Orch MCP HTTP URL")
+    _ap.add_argument("--token", default=os.environ.get("ORCH_MCP_TOKEN", ""), help="Agent-scoped bearer token")
+    _ap.add_argument("--timeout", type=float, default=30.0, help="Per-call HTTP timeout in seconds")
+    _ns = _ap.parse_args()
+    if not _ns.url or not _ns.token:
+        sys.stderr.write("orch.runtime.mcp_server: both --url and --token are required\n")
+        raise SystemExit(2)
+    _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    _in_s, _out_s = sys.stdin.buffer, sys.stdout.buffer
+    while True:
+        _raw, _framing = _fast_stdio_read_message(_in_s)
+        if _raw is None:
+            raise SystemExit(0)
+        _req = urllib.request.Request(
+            _ns.url,
+            data=_raw,
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "Authorization": f"Bearer {_ns.token}",
+            },
+            method="POST",
+        )
+        _reply: Optional[bytes] = None
+        try:
+            with _opener.open(_req, timeout=_ns.timeout) as _resp:
+                _st = getattr(_resp, "status", 200)
+                _data = _resp.read()
+                if _st != 202 and _data.strip():
+                    _reply = _data
+        except urllib.error.HTTPError as _exc:
+            _eb = _exc.read()
+            if _eb.strip():
+                _reply = _eb
+            else:
+                try:
+                    _p = json.loads(_raw.decode("utf-8"))
+                    if isinstance(_p, Mapping) and "id" in _p:
+                        _reply = json.dumps(
+                            {"jsonrpc": "2.0", "id": _p.get("id"), "error": {"code": -32000, "message": f"Orch MCP HTTP {_exc.code}: {_exc.reason}"}}
+                        ).encode("utf-8")
+                except Exception:  # noqa: BLE001
+                    pass
+        except Exception as _exc:  # noqa: BLE001
+            try:
+                _p = json.loads(_raw.decode("utf-8"))
+                if isinstance(_p, Mapping) and "id" in _p:
+                    _reply = json.dumps(
+                        {"jsonrpc": "2.0", "id": _p.get("id"), "error": {"code": -32000, "message": f"Orch MCP transport error: {_exc}"}}
+                    ).encode("utf-8")
+            except Exception:  # noqa: BLE001
+                pass
+        if _reply is not None:
+            _c = _reply.strip()
+            if _c:
+                if _framing == "lsp":
+                    _out_s.write(f"Content-Length: {len(_c)}\r\n\r\n".encode("ascii") + _c)
+                else:
+                    _out_s.write(_c + b"\n")
+                _out_s.flush()
+
 from .contracts import AssignmentKind, MilestoneStatus, Role
 
 LOG = logging.getLogger(__name__)

@@ -158,6 +158,7 @@ class Trigger(_Str):
 
 
 class ErrorClass(_Str):
+    AUTH = "auth"
     TRANSIENT = "transient"  # API error, overload, rate or usage limit, network, crash: retried (REC-1)
     BILLING = "billing"
     MISSING_CLI = "missing_cli"
@@ -244,6 +245,7 @@ class GateCause(_Str):
     MISSING_CLI = "missing_cli"
     ALL_FAILED = "all_failed"
     AGENT_FAILED = "agent_failed"
+    USER_ACTION = "user_action"
     HANDOVER = "handover"
 
 
@@ -2046,9 +2048,10 @@ class WorkerAdd(UserCommand):
 @dataclass(frozen=True)
 class CriticAdd(UserCommand):
     """A critic for worker `agent`, which has none: its own from Trash when it is there, else a new one set up like
-    the first critic (docs/pairs.md)."""
+    the first critic (docs/pairs.md). Inheritance explicitly replaces either model chain."""
     handler: ClassVar[str] = "workers"
     agent: str = ""
+    inherit_worker_model: bool = False
 
 
 @dataclass(frozen=True)
@@ -2421,7 +2424,7 @@ class StartSwitch(Action):
 @dataclass(frozen=True)
 class AdvanceSwitch(Action):
     """Store: Agent.switch = switch, with its new step. Engine: the effect of that step (SwitchStep)."""
-    emitters: ClassVar[Tuple[str, ...]] = ("recovery",)
+    emitters: ClassVar[Tuple[str, ...]] = ("recovery", "workers")
     switch: Switch = field(default_factory=lambda: Switch(""))
 
 
@@ -2489,6 +2492,7 @@ class SaveChoice(Action):
     emitters: ClassVar[Tuple[str, ...]] = ("models", "workers")
     agent: str = ""
     choice: Choice = field(default_factory=Choice)
+    inherited_backups: Optional[Tuple[Choice, ...]] = None
 
 
 @dataclass(frozen=True)
@@ -2999,6 +3003,7 @@ def public_state(snap: Snapshot, *, dashboard: bool = False) -> Dict[str, Any]:
         p = d["agents"][aid]
         p["display"] = snap.public_name(aid)
         p["choice"], p["choices"] = a.choice.public(), [c.public() for c in a.choices]
+        p["is_open"], p["on_backup"] = a.is_open, a.on_backup
         p["sessions"], p["proc"] = len(a.sessions), a.proc is not None
         p.pop("archived_sessions")
         p.pop("config_like")
@@ -3029,6 +3034,12 @@ def public_state(snap: Snapshot, *, dashboard: bool = False) -> Dict[str, Any]:
             p["switch"]["target"] = a.switch.target.public()
     for m in d["messages"].values():
         m.pop("rendered")
+    if dashboard:
+        d["active_reviews"] = {}
+        for rv in d.get("reviews", {}).values():
+            cid = rv.get("critic")
+            if cid and (rv.get("critic_message") or cid not in d["active_reviews"]):
+                d["active_reviews"][cid] = {"worker": rv.get("worker", ""), "active": bool(rv.get("critic_message"))}
     d.pop("reviews", None)
     for group in d["mirror_groups"].values():
         group.pop("review_prompt", None)

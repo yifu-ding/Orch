@@ -1,3 +1,4 @@
+import { useTranslate } from '@/i18n/use-translate'
 import React, { useCallback, useEffect, useMemo } from 'react'
 import {
   ArrowLeft,
@@ -38,7 +39,7 @@ import {
   requestOpenOrchAddProjectModal
 } from '../orch-tab-actions'
 import {
-  ORCH_ONBOARDING_STEPS,
+  localizedSteps,
   ORCH_ONBOARDING_STORAGE_KEY,
   ORCH_OPEN_ONBOARDING_EVENT,
   closeOrchOnboardingModal,
@@ -177,6 +178,7 @@ function MilestoneSectionGroup({
   onSelectStep: (stepId: OrchOnboardingStepId) => void
   onToggleStep: (stepId: OrchOnboardingStepId) => void
 }): React.JSX.Element {
+  const tr = useTranslate()
   const doneCount = steps.filter((step) => completedSteps[step.id]).length
 
   return (
@@ -203,7 +205,7 @@ function MilestoneSectionGroup({
             >
               <button
                 type="button"
-                aria-label={done ? `Mark ${step.title} incomplete` : `Mark ${step.title} complete`}
+                aria-label={done ? tr('orch.onboarding.markIncomplete', "Mark {{value0}} incomplete", { value0: step.title }) : tr('orch.onboarding.markComplete', "Mark {{value0}} complete", { value0: step.title })}
                 aria-pressed={done}
                 data-testid={`orch-onboarding-rail-check-${step.id}`}
                 onClick={(event) => {
@@ -250,6 +252,7 @@ function MilestoneSectionGroup({
 export function OrchOnboardingGuide({
   onNavigateStep
 }: OrchOnboardingGuideProps = {}): React.JSX.Element | null {
+  const tr = useTranslate()
   const state = useOrchOnboardingStore()
   const progress = useMemo(() => getOrchOnboardingProgress(state), [state])
 
@@ -274,11 +277,12 @@ export function OrchOnboardingGuide({
     }
   }, [])
 
+  const ORCH_ONBOARDING_STEPS = useMemo(localizedSteps, [tr])
   const activeStep = useMemo(
     () =>
       ORCH_ONBOARDING_STEPS.find((step) => step.id === state.activeStepId) ??
       ORCH_ONBOARDING_STEPS[0]!,
-    [state.activeStepId]
+    [state.activeStepId, ORCH_ONBOARDING_STEPS]
   )
   const activeStepIndex = ORCH_ONBOARDING_STEPS.findIndex((step) => step.id === activeStep.id)
   const activeDone = state.completedSteps[activeStep.id]
@@ -286,11 +290,11 @@ export function OrchOnboardingGuide({
 
   const workspaceSteps = useMemo(
     () => ORCH_ONBOARDING_STEPS.filter((step) => step.section === 'workspace'),
-    []
+    [ORCH_ONBOARDING_STEPS]
   )
   const workflowSteps = useMemo(
     () => ORCH_ONBOARDING_STEPS.filter((step) => step.section === 'workflows'),
-    []
+    [ORCH_ONBOARDING_STEPS]
   )
 
   const handleTryStep = useCallback(
@@ -340,7 +344,7 @@ export function OrchOnboardingGuide({
                 className="flex cursor-pointer items-center gap-2 rounded-full py-0.5 pr-1 text-xs font-medium text-foreground transition-colors hover:text-foreground/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <OnboardingProgressRing done={progress.done} total={progress.total} />
-                <span>Getting started</span>
+                <span>{tr('orch.onboarding.gettingStarted', "Getting started")}</span>
                 <Badge
                   variant={progress.allComplete ? 'success' : 'secondary'}
                   className="h-4 px-1.5 text-[10px] tabular-nums"
@@ -354,8 +358,8 @@ export function OrchOnboardingGuide({
                 type="button"
                 variant="ghost"
                 size="icon-xs"
-                aria-label="Open full interactive guide"
-                title="Open full interactive guide"
+                aria-label={tr('orch.onboarding.openFullInteractiveGuide', "Open full interactive guide")}
+                title={tr('orch.onboarding.openFullInteractiveGuide', "Open full interactive guide")}
                 data-testid="orch-onboarding-open-modal-btn"
                 onClick={() => openOrchOnboardingModal()}
                 className="size-6 rounded-full text-muted-foreground hover:text-foreground"
@@ -366,8 +370,8 @@ export function OrchOnboardingGuide({
                 type="button"
                 variant="ghost"
                 size="icon-xs"
-                aria-label="Dismiss getting started guide"
-                title="Dismiss"
+                aria-label={tr('orch.onboarding.dismissGettingStartedGuide', "Dismiss getting started guide")}
+                title={tr('orch.onboarding.dismiss', "Dismiss")}
                 data-testid="orch-onboarding-dismiss-launcher"
                 onClick={() => dismissOrchOnboarding()}
                 className="size-6 rounded-full text-muted-foreground hover:text-foreground"
@@ -387,7 +391,7 @@ export function OrchOnboardingGuide({
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
                       <span className="truncate text-xs font-semibold text-foreground">
-                        Orch v2 Guide
+                        {tr('orch.onboarding.orchV2Guide', "Orch v2 Guide")}
                       </span>
                       <Badge
                         variant={progress.allComplete ? 'success' : 'secondary'}
@@ -404,8 +408,8 @@ export function OrchOnboardingGuide({
                     type="button"
                     variant="ghost"
                     size="icon-xs"
-                    aria-label="Open full interactive guide"
-                    title="Open full guide"
+                    aria-label={tr('orch.onboarding.openFullInteractiveGuide', "Open full interactive guide")}
+                    title={tr('orch.onboarding.openFullGuide', "Open full guide")}
                     data-testid="orch-onboarding-dock-expand-modal"
                     onClick={() => openOrchOnboardingModal()}
                     className="size-6 text-muted-foreground hover:text-foreground"
@@ -416,8 +420,8 @@ export function OrchOnboardingGuide({
                     type="button"
                     variant="ghost"
                     size="icon-xs"
-                    aria-label="Collapse getting started card"
-                    title="Collapse"
+                    aria-label={tr('orch.onboarding.collapseGettingStartedCard', "Collapse getting started card")}
+                    title={tr('orch.onboarding.collapse', "Collapse")}
                     data-testid="orch-onboarding-collapse-dock"
                     onClick={() => setOrchOnboardingCollapsed(true)}
                     className="size-6 text-muted-foreground hover:text-foreground"
@@ -428,8 +432,8 @@ export function OrchOnboardingGuide({
                     type="button"
                     variant="ghost"
                     size="icon-xs"
-                    aria-label="Dismiss getting started guide"
-                    title="Dismiss"
+                    aria-label={tr('orch.onboarding.dismissGettingStartedGuide', "Dismiss getting started guide")}
+                    title={tr('orch.onboarding.dismiss', "Dismiss")}
                     data-testid="orch-onboarding-dismiss-dock"
                     onClick={() => dismissOrchOnboarding()}
                     className="size-6 text-muted-foreground hover:text-foreground"
@@ -458,7 +462,7 @@ export function OrchOnboardingGuide({
                       <button
                         type="button"
                         aria-label={
-                          done ? `Mark ${step.title} incomplete` : `Mark ${step.title} complete`
+                          done ? tr('orch.onboarding.markIncomplete', "Mark {{value0}} incomplete", { value0: step.title }) : tr('orch.onboarding.markComplete', "Mark {{value0}} complete", { value0: step.title })
                         }
                         aria-pressed={done}
                         data-testid={`orch-onboarding-dock-check-${step.id}`}
@@ -495,7 +499,7 @@ export function OrchOnboardingGuide({
                         onClick={() => handleTryStep(step.id)}
                         className="h-6 shrink-0 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
                       >
-                        Try
+                        {tr('orch.onboarding.try', "Try")}
                         <ArrowUpRight className="size-3" />
                       </Button>
                     </div>
@@ -514,7 +518,7 @@ export function OrchOnboardingGuide({
                   }
                   className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground"
                 >
-                  {progress.allComplete ? 'Reset guide' : 'Mark all complete'}
+                  {progress.allComplete ? tr('orch.onboarding.resetGuide', "Reset guide") : tr('orch.onboarding.markAllComplete', "Mark all complete")}
                 </Button>
                 <Button
                   type="button"
@@ -525,7 +529,7 @@ export function OrchOnboardingGuide({
                   className="h-6 gap-1 px-2.5 text-[11px]"
                 >
                   <Compass className="size-3" />
-                  Open guide
+                  {tr('orch.onboarding.openGuide', "Open guide")}
                 </Button>
               </div>
             </Card>
@@ -552,7 +556,7 @@ export function OrchOnboardingGuide({
               <div className="flex items-center gap-2.5">
                 <OnboardingProgressRing done={progress.done} total={progress.total} />
                 <DialogTitle className="text-base font-semibold tracking-tight">
-                  Getting started with Orch v2
+                  {tr('orch.onboarding.gettingStartedWithOrchV2', "Getting started with Orch v2")}
                 </DialogTitle>
                 <Badge
                   variant={progress.allComplete ? 'success' : 'secondary'}
@@ -560,8 +564,8 @@ export function OrchOnboardingGuide({
                   data-testid="orch-onboarding-modal-progress-badge"
                 >
                   {progress.allComplete
-                    ? 'All 6 complete'
-                    : `${progress.done} of ${progress.total} complete`}
+                    ? tr('orch.onboarding.allComplete', 'All {{total}} complete', {total: progress.total})
+                    : tr('orch.onboarding.ofComplete', "{{value0}} of {{value1}} complete", { value0: progress.done, value1: progress.total })}
                 </Badge>
               </div>
               <span className="text-xs tabular-nums text-muted-foreground">
@@ -569,8 +573,7 @@ export function OrchOnboardingGuide({
               </span>
             </div>
             <DialogDescription className="text-xs text-muted-foreground">
-              Walk through Orch v2&apos;s six core multi-agent workflows and launch any surface in one
-              click.
+              {tr('orch.onboarding.walkThroughOrchV2SSix', "Walk through Orch v2's six core multi-agent workflows and launch any surface in one click.")}
             </DialogDescription>
             <Progress
               value={progress.percent}
@@ -581,11 +584,11 @@ export function OrchOnboardingGuide({
 
           <div className="grid min-h-0 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] md:grid-cols-[248px_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)]">
             <nav
-              aria-label="Orch onboarding milestones"
+              aria-label={tr('orch.onboarding.orchOnboardingMilestones', "Orch onboarding milestones")}
               className="max-h-[180px] space-y-4 overflow-y-auto border-b border-border bg-muted/15 px-4 py-4 scrollbar-sleek md:max-h-none md:border-r md:border-b-0"
             >
               <MilestoneSectionGroup
-                title="Workspace & Team"
+                title={tr('orch.onboarding.workspaceTeam', "Workspace & Team")}
                 steps={workspaceSteps}
                 completedSteps={state.completedSteps}
                 activeStepId={activeStep.id}
@@ -593,7 +596,7 @@ export function OrchOnboardingGuide({
                 onToggleStep={toggleOrchOnboardingStep}
               />
               <MilestoneSectionGroup
-                title="Core Workflows"
+                title={tr('orch.onboarding.coreWorkflows', "Core Workflows")}
                 steps={workflowSteps}
                 completedSteps={state.completedSteps}
                 activeStepId={activeStep.id}
@@ -609,7 +612,7 @@ export function OrchOnboardingGuide({
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <Badge variant="outline" className="text-[11px] tabular-nums">
-                    Milestone {activeStep.order} of {ORCH_ONBOARDING_STEPS.length}
+                    {tr('orch.onboarding.milestone', "Milestone")} {activeStep.order} {tr('orch.onboarding.of', "of")} {ORCH_ONBOARDING_STEPS.length}
                   </Badge>
                   {activeDone ? (
                     <Badge
@@ -618,7 +621,7 @@ export function OrchOnboardingGuide({
                       data-testid="orch-onboarding-detail-done-badge"
                     >
                       <Check className="size-3" />
-                      Completed
+                      {tr('orch.onboarding.completed', "Completed")}
                     </Badge>
                   ) : null}
                 </div>
@@ -633,7 +636,7 @@ export function OrchOnboardingGuide({
                     className="h-7 gap-1 px-2 text-xs"
                   >
                     <ArrowLeft className="size-3" />
-                    Prev
+                    {tr('orch.onboarding.prev', "Prev")}
                   </Button>
                   <Button
                     type="button"
@@ -644,7 +647,7 @@ export function OrchOnboardingGuide({
                     onClick={handleNextStep}
                     className="h-7 gap-1 px-2 text-xs"
                   >
-                    Next
+                    {tr('orch.onboarding.next', "Next")}
                     <ArrowRight className="size-3" />
                   </Button>
                 </div>
@@ -687,7 +690,7 @@ export function OrchOnboardingGuide({
 
               <div className="mt-5 rounded-lg border border-border bg-muted/25 p-4">
                 <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
-                  Key takeaways
+                  {tr('orch.onboarding.keyTakeaways', "Key takeaways")}
                 </div>
                 <ul className="mt-2.5 space-y-2">
                   {activeStep.takeaways.map((item) => (
@@ -703,7 +706,7 @@ export function OrchOnboardingGuide({
               </div>
 
               <div className="mt-4 rounded-md border border-border/70 bg-background px-3.5 py-2.5 text-xs text-muted-foreground">
-                <span className="font-medium text-foreground">Tip: </span>
+                <span className="font-medium text-foreground">{tr('orch.onboarding.tip', "Tip:")} </span>
                 {activeStep.tip}
               </div>
 
@@ -728,7 +731,7 @@ export function OrchOnboardingGuide({
                   className="gap-1.5"
                 >
                   <Check className="size-3.5" />
-                  {activeDone ? 'Mark incomplete' : 'Mark step complete'}
+                  {activeDone ? tr('orch.onboarding.markIncompleteLabel', "Mark incomplete") : tr('orch.onboarding.markStepComplete', "Mark step complete")}
                 </Button>
               </div>
             </section>
@@ -746,7 +749,7 @@ export function OrchOnboardingGuide({
                 className="h-7 gap-1.5 px-2.5 text-xs"
               >
                 <Check className="size-3" />
-                Mark all complete
+                {tr('orch.onboarding.markAllComplete', "Mark all complete")}
               </Button>
               <Button
                 type="button"
@@ -757,7 +760,7 @@ export function OrchOnboardingGuide({
                 className="h-7 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground"
               >
                 <RotateCcw className="size-3" />
-                Reset guide
+                {tr('orch.onboarding.resetGuide', "Reset guide")}
               </Button>
             </div>
 
@@ -770,7 +773,7 @@ export function OrchOnboardingGuide({
                 onClick={() => dismissOrchOnboarding()}
                 className="h-7 px-2.5 text-xs text-muted-foreground hover:text-foreground"
               >
-                Dismiss
+                {tr('orch.onboarding.dismiss', "Dismiss")}
               </Button>
               <Button
                 type="button"
@@ -780,7 +783,7 @@ export function OrchOnboardingGuide({
                 onClick={() => closeOrchOnboardingModal()}
                 className="h-7 px-3 text-xs"
               >
-                Close
+                {tr('orch.onboarding.close', "Close")}
               </Button>
             </div>
           </div>

@@ -1,3 +1,4 @@
+import { isOrchWeb } from '../orch/is-orch-web'
 import { translate } from '@/i18n/i18n'
 import { createLocalizedCatalog } from '@/i18n/localized-catalog'
 import type { SettingsSearchEntry } from '../search/settings-search'
@@ -108,5 +109,5 @@ export const getGitPaneSearchEntries = createLocalizedCatalog((): SettingsSearch
   getKeepLocalMainUpToDateSearchEntry(),
   getSourceControlGroupOrderSearchEntry(),
   getDefaultCompareBaseSearchEntry(),
-  ...getAutoRenameBranchSearchEntries()
+  ...(isOrchWeb() ? [] : getAutoRenameBranchSearchEntries())
 ])

@@ -1,3 +1,5 @@
+import { OrchRequestFeedback } from '@/components/settings/orch/OrchRequestFeedback'
+import { useTranslate } from '@/i18n/use-translate'
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
@@ -134,6 +136,7 @@ export function OrchInspectorPanel({
   onOpenFile,
   onOpenAgentChat
 }: OrchInspectorPanelProps): React.JSX.Element {
+  const tr = useTranslate()
   const { activeProject, activeProjectId, projects, stateSnapshotsByProject } = useOrchHubStore()
   const pid = projectId ?? activeProjectId
   const project = useMemo(
@@ -293,7 +296,7 @@ export function OrchInspectorPanel({
           .filter((item): item is Record<string, unknown> => isRecord(item))
           .map((item, idx) => ({
             id: typeof item.id === 'string' ? item.id : `m${idx + 1}`,
-            title: typeof item.title === 'string' ? item.title : `Stage ${idx + 1}`,
+            title: typeof item.title === 'string' ? item.title : tr('orch.inspector.stage', "Stage {{value0}}", { value0: idx + 1 }),
             status: typeof item.status === 'string' ? item.status : 'pending',
             summary: typeof item.summary === 'string' ? item.summary : ''
           }))
@@ -332,7 +335,7 @@ export function OrchInspectorPanel({
       taskBoardPath,
       milestonesPath
     }
-  }, [snap, project?.paused, pid, optimistic.closedGateIds, optimistic.clearedDiscussionRevByAgent])
+  }, [tr, snap, project?.paused, pid, optimistic.closedGateIds, optimistic.clearedDiscussionRevByAgent])
 
   const runCommand = useCallback(
     async (
@@ -410,11 +413,11 @@ export function OrchInspectorPanel({
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
             <h2 className="truncate text-xs font-semibold tracking-wider text-muted-foreground uppercase">
-              Run Inspector
+              {tr('orch.inspector.runInspector', "Run Inspector")}
             </h2>
             {parsed.openUserGates.length > 0 ? (
               <Badge variant="compactWarning" className="tabular-nums">
-                {parsed.openUserGates.length} needs you
+                {parsed.openUserGates.length} {tr('orch.inspector.needsYou', "needs you")}
               </Badge>
             ) : null}
           </div>
@@ -423,7 +426,7 @@ export function OrchInspectorPanel({
           type="button"
           variant="ghost-muted"
           size="icon-xs"
-          aria-label="Refresh inspector state"
+          aria-label={tr('orch.inspector.refreshInspectorState', "Refresh inspector state")}
           disabled={refreshing}
           onClick={() => void handleRefresh()}
         >
@@ -435,22 +438,22 @@ export function OrchInspectorPanel({
       <Card size="sm" className="border-border/80 bg-card/85">
         <CardContent className="space-y-2.5 px-3">
           <div className="flex items-center justify-between gap-2 text-xs font-medium">
-            Night Mode
+            {tr('orch.inspector.nightMode', "Night Mode")}
             <Button size="xs" variant={night ? 'default' : 'outline'} role="switch"
-              aria-label="Night Mode" aria-checked={night} disabled={!rawSnap || !!busyAction}
+              aria-label={tr('orch.inspector.nightMode', "Night Mode")} aria-checked={night} disabled={!rawSnap || !!busyAction}
               onClick={() => void runCommand('night', 'ConfigureRun', { night: !night })}>
-              {night ? 'Night' : 'Day'}
+              {night ? tr('orch.inspector.night', "Night") : tr('orch.inspector.day', "Day")}
             </Button>
           </div>
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-1.5">
-              <span className="text-xs font-medium text-foreground">Run</span>
+              <span className="text-xs font-medium text-foreground">{tr('orch.inspector.run', "Run")}</span>
               <Badge
                 data-testid="orch-inspector-run-status"
                 variant={parsed.paused ? 'warning' : 'success'}
                 className="text-[11px]"
               >
-                {parsed.paused ? 'Paused' : 'Active'}
+                {parsed.paused ? tr('orch.inspector.paused', "Paused") : tr('orch.inspector.active', "Active")}
               </Badge>
             </div>
             <Button
@@ -466,12 +469,12 @@ export function OrchInspectorPanel({
               {parsed.paused ? (
                 <>
                   <Play className="size-3" />
-                  <span>Resume</span>
+                  <span>{tr('orch.inspector.resume', "Resume")}</span>
                 </>
               ) : (
                 <>
                   <Pause className="size-3" />
-                  <span>Pause</span>
+                  <span>{tr('orch.inspector.pause', "Pause")}</span>
                 </>
               )}
             </Button>
@@ -482,7 +485,7 @@ export function OrchInspectorPanel({
               data-testid="orch-inspector-paused-explainer"
               className="rounded-md border border-status-warning-border/80 bg-status-warning-background/70 px-2 py-1.5 text-[11px] leading-snug text-status-warning-text"
             >
-              PAUSE gate open — active turns &amp; jobs finish normally; auto-dispatch pauses after active turns finish, and new chat messages queue until resumed.
+              {tr('orch.inspector.pauseGateOpenActiveTurnsJobs', "PAUSE gate open — active turns & jobs finish normally; auto-dispatch pauses after active turns finish, and new chat messages queue until resumed.")}
             </div>
           ) : null}
 
@@ -491,14 +494,14 @@ export function OrchInspectorPanel({
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-1.5">
               <div className="flex items-center gap-1.5">
-                <span className="text-xs font-medium text-foreground">Mode</span>
+                <span className="text-xs font-medium text-foreground">{tr('orch.inspector.mode', "Mode")}</span>
                 {isDiscussionOpen ? (
                   <Badge
                     data-testid="orch-inspector-mode-badge"
                     variant="warning"
                     className="text-[11px]"
                   >
-                    Discussion
+                    {tr('orch.inspector.discussion', "Discussion")}
                   </Badge>
                 ) : isDiscussionApplying ? (
                   <Badge
@@ -506,7 +509,7 @@ export function OrchInspectorPanel({
                     variant="warning"
                     className="text-[11px]"
                   >
-                    Applying
+                    {tr('orch.inspector.applying', "Applying")}
                   </Badge>
                 ) : (
                   <Badge
@@ -514,7 +517,7 @@ export function OrchInspectorPanel({
                     variant="success"
                     className="text-[11px]"
                   >
-                    Live
+                    {tr('orch.inspector.live', "Live")}
                   </Badge>
                 )}
               </div>
@@ -535,7 +538,7 @@ export function OrchInspectorPanel({
                         })
                       }
                     >
-                      Apply
+                      {tr('orch.inspector.apply', "Apply")}
                     </Button>
                     <Button
                       type="button"
@@ -549,7 +552,7 @@ export function OrchInspectorPanel({
                         })
                       }
                     >
-                      End
+                      {tr('orch.inspector.end', "End")}
                     </Button>
                   </>
                 ) : (
@@ -566,7 +569,7 @@ export function OrchInspectorPanel({
                     }
                   >
                     <Sparkles className="size-3" />
-                    <span>Discuss</span>
+                    <span>{tr('orch.inspector.discuss', "Discuss")}</span>
                   </Button>
                 )}
               </div>
@@ -575,9 +578,9 @@ export function OrchInspectorPanel({
             {isDiscussionOpen ? (
               <Input
                 density="compact"
-                aria-label="Optional Apply Discussion message"
+                aria-label={tr('orch.inspector.optionalApplyDiscussionMessage', "Optional Apply Discussion message")}
                 data-testid="orch-inspector-discussion-apply-input"
-                placeholder="Optional message when applying discussion…"
+                placeholder={tr('orch.inspector.optionalMessageWhenApplyingDiscussion', "Optional message when applying discussion…")}
                 value={applyDiscussionText}
                 disabled={busyAction !== null}
                 onChange={(e) => setApplyDiscussionText(e.target.value)}
@@ -614,7 +617,7 @@ export function OrchInspectorPanel({
 
             {onOpenAgentChat ? (
               <div className="flex items-center justify-between pt-0.5 text-[11px] text-muted-foreground">
-                <span>Coordinator: {parsed.managerId}</span>
+                <span>{tr('orch.inspector.coordinator', "Coordinator:")} {parsed.managerId === 'manager' ? tr('orch.terms.manager', 'Manager') : parsed.managerId}</span>
                 <Button
                   type="button"
                   variant="ghost-muted"
@@ -622,7 +625,7 @@ export function OrchInspectorPanel({
                   onClick={() => onOpenAgentChat(parsed.managerId)}
                 >
                   <MessageSquare className="size-3" />
-                  <span>Open chat</span>
+                  <span>{tr('orch.inspector.openChat', "Open chat")}</span>
                 </Button>
               </div>
             ) : null}
@@ -633,7 +636,7 @@ export function OrchInspectorPanel({
               role="alert"
               className="rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1 text-[11px] text-destructive"
             >
-              {error}
+              <OrchRequestFeedback detail={error} />
             </div>
           ) : null}
           {notice ? (
@@ -641,7 +644,7 @@ export function OrchInspectorPanel({
               role="status"
               className="rounded-md border border-border bg-muted/50 px-2 py-1 text-[11px] text-muted-foreground"
             >
-              {notice}
+              <OrchRequestFeedback detail={notice} success />
             </div>
           ) : null}
         </CardContent>
@@ -651,7 +654,7 @@ export function OrchInspectorPanel({
       <Card size="sm" className="border-border/80 bg-card/85">
         <CardContent className="space-y-2.5 px-3">
           <div className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-            Quick Open
+            {tr('orch.inspector.quickOpen', "Quick Open")}
           </div>
 
           <div className="grid grid-cols-2 gap-1.5">
@@ -665,7 +668,7 @@ export function OrchInspectorPanel({
             >
               <span className="inline-flex items-center gap-1.5 truncate">
                 <Kanban className="size-3 text-muted-foreground" />
-                <span>Board</span>
+                <span>{tr('orch.inspector.board', "Board")}</span>
               </span>
               {parsed.cards.length > 0 ? (
                 <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
@@ -684,7 +687,7 @@ export function OrchInspectorPanel({
             >
               <span className="inline-flex items-center gap-1.5 truncate">
                 <Network className="size-3 text-muted-foreground" />
-                <span>Rubrics</span>
+                <span>{tr('orch.inspector.rubrics', "Rubrics")}</span>
               </span>
               {parsed.pendingRubricCount > 0 ? (
                 <Badge variant="compactWarning" className="px-1 py-0 text-[10px] tabular-nums">
@@ -703,7 +706,7 @@ export function OrchInspectorPanel({
             >
               <span className="inline-flex items-center gap-1.5 truncate">
                 <Columns2 className="size-3 text-muted-foreground" />
-                <span>Mirror</span>
+                <span>{tr('orch.inspector.mirror', "Mirror")}</span>
               </span>
               {parsed.activeMirrorCount > 0 ? (
                 <Badge variant="compactOutline" className="px-1 py-0 text-[10px] tabular-nums">
@@ -721,7 +724,7 @@ export function OrchInspectorPanel({
               onClick={() => onOpenCenterView?.('log')}
             >
               <ScrollText className="size-3 text-muted-foreground" />
-              <span>Log</span>
+              <span>{tr('orch.inspector.log', "Log")}</span>
             </Button>
           </div>
 
@@ -775,10 +778,10 @@ export function OrchInspectorPanel({
         <CardContent className="space-y-2.5 px-3">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-              Assignments
+              {tr('orch.inspector.assignments', "Assignments")}
             </span>
             <Button variant="outline" size="xs" aria-pressed={showDone}
-              onClick={() => setShowDone(!showDone)}>{showDone ? 'Hide Done' : 'Show Done'}</Button>
+              onClick={() => setShowDone(!showDone)}>{showDone ? tr('orch.inspector.hideDone', "Hide Done") : tr('orch.inspector.showDone', "Show Done")}</Button>
             <span
               data-testid="orch-inspector-assignment-ratio"
               className="font-mono text-[11px] font-medium tabular-nums text-muted-foreground"
@@ -789,15 +792,15 @@ export function OrchInspectorPanel({
 
           <button
             type="button"
-            aria-label="Open assignment board"
+            aria-label={tr('orch.inspector.openAssignmentBoard', "Open assignment board")}
             className="block w-full rounded-md py-1 text-left transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
             onClick={() => onOpenCenterView?.('board')}
           >
-            <Progress value={parsed.progressPct} aria-label="Assignment progress" />
+            <Progress value={parsed.progressPct} aria-label={tr('orch.inspector.assignmentProgress', "Assignment progress")} />
           </button>
 
           {visibleCards.length === 0 ? (
-            <p className="text-xs text-muted-foreground">No active assignments yet.</p>
+            <p className="text-xs text-muted-foreground">{tr('orch.inspector.noActiveAssignmentsYet', "No active assignments yet.")}</p>
           ) : (
             <div className="space-y-1.5" data-testid="orch-inspector-assignment-list">
               {visibleCards.map((card) => {
@@ -829,7 +832,7 @@ export function OrchInspectorPanel({
                         variant={cardStatusTone(card.status)}
                         className="shrink-0 px-1.5 py-0 text-[10px]"
                       >
-                        {card.status || 'pending'}
+                        {tr('orch.terms.' + (card.status || 'pending').toLowerCase(), (card.status || 'pending') ?? '')}
                       </Badge>
                     </div>
 
@@ -852,7 +855,7 @@ export function OrchInspectorPanel({
                             className="ml-auto inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                           >
                             <Network className="size-2.5" />
-                            <span>Rubric</span>
+                            <span>{tr('orch.inspector.rubric', "Rubric")}</span>
                           </button>
                         ) : null}
                       </div>
@@ -872,7 +875,7 @@ export function OrchInspectorPanel({
             <div className="flex items-center gap-1.5">
               <Flag className="size-3 text-muted-foreground" />
               <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-                Milestones
+                {tr('orch.inspector.milestones', "Milestones")}
               </span>
             </div>
             <Badge
@@ -880,7 +883,7 @@ export function OrchInspectorPanel({
               variant="compactOutline"
               className="text-[10px]"
             >
-              {parsed.milestoneMode === 'multiple' ? 'Multiple' : 'Single'}
+              {parsed.milestoneMode === 'multiple' ? tr('orch.inspector.multiple', "Multiple") : tr('orch.inspector.single', "Single")}
             </Badge>
           </div>
 
@@ -890,7 +893,7 @@ export function OrchInspectorPanel({
               className="flex items-start gap-1.5 rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1 text-[11px] text-destructive"
             >
               <AlertTriangle className="mt-0.5 size-3 shrink-0" />
-              <span>{parsed.milestonesError}</span>
+              <OrchRequestFeedback detail={parsed.milestonesError} />
             </div>
           ) : null}
 
@@ -906,7 +909,7 @@ export function OrchInspectorPanel({
                       variant={milestoneStatusTone(parsed.currentStage.status)}
                       className="shrink-0 px-1.5 py-0 text-[10px]"
                     >
-                      {parsed.currentStage.status}
+                      {tr('orch.terms.' + (parsed.currentStage.status ?? '').toLowerCase(), (parsed.currentStage.status) ?? '')}
                     </Badge>
                   </div>
                   {parsed.currentStage.summary ? (
@@ -928,11 +931,11 @@ export function OrchInspectorPanel({
                       )}
                       <span>
                         {parsed.milestones.length}{' '}
-                        {parsed.milestones.length === 1 ? 'stage' : 'stages'}
+                        {parsed.milestones.length === 1 ? tr('orch.inspector.stageOne','stage') : tr('orch.inspector.stages','stages')}
                       </span>
                     </span>
                     <span className="font-mono text-[10px] text-muted-foreground">
-                      {stagesOpen ? 'Hide' : 'Show'}
+                      {stagesOpen ? tr('orch.inspector.hide', "Hide") : tr('orch.inspector.show', "Show")}
                     </span>
                   </CollapsibleTrigger>
                   <CollapsibleContent className="mt-1 space-y-1.5">
@@ -950,7 +953,7 @@ export function OrchInspectorPanel({
                             variant={milestoneStatusTone(stage.status)}
                             className="shrink-0 px-1.5 py-0 text-[10px]"
                           >
-                            {stage.status}
+                            {tr('orch.terms.' + (stage.status ?? '').toLowerCase(), (stage.status) ?? '')}
                           </Badge>
                         </div>
                         {stage.summary ? (
@@ -966,7 +969,7 @@ export function OrchInspectorPanel({
             </div>
           ) : (
             <p className="text-xs leading-relaxed text-muted-foreground">
-              Single milestone mode active. Edit{' '}
+              {tr('orch.inspector.singleMilestoneModeActiveEdit', "Single milestone mode active. Edit")}{' '}
               <button
                 type="button"
                 className="font-mono text-foreground underline underline-offset-2"
@@ -974,7 +977,7 @@ export function OrchInspectorPanel({
               >
                 milestones.md
               </button>{' '}
-              to review or expand stages.
+              {tr('orch.inspector.toReviewOrExpandStages', "to review or expand stages.")}
             </p>
           )}
         </CardContent>
@@ -994,6 +997,7 @@ function InspectorJobs({ snap, busy, cancel }: {
   busy: boolean
   cancel: (id: string) => void
 }) {
+  const tr = useTranslate()
   const jobs = new Map<string, Record<string, unknown>>()
   for (const source of [snap.jobs, snap.open_jobs]) {
     if (!isRecord(source) && !Array.isArray(source)) continue
@@ -1026,22 +1030,22 @@ function InspectorJobs({ snap, busy, cancel }: {
   return (
     <Card size="sm">
       <CardContent className="space-y-2 px-3 text-xs">
-        <h3 className="font-semibold">Active &amp; Recent Jobs</h3>
-        {!rows.length && <p className="text-muted-foreground">No jobs yet.</p>}
+        <h3 className="font-semibold">{tr('orch.inspector.activeRecentJobs', "Active & Recent Jobs")}</h3>
+        {!rows.length && <p className="text-muted-foreground">{tr('orch.inspector.noJobsYet', "No jobs yet.")}</p>}
         {[...active, ...rows.filter(row => !row.active).slice(0, 5)].map(row => {
           const { job, id, started, ended, state } = row
           const duration = started && (ended || row.active)
-            ? Math.max(0, Math.floor(((ended || now) - started) / 1000)) + 's'
-            : String(job.elapsed ?? (job.elapsed_sec != null ? job.elapsed_sec + 's' : '—'))
+            ? Math.max(0, Math.floor(((ended || now) - started) / 1000)) + tr('orch.terms.seconds', 's')
+            : String(job.elapsed ?? (job.elapsed_sec != null ? job.elapsed_sec + tr('orch.terms.seconds', 's') : '—'))
           return (
             <div key={id} className="space-y-1 border-t pt-2 wrap-anywhere">
               <strong>{String(job.label || id)}</strong>
               <code className="block text-muted-foreground">{String(job.command ?? '')}</code>
               <div className="flex flex-wrap items-center gap-2">
-                <Badge variant="compactMuted">{state}</Badge>
-                <span className="tabular-nums" title="Elapsed">{duration}</span>
+                <Badge variant="compactMuted">{tr('orch.terms.' + (state ?? '').toLowerCase(), (state) ?? '')}</Badge>
+                <span className="tabular-nums" title={tr('orch.inspector.elapsed', "Elapsed")}>{duration}</span>
                 {row.active && <Button size="xs" variant="outline" disabled={busy}
-                  onClick={() => cancel(id)}>Cancel Job</Button>}
+                  onClick={() => cancel(id)}>{tr('orch.inspector.cancelJob', "Cancel Job")}</Button>}
               </div>
             </div>
           )

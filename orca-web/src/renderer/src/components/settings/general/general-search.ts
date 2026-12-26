@@ -1,3 +1,4 @@
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
 import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
 import { getGeneralConfirmationSearchEntries } from './general-confirmations-search'
 import { getSettingsFileSearchEntry } from './settings-file-search'
@@ -212,6 +213,10 @@ type GeneralPaneSearchOptions = GeneralUpdateSearchOptions & {
 export function getGeneralPaneSearchEntries(
   options: GeneralPaneSearchOptions = {}
 ): SettingsSearchEntry[] {
+  if (isOrchWeb()) return [
+    ...getGeneralNavigationSearchEntries(), ...getGeneralEditorSearchEntries(),
+    ...getGeneralUpdateSearchEntries(options)
+  ]
   return [
     ...getGeneralWorkspaceSearchEntries(),
     ...(isWebClientLocation() || options.includeDefaultWorktreeHost === false

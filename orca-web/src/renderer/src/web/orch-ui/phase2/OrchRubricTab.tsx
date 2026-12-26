@@ -1,3 +1,5 @@
+import { OrchRequestFeedback } from '@/components/settings/orch/OrchRequestFeedback'
+import { useTranslate } from '@/i18n/use-translate'
 import { createPortal } from 'react-dom'
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -10,13 +12,11 @@ import {
   ListTree,
   Maximize2,
   Minimize2,
-  Moon,
   Network,
   Plus,
   RefreshCw,
   RotateCcw,
   Save,
-  Sun,
   Trash2,
   Undo2,
   Redo2,
@@ -40,7 +40,7 @@ import { Separator } from '@/components/ui/separator'
 import { ShortcutKeyCombo } from '@/components/ui/ShortcutKeyCombo'
 import { cn } from '@/lib/class-names'
 import { refreshOrchProjectState, useOrchHubStore } from '../../orch-bridge/orch-hub-store'
-import { orchFetchJson, OrchHttpError, sendOrchCommand } from '../../orch-bridge/orch-url'
+import { orchFetchJson, OrchHttpError } from '../../orch-bridge/orch-url'
 import MindElixir, { type MindElixirInstance, type NodeObj } from './vendor/mind-elixir/dist/MindElixir.js'
 import './vendor/mind-elixir/dist/MindElixir.css'
 import './vendor/mind-elixir/orch-mind-theme.css'
@@ -260,6 +260,7 @@ export function OrchRubricMindMap({
   changed: (root: NodeObj) => void
   editable: boolean
 }): React.JSX.Element {
+  const tr = useTranslate()
   const hostRef = useRef<HTMLDivElement>(null)
   const mindRef = useRef<MindElixirInstance | null>(null)
   const initialDataRef = useRef<NodeObj>(data)
@@ -308,9 +309,17 @@ export function OrchRubricMindMap({
       allowUndo: true,
       editable,
       compact: true,
-      newTopicName: 'Criterion'
+      newTopicName: tr('orch.rubrics.criterion', "Criterion")
     })
-    const initErr = instance.init({ nodeData: initialDataRef.current })
+    // Translate only the vendor view. The outline still needs stable diff and verdict codes.
+    function localizedNode(node: NodeObj): NodeObj {
+      return {
+        ...node,
+        tags: node.tags?.map(tag => typeof tag === 'string' ? tr('orch.terms.' + tag.toLowerCase(), tag) : tag),
+        children: node.children?.map(localizedNode)
+      }
+    }
+    const initErr = instance.init({ nodeData: localizedNode(initialDataRef.current) })
     if (initErr) {
       throw initErr
     }
@@ -326,7 +335,7 @@ export function OrchRubricMindMap({
       instance.destroy()
       mindRef.current = null
     }
-  }, [editable, fitMind])
+  }, [editable, fitMind, tr])
 
   const handleAddChild = (): void => {
     const inst = mindRef.current
@@ -408,62 +417,62 @@ export function OrchRubricMindMap({
               type="button"
               variant="outline"
               size="xs"
-              aria-label="Add child (Tab)"
+              aria-label={tr('orch.rubrics.addChildTab', "Add child (Tab)")}
               onClick={handleAddChild}
             >
               <Plus className="size-3" />
-              Child
+              {tr('orch.rubrics.child', "Child")}
             </Button>
             <Button
               type="button"
               variant="outline"
               size="xs"
-              aria-label="Add sibling (Enter)"
+              aria-label={tr('orch.rubrics.addSiblingEnter', "Add sibling (Enter)")}
               onClick={handleAddSibling}
             >
               <Plus className="size-3" />
-              Sibling
+              {tr('orch.rubrics.sibling', "Sibling")}
             </Button>
             <Button
               type="button"
               variant="outline"
               size="xs"
-              aria-label="Edit criterion (F2)"
+              aria-label={tr('orch.rubrics.editCriterionF2', "Edit criterion (F2)")}
               onClick={handleBeginEdit}
             >
               <Pencil className="size-3" />
-              Edit
+              {tr('orch.rubrics.edit', "Edit")}
             </Button>
             <Button
               type="button"
               variant="ghost-destructive"
               size="xs"
-              aria-label="Delete selected criteria"
+              aria-label={tr('orch.rubrics.deleteSelectedCriteria', "Delete selected criteria")}
               onClick={handleDeleteSelected}
             >
               <Trash2 className="size-3" />
-              Delete
+              {tr('orch.rubrics.delete', "Delete")}
             </Button>
             <Separator orientation="vertical" className="mx-0.5 h-4" />
             <Button
               type="button"
               variant="ghost-muted"
               size="xs"
-              aria-label="Undo edit"
+              aria-label={tr('orch.rubrics.undoEdit', "Undo edit")}
               onClick={handleUndo}
             >
               <Undo2 className="size-3" />
-              Undo
+              {tr('orch.rubrics.undo', "Undo")}
             </Button>
             <Button
               type="button"
               variant="ghost-muted"
               size="xs"
-              aria-label="Redo edit"
+              aria-label={tr('orch.rubrics.redoEdit', "Redo edit")}
               onClick={handleRedo}
             >
               <Redo2 className="size-3" />
-              Redo
+              {tr('orch.rubrics.redo', "Redo")}
             </Button>
           </>
         ) : null}
@@ -472,26 +481,26 @@ export function OrchRubricMindMap({
           type="button"
           variant="ghost-muted"
           size="xs"
-          aria-label="Center mind map"
+          aria-label={tr('orch.rubrics.centerMindMap', "Center mind map")}
           onClick={() => fitMind(mindRef.current)}
         >
           <Focus className="size-3" />
-          Center
+          {tr('orch.rubrics.center', "Center")}
         </Button>
 
         {editable ? (
           <div className="ml-auto hidden items-center gap-2.5 text-2xs text-muted-foreground md:flex">
             <span className="inline-flex items-center gap-1">
-              <ShortcutKeyCombo size="compact" keys={['Tab']} /> child
+              <ShortcutKeyCombo size="compact" keys={['Tab']} /> {tr('orch.rubrics.childLabel', "child")}
             </span>
             <span className="inline-flex items-center gap-1">
-              <ShortcutKeyCombo size="compact" keys={['Enter']} /> sibling
+              <ShortcutKeyCombo size="compact" keys={['Enter']} /> {tr('orch.rubrics.siblingLabel', "sibling")}
             </span>
             <span className="inline-flex items-center gap-1">
-              <ShortcutKeyCombo size="compact" keys={['F2']} /> / dbl-click edit
+              <ShortcutKeyCombo size="compact" keys={['F2']} /> {tr('orch.rubrics.dblClickEdit', "/ dbl-click edit")}
             </span>
             <span className="inline-flex items-center gap-1">
-              <ShortcutKeyCombo size="compact" keys={['Del']} /> remove
+              <ShortcutKeyCombo size="compact" keys={['Del']} /> {tr('orch.rubrics.remove', "remove")}
             </span>
           </div>
         ) : null}
@@ -514,6 +523,7 @@ export function OrchRubricTab({
   initialAssignmentId,
   onOpenAssignmentBoard
 }: OrchRubricTabProps): React.JSX.Element {
+  const tr = useTranslate()
   const { activeProjectId, stateSnapshotsByProject } = useOrchHubStore()
   const pid = projectId || activeProjectId
   const rawSnap = pid ? stateSnapshotsByProject[pid] : undefined
@@ -530,8 +540,6 @@ export function OrchRubricTab({
     if (fullscreen) host.querySelector<HTMLButtonElement>('[data-fullscreen-toggle]')?.focus({ preventScroll: true })
     return () => host.remove()
   }, [fullscreen, host, pid])
-  const [switching, setSwitching] = useState(false)
-  const [modeError, setModeError] = useState('')
   useEffect(() => {
     if (!fullscreen) return
     function exit(event: KeyboardEvent) {
@@ -541,19 +549,6 @@ export function OrchRubricTab({
     window.addEventListener('keydown', exit, true)
     return () => window.removeEventListener('keydown', exit, true)
   }, [fullscreen])
-
-  async function changeMode(night: boolean) {
-    setSwitching(true)
-    setModeError('')
-    try {
-      await sendOrchCommand('ConfigureRun', { night }, pid)
-      if (await refreshOrchProjectState(pid) === null) setModeError('Mode changed. Refresh to see it.')
-    } catch (error) {
-      setModeError(String(error))
-    } finally {
-      setSwitching(false)
-    }
-  }
 
   const [selectedAssignmentId, setSelectedAssignmentId] = useState<string>(
     initialAssignmentId ?? ''
@@ -575,9 +570,9 @@ export function OrchRubricTab({
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-muted-foreground">
         <Network className="size-7 text-muted-foreground/60" aria-hidden="true" />
-        <p className="text-sm font-medium text-foreground">No active project selected</p>
+        <p className="text-sm font-medium text-foreground">{tr('orch.rubrics.noActiveProjectSelected', "No active project selected")}</p>
         <p className="text-xs text-muted-foreground">
-          Select or open a project workspace from the top-left switcher.
+          {tr('orch.rubrics.selectOrOpenAProjectWorkspace', "Select or open a project workspace from the top-left switcher.")}
         </p>
       </div>
     )
@@ -601,7 +596,7 @@ export function OrchRubricTab({
         {activeCard && (
           <>
             <span className="text-2xs font-semibold tracking-wider text-muted-foreground uppercase">
-              Assignment
+              {tr('orch.rubrics.assignment', "Assignment")}
             </span>
             <Select
               value={activeCard.id}
@@ -610,7 +605,7 @@ export function OrchRubricTab({
               <SelectTrigger
                 size="xs"
                 density="compact"
-                aria-label="Assignment rubric"
+                aria-label={tr('orch.rubrics.assignmentRubric', "Assignment rubric")}
                 className="min-w-44 flex-1 sm:max-w-md"
               >
                 <SelectValue />
@@ -626,13 +621,6 @@ export function OrchRubricTab({
           </>
         )}
 
-        <Button size="xs" variant="outline" disabled={!snap || switching} aria-pressed={isNight}
-          title={isNight ? 'Switch to Day Mode' : 'Switch to Night Mode'}
-          onClick={() => void changeMode(!isNight)}>
-          {isNight ? <Moon className="size-3" /> : <Sun className="size-3" />}
-          {isNight ? 'Night Mode' : 'Day Mode'}
-        </Button>
-        {modeError && <span role="alert" className="text-xs text-destructive">{modeError}</span>}
 
         <div className="ml-auto flex items-center gap-1.5">
           {onOpenAssignmentBoard ? (
@@ -642,21 +630,21 @@ export function OrchRubricTab({
               size="xs"
               onClick={onOpenAssignmentBoard}
             >
-              {activeCard ? 'Assignment Board' : 'Open Assignment Board'}
+              {activeCard ? tr('orch.rubrics.assignmentBoard', "Assignment Board") : tr('orch.rubrics.openAssignmentBoard', "Open Assignment Board")}
             </Button>
           ) : null}
           <Button
             type="button"
             variant="ghost-muted"
             size="icon-xs"
-            aria-label="Refresh rubric state"
+            aria-label={tr('orch.rubrics.refreshRubricState', "Refresh rubric state")}
             onClick={() => void refreshOrchProjectState(pid)}
           >
             <RefreshCw className="size-3.5" />
           </Button>
           <Button size="icon-xs" variant="ghost-muted" data-fullscreen-toggle aria-pressed={fullscreen}
-            title={fullscreen ? 'Exit fullscreen (Esc)' : 'Fullscreen'}
-            aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+            title={fullscreen ? tr('orch.rubrics.exitFullscreenEsc', "Exit fullscreen (Esc)") : tr('orch.rubrics.fullscreen', "Fullscreen")}
+            aria-label={fullscreen ? tr('orch.rubrics.exitFullscreen', "Exit fullscreen") : tr('orch.rubrics.fullscreen', "Fullscreen")}
             onClick={() => setFullscreen(!fullscreen)}>
             {fullscreen ? <Minimize2 /> : <Maximize2 />}
           </Button>
@@ -676,9 +664,9 @@ export function OrchRubricTab({
         <div data-testid="orch-rubric-empty"
           className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
           <Network className="size-7 text-muted-foreground" aria-hidden />
-          <p className="text-sm font-medium">No assignments yet</p>
+          <p className="text-sm font-medium">{tr('orch.rubrics.noAssignmentsYet', "No assignments yet")}</p>
           <p className="text-xs text-muted-foreground">
-            Create an assignment on the Assignment Board to author or review rubric criteria.
+            {tr('orch.rubrics.createAnAssignmentOnTheAssignment', "Create an assignment on the Assignment Board to author or review rubric criteria.")}
           </p>
         </div>
       )}
@@ -700,6 +688,7 @@ function RubricEditor({
   rubric?: OrchRubricRecord
   night: boolean
 }): React.JSX.Element {
+  const tr = useTranslate()
   const [outline, setOutline] = useState<boolean>(() => isMobileViewport())
   const [selectedVersion, setSelectedVersion] = useState<number>(0)
   const [reason, setReason] = useState<string>('')
@@ -708,7 +697,12 @@ function RubricEditor({
   )
   const [busy, setBusy] = useState<boolean>(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
-  const [statusNotice, setStatusNotice] = useState<string | null>(null)
+  const [saved, setStatusNotice] = useState<{action: 'edit' | 'approve' | 'reject'; version: number} | null>(null)
+  const statusNotice = !saved ? null : saved.action === 'approve'
+    ? tr('orch.rubrics.approvedRubricV', 'Approved rubric v{{value0}}.', {value0: saved.version})
+    : saved.action === 'reject'
+      ? tr('orch.rubrics.rejectedPendingRubricV', 'Rejected pending rubric v{{value0}}.', {value0: saved.version})
+      : tr('orch.rubrics.savedRubricCoEditRevision', 'Saved rubric co-edit revision.')
   const [mindResetEpoch, setMindResetEpoch] = useState<number>(0)
   const [diffOpen, setDiffOpen] = useState<boolean>(() => Boolean(rubric?.pending_version))
 
@@ -814,7 +808,7 @@ function RubricEditor({
         id,
         parent,
         order: siblingCount,
-        text: 'Criterion',
+        text: tr('orch.rubrics.criterion', "Criterion"),
         done: false
       }
     })
@@ -860,13 +854,7 @@ function RubricEditor({
       setSelectedVersion(0)
       setMindResetEpoch((c) => c + 1)
       await refreshOrchProjectState(projectId)
-      setStatusNotice(
-        action === 'approve'
-          ? `Approved rubric v${number}.`
-          : action === 'reject'
-            ? `Rejected pending rubric v${number}.`
-            : 'Saved rubric co-edit revision.'
-      )
+      setStatusNotice({action, version: number})
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       setErrorMessage(msg)
@@ -890,7 +878,7 @@ function RubricEditor({
           <Textarea
             rows={1}
             className="min-h-10 flex-[1_1_24rem] field-sizing-content [overflow-wrap:anywhere]"
-            aria-label={`Criterion ${child.id}`}
+            aria-label={tr('orch.rubrics.criterionLabel', "Criterion {{value0}}", { value0: child.id })}
             readOnly={!editable}
             value={child.topic}
             onChange={(e) =>
@@ -913,19 +901,19 @@ function RubricEditor({
                 type="button"
                 variant="outline"
                 size="xs"
-                aria-label={`Add child to ${child.topic}`}
+                aria-label={tr('orch.rubrics.addChildTo', "Add child to {{value0}}", { value0: child.topic })}
                 onClick={() => addOutlineCriterion(child.id)}
               >
-                Child
+                {tr('orch.rubrics.child', "Child")}
               </Button>
               <Button
                 type="button"
                 variant="ghost-destructive"
                 size="xs"
-                aria-label={`Delete ${child.topic}`}
+                aria-label={tr('orch.rubrics.deleteLabel', "Delete {{value0}}", { value0: child.topic })}
                 onClick={() => removeOutlineCriterion(child.id)}
               >
-                Delete
+                {tr('orch.rubrics.delete', "Delete")}
               </Button>
             </>
           ) : null}
@@ -936,7 +924,7 @@ function RubricEditor({
               const label = typeof tag === 'string' ? tag : tag.text
               return (
                 <Badge key={`${label}-${idx}`} variant={diffTagBadgeVariant(label)}>
-                  {label}
+                  {tr('orch.terms.' + (label ?? '').toLowerCase(), (label) ?? '')}
                 </Badge>
               )
             })}
@@ -967,7 +955,7 @@ function RubricEditor({
                 <SelectTrigger
                   size="xs"
                   density="compact"
-                  aria-label="Rubric version"
+                  aria-label={tr('orch.rubrics.rubricVersion', "Rubric version")}
                   className="min-w-40"
                 >
                   <SelectValue />
@@ -975,33 +963,33 @@ function RubricEditor({
                 <SelectContent>
                   {versions.map((v) => (
                     <SelectItem key={v.rubric_version} value={String(v.rubric_version)}>
-                      {`v${v.rubric_version} · ${v.author}${v.night ? ' · night' : ''}${
-                        v.rubric_version === rubric?.active_version ? ' · active' : ''
+                      {`v${v.rubric_version} · ${v.author}${v.night ? tr('orch.rubrics.night', " · night") : ''}${
+                        v.rubric_version === rubric?.active_version ? tr('orch.rubrics.active', " · active") : ''
                       }${
-                        v.rubric_version === rubric?.pending_version ? ' · pending' : ''
+                        v.rubric_version === rubric?.pending_version ? tr('orch.rubrics.pending', " · pending") : ''
                       }`}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             ) : (
-              <Badge variant="compactMuted">Draft v0</Badge>
+              <Badge variant="compactMuted">{tr('orch.rubrics.draftV0', "Draft v0")}</Badge>
             )}
 
             {rubric?.pending_version === number && number > 0 ? (
-              <Badge variant="warning">Pending approval</Badge>
+              <Badge variant="warning">{tr('orch.rubrics.pendingApproval', "Pending approval")}</Badge>
             ) : null}
             {rubric?.active_version === number && number > 0 ? (
-              <Badge variant="success">Active</Badge>
+              <Badge variant="success">{tr('orch.rubrics.activeLabel', "Active")}</Badge>
             ) : null}
             {version?.night ? (
-              <Badge variant="compactWarning">Night revision</Badge>
+              <Badge variant="compactWarning">{tr('orch.rubrics.nightRevision', "Night revision")}</Badge>
             ) : null}
             {draft ? (
-              <Badge variant="compactOutline">Unsaved co-edit</Badge>
+              <Badge variant="compactOutline">{tr('orch.rubrics.unsavedCoEdit', "Unsaved co-edit")}</Badge>
             ) : null}
             {stale && !draft ? (
-              <Badge variant="compactMuted">Historical snapshot (read-only)</Badge>
+              <Badge variant="compactMuted">{tr('orch.rubrics.historicalSnapshotReadOnly', "Historical snapshot (read-only)")}</Badge>
             ) : null}
           </div>
 
@@ -1009,12 +997,12 @@ function RubricEditor({
             type="button"
             variant="outline"
             size="xs"
-            aria-label="Toggle outline"
+            aria-label={tr('orch.rubrics.toggleOutline', "Toggle outline")}
             aria-pressed={outline}
             onClick={() => setOutline((prev) => !prev)}
           >
             {outline ? <Network className="size-3.5" /> : <ListTree className="size-3.5" />}
-            {outline ? 'Mind Map' : 'Outline'}
+            {outline ? tr('orch.rubrics.mindMap', "Mind Map") : tr('orch.rubrics.outline', "Outline")}
           </Button>
         </div>
 
@@ -1026,10 +1014,10 @@ function RubricEditor({
           >
             <span className="inline-flex items-center gap-1.5">
               <AlertTriangle className="size-3.5 shrink-0" />
-              A newer rubric version (v{latest}) arrived. Discard local edits to reload the latest version.
+              {tr('orch.rubrics.aNewerRubricVersionV', "A newer rubric version (v")}{latest}{tr('orch.rubrics.arrivedDiscardLocalEditsToReload', ") arrived. Discard local edits to reload the latest version.")}
             </span>
             <Button type="button" variant="outline" size="xs" onClick={discardDraft}>
-              Reload v{latest}
+              {tr('orch.rubrics.reloadV', "Reload v")}{latest}
             </Button>
           </div>
         ) : null}
@@ -1040,7 +1028,7 @@ function RubricEditor({
             className="flex items-center gap-2 rounded-lg border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive"
           >
             <AlertTriangle className="size-3.5 shrink-0" />
-            <span>{errorMessage}</span>
+            <OrchRequestFeedback detail={errorMessage} />
           </div>
         ) : null}
 
@@ -1071,22 +1059,20 @@ function RubricEditor({
                   <GitCompare className="size-3.5 text-muted-foreground" />
                   <span>
                     {draft
-                      ? `Local co-edit changes from v${draft.base}`
-                      : `Changes from v${version?.base_version ?? 0} · ${
-                          version?.night ? 'Night' : 'Day'
-                        }`}
+                      ? tr('orch.rubrics.localCoEditChangesFromV', "Local co-edit changes from v{{value0}}", { value0: draft.base })
+                      : tr('orch.rubrics.changesFromV', "Changes from v{{value0}} · {{value1}}", { value0: version?.base_version ?? 0, value1: version?.night ? tr('orch.rubrics.nightLabel', 'Night') : tr('orch.rubrics.day', 'Day') })}
                   </span>
                   {diffCounts.added > 0 ? (
-                    <Badge variant="success">+{diffCounts.added} added</Badge>
+                    <Badge variant="success">+{diffCounts.added} {tr('orch.rubrics.added', "added")}</Badge>
                   ) : null}
                   {diffCounts.edited > 0 ? (
-                    <Badge variant="warning">~{diffCounts.edited} edited</Badge>
+                    <Badge variant="warning">~{diffCounts.edited} {tr('orch.rubrics.edited', "edited")}</Badge>
                   ) : null}
                   {diffCounts.moved > 0 ? (
-                    <Badge variant="compactOutline">{diffCounts.moved} moved</Badge>
+                    <Badge variant="compactOutline">{diffCounts.moved} {tr('orch.rubrics.moved', "moved")}</Badge>
                   ) : null}
                   {diffCounts.removed > 0 ? (
-                    <Badge variant="destructive">-{diffCounts.removed} removed</Badge>
+                    <Badge variant="destructive">-{diffCounts.removed} {tr('orch.rubrics.removed', "removed")}</Badge>
                   ) : null}
                 </span>
               </CollapsibleTrigger>
@@ -1094,13 +1080,13 @@ function RubricEditor({
                 <div className="space-y-2 text-xs">
                   {!draft && (version?.reason || version?.approved_by) ? (
                     <p className="text-muted-foreground">
-                      {version.reason || 'No revision note'}
-                      {version.approved_by ? ` · Approved by ${version.approved_by}` : ''}
+                      {version.reason || tr('orch.rubrics.noRevisionNote', "No revision note")}
+                      {version.approved_by ? tr('orch.rubrics.approvedBy', " · Approved by {{value0}}", { value0: version.approved_by }) : ''}
                     </p>
                   ) : null}
 
                   {diffCounts.total === 0 ? (
-                    <p className="text-muted-foreground">No structural or text changes in this revision.</p>
+                    <p className="text-muted-foreground">{tr('orch.rubrics.noStructuralOrTextChangesIn', "No structural or text changes in this revision.")}</p>
                   ) : (
                     <div className="space-y-1">
                       {Object.entries(effectiveDiff).map(([kind, ids]) =>
@@ -1113,7 +1099,7 @@ function RubricEditor({
                               className="flex flex-wrap items-center gap-1.5 rounded-md bg-muted/30 px-2 py-1"
                             >
                               <Badge variant={diffTagBadgeVariant(kind)} className="font-mono">
-                                {kind}
+                                {tr('orch.terms.' + (kind ?? '').toLowerCase(), (kind) ?? '')}
                               </Badge>
                               <span className="font-mono text-2xs text-muted-foreground">
                                 {key}
@@ -1137,14 +1123,14 @@ function RubricEditor({
                   {verdictsForVersion.length > 0 ? (
                     <div className="space-y-1 pt-1">
                       <p className="text-2xs font-semibold tracking-wider text-muted-foreground uppercase">
-                        Critic Verdicts (v{number})
+                        {tr('orch.rubrics.criticVerdictsV', "Critic Verdicts (v")}{number})
                       </p>
                       {verdictsForVersion.map((v, idx) => (
                         <div
                           key={`${v.critic}-${v.node_id}-${idx}`}
                           className="flex flex-wrap items-center gap-1.5 rounded-md border border-border bg-muted/35 px-2 py-1 font-mono text-2xs text-foreground"
                         >
-                          <Badge variant={diffTagBadgeVariant(v.verdict)}>{v.verdict}</Badge>
+                          <Badge variant={diffTagBadgeVariant(v.verdict)}>{tr('orch.terms.' + (v.verdict ?? '').toLowerCase(), (v.verdict) ?? '')}</Badge>
                           <span>
                             {v.critic} · {v.node_id} · {v.detail}
                           </span>
@@ -1172,17 +1158,17 @@ function RubricEditor({
                   type="button"
                   variant="outline"
                   size="xs"
-                  aria-label="Add criterion"
+                  aria-label={tr('orch.rubrics.addCriterion', "Add criterion")}
                   onClick={() => addOutlineCriterion('')}
                 >
                   <Plus className="size-3" />
-                  Add criterion
+                  {tr('orch.rubrics.addCriterion', "Add criterion")}
                 </Button>
               ) : null}
             </div>
             {Object.keys(nodes).length === 0 ? (
               <p className="py-4 text-center text-xs text-muted-foreground">
-                Zero criteria defined yet. Click &ldquo;Add criterion&rdquo; to author the first acceptance check.
+                {tr('orch.rubrics.zeroCriteriaDefinedYetClickAdd', "Zero criteria defined yet. Click “Add criterion” to author the first acceptance check.")}
               </p>
             ) : (
               renderOutlineRows(root)
@@ -1208,18 +1194,18 @@ function RubricEditor({
               <div className="flex items-center gap-1.5">
                 <History className="size-3.5 text-muted-foreground" />
                 <span className="text-xs font-semibold text-foreground">
-                  Night-Mode Revision Audit
+                  {tr('orch.rubrics.nightModeRevisionAudit', "Night-Mode Revision Audit")}
                 </span>
               </div>
               <Badge variant="compactMuted">
                 {nightAuditVersions.length}{' '}
-                {nightAuditVersions.length === 1 ? 'autonomous entry' : 'autonomous entries'}
+                {nightAuditVersions.length === 1 ? tr('orch.rubrics.autonomousEntry', "autonomous entry") : tr('orch.rubrics.autonomousEntries', "autonomous entries")}
               </Badge>
             </div>
 
             {nightAuditVersions.length === 0 ? (
               <p className="text-xs text-muted-foreground">
-                No autonomous Night-Mode rubric creations or revisions recorded for this assignment yet.
+                {tr('orch.rubrics.noAutonomousNightModeRubricCreations', "No autonomous Night-Mode rubric creations or revisions recorded for this assignment yet.")}
               </p>
             ) : (
               <div className="divide-y divide-border rounded-lg border border-border">
@@ -1245,38 +1231,38 @@ function RubricEditor({
                           </span>
                           <Badge variant="compactWarning">
                             {isAutoCreated
-                              ? 'Auto-created'
-                              : `Auto-revised from v${nv.base_version}`}
+                              ? tr('orch.rubrics.autoCreated', "Auto-created")
+                              : tr('orch.rubrics.autoRevisedFromV', "Auto-revised from v{{value0}}", { value0: nv.base_version })}
                           </Badge>
-                          <span className="text-muted-foreground">by {nv.author}</span>
+                          <span className="text-muted-foreground">{tr('orch.rubrics.by', "by")} {nv.author}</span>
                           {nv.rubric_version === rubric?.active_version ? (
-                            <Badge variant="success">Active</Badge>
+                            <Badge variant="success">{tr('orch.rubrics.activeLabel', "Active")}</Badge>
                           ) : null}
                           {(nvDiff.added?.length ?? 0) > 0 ? (
-                            <Badge variant="compactOutline">+{nvDiff.added!.length} added</Badge>
+                            <Badge variant="compactOutline">+{nvDiff.added!.length} {tr('orch.rubrics.added', "added")}</Badge>
                           ) : null}
                           {(nvDiff.edited?.length ?? 0) > 0 ? (
-                            <Badge variant="compactOutline">~{nvDiff.edited!.length} edited</Badge>
+                            <Badge variant="compactOutline">~{nvDiff.edited!.length} {tr('orch.rubrics.edited', "edited")}</Badge>
                           ) : null}
                           {(nvDiff.moved?.length ?? 0) > 0 ? (
-                            <Badge variant="compactOutline">{nvDiff.moved!.length} moved</Badge>
+                            <Badge variant="compactOutline">{nvDiff.moved!.length} {tr('orch.rubrics.moved', "moved")}</Badge>
                           ) : null}
                           {(nvDiff.removed?.length ?? 0) > 0 ? (
-                            <Badge variant="compactOutline">-{nvDiff.removed!.length} removed</Badge>
+                            <Badge variant="compactOutline">-{nvDiff.removed!.length} {tr('orch.rubrics.removed', "removed")}</Badge>
                           ) : null}
                         </div>
                         <p className="text-muted-foreground">
-                          {nv.reason || 'No autonomous revision reason recorded'}
+                          {nv.reason || tr('orch.rubrics.noAutonomousRevisionReasonRecorded', "No autonomous revision reason recorded")}
                         </p>
                         {nvVerdicts.length > 0 ? (
                           <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                            <span className="text-2xs text-muted-foreground">Verdicts:</span>
+                            <span className="text-2xs text-muted-foreground">{tr('orch.rubrics.verdicts', "Verdicts:")}</span>
                             {nvVerdicts.map((vd, idx) => (
                               <Badge
                                 key={`${vd.critic}-${vd.node_id}-${idx}`}
                                 variant={diffTagBadgeVariant(vd.verdict)}
                               >
-                                {vd.node_id}: {vd.verdict}
+                                {vd.node_id}: {tr('orch.terms.' + (vd.verdict ?? '').toLowerCase(), (vd.verdict) ?? '')}
                               </Badge>
                             ))}
                           </div>
@@ -1289,14 +1275,14 @@ function RubricEditor({
                           variant="outline"
                           size="xs"
                           disabled={Boolean(draft)}
-                          aria-label={`Inspect v${nv.rubric_version}`}
+                          aria-label={tr('orch.rubrics.inspectV', "Inspect v{{value0}}", { value0: nv.rubric_version })}
                           onClick={() => {
                             setSelectedVersion(nv.rubric_version)
                             setDiffOpen(true)
                             setMindResetEpoch((c) => c + 1)
                           }}
                         >
-                          Inspect v{nv.rubric_version}
+                          {tr('orch.rubrics.inspectVLabel', "Inspect v")}{nv.rubric_version}
                         </Button>
                       ) : null}
                     </div>
@@ -1313,11 +1299,11 @@ function RubricEditor({
         <footer className="shrink-0 space-y-2 border-t border-border bg-muted/25 px-3 py-2.5">
           <Input
             density="compact"
-            aria-label="Reason"
+            aria-label={tr('orch.rubrics.reason', "Reason")}
             placeholder={
               night
-                ? 'Reason for Night Mode revision (required to save)'
-                : 'Reason for co-edit or review note'
+                ? tr('orch.rubrics.reasonForNightModeRevisionRequired', "Reason for Night Mode revision (required to save)")
+                : tr('orch.rubrics.reasonForCoEditOrReview', "Reason for co-edit or review note")
             }
             value={reason}
             onChange={(e) => setReason(e.target.value)}
@@ -1325,7 +1311,7 @@ function RubricEditor({
 
           {hasEmptyCriterion && draft ? (
             <p className="text-2xs text-destructive">
-              Every criterion must have non-empty text before saving.
+              {tr('orch.rubrics.everyCriterionMustHaveNonEmpty', "Every criterion must have non-empty text before saving.")}
             </p>
           ) : null}
 
@@ -1333,29 +1319,29 @@ function RubricEditor({
             {showPendingDayApproval && !draft ? (
               <>
                 <span className="text-xs font-semibold text-status-warning-text">
-                  Day approval required · v{number}
+                  {tr('orch.rubrics.dayApprovalRequiredV', "Day approval required · v")}{number}
                 </span>
                 <div className="ml-auto flex items-center gap-1.5">
                   <Button
                     type="button"
                     variant="outline"
                     size="toolbar"
-                    aria-label="Reject pending version"
+                    aria-label={tr('orch.rubrics.rejectPendingVersion', "Reject pending version")}
                     disabled={Boolean(draft) || busy}
                     onClick={() => void submitRubricAction('reject')}
                   >
-                    Reject
+                    {tr('orch.rubrics.reject', "Reject")}
                   </Button>
                   <Button
                     type="button"
                     variant="default"
                     size="toolbar"
-                    aria-label="Approve Rubric"
+                    aria-label={tr('orch.rubrics.approveRubric', "Approve Rubric")}
                     disabled={Boolean(draft) || busy}
                     onClick={() => void submitRubricAction('approve')}
                   >
                     <CheckCircle2 className="size-3.5" />
-                    Approve Rubric
+                    {tr('orch.rubrics.approveRubric', "Approve Rubric")}
                   </Button>
                 </div>
               </>
@@ -1365,7 +1351,7 @@ function RubricEditor({
               <>
                 <span className="text-xs text-muted-foreground">
                   {Object.keys(draft.nodes).length}{' '}
-                  {Object.keys(draft.nodes).length === 1 ? 'criterion' : 'criteria'} in draft (base v
+                  {Object.keys(draft.nodes).length === 1 ? tr('orch.rubrics.one','criterion') : tr('orch.rubrics.many','criteria')} {tr('orch.rubrics.inDraftBaseV', "in draft (base v")}
                   {draft.base})
                 </span>
                 <div className="ml-auto flex items-center gap-1.5">
@@ -1373,23 +1359,23 @@ function RubricEditor({
                     type="button"
                     variant="ghost"
                     size="toolbar"
-                    aria-label="Discard local edits"
+                    aria-label={tr('orch.rubrics.discardLocalEdits', "Discard local edits")}
                     disabled={busy}
                     onClick={discardDraft}
                   >
                     <RotateCcw className="size-3.5" />
-                    Discard
+                    {tr('orch.rubrics.discard', "Discard")}
                   </Button>
                   <Button
                     type="button"
                     variant="default"
                     size="toolbar"
-                    aria-label="Save Co-Edit"
+                    aria-label={tr('orch.rubrics.saveCoEdit', "Save Co-Edit")}
                     disabled={!editable || hasEmptyCriterion || (night && !reason.trim())}
                     onClick={() => void submitRubricAction('edit')}
                   >
                     <Save className="size-3.5" />
-                    Save Co-Edit
+                    {tr('orch.rubrics.saveCoEdit', "Save Co-Edit")}
                   </Button>
                 </div>
               </>

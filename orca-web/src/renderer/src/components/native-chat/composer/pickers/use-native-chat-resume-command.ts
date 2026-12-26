@@ -27,6 +27,10 @@ const FORK_DRAFT = /^\/fork(?:\s+([\s\S]*))?$/i
 const FORK_DRAFT_MATCH = /^\s*\/fork(?:\s|$)/i
 const MCP_DRAFT = /^\/mcp\s*$/i
 
+function isOrchWebShellActive(): boolean {
+  return Boolean((globalThis as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__)
+}
+
 /** Orca’s /resume, /usage and /fork rows in this app’s words. */
 export function withNativeChatResumeCommand(
   commands: readonly SlashCommandSuggestion[],
@@ -34,6 +38,9 @@ export function withNativeChatResumeCommand(
   fork = false,
   t: Translate = translate
 ): SlashCommandSuggestion[] {
+  if (isOrchWebShellActive()) {
+    return [...commands]
+  }
   return withNativeChatOrcaCommands(commands, {
     resume: t('components.native-chat.resumeCommand.description', 'Open Agent Session History'),
     resumeArgumentHint: t('components.native-chat.resumeCommand.argumentHint', '[search]'),
@@ -58,6 +65,9 @@ export function withNativeChatResumeCommand(
 
 /** Parse optional /resume search text using host command syntax; null for other drafts. */
 export function parseNativeChatResumeDraft(draft: string): string | null {
+  if (isOrchWebShellActive()) {
+    return null
+  }
   const firstToken = draft.split(/\s/, 1)[0] ?? ''
   if (firstToken.toLowerCase() !== `/${NATIVE_CHAT_RESUME_COMMAND}`) {
     return null

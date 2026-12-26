@@ -8,12 +8,22 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { getUiLanguageTag } from '@/i18n/i18n'
 import { useTranslate } from '@/i18n/use-translate'
+import { useAppStore } from '@/store'
 import { useNativeChatQuickCommandsMenu } from '../../native-chat/pane/actions/use-native-chat-quick-commands-menu'
 import { focusStripActionsReturnTarget } from './strip-actions-return-focus'
 import { isGroupFocusedInStore } from './is-group-focused-in-store'
 import { TabWindowMenuItems } from '../../tab-bar/pane-actions/TabWindowMenuItems'
 import { useTabWindowMenuModel } from '../../tab-bar/pane-actions/tab-window-menu-model'
+import { OrchBatchCloseDropdownItems } from '../../tab-bar/pane-actions/OrchCloseTabItems'
+
+function isOrchWebShell(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__)
+  )
+}
 
 type TabGroupPaneActionsMenuProps = {
   isFocused: boolean
@@ -40,25 +50,49 @@ function PaneActionsMenuBody({
   onCloseGroup?: () => void
 }): React.JSX.Element {
   const t = useTranslate()
+  const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
+  const orchWeb = isOrchWebShell()
+  const hasGroupTabs = useAppStore((s) =>
+    (s.unifiedTabsByWorktree[worktreeId] ?? []).some((tab) => tab.groupId === groupId)
+  )
+  const activeUnifiedTabId = useAppStore(
+    (s) => s.groupsByWorktree[worktreeId]?.find((g) => g.id === groupId)?.activeTabId ?? null
+  )
   const windowModel = useTabWindowMenuModel({ worktreeId, tabId: null, groupId, scope: 'group' })
   const hasWindowItems =
     windowModel !== null && (windowModel.canMoveToNewWindow || windowModel.destinations.length > 0)
   const hasQuickCommands = Boolean(quickCommandsMenu)
+  const showBatchClose = orchWeb && hasGroupTabs
   return (
     <>
-      {quickCommandsMenu}
+      {showBatchClose ? (
+        <OrchBatchCloseDropdownItems
+          worktreeId={worktreeId}
+          groupId={groupId}
+          activeUnifiedTabId={activeUnifiedTabId}
+        />
+      ) : null}
+      {hasQuickCommands ? (
+        <>
+          {showBatchClose ? <DropdownMenuSeparator /> : null}
+          {quickCommandsMenu}
+        </>
+      ) : null}
       {windowModel && hasWindowItems ? (
         <>
-          {hasQuickCommands ? <DropdownMenuSeparator /> : null}
+          {showBatchClose || hasQuickCommands ? <DropdownMenuSeparator /> : null}
           <TabWindowMenuItems model={windowModel} menuKind="dropdown" />
         </>
       ) : null}
       {onCloseGroup ? (
         <>
-          {hasQuickCommands || hasWindowItems ? <DropdownMenuSeparator /> : null}
+          {showBatchClose || hasQuickCommands || hasWindowItems ? <DropdownMenuSeparator /> : null}
           <DropdownMenuItem variant="destructive" onSelect={() => onCloseGroup()}>
             <X className="size-4" />
-            {t('auto.components.tab.group.TabGroupPanel.closePaneColumn', 'Close split pane')}
+            {t(
+              'auto.components.tab.group.TabGroupPanel.closePaneColumn',
+              isZh ? '关闭分屏' : 'Close split pane'
+            )}
           </DropdownMenuItem>
         </>
       ) : null}
@@ -83,6 +117,11 @@ export function TabGroupPaneActionsMenu({
   quickCommandsSlotRef
 }: TabGroupPaneActionsMenuProps): React.JSX.Element {
   const t = useTranslate()
+  const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
+  const paneActionsLabel = t(
+    'auto.components.tab.group.TabGroupPanel.9acaf92093',
+    isZh ? '面板操作' : 'Pane Actions'
+  )
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
   const requestedOpen = controlledOpen ?? uncontrolledOpen
   // Why: the strip stays mounted when focus or the workspace moves away; never show it for a stale group.
@@ -153,7 +192,7 @@ export function TabGroupPaneActionsMenu({
                 ref={triggerRef}
                 type="button"
                 data-pane-actions-menu-trigger=""
-                aria-label={t('auto.components.tab.group.TabGroupPanel.9acaf92093', 'Pane Actions')}
+                aria-label={paneActionsLabel}
                 onClick={(event) => {
                   event.stopPropagation()
                 }}
@@ -182,7 +221,7 @@ export function TabGroupPaneActionsMenu({
           </DropdownMenuContent>
         </DropdownMenu>
         <TooltipContent side="bottom" sideOffset={6}>
-          {t('auto.components.tab.group.TabGroupPanel.9acaf92093', 'Pane Actions')}
+          {paneActionsLabel}
         </TooltipContent>
       </Tooltip>
       {quickCommands.dialog}

@@ -13,6 +13,17 @@ const QUICK_COMMANDS_SLOT_CLASS =
 const PANE_ACTIONS_SINGLE_SLOT_CLASS =
   'contents group-has-[[data-quick-commands-trigger]]/strip-actions:hidden group-has-[[data-quick-commands-trigger]]/strip-actions:@max-[163px]/tab-strip:contents group-has-[[data-quick-commands-trigger]]/strip-actions:group-has-[[data-pinned-home-with-strip]]/tab-strip-row:@max-[203px]/tab-strip:contents'
 
+// In Orch Web mode, mobile (<768px) hides the standalone Tab actions trigger so Pane Actions stays visible as the single `...` button.
+const ORCH_MOBILE_ONLY_PANE_ACTIONS_CLASS =
+  'contents md:hidden md:group-has-[[data-quick-commands-trigger]]/strip-actions:hidden md:group-has-[[data-quick-commands-trigger]]/strip-actions:@max-[163px]/tab-strip:contents md:group-has-[[data-quick-commands-trigger]]/strip-actions:group-has-[[data-pinned-home-with-strip]]/tab-strip-row:@max-[203px]/tab-strip:contents'
+
+function isOrchWebShell(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__)
+  )
+}
+
 type TabGroupStripActionsProps = {
   worktreeId: string
   groupId: string
@@ -40,6 +51,16 @@ export function TabGroupStripActions({
   const hasQuickCommandsTarget = useAppStoreKey('repos', (repos) =>
     repoCandidate ? getIndexedReposById(repos, repoCandidate).length > 0 : false
   )
+  const orchWeb = isOrchWebShell()
+  const hasGroupTabs = useAppStoreKey('unifiedTabsByWorktree', (byWorktree) =>
+    (byWorktree[worktreeId] ?? []).some((tab) => tab.groupId === groupId)
+  )
+  const showPaneActions = hasSplitGroups || hasQuickCommandsTarget || (orchWeb && hasGroupTabs)
+  const paneActionsWrapperClass = hasSplitGroups
+    ? 'contents'
+    : orchWeb && hasGroupTabs
+      ? ORCH_MOBILE_ONLY_PANE_ACTIONS_CLASS
+      : PANE_ACTIONS_SINGLE_SLOT_CLASS
 
   return (
     <div
@@ -64,12 +85,12 @@ export function TabGroupStripActions({
           />
         </div>
       ) : null}
-      {hasSplitGroups || hasQuickCommandsTarget ? (
+      {showPaneActions ? (
         <div
           ref={paneActionsSlotRef}
           className="contents @max-[114px]/tab-strip:hidden group-has-[[data-pinned-home-with-strip]]/tab-strip-row:@max-[154px]/tab-strip:hidden"
         >
-          <div className={hasSplitGroups ? 'contents' : PANE_ACTIONS_SINGLE_SLOT_CLASS}>
+          <div className={paneActionsWrapperClass}>
             <TabGroupPaneActionsMenu
               isFocused={isFocused}
               onCloseGroup={hasSplitGroups ? onCloseGroup : undefined}

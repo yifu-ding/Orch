@@ -119,7 +119,7 @@ export function renderAccountsSettingsSection(
       hideHeader={false}
       title={t('auto.components.settings.Settings.4198aae333', 'AI provider accounts')}
       description={t(
-        'auto.components.settings.Settings.21f09426ea',
+        'orch.accounts.description',
         'Local CLI logins, custom API key / proxy channels, auto-discovered models, and Orch backup failover chains.'
       )}
       searchEntries={navigation.getSectionSearchEntries('accounts')}

@@ -316,7 +316,7 @@ function OrchDrawer(props: WorkspaceKanbanDrawerProps) {
 }
 
 function OrchProjectDrawer({ project, ...props }: WorkspaceKanbanDrawerProps & { project: string }) {
-  const t = useBoardTranslation()
+  const t = useBoardTranslation('kanban')
   const boardRef = useRef<HTMLDivElement>(null)
   const sidebarOpen = useAppStore(selectWorkspaceListOpen)
   const sidebarWidth = useAppStoreKey('sidebarWidth')
@@ -353,7 +353,7 @@ function OrchProjectDrawer({ project, ...props }: WorkspaceKanbanDrawerProps & {
         <Button size="icon-xs" variant="ghost" aria-label={t('close', 'Close', '关闭')}
           onClick={() => props.onOpenChange(false)}><X /></Button>
       </SheetHeader>
-      {error && <p role="alert" className="px-3 text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="px-3 text-xs text-destructive">{error === 'Could not refresh assignments.' ? t('refreshFailed', 'Could not refresh assignments.', '无法刷新任务。') : error}</p>}
       <div ref={boardRef} data-workspace-board-lane-grid="" aria-busy={busy}
         className="scrollbar-sleek flex min-h-0 flex-1 gap-3 overflow-x-auto p-3">
         {statuses.map(status => {

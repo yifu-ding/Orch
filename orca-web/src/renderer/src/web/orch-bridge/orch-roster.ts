@@ -23,6 +23,36 @@ export function cleanOrchModelName(model: string, effort?: string): string {
     ? name.slice(0, -effort.length - 1) : name
 }
 
+/**
+ * Strip inline Markdown syntax for single-line sidebar / modal previews without mutating raw chat/log text.
+ * Preserves internal multiplication (`2 * 3`), `C#`, issue numbers (`#42`), snake_case (`foo_bar`), and Unicode.
+ */
+export function stripOrchMarkdown(raw: string): string {
+  if (!raw) return ''
+  let text = raw
+    // Images & links -> keep label/alt text
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    // Inline code spans -> keep code text
+    .replace(/`+([^`]+)`+/g, '$1')
+    // Stray unmatched backticks
+    .replace(/`/g, '')
+    // Leading heading, blockquote, or bullet/ordered list markers (per line)
+    .replace(/(^|\n)\s*(?:#{1,6}\s+|>\s+|[-*+]\s+|\d+\.\s+)/g, '$1')
+    // Paired bold / strikethrough / italic
+    .replace(/\*\*([^*\n]+?)\*\*/g, '$1')
+    .replace(/~~([^~\n]+?)~~/g, '$1')
+    .replace(/(^|[\s([{"'“‘（【])__([^_\n]+?)__(?=$|[\s.,;:!?)\]}"'”’）】])/g, '$1$2')
+    .replace(/(^|[\s([{"'“‘（【])\*([^*\s][^*\n]*?)\*(?=$|[\s.,;:!?)\]}"'”’）】])/g, '$1$2')
+    .replace(/(^|[\s([{"'“‘（【])_([^_\s][^_\n]*?)_(?=$|[\s.,;:!?)\]}"'”’）】])/g, '$1$2')
+    // Unmatched leading emphasis left by clipped summaries (e.g. `*总判定：PASS` or `**结论`)
+    .replace(/(^|[\s([{"'“‘（【])\*{1,3}(?=[^\s*])/g, '$1')
+    // Unmatched trailing emphasis at end of clipped summary
+    .replace(/(?<=[^\s*])\*{1,3}(?=$|[\s.,;:!?)\]}"'”’）】])/g, '')
+  text = text.replace(/\s+/g, ' ').trim()
+  return text
+}
+
 export function showsOrchUnread(role: string): boolean {
   return role === 'manager' || role === 'fixer'
 }
@@ -47,9 +77,13 @@ export type OrchRosterMember = {
   open_job_ids?: string[]
   jobs?: OrchRosterJob[]
   assignment_summary?: string
+  last_report?: string
   model_name?: string
   backups?: string[]
   queued_model?: string
+  on_backup?: boolean
+  switching_model?: string
+  switch_reason?: string
   stopped_by_user?: boolean
   summary_phrase?: string
   context_usage_pct?: number
@@ -261,7 +295,7 @@ export function buildRosterFromStateSnapshot(snapshot: Record<string, unknown>):
   const board = snapshot.work_board as { items?: Record<string, { title?: string; assignees?: string[]; status?: string }> }
   const cards = Object.values(board?.items ?? {}).filter(card => !['done', 'dropped'].includes(card.status ?? ''))
     .sort((a, b) => Number(b.status === 'current') - Number(a.status === 'current'))
-  const turns = snapshot.turns as Record<string, { reply?: { split_summary?: { phrase?: string } } }>
+  const turns = snapshot.turns as Record<string, { reply?: { split_summary?: { phrase?: string; sentence?: string } } }>
   const rawMembers: OrchRosterMember[] = []
   for (const [id, raw] of Object.entries(agentsMap)) {
     if (!raw || typeof raw !== 'object') continue
@@ -287,12 +321,37 @@ export function buildRosterFromStateSnapshot(snapshot: Record<string, unknown>):
       .sort((a, b) => Number(b.state === 'running') - Number(a.state === 'running') || b.ended - a.ended)
     const assignment = raw.assignment as { line?: string; text?: string; summary?: string } | string | undefined
     const line = typeof assignment === 'string' ? assignment : assignment?.line || assignment?.text || assignment?.summary
-    const task = raw.assignment_summary || line || cards.find((c) => c.assignees?.includes(id))?.title
+    const task = raw.assignment_summary || line || (role !== 'manager' ? cards.find((c) => c.assignees?.includes(id))?.title : undefined)
     const ids = [...new Set([...owned.filter((job) => job.state === 'running').map((job) => job.id),
       ...(Array.isArray(agentJobs) ? agentJobs.filter((j): j is string => typeof j === 'string' && !!j && !jobs.has(j)) : [])
     ])]
     const backups = Array.isArray(raw.backups) ? raw.backups : Array.isArray(raw.choices) ? raw.choices.slice(1) : undefined
     const status = String(raw.status || 'idle')
+    const sw = (raw.switch && typeof raw.switch === 'object' ? raw.switch : undefined) as
+      | { target?: unknown; reason?: unknown }
+      | undefined
+    const switchingModel =
+      (typeof raw.switching_model === 'string' && raw.switching_model.trim()) ||
+      choiceId(sw?.target)
+    const switchReason =
+      (typeof raw.switch_reason === 'string' && raw.switch_reason.trim()) ||
+      (typeof sw?.reason === 'string' ? sw.reason.trim() : '')
+    const onBackup =
+      raw.on_backup === true || (typeof choice.name === 'string' && choice.name.trim().length > 0)
+    const rawPhrase =
+      typeof raw.summary_phrase === 'string'
+        ? raw.summary_phrase
+        : typeof summary.phrase === 'string'
+          ? summary.phrase
+          : undefined
+    const rawLastReport =
+      typeof raw.last_report === 'string'
+        ? raw.last_report
+        : typeof summary.sentence === 'string'
+          ? summary.sentence
+          : rawPhrase
+    const cleanPhrase = rawPhrase ? stripOrchMarkdown(rawPhrase) : undefined
+    const cleanLastReport = rawLastReport ? stripOrchMarkdown(rawLastReport) : undefined
     const group: OrchRosterGroup =
       role === 'manager' ? 'manager' : role === 'worker' || role === 'critic' ? 'workers' : 'support'
     rawMembers.push({
@@ -306,11 +365,15 @@ export function buildRosterFromStateSnapshot(snapshot: Record<string, unknown>):
       waiting_for_job: ids.length > 0 || raw.waiting_for_job === true || ['waiting_job', 'waiting_for_job'].includes(status),
       open_job_ids: ids,
       jobs: owned,
-      assignment_summary: typeof task === 'string' ? task.trim().replace(/\s+/g, ' ') : '',
+      assignment_summary: typeof task === 'string' ? stripOrchMarkdown(task) : '',
+      last_report: cleanLastReport,
       model_name: String(choice.model || raw.model_name || raw.actual_model || model),
       stopped_by_user: raw.stopped_by_user === true,
       backups: backups?.map(choiceId).filter(Boolean),
-      queued_model: choiceId(raw.queued_model || (raw.switch as { target?: unknown })?.target),
+      queued_model: choiceId(raw.queued_model),
+      on_backup: onBackup,
+      switching_model: switchingModel || undefined,
+      switch_reason: switchReason || undefined,
       model,
       backend,
       effort,
@@ -324,7 +387,7 @@ export function buildRosterFromStateSnapshot(snapshot: Record<string, unknown>):
       lifecycle,
       active_tool: typeof raw.active_tool === 'string' ? raw.active_tool : Array.isArray(raw.tools) ? raw.tools.at(-1) : undefined,
       job_id: typeof raw.job_id === 'string' ? raw.job_id : undefined,
-      summary_phrase: typeof raw.summary_phrase === 'string' ? raw.summary_phrase : typeof summary.phrase === 'string' ? summary.phrase : undefined,
+      summary_phrase: cleanPhrase,
       context_usage_pct: typeof raw.context_usage_pct === 'number' ? raw.context_usage_pct : undefined,
       pending_question: raw.pending_question === true || openQuestionAgents.has(id)
     })

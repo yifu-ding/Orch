@@ -1,3 +1,4 @@
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
 import { getArtifactsSettingsSearchEntries } from '@/components/settings/artifacts/artifacts-settings-search'
 import { getAutomationsSettingsSearchEntries } from '@/components/settings/automations/automations-settings-search'
 import {
@@ -130,7 +131,7 @@ export function buildWorkflowSettingsSections(
     {
       id: 'git',
       title: t('auto.hooks.useSettingsNavigationMetadata.09607cb0fe', 'Git & Source Control'),
-      description: t(
+      description: isOrchWeb() ? '' : t(
         'auto.hooks.useSettingsNavigationMetadata.ab4b21b58e',
         'Branch naming, base refs, and Git AI Author.'
       ),
@@ -138,8 +139,7 @@ export function buildWorkflowSettingsSections(
       // Git AI Author lives inside Git, so search metadata covers both surfaces.
       searchEntries: [
         ...getGitPaneSearchEntries(),
-        ...getCommitMessageAiPaneSearchEntries(),
-        ...getGitProviderApiBudgetSearchEntries()
+        ...(isOrchWeb() ? [] : [...getCommitMessageAiPaneSearchEntries(), ...getGitProviderApiBudgetSearchEntries()])
       ],
       group: 'workflows'
     },

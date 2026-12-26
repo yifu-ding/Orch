@@ -78,8 +78,10 @@ def _proxy_env_block() -> str:
     )
 
 
-def _settings_yaml() -> str:
+def _settings_yaml(root: Path = DEFAULT_ROOT) -> str:
     agy_env = _proxy_env_block()
+    probe_script = str((root / "failover_probe.py").resolve())
+    arm_file = str((root / ".failover_arm").resolve())
     return f"""\
 # Air-gapped Toy Project settings using real logged-in CLI harnesses & models.
 agy_dangerously_skip_permissions: true
@@ -122,6 +124,12 @@ models:
     backend_options:
       model: gpt-6.3-astra
       effort: high
+  qwen.openai.qwen4-max:
+    backend: qwen
+    backend_options:
+      model: qwen4-max
+      permission_mode: auto
+      disallowed_tools: [Bash, Read, Edit, Write, Glob, Grep, WebFetch, WebSearch, Task, NotebookEdit]
   qwen.token-plan.glm-5.4:
     backend: qwen
     backend_options:
@@ -132,13 +140,40 @@ models:
     backend_options:
       model: deepseek-v4.1-flash-1214
       permission_mode: auto
-      disallowed_tools: [Edit, Write, NotebookEdit, Task, WebFetch, WebSearch]
+      disallowed_tools: [Bash, Read, Edit, Write, Glob, Grep, WebFetch, WebSearch, Task, NotebookEdit]
   qwen.token-plan.glm-5.4-auditor:
     backend: qwen
     backend_options:
       model: glm-5.4
       permission_mode: auto
       disallowed_tools: [Bash, Read, Edit, Write, Glob, Grep, WebFetch, WebSearch, Task, NotebookEdit]
+  command.local.failover-probe:
+    backend: command
+    env:
+      ORCH_FAILOVER_ARM: "{arm_file}"
+    backend_options:
+      model: failover-probe
+      command: ["python3", "{probe_script}"]
+"""
+
+
+FAILOVER_PROBE_PY = """\
+#!/usr/bin/env python3
+\"\"\"Deterministic failover probe for Pass-2 Backup Model Fallback E2E testing.
+
+When ORCH_FAILOVER_ARM exists, exits 1 with a billing/quota error so recovery.py
+immediately rotates to Backup #1 without waiting for retries. Otherwise replies OK
+so initial SwitchModel smoke tests pass cleanly.
+\"\"\"
+import os
+import sys
+from pathlib import Path
+
+arm = os.environ.get("ORCH_FAILOVER_ARM", "").strip()
+if arm and Path(arm).exists():
+    sys.stderr.write("credit balance is too low: simulated primary failure for backup fallback E2E\\n")
+    sys.exit(1)
+sys.stdout.write("OK\\n")
 """
 
 
@@ -262,7 +297,7 @@ if __name__ == "__main__":
 </html>
 """,
         ".orch/.gitignore": "runs/\n",
-        ".orch/settings.yaml": _settings_yaml(),
+        ".orch/settings.yaml": _settings_yaml(root),
         ".orch/agents/manager/agent.yaml": """\
 role: manager
 description: Owns assignments, rubric, and team coordination for the Toy Project.
@@ -291,7 +326,7 @@ backup: claude.anthropic.claude-haiku-5-5-high, qwen.token-plan.glm-5.4
         ".orch/agents/monitor/agent.yaml": """\
 role: monitor
 description: Tracks progress and summarizes active work.
-model: qwen.token-plan.glm-5.4
+model: qwen.openai.qwen4-max
 backup: claude.anthropic.claude-haiku-5-5-high, codex.ali.gpt-6.2-sol
 """,
         ".orch/agents/auditor/agent.yaml": """\
@@ -315,6 +350,14 @@ fresh_session: never
         dest = repo / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(content, encoding="utf-8")
+
+    # Write deterministic backup-model failover probe outside the git repo under /tmp/orch-toy-*.
+    probe_path = root / "failover_probe.py"
+    probe_path.write_text(FAILOVER_PROBE_PY, encoding="utf-8")
+    probe_path.chmod(0o755)
+    arm_path = root / ".failover_arm"
+    if arm_path.exists():
+        arm_path.unlink()
 
     # Initialize an isolated git repository inside /tmp/orch-toy-8768/toy_repo only.
     def _git(*args: str) -> None:
@@ -588,6 +631,7 @@ class ToyProjectServer:
 
         self.repo_dir: Path = self.root / "toy_repo"
         self.hub_registry_path: Path = self.root / "hub_projects.json"
+        self.failover_arm_path: Path = self.root / ".failover_arm"
         self.run_dir: Optional[Path] = None
         self.run_id: str = ""
         self.engine: Optional[rt_engine.Engine] = None
@@ -699,7 +743,7 @@ class ToyProjectServer:
             store.upsert_assignment(
                 "A-3",
                 title="Initial repository scaffold & baseline tests",
-                description="Completed baseline setup for Show/Hide Done verification.",
+                description="Completed baseline repository scaffold and unit test verification.",
                 status=C.MilestoneStatus.DONE,
                 assignees=["worker-1", "critic-1"],
                 artifacts=["README.md"],

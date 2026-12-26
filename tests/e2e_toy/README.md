@@ -12,19 +12,25 @@ Air-gapped real-model E2E verification harness for Orch v2 (`Task 34` / `Task 35
 
 ## Files
 
-- `toy_project_launcher.py` — Disposable git Toy Project scaffolder, `Engine` + `board.serve` launcher on `127.0.0.1:8768`, `/proxy/8768/` reverse-proxy wrapper, and deterministic child-process teardown.
-- `browser_click_every_button.py` — Headless Chromium (Playwright) + API/WS driver covering all 8 live areas across desktop (`1440×900`), subpath proxy (`/proxy/8768/`), and mobile (`390×844`).
-- `run_live_toy_e2e.py` — One-command orchestrator that boots the Toy Project, runs the live E2E suite, captures screenshots to `/root/nas_work/docs/screenshots/v2-toy-live-e2e/`, writes `e2e-report.json`, and verifies clean port teardown and global registry invariance.
+- `toy_project_launcher.py` — Disposable git Toy Project scaffolder (including deterministic `command.local.failover-probe` for real Backup Model Fallback testing), `Engine` + `board.serve` launcher on `127.0.0.1:8768`, `/proxy/8768/` reverse-proxy wrapper, and deterministic child-process teardown.
+- `browser_click_every_button.py` + `pass2_checks.py` — Headless Chromium (Playwright) click-every-button driver covering all 8 Pass-1 areas and all 7 Pass-2 UI-driven regression/discovery areas across desktop (`1440×900`), subpath proxy (`/proxy/8768/`), and mobile (`390×844`).
+- `run_live_toy_e2e.py` — One-command orchestrator supporting Pass-1 (`--strict-round2`) and Pass-2 (`--audit-pass2` discovery mode and `--strict-pass2` final release gate), writing screenshots and JSON reports while verifying clean port teardown and global registry invariance.
 
 ## Usage
 
-Pre-merge dry-run (gracefully classifies post-merge Round-2 checks as `pre_merge_pending`):
+Pass-2 discovery audit mode (`Task 36`, executes every Pass-1 + Pass-2 check without aborting early, writes `/root/nas_work/docs/screenshots/v2-toy-pass2-audit/pass2-audit-report.json` + all desktop/mobile screenshots):
 
 ```bash
-PYTHONPATH=/root/nas_work/orch-v2 python3 /root/nas_work/orch-v2/tests/e2e_toy/run_live_toy_e2e.py
+PYTHONPATH=/root/nas_work/orch-v2 python3 /root/nas_work/orch-v2/tests/e2e_toy/run_live_toy_e2e.py --audit-pass2
 ```
 
-Post-merge strict Round-2 gate (`Task 35`, after merging Packages 1–4 and running `vite build`):
+Pass-2 strict final release gate (fails non-zero if any Pass-1 or Pass-2 check fails):
+
+```bash
+PYTHONPATH=/root/nas_work/orch-v2 python3 /root/nas_work/orch-v2/tests/e2e_toy/run_live_toy_e2e.py --strict-pass2
+```
+
+Pass-1 strict Round-2 gate:
 
 ```bash
 PYTHONPATH=/root/nas_work/orch-v2 python3 /root/nas_work/orch-v2/tests/e2e_toy/run_live_toy_e2e.py --strict-round2

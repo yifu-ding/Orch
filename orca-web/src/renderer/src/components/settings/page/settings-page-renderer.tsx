@@ -1,3 +1,4 @@
+import { isOrchWeb } from '../orch/is-orch-web'
 import { PanelLeft } from 'lucide-react'
 import { isMainWindow } from '@/lib/workspace/ownership/window-ownership-client'
 import { useAppStore } from '@/store'
@@ -61,6 +62,7 @@ export function renderSettingsLoading(
 }
 
 function renderSettingsHeaderHostPicker(context: SettingsRenderContext): React.ReactNode {
+  if (isOrchWeb()) return null
   const { model, view } = context
   if (
     isBotsSettingsSection(model.activeSectionId) ||
@@ -276,14 +278,14 @@ export function renderSettingsPage(
           subPageTitle={
             model.settingsSearchQuery.trim()
               ? undefined
-              : model.activeSectionId === 'general' && model.generalSubPage
+              : model.activeSectionId === 'general' && model.generalSubPage && (!isOrchWeb() || model.generalSubPage === 'editor')
                 ? getGeneralSubPageTitle(model.generalSubPage, t)
                 : model.activeSectionId === 'mcp-servers' && model.mcpServerSubPage
                   ? model.mcpServerSubPage.title
                   : isNestedSettingsSection(model.activeSectionId)
                     ? navigation.navSections.find((section) => section.id === model.activeSectionId)
                         ?.title
-                    : model.activeSectionId.startsWith('repo-') && model.projectSubPage
+                    : !isOrchWeb() && model.activeSectionId.startsWith('repo-') && model.projectSubPage
                       ? getProjectSubPageTitle(model.projectSubPage, t)
                       : undefined
           }

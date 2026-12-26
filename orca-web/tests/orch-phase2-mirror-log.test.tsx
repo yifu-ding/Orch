@@ -104,8 +104,6 @@ it('opens isolated evidence and only deletes a retired loser after confirmation'
   snapshot('selected')
   const file = vi.fn()
   const chat = vi.fn()
-  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValue(true)
-  vi.stubGlobal('confirm', confirm)
   render(<OrchMirrorTab projectId="demo" onOpenFile={file} onOpenAgentChat={chat} />)
   for (const value of ['Best plan', 'Output a', 'Review b', 'branch-b', 'Winner · a']) {
     screen.getByText(value)
@@ -118,9 +116,11 @@ it('opens isolated evidence and only deletes a retired loser after confirmation'
   expect(chat).toHaveBeenCalledWith('a')
   expect(screen.queryByLabelText('Delete retired candidate a')).toBeNull()
   click('Delete retired candidate b')
-  expect(confirm).toHaveBeenCalledOnce()
+  screen.getByText('Delete retired candidate?')
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
   expect(posted()).toBeUndefined()
   click('Delete retired candidate b')
+  fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
   await waitFor(() => expect(posted()).toMatchObject({
     type: 'MirrorDeleteCandidate', mirror_id: 'round', worker_id: 'b'
   }))

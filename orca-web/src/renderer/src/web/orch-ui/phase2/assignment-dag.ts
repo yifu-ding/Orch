@@ -1,3 +1,4 @@
+import { translate } from '@/i18n/i18n'
 export type Assignment = {
   id: string
   title: string
@@ -43,18 +44,18 @@ export function dependencies(items: readonly Pick<Assignment, 'id' | 'kind' | 's
 export function stages(ids: string[], after: Edges): string[][] {
   const children = new Map(ids.map((id) => [id, [] as string[]]))
   if (children.size !== ids.length || Object.keys(after).length !== ids.length) {
-    throw new Error('Include each live assignment exactly once.')
+    throw new Error(translate('orch.board.includeEachLiveAssignmentExactlyOnce', "Include each live assignment exactly once."))
   }
   const pending = new Map<string, number>()
   const queue: string[] = []
   for (const id of ids) {
     const parents = after[id]
     if (!Array.isArray(parents) || new Set(parents).size !== parents.length) {
-      throw new Error('Missing or duplicate dependencies for ' + id)
+      throw new Error(translate('orch.board.missingOrDuplicateDependenciesForPrefix', "Missing or duplicate dependencies for ") + id)
     }
     for (const parent of parents) {
       const next = children.get(parent)
-      if (!next) throw new Error('Missing dependency ' + parent + ' for ' + id)
+      if (!next) throw new Error(translate('orch.board.missingDependencyPrefix', "Missing dependency ") + parent + translate('orch.board.forPrefix', " for ") + id)
       next.push(id)
     }
     pending.set(id, parents.length)
@@ -71,7 +72,7 @@ export function stages(ids: string[], after: Edges): string[][] {
       if (!count) queue.push(child)
     }
   }
-  if (levels.size !== ids.length) throw new Error('Circular flow. Remove a dependency.')
+  if (levels.size !== ids.length) throw new Error(translate('orch.board.circularFlowRemoveADependency', "Circular flow. Remove a dependency."))
   const groups: string[][] = []
   for (const id of ids) {
     const level = levels.get(id)!
@@ -88,7 +89,7 @@ export function moveStage(
   mode: MoveMode
 ): { ids: string[]; after: Edges } {
   const peers = stages(ids, after).find((group) => group.includes(target))
-  if (!peers || !ids.includes(source)) throw new Error('Assignment removed. Reload the board.')
+  if (!peers || !ids.includes(source)) throw new Error(translate('orch.board.assignmentRemovedReloadTheBoard', "Assignment removed. Reload the board."))
   if (source === target) return { ids, after }
 
   const parallel = mode === 'parallel'

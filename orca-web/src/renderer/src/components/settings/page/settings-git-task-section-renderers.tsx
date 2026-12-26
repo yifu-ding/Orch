@@ -1,3 +1,4 @@
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
 import { CommitMessageAiPane } from '../source-control/CommitMessageAiPane'
 import { GitPane } from '../source-control/GitPane'
 import { GitProviderApiBudgetPane } from '../source-control/GitProviderApiBudgetPane'
@@ -16,7 +17,7 @@ export function renderGitSettingsSection(
     <SettingsSection
       id="git"
       title={t('auto.components.settings.Settings.d09b9d8f00', 'Git & source control')}
-      description={t(
+      description={isOrchWeb() ? undefined : t(
         'auto.components.settings.Settings.cfa34f4465',
         'Branch naming, base refs, and Git AI Author.'
       )}
@@ -36,7 +37,7 @@ export function renderGitSettingsSection(
             branchPromptDiscardSignal={model.sourceControlAiPromptDiscardSignal}
             settingsSearchQuery={model.settingsSearchQuery}
           />
-          <CommitMessageAiPane
+          {!isOrchWeb() && <><CommitMessageAiPane
             settings={model.settings}
             updateSettings={model.updateSettings}
             writeSourceControlAiSettings={interactions.writeSourceControlAiSettingsOrThrow}
@@ -49,7 +50,7 @@ export function renderGitSettingsSection(
             hostScope={model.settingsHostScope}
             settings={model.settings}
             updateSettings={model.updateSettings}
-          />
+          /></>}
         </>
       ) : null}
     </SettingsSection>

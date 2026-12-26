@@ -1,3 +1,4 @@
+import { subscribeTranslationScope, translate } from '@/i18n/i18n'
 import { useAppStore } from '@/store'
 import { openStructuredAgentSessionProvisionalTab } from '@/lib/agent-session/launch/structured-agent-session-launch-surface'
 import { detectLanguage } from '../../../../shared/editor-language/editor-language-detect'
@@ -42,6 +43,55 @@ const ORCH_VIEW_TITLES: Record<OrchCenterViewKind, string> = {
   mirror: 'Mirror',
   log: 'Message Log'
 }
+
+function agentTitle(member: OrchRosterMember, lng?: string) {
+  const name = formatOrchAgentTabTitle(member)
+  if (member.role === 'worker') return name.replace(/\((Fast|Deep)\)$/, (_, tier: string) =>
+    '(' + translate('orch.terms.' + tier.toLowerCase(), tier, {lng}) + ')')
+  if (member.display && member.display !== member.id && member.display.toLowerCase() !== member.role) return member.display
+  if (name.toLowerCase() === member.role) return translate('orch.terms.' + member.role, name, {lng})
+  return name
+}
+
+// Update automatic names only. A manually renamed tab belongs to the user.
+const unsubscribeTitles = subscribeTranslationScope(() => {
+  const state = useAppStore.getState() as ReturnType<typeof useAppStore.getState> & {
+    setTabCustomTitle?: (tabId: string, title: string) => void
+  }
+  for (const [workspace, tabs] of Object.entries(state.unifiedTabsByWorktree ?? {})) {
+    for (const tab of tabs ?? []) {
+      const tabAny = tab as typeof tab & { customTitle?: string }
+      const view = parseOrchCenterViewEntityId(tab.entityId)
+      let title = view?.title
+      const old = tabAny.customTitle || tab.customLabel || tab.label
+      if (view) {
+        const defaults = [
+          ORCH_VIEW_TITLES[view.kind],
+          ...['en', 'zh', 'zh-CN', 'zh-Hant'].map((lng) =>
+            translate('orch.tabBar.' + view.kind, ORCH_VIEW_TITLES[view.kind], { lng })
+          )
+        ]
+        if (old && !defaults.includes(old)) continue
+      } else if (tab.contentType === 'agent-session' && tab.entityId.startsWith('orch:')) {
+        const project = getOrchHubSnapshot().projects.find(p => worktreeIdForOrchProject(p) === workspace)
+        const member = project?.roster.find(m => tab.entityId === orchSessionId(project.id, m.id))
+        if (!member) continue
+        const base = formatOrchAgentTabTitle(member)
+        if (old !== base && !['en', 'zh', 'zh-CN', 'zh-Hant'].some(lng => old === agentTitle(member, lng))) continue
+        title = agentTitle(member)
+      }
+      if (!title || old === title) continue
+      applyOrchLayoutCommand({ type: 'renameTab', workspace, tabId: tab.id, kind: 'custom', title })
+      if (typeof state.setTabCustomLabel === 'function') {
+        state.setTabCustomLabel(tab.id, title)
+      }
+      if (typeof state.setTabCustomTitle === 'function') {
+        state.setTabCustomTitle(tab.id, title)
+      }
+    }
+  }
+})
+if (import.meta.hot) import.meta.hot.dispose(unsubscribeTitles)
 
 const ORCH_VIEW_LANGUAGES: Record<OrchCenterViewKind, OrchViewEditorLanguage> = {
   board: 'orch-view-board',
@@ -117,7 +167,7 @@ export function parseOrchCenterViewEntityId(entityId: string | null | undefined)
     entityId,
     ...(rawTarget ? { targetId: rawTarget } : {}),
     ...(assignmentId ? { assignmentId } : {}),
-    title: ORCH_VIEW_TITLES[rawKind],
+    title: translate('orch.tabBar.' + rawKind, ORCH_VIEW_TITLES[rawKind]),
     language: ORCH_VIEW_LANGUAGES[rawKind]
   }
 }
@@ -158,7 +208,7 @@ export function openOrchAgentChatTab(
     agent,
     activate: options?.activate !== false
   })
-  const title = formatOrchAgentTabTitle(member)
+  const title = agentTitle(member)
   applyOrchLayoutCommand({
     type: 'renameTab',
     workspace: worktreeId,
@@ -253,6 +303,20 @@ export function openOrchCenterViewTab(
       (t) => parseOrchCenterViewEntityId(t.entityId)?.kind === kind
     )
     if (matching && typeof state.activateTab === 'function') {
+      const localizedTitle = translate('orch.tabBar.' + kind, ORCH_VIEW_TITLES[kind])
+      applyOrchLayoutCommand({
+        type: 'renameTab',
+        workspace: worktreeId,
+        tabId: matching.id,
+        kind: 'custom',
+        title: localizedTitle
+      })
+      if (typeof state.setTabCustomTitle === 'function') {
+        state.setTabCustomTitle(matching.id, localizedTitle)
+      }
+      if (typeof state.setTabCustomLabel === 'function') {
+        state.setTabCustomLabel(matching.id, localizedTitle)
+      }
       if (options?.activate !== false) {
         state.activateTab(matching.id, { worktreeId })
       }

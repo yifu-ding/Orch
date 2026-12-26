@@ -70,7 +70,29 @@ export function dispatchOrchFsChangedFromWs(projectId: string, relPaths: string[
   }
 }
 
-function resolveProjectAndRelPath(rawPath: string, worktreeHint?: string): {
+function normalizeWorktreeSelectorHint(rawHint?: unknown): string {
+  if (typeof rawHint !== 'string') return ''
+  const trimmed = rawHint.trim()
+  if (!trimmed) return ''
+  if (trimmed.startsWith('id:')) return trimmed.slice('id:'.length).trim()
+  if (trimmed.startsWith('path:')) return trimmed.slice('path:'.length).trim()
+  return trimmed
+}
+
+function extractWorktreeHintFromArgs(args: unknown): string {
+  if (!args || typeof args !== 'object') return ''
+  const rec = args as { worktreeId?: unknown; worktree?: unknown; cwd?: unknown }
+  return (
+    normalizeWorktreeSelectorHint(rec.worktreeId) ||
+    normalizeWorktreeSelectorHint(rec.worktree) ||
+    normalizeWorktreeSelectorHint(rec.cwd)
+  )
+}
+
+function resolveProjectAndRelPath(
+  rawPath?: string | null,
+  worktreeHint?: string | null
+): {
   project: OrchHubProject | null
   projectId: string
   workspaceRoot: string
@@ -78,11 +100,13 @@ function resolveProjectAndRelPath(rawPath: string, worktreeHint?: string): {
   fullPath: string
 } {
   const snapshot = getOrchHubSnapshot()
+  const cleanHint = normalizeWorktreeSelectorHint(worktreeHint)
+  const safeRaw = typeof rawPath === 'string' ? rawPath.trim() : ''
   const project =
-    projectForWorktreePathOrId(worktreeHint || rawPath) ?? snapshot.activeProject
+    projectForWorktreePathOrId(cleanHint || safeRaw) ?? snapshot.activeProject
   const projectId = project?.id ?? snapshot.activeProjectId
   const workspaceRoot = (project?.workspace ?? '/workspace').replace(/\/+$/, '')
-  let relPath = rawPath.trim()
+  let relPath = safeRaw
   if (relPath === workspaceRoot) {
     relPath = ''
   } else if (relPath.startsWith(`${workspaceRoot}/`)) {
@@ -91,6 +115,11 @@ function resolveProjectAndRelPath(rawPath: string, worktreeHint?: string): {
     const after = relPath.split('::')[1] ?? ''
     if (after === workspaceRoot) relPath = ''
     else if (after.startsWith(`${workspaceRoot}/`)) relPath = after.slice(workspaceRoot.length + 1)
+  } else if (relPath.startsWith('id:') || relPath.startsWith('path:')) {
+    const stripped = normalizeWorktreeSelectorHint(relPath)
+    if (stripped === workspaceRoot || projectForWorktreePathOrId(stripped)) {
+      relPath = ''
+    }
   }
   relPath = relPath.replace(/^\/+/, '').replace(/\/+$/, '')
   const fullPath = relPath ? `${workspaceRoot}/${relPath}` : workspaceRoot
@@ -153,8 +182,11 @@ export function createOrchFileApi(): NonNullable<Partial<PreloadApi>['fs']> {
       throw new Error('Converted images are not saved locally in browser mode')
     },
     discardConvertedImages: async () => {},
-    readDir: async ({ dirPath }) => {
-      const { projectId, workspaceRoot, relPath } = resolveProjectAndRelPath(dirPath)
+    readDir: async (args) => {
+      const { projectId, relPath } = resolveProjectAndRelPath(
+        args?.dirPath,
+        extractWorktreeHintFromArgs(args)
+      )
       try {
         const res = await orchFetchJson<{
           ok: boolean
@@ -313,7 +345,7 @@ export function createOrchFileApi(): NonNullable<Partial<PreloadApi>['fs']> {
           mtimeMs: typeof res.mtime === 'number' ? res.mtime * 1000 : Date.now()
         } as never
       } catch (err) {
-        if (err instanceof OrchHttpError && err.status === 404) {
+        if (err instanceof OrchHttpError && (err.status === 404 || err.status === 403)) {
           const fallback = await orchFetchJson<{ ok: boolean; sha256?: string }>('file-save', {
             method: 'POST',
             project: projectId,
@@ -380,8 +412,12 @@ export function createOrchFileApi(): NonNullable<Partial<PreloadApi>['fs']> {
         body: { action: 'delete', path: relPath }
       })
     },
-    stat: async ({ filePath }) => {
-      const { projectId, relPath } = resolveProjectAndRelPath(filePath)
+    stat: async (args) => {
+      const filePath = args?.filePath ?? ''
+      const { projectId, relPath } = resolveProjectAndRelPath(
+        filePath,
+        extractWorktreeHintFromArgs(args)
+      )
       const res = await orchFetchJson<{
         ok: boolean
         exists: boolean
@@ -435,10 +471,13 @@ export function createOrchFileApi(): NonNullable<Partial<PreloadApi>['fs']> {
       )
       return results as never
     },
-    listFiles: async ({ rootPath, searchQuery, nameFilter, maxResults }) => {
-      const { projectId } = resolveProjectAndRelPath(rootPath)
-      const q = (searchQuery ?? nameFilter ?? '').trim()
-      const limit = maxResults ?? 200
+    listFiles: async (args) => {
+      const { projectId } = resolveProjectAndRelPath(
+        args?.rootPath,
+        extractWorktreeHintFromArgs(args)
+      )
+      const q = (args?.searchQuery ?? args?.nameFilter ?? '').trim()
+      const limit = args?.maxResults ?? 200
       if (!q) {
         try {
           const flat = await listFlatFilesFallback(projectId)
@@ -449,18 +488,19 @@ export function createOrchFileApi(): NonNullable<Partial<PreloadApi>['fs']> {
       }
       try {
         const res = await orchFetchJson<{
-          results?: Array<string | { path?: string; kind?: string }>
-          entries?: Array<string | { path?: string; kind?: string }>
-          files?: Array<string | { path?: string; kind?: string }>
+          matches?: Array<string | { path?: string; file?: string; kind?: string }>
+          results?: Array<string | { path?: string; file?: string; kind?: string }>
+          entries?: Array<string | { path?: string; file?: string; kind?: string }>
+          files?: Array<string | { path?: string; file?: string; kind?: string }>
         }>('hub/fs', {
           project: projectId,
-          query: { op: 'search', action: 'search', q, limit }
+          query: { op: 'search', action: 'search', mode: 'files', q, limit }
         })
-        const rawList = res.results ?? res.entries ?? res.files ?? []
+        const rawList = res.matches ?? res.results ?? res.entries ?? res.files ?? []
         const unique = new Set<string>()
         for (const item of rawList) {
-          const p = typeof item === 'string' ? item : item?.path
-          if (typeof p === 'string' && p.length > 0) unique.add(p)
+          const p = typeof item === 'string' ? item : (item?.path ?? item?.file)
+          if (typeof p === 'string' && p.length > 0) unique.add(p.replace(/^\/+/, ''))
         }
         if (unique.size > 0) {
           return [...unique].slice(0, limit)
@@ -476,16 +516,22 @@ export function createOrchFileApi(): NonNullable<Partial<PreloadApi>['fs']> {
         return []
       }
     },
-    listMarkdownDocuments: async ({ rootPath }) => {
-      const { projectId, workspaceRoot } = resolveProjectAndRelPath(rootPath)
+    listMarkdownDocuments: async (args) => {
+      const { projectId, workspaceRoot } = resolveProjectAndRelPath(
+        args?.rootPath,
+        extractWorktreeHintFromArgs(args)
+      )
       let paths: string[] = []
       try {
-        const res = await orchFetchJson<{ results?: Array<{ path?: string }> }>('hub/fs', {
+        const res = await orchFetchJson<{
+          matches?: Array<{ path?: string; file?: string }>
+          results?: Array<{ path?: string; file?: string }>
+        }>('hub/fs', {
           project: projectId,
-          query: { op: 'search', action: 'search', q: '.md', limit: 200 }
+          query: { op: 'search', action: 'search', mode: 'files', q: '.md', limit: 200 }
         })
-        paths = (res.results ?? [])
-          .map((r) => r?.path ?? '')
+        paths = (res.matches ?? res.results ?? [])
+          .map((r) => r?.path ?? r?.file ?? '')
           .filter((p): p is string => p.endsWith('.md'))
       } catch {
         paths = (await listFlatFilesFallback(projectId)).filter((p) => p.endsWith('.md'))
@@ -503,52 +549,77 @@ export function createOrchFileApi(): NonNullable<Partial<PreloadApi>['fs']> {
     cancelListFiles: async () => {},
     cancelSearch: async () => {},
     search: async (args) => {
-      const { projectId, workspaceRoot } = resolveProjectAndRelPath(args.rootPath)
-      const q = args.query?.trim() ?? ''
+      const { projectId, workspaceRoot } = resolveProjectAndRelPath(
+        args?.rootPath,
+        extractWorktreeHintFromArgs(args)
+      )
+      const q = args?.query?.trim() ?? ''
       if (!q) {
         return { files: [], totalMatches: 0, truncated: false } satisfies SearchResult
       }
-      const limit = args.maxResults ?? 100
+      const limit = args?.maxResults ?? 100
+      const extraOpts = (args ?? {}) as {
+        caseSensitive?: boolean
+        wholeWord?: boolean
+        isRegex?: boolean
+        regex?: boolean
+      }
       type RawSearchHit = {
         path?: string
+        file?: string
         line?: number
+        column?: number
+        match_length?: number
+        matchLength?: number
         preview?: string
         lineContent?: string
         kind?: string
       }
       let hits: RawSearchHit[] = []
       let truncated = false
-      try {
-        const res = await orchFetchJson<{
-          results?: RawSearchHit[]
-          entries?: RawSearchHit[]
-          files?: Array<string | RawSearchHit>
-          truncated?: boolean
-        }>('hub/fs', {
-          project: projectId,
-          query: { op: 'search', action: 'search', q, limit }
-        })
-        const rawList = res.results ?? res.entries ?? res.files ?? []
-        hits = rawList.map((entry) =>
-          typeof entry === 'string' ? { path: entry, line: 1, preview: entry } : entry
-        )
-        truncated = Boolean(res.truncated)
-      } catch {
-        const fallback = await listFlatFilesFallback(projectId, q).catch(() => [])
-        const low = q.toLowerCase()
-        hits = fallback
-          .filter((p) => p.toLowerCase().includes(low))
-          .slice(0, limit)
-          .map((p) => ({ path: p, line: 1, preview: p, kind: 'file' }))
+      type RawSearchResponse = {
+        matches?: RawSearchHit[]
+        results?: RawSearchHit[]
+        entries?: RawSearchHit[]
+        files?: Array<string | RawSearchHit>
+        truncated?: boolean
       }
+      const res: RawSearchResponse = await orchFetchJson<RawSearchResponse>('hub/fs', {
+        project: projectId,
+        query: {
+          op: 'search',
+          action: 'search',
+          mode: 'content',
+          q,
+          limit,
+          ...(extraOpts.caseSensitive ? { case_sensitive: 1 } : {}),
+          ...(extraOpts.wholeWord ? { whole_word: 1 } : {}),
+          ...(extraOpts.isRegex || extraOpts.regex ? { regex: 1 } : {})
+        }
+      }).catch((): RawSearchResponse => ({ matches: [], truncated: false }))
+      const rawList = res.matches ?? res.results ?? res.entries ?? res.files ?? []
+      hits = rawList
+        .map((entry) =>
+          typeof entry === 'string'
+            ? { path: entry, line: 0, preview: entry, kind: 'file' }
+            : entry
+        )
+        .filter((entry) => entry.kind !== 'file' && (typeof entry.line !== 'number' || entry.line > 0))
+      truncated = Boolean(res.truncated)
       const grouped = new Map<
         string,
         Array<{ line: number; column: number; lineContent: string; matchLength: number }>
       >()
       let totalMatches = 0
-      const qLow = q.toLowerCase()
+      const qNeedle = extraOpts.caseSensitive ? q : q.toLowerCase()
       for (const hit of hits) {
-        const rel = typeof hit?.path === 'string' ? hit.path.replace(/^\/+/, '') : ''
+        const rawRel =
+          typeof hit?.path === 'string'
+            ? hit.path
+            : typeof hit?.file === 'string'
+              ? hit.file
+              : ''
+        const rel = rawRel.replace(/^\/+/, '')
         if (!rel) continue
         const full = `${workspaceRoot}/${rel}`
         let arr = grouped.get(full)
@@ -561,15 +632,28 @@ export function createOrchFileApi(): NonNullable<Partial<PreloadApi>['fs']> {
             ? hit.lineContent
             : typeof hit.preview === 'string'
               ? hit.preview
-              : rel
-        const foundIdx = preview.toLowerCase().indexOf(qLow)
-        const col = foundIdx >= 0 ? foundIdx : 0
-        const matchLen = foundIdx >= 0 ? Math.min(q.length, preview.length - col) : 0
+              : ''
+        const haystack = extraOpts.caseSensitive ? preview : preview.toLowerCase()
+        const foundIdx = haystack.indexOf(qNeedle)
+        const reportedCol =
+          typeof hit.column === 'number' && Number.isFinite(hit.column) && hit.column > 0
+            ? Math.trunc(hit.column)
+            : null
+        const reportedLen =
+          typeof hit.match_length === 'number' && hit.match_length > 0
+            ? Math.trunc(hit.match_length)
+            : typeof hit.matchLength === 'number' && hit.matchLength > 0
+              ? Math.trunc(hit.matchLength)
+              : null
+        const column = reportedCol ?? (foundIdx >= 0 ? foundIdx + 1 : 1)
+        const matchLength =
+          reportedLen ??
+          (foundIdx >= 0 ? Math.min(q.length, Math.max(0, preview.length - foundIdx)) : 0)
         arr.push({
           line: typeof hit.line === 'number' && hit.line > 0 ? hit.line : 1,
-          column: col + 1,
+          column,
           lineContent: preview,
-          matchLength: matchLen
+          matchLength
         })
         totalMatches += 1
       }

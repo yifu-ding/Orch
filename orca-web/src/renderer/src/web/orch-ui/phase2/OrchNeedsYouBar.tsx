@@ -1,3 +1,5 @@
+import { OrchRequestFeedback } from '@/components/settings/orch/OrchRequestFeedback'
+import { useTranslate } from '@/i18n/use-translate'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Check, MessageSquare, SlidersHorizontal, Sparkles, X } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
@@ -138,6 +140,7 @@ function NeedsYouGateCard({
   onOpenChat?: () => void
   onAnswered?: () => void
 }): React.JSX.Element {
+  const tr = useTranslate()
   const draftKey = gateDraftKey(projectId, gate.id)
   const initialDraft = needsYouGateDrafts.get(draftKey)
   const [selectedOption, setSelectedOption] = useState<number | undefined>(
@@ -204,7 +207,7 @@ function NeedsYouGateCard({
   return (
     <section
       role="group"
-      aria-label={gate.text || `Question from ${gate.agent}`}
+      aria-label={gate.text || tr('orch.needsYou.questionFrom', "Question from {{value0}}", { value0: gate.agent })}
       data-testid={`orch-needs-you-gate-${gate.id}`}
       className="overflow-hidden rounded-xl border border-status-warning-border/80 bg-card text-card-foreground shadow-xs"
     >
@@ -212,7 +215,7 @@ function NeedsYouGateCard({
         <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
           <span className="inline-flex items-center gap-1.5 font-medium text-status-warning-text">
             <span className="size-1.5 rounded-full bg-status-warning" aria-hidden="true" />
-            <span>Question · {gate.agent}</span>
+            <span>{tr('orch.needsYou.question', "Question ·")} {gate.agent}</span>
           </span>
           {onOpenChat ? (
             <Button
@@ -223,7 +226,7 @@ function NeedsYouGateCard({
               onClick={onOpenChat}
             >
               <MessageSquare className="size-3" />
-              <span>Chat</span>
+              <span>{tr('orch.needsYou.chat', "Chat")}</span>
             </Button>
           ) : null}
         </div>
@@ -232,7 +235,7 @@ function NeedsYouGateCard({
 
         {gate.options.length > 0 ? (
           <RadioGroup
-            aria-label={`Choices for ${gate.id}`}
+            aria-label={tr('orch.needsYou.choicesFor', "Choices for {{value0}}", { value0: gate.id })}
             value={selectedOption !== undefined ? String(selectedOption) : ''}
             onValueChange={(value) => {
               const parsedIdx = Number(value)
@@ -265,7 +268,7 @@ function NeedsYouGateCard({
                   <span className="min-w-0 flex-1 leading-snug">{shown}</span>
                   {isRecommended ? (
                     <Badge variant="success" className="shrink-0 px-1.5 py-0 text-[10px]">
-                      Recommended
+                      {tr('orch.needsYou.recommended', "Recommended")}
                     </Badge>
                   ) : null}
                 </label>
@@ -276,9 +279,9 @@ function NeedsYouGateCard({
 
         <Input
           density="compact"
-          aria-label="Free text answer"
+          aria-label={tr('orch.needsYou.freeTextAnswer', "Free text answer")}
           data-testid={`orch-gate-input-${gate.id}`}
-          placeholder="Or type your answer…"
+          placeholder={tr('orch.needsYou.orTypeYourAnswer', "Or type your answer…")}
           value={freeText}
           disabled={busy}
           onChange={(e) => {
@@ -304,7 +307,7 @@ function NeedsYouGateCard({
             role="alert"
             className="rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1 text-[11px] text-destructive"
           >
-            {error}
+            <OrchRequestFeedback detail={error} />
           </div>
         ) : null}
       </div>
@@ -318,7 +321,7 @@ function NeedsYouGateCard({
           disabled={busy}
           onClick={() => void submitAnswer(true)}
         >
-          Discuss
+          {tr('orch.needsYou.discuss', "Discuss")}
         </Button>
         <Button
           type="button"
@@ -328,7 +331,7 @@ function NeedsYouGateCard({
           disabled={busy || (selectedOption === undefined && !freeText.trim())}
           onClick={() => void submitAnswer(false)}
         >
-          Answer
+          {tr('orch.needsYou.answer', "Answer")}
         </Button>
       </div>
     </section>
@@ -340,6 +343,7 @@ export function OrchNeedsYouBar({
   onOpenAgentChat,
   onOpenInspector
 }: OrchNeedsYouBarProps): React.JSX.Element | null {
+  const tr = useTranslate()
   const { activeProjectId, loading, stateSnapshotsByProject } = useOrchHubStore()
   const pid = projectId ?? activeProjectId
   const rawSnap = pid ? stateSnapshotsByProject[pid] : undefined
@@ -426,7 +430,7 @@ export function OrchNeedsYouBar({
   return (
     <div
       role="region"
-      aria-label="Needs your input"
+      aria-label={tr('orch.needsYou.needsYourInput', "Needs your input")}
       data-testid="orch-needs-you-bar"
       className="flex shrink-0 items-center justify-between gap-2 border-b border-status-warning-border bg-status-warning-background px-3 py-1.5 text-xs text-status-warning-text"
     >
@@ -438,7 +442,7 @@ export function OrchNeedsYouBar({
               variant="warning"
               className="shrink-0 px-1.5 py-0 text-[11px] font-semibold tabular-nums"
             >
-              Needs you · {openGates.length}
+              {tr('orch.needsYou.needsYou', "Needs you ·")} {openGates.length}
             </Badge>
             <span className="min-w-0 truncate text-xs font-medium text-foreground/90">
               {firstGate.text}
@@ -448,10 +452,10 @@ export function OrchNeedsYouBar({
           <>
             <Sparkles className="size-3.5 shrink-0 text-status-warning-text" aria-hidden="true" />
             <Badge variant="warning" className="shrink-0 px-1.5 py-0 text-[11px] font-semibold">
-              Discussion Mode
+              {tr('orch.needsYou.discussionMode', "Discussion Mode")}
             </Badge>
             <span className="min-w-0 truncate text-xs font-medium text-foreground/90">
-              Discussion open with {openDiscussion.agent} — apply when ready to continue execution.
+              {tr('orch.needsYou.discussionOpenWith', "Discussion open with")} {openDiscussion.agent} {tr('orch.needsYou.applyWhenReadyToContinueExecution', "— apply when ready to continue execution.")}
             </span>
           </>
         ) : null}
@@ -468,7 +472,7 @@ export function OrchNeedsYouBar({
             onClick={onOpenInspector}
           >
             <SlidersHorizontal className="size-3" />
-            <span className="hidden sm:inline">Inspector</span>
+            <span className="hidden sm:inline">{tr('orch.needsYou.inspector', "Inspector")}</span>
           </Button>
         ) : null}
 
@@ -482,7 +486,7 @@ export function OrchNeedsYouBar({
                 data-testid="orch-needs-you-apply-discussion-trigger"
               >
                 <Check className="size-3" />
-                <span>Apply Discussion</span>
+                <span>{tr('orch.needsYou.applyDiscussion', "Apply Discussion")}</span>
               </Button>
             </PopoverTrigger>
             <PopoverContent
@@ -494,13 +498,13 @@ export function OrchNeedsYouBar({
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-                  Apply Discussion ({openDiscussion.agent})
+                  {tr('orch.needsYou.applyDiscussionLabel', "Apply Discussion (")}{openDiscussion.agent})
                 </span>
                 <Button
                   type="button"
                   variant="ghost-muted"
                   size="icon-xs"
-                  aria-label="Close apply discussion popover"
+                  aria-label={tr('orch.needsYou.closeApplyDiscussionPopover', "Close apply discussion popover")}
                   onClick={() => setApplyOpen(false)}
                 >
                   <X className="size-3.5" />
@@ -508,14 +512,14 @@ export function OrchNeedsYouBar({
               </div>
 
               <p className="text-xs leading-snug text-muted-foreground">
-                Optionally include closing instructions, or leave blank to apply the discussion as-is.
+                {tr('orch.needsYou.optionallyIncludeClosingInstructionsOrLeave', "Optionally include closing instructions, or leave blank to apply the discussion as-is.")}
               </p>
 
               <Input
                 density="compact"
-                aria-label="Optional Apply Discussion message"
+                aria-label={tr('orch.needsYou.optionalApplyDiscussionMessage', "Optional Apply Discussion message")}
                 data-testid="orch-needs-you-discussion-apply-input"
-                placeholder="Optional message when applying discussion…"
+                placeholder={tr('orch.needsYou.optionalMessageWhenApplyingDiscussion', "Optional message when applying discussion…")}
                 value={applyText}
                 disabled={applyBusy}
                 onChange={(e) => setApplyText(e.target.value)}
@@ -532,7 +536,7 @@ export function OrchNeedsYouBar({
                   role="alert"
                   className="rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1 text-[11px] text-destructive"
                 >
-                  {applyError}
+                  <OrchRequestFeedback detail={applyError} />
                 </div>
               ) : null}
 
@@ -547,7 +551,7 @@ export function OrchNeedsYouBar({
                       onOpenAgentChat(openDiscussion.agent)
                     }}
                   >
-                    Open Chat
+                    {tr('orch.needsYou.openChat', "Open Chat")}
                   </Button>
                 ) : null}
                 <Button
@@ -558,7 +562,7 @@ export function OrchNeedsYouBar({
                   disabled={applyBusy}
                   onClick={() => void submitApplyDiscussion()}
                 >
-                  Apply Discussion
+                  {tr('orch.needsYou.applyDiscussion', "Apply Discussion")}
                 </Button>
               </div>
             </PopoverContent>
@@ -573,9 +577,9 @@ export function OrchNeedsYouBar({
                 variant="warning-chip"
                 size="xs"
                 data-testid="orch-needs-you-trigger"
-                aria-label={`Needs you (${openGates.length})`}
+                aria-label={tr('orch.needsYou.needsYouLabel', "Needs you ({{value0}})", { value0: openGates.length })}
               >
-                <span>Answer</span>
+                <span>{tr('orch.needsYou.answer', "Answer")}</span>
               </Button>
             </PopoverTrigger>
             <PopoverContent
@@ -587,13 +591,13 @@ export function OrchNeedsYouBar({
             >
               <div className="flex items-center justify-between gap-2 px-0.5">
                 <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-                  Needs your input ({openGates.length})
+                  {tr('orch.needsYou.needsYourInputLabel', "Needs your input (")}{openGates.length})
                 </span>
                 <Button
                   type="button"
                   variant="ghost-muted"
                   size="icon-xs"
-                  aria-label="Close questions popover"
+                  aria-label={tr('orch.needsYou.closeQuestionsPopover', "Close questions popover")}
                   onClick={() => setOpen(false)}
                 >
                   <X className="size-3.5" />

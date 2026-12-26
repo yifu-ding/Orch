@@ -1,3 +1,4 @@
+import { isOrchWeb } from '../orch/is-orch-web'
 import type { SettingsSearchEntry } from '../search/settings-search'
 import {
   getTerminalAdvancedSearchEntries,
@@ -86,8 +87,8 @@ export function getTerminalPaneSearchEntries(
   return [
     ...getTerminalRenderingSearchEntries(),
     ...getTerminalPaneInteractionSearchEntries(),
-    ...(platform.isWindows ? getTerminalWindowsAdministratorSearchEntry() : []),
-    ...(!isLocalWindowsHost
+    ...(!isOrchWeb() && platform.isWindows ? getTerminalWindowsAdministratorSearchEntry() : []),
+    ...(!isOrchWeb() && !isLocalWindowsHost
       ? [
           {
             title: t('auto.components.settings.terminal.search.1733ccd3e9', 'Terminal shell'),
@@ -114,14 +115,14 @@ export function getTerminalPaneSearchEntries(
           }
         ]
       : []),
-    ...(showWindowsShellSettings
+    ...(!isOrchWeb() && showWindowsShellSettings
       ? [
           ...getTerminalWindowsShellSearchEntry(),
           ...getTerminalWindowsPowershellImplementationSearchEntry()
         ]
       : []),
     ...getTerminalRightClickToPasteSearchEntry(),
-    ...getManageSessionsSearchEntries(),
+    ...(isOrchWeb() ? [] : getManageSessionsSearchEntries()),
     ...getTerminalAdvancedSearchEntries(),
     ...(platform.isMac
       ? [...getTerminalMacOptionSearchEntries(), ...getTerminalMacYenSearchEntries()]

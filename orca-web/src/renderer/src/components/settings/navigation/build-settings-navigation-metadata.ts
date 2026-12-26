@@ -1,3 +1,4 @@
+import { isOrchWeb, unsupportedOrchSections } from '@/components/settings/orch/is-orch-web'
 import {
   getRuntimeEnvironmentsSearchEntry,
   getWebRuntimeEnvironmentsSearchEntry
@@ -122,6 +123,7 @@ export function buildSettingsNavigationMetadata(
   }
 
   const EXCLUDED_PHASE1_SECTIONS = new Set([
+    ...(isOrchWeb() ? unsupportedOrchSections : []),
     'plugins',
     'bots',
     'automations',
