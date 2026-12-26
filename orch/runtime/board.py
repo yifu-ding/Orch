@@ -341,7 +341,7 @@ def _rubric_nodes_to_markdown(nodes: Dict[str, Any], previous_ids: Set[str]) -> 
     return "\n".join(lines)
 
 
-def _live_lines(path: Path, start: int) -> Tuple[List[Dict[str, Any]], int, bool]:
+def _live_lines(path: Path, start: int, default_agent: str = "") -> Tuple[List[Dict[str, Any]], int, bool]:
     """Items of the complete lines from index `start` on (at most LIVE_PAGE), the index after the last line read,
     and whether the file has fewer complete lines than `start`. Read line by line, so no size cap."""
     items: List[Dict[str, Any]] = []
@@ -357,7 +357,8 @@ def _live_lines(path: Path, start: int) -> Tuple[List[Dict[str, Any]], int, bool
                 if len(items) >= LIVE_PAGE:
                     break
                 nxt = i + 1
-                item = _live_item(raw.decode("utf-8", "replace"))
+                decoded = raw.decode("utf-8", "replace")
+                item = _live_item(decoded) or _v2_stream_item(decoded, default_agent=default_agent)
                 if item:
                     items.append({"n": i, **item})
     except OSError:
@@ -1821,18 +1822,126 @@ class Board:
         except Exception:
             pass
 
+    def _sender_info_for_message(self, st: Dict[str, Any], m: Message) -> Tuple[str, str]:
+        if m.sender == USER:
+            return "user", "user"
+        if m.sender == ORCH:
+            trig = str(m.trigger or "")
+            if trig in ("user_chat", "gate_answer"):
+                return "user", "user"
+            return "orch", "system"
+        agents = st.get("agents") or {}
+        a = agents.get(m.sender)
+        if isinstance(a, dict):
+            disp = str(a.get("display") or m.sender)
+            role = str(a.get("role") or "worker")
+            return disp, role
+        return str(m.sender or "orch"), "system"
+
+    @staticmethod
+    def _sender_info_from_triggers(st: Dict[str, Any], triggers: Sequence[Any]) -> Tuple[str, str]:
+        trigs = [str(x or "").lower() for x in (triggers or ())]
+        if "user_chat" in trigs or "gate_answer" in trigs:
+            return "user", "user"
+        agents = st.get("agents") or {}
+        if "manager" in trigs:
+            mgr = next((a for a in agents.values() if isinstance(a, dict) and a.get("role") == "manager"), None)
+            return str((mgr or {}).get("display") or "Manager"), "manager"
+        if "critic" in trigs:
+            return "critic", "critic"
+        if "worker" in trigs:
+            return "worker", "worker"
+        if "monitor" in trigs:
+            return "monitor", "monitor"
+        return "orch", "system"
+
+    def _lookup_runtime_message(self, mid: str) -> Optional[Message]:
+        if not mid:
+            return None
+        fn = getattr(self.runtime, "message", None)
+        if not callable(fn):
+            store = self._store()
+            fn = getattr(store, "message", None) if store is not None else None
+        if not callable(fn):
+            return None
+        try:
+            return fn(mid)
+        except Exception:
+            return None
+
+    def _enrich_input_event(self, ev: Dict[str, Any], st: Dict[str, Any]) -> Dict[str, Any]:
+        if ev.get("kind") != StreamKind.INPUT.value or ev.get("sender"):
+            return ev
+        mid = str(ev.get("message_id") or "")
+        m = self._lookup_runtime_message(mid)
+        if m is None:
+            return ev
+        sender_name, sender_role = self._sender_info_for_message(st, m)
+        return {**ev, "sender": sender_name, "sender_role": sender_role}
+
+    def _pending_input_events(
+        self,
+        agent: str,
+        st: Dict[str, Any],
+        covered_mids: Set[str],
+    ) -> List[Dict[str, Any]]:
+        """Incoming queued/waiting/delivered messages to `agent` that have not yet entered a turn in `live/*.jsonl`."""
+        fn = getattr(self.runtime, "messages", None)
+        if not callable(fn):
+            store = self._store()
+            fn = getattr(store, "messages", None) if store is not None else None
+        if not callable(fn):
+            return []
+        try:
+            msgs, _more = fn(limit=100, agent=agent)
+        except Exception:
+            return []
+        out: List[Dict[str, Any]] = []
+        for m in msgs:
+            if m.recipient != agent or m.drop is not None or m.id in covered_mids or m.reply_turn:
+                continue
+            body_raw = m.body or (self._say(to_dict(m.text)) if m.text else "")
+            clean_in, rems = _split_reminders(body_raw)
+            if not clean_in.strip():
+                continue
+            sender_name, sender_role = self._sender_info_for_message(st, m)
+            out.append({
+                "kind": StreamKind.INPUT.value,
+                "agent": agent,
+                "turn": "",
+                "at": m.created,
+                "message_id": m.id,
+                "text": redact(clean_in),
+                "reminders": rems,
+                "skills": list(m.skills),
+                "delivery_target": m.delivery_target,
+                "receipt": m.receipt,
+                "sender": sender_name,
+                "sender_role": sender_role,
+                "pending": True,
+            })
+        return out
+
     def _synthesize_v1_prefix(
         self,
         agent: str,
         legacy_items: List[Dict[str, Any]],
         *,
         exclude_turns: Optional[Set[str]] = None,
+        state: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         """Deterministically synthesize historical v1 turns from `rounds/r*` and uncovered legacy
         `live/<agent>.jsonl` lines, excluding any turn already natively emitted as v2 `StreamEvent`s."""
+        st = state if state is not None else self.dashboard_state()
         excluded = exclude_turns or set()
         synthesized: List[Dict[str, Any]] = []
         covered_turns: Set[str] = set(excluded)
+        legacy_by_turn: Dict[str, List[Tuple[int, Dict[str, Any]]]] = {}
+        for idx, item in enumerate(legacy_items):
+            tid = str(item.get("turn") or "")
+            if tid:
+                legacy_by_turn.setdefault(tid, []).append((idx, item))
+
         rounds_dir = self.run_dir / "rounds"
         if rounds_dir.is_dir():
             round_turns: List[Tuple[float, str, str, Dict[str, Any]]] = []
@@ -1849,6 +1958,8 @@ class Board:
                     round_turns.append((started, rdir.name, tid, t))
             round_turns.sort(key=lambda item: (item[0], item[1], item[2]))
             for started, _rname, tid, t in round_turns:
+                t_status = str(t.get("status") or "ok")
+                is_running = t_status == "running"
                 if tid:
                     covered_turns.add(tid)
                 ended = _epoch(t.get("ended_at")) or started
@@ -1865,19 +1976,67 @@ class Board:
                     "at": started,
                     "text": "",
                 })
-                raw_in = str(t.get("input") or "")
-                if raw_in:
-                    clean_in, rems = _split_reminders(raw_in)
-                    synthesized.append({
-                        "kind": StreamKind.INPUT.value,
-                        "agent": agent,
-                        "turn": tid,
-                        "at": started,
-                        "text": redact(clean_in),
-                        "reminders": rems,
-                    })
+                turn_mids = [str(x) for x in (t.get("messages") or ()) if str(x)]
+                found_msgs = [m for mid in turn_mids if (m := self._lookup_runtime_message(mid)) is not None]
+                if found_msgs:
+                    for m in found_msgs:
+                        raw_m = m.rendered or m.body or (self._say(to_dict(m.text)) if m.text else "")
+                        clean_in, rems = _split_reminders(raw_m)
+                        if not clean_in.strip():
+                            continue
+                        s_name, s_role = self._sender_info_for_message(st, m)
+                        synthesized.append({
+                            "kind": StreamKind.INPUT.value,
+                            "agent": agent,
+                            "turn": tid,
+                            "at": m.taken_at or m.created or started,
+                            "message_id": m.id,
+                            "text": redact(clean_in),
+                            "reminders": rems,
+                            "sender": s_name,
+                            "sender_role": s_role,
+                        })
+                else:
+                    raw_in = str(t.get("input") or "")
+                    if raw_in:
+                        clean_in, rems = _split_reminders(raw_in)
+                        s_name, s_role = self._sender_info_from_triggers(st, t.get("triggers") or ())
+                        synthesized.append({
+                            "kind": StreamKind.INPUT.value,
+                            "agent": agent,
+                            "turn": tid,
+                            "at": started,
+                            "text": redact(clean_in),
+                            "reminders": rems,
+                            "sender": s_name,
+                            "sender_role": s_role,
+                        })
+
                 raw_out = str(t.get("output") or "")
-                if raw_out:
+                if is_running and tid in legacy_by_turn:
+                    for l_idx, l_item in legacy_by_turn[tid]:
+                        at_l = _epoch(l_item.get("at")) or started
+                        if l_item["k"] == "text":
+                            synthesized.append({
+                                "kind": StreamKind.TEXT.value,
+                                "agent": agent,
+                                "turn": tid,
+                                "at": at_l,
+                                "text": redact(str(l_item.get("s") or "")),
+                                "block_id": str(l_item.get("block_id") or f"{tid}:live"),
+                            })
+                        elif l_item["k"] == "tool":
+                            synthesized.append({
+                                "kind": StreamKind.TOOL_START.value,
+                                "agent": agent,
+                                "turn": tid,
+                                "at": at_l,
+                                "text": "",
+                                "tool_id": str(l_item.get("tool_id") or f"legacy-tool-{l_idx}"),
+                                "label": redact(str(l_item.get("s") or "")),
+                                "call": redact(str(l_item.get("call") or "")),
+                            })
+                elif raw_out:
                     synthesized.append({
                         "kind": StreamKind.TEXT.value,
                         "agent": agent,
@@ -1886,15 +2045,16 @@ class Board:
                         "text": redact(raw_out),
                         "block_id": f"{tid}:out" if tid else "out",
                     })
-                synthesized.append({
-                    "kind": StreamKind.TURN_END.value,
-                    "agent": agent,
-                    "turn": tid,
-                    "at": ended,
-                    "text": "",
-                    "status": str(t.get("status") or "ok"),
-                    "duration_ms": dur_ms,
-                })
+                if not is_running:
+                    synthesized.append({
+                        "kind": StreamKind.TURN_END.value,
+                        "agent": agent,
+                        "turn": tid,
+                        "at": ended,
+                        "text": "",
+                        "status": t_status,
+                        "duration_ms": dur_ms,
+                    })
 
         for idx, item in enumerate(legacy_items):
             tid = str(item.get("turn") or "")
@@ -1921,6 +2081,43 @@ class Board:
                     "label": redact(str(item.get("s") or "")),
                     "call": redact(str(item.get("call") or "")),
                 })
+
+        if not synthesized:
+            fn = getattr(self.runtime, "messages", None)
+            if callable(fn):
+                try:
+                    hist_msgs, _ = fn(limit=200, agent=agent)
+                except Exception:
+                    hist_msgs = []
+                for m in hist_msgs:
+                    if m.drop is not None:
+                        continue
+                    if m.recipient == agent and (m.taken_at or m.answered_at or m.reply_turn):
+                        raw_m = m.body or (self._say(to_dict(m.text)) if m.text else "")
+                        clean_in, rems = _split_reminders(raw_m)
+                        if not clean_in.strip():
+                            continue
+                        s_name, s_role = self._sender_info_for_message(st, m)
+                        synthesized.append({
+                            "kind": StreamKind.INPUT.value,
+                            "agent": agent,
+                            "turn": m.reply_turn or "",
+                            "at": m.taken_at or m.created,
+                            "message_id": m.id,
+                            "text": redact(clean_in),
+                            "reminders": rems,
+                            "sender": s_name,
+                            "sender_role": s_role,
+                        })
+                    elif m.sender == agent and m.body.strip():
+                        synthesized.append({
+                            "kind": StreamKind.TEXT.value,
+                            "agent": agent,
+                            "turn": m.turn or m.id,
+                            "at": m.created,
+                            "text": redact(m.body),
+                            "block_id": f"{m.turn or m.id}:out",
+                        })
 
         for seq_num, ev in enumerate(synthesized, 1):
             ev["cursor"] = {"epoch": 0, "seq": seq_num}
@@ -1988,7 +2185,7 @@ class Board:
                             line = raw.decode("utf-8", errors="replace")
                             ev = _v2_stream_item(line, default_agent=agent)
                             if ev is not None:
-                                appended.append(ev)
+                                appended.append(self._enrich_input_event(ev, st))
                 except OSError:
                     appended = []
                 if appended:
@@ -2048,7 +2245,7 @@ class Board:
                         line = raw.decode("utf-8", errors="replace")
                         ev = _v2_stream_item(line, default_agent=agent)
                         if ev is not None:
-                            v2_events.append(ev)
+                            v2_events.append(self._enrich_input_event(ev, st))
                         else:
                             leg = _live_item(line)
                             if leg is not None:
@@ -2064,7 +2261,7 @@ class Board:
             v1_prefix: List[Dict[str, Any]] = []
             if current_epoch == 0:
                 v2_turns = {str(e.get("turn") or "") for e in epoch_v2 if e.get("turn")}
-                v1_prefix = self._synthesize_v1_prefix(agent, legacy_items, exclude_turns=v2_turns)
+                v1_prefix = self._synthesize_v1_prefix(agent, legacy_items, exclude_turns=v2_turns, state=st)
             if v1_prefix:
                 shift = len(v1_prefix)
                 epoch_events = list(v1_prefix) + [
@@ -2091,13 +2288,20 @@ class Board:
         if rounds_dir.is_dir():
             try:
                 rdirs = sorted(p for p in rounds_dir.glob("r*") if p.is_dir())
+                last_turns_mtime = 0
+                if rdirs:
+                    tj = rdirs[-1] / "turns.jsonl"
+                    last_turns_mtime = tj.stat().st_mtime_ns if tj.is_file() else rdirs[-1].stat().st_mtime_ns
                 rounds_sig = (
                     rounds_dir.stat().st_mtime_ns,
                     len(rdirs),
-                    rdirs[-1].stat().st_mtime_ns if rdirs else 0,
+                    last_turns_mtime,
+                    str(st.get("message_version") or ""),
                 )
             except OSError:
                 rounds_sig = ()
+        else:
+            rounds_sig = (str(st.get("message_version") or ""),)
         if (
             entry is not None
             and entry.get("mode") == "v1"
@@ -2107,7 +2311,7 @@ class Board:
         ):
             return entry["epoch"], entry["epoch_events"]
 
-        synthesized = self._synthesize_v1_prefix(agent, legacy_items)
+        synthesized = self._synthesize_v1_prefix(agent, legacy_items, state=st)
         if state_epoch != 0:
             for ev in synthesized:
                 ev["cursor"] = {"epoch": state_epoch, "seq": ev["cursor"]["seq"]}
@@ -2157,7 +2361,8 @@ class Board:
             job_id = str(jobs[0]) if jobs else ""
             writing_since = float(a.get("writing_since") or 0.0)
             elapsed = int(max(0.0, now - writing_since)) if (status == "writing" and writing_since > 0) else 0
-            unread = len(inbox_by_agent.get(aid) or ())
+            role_str = str(a.get("role") or "").lower()
+            unread = len(inbox_by_agent.get(aid) or ()) if role_str in ("manager", "fixer") else 0
             t = turns.get(aid) or {}
             reply = t.get("reply") if isinstance(t, dict) else None
             split_summary = reply.get("split_summary") if isinstance(reply, dict) else None
@@ -2358,24 +2563,53 @@ class Board:
             return {"items": [], "next": start}
         path = self.run_dir / "live" / f"{agent}.jsonl"
         if tail:
+            st = self.dashboard_state()
+            has_v2_or_rounds = bool(st.get("file_backed")) or (self.run_dir / "rounds").is_dir()
             last = deque(maxlen=min(LIVE_PAGE, tail))
             total, nxt = 0, 0
-            try:
-                with path.open("rb") as fh:
-                    for i, raw in enumerate(fh):
-                        if (before is not None and i >= before) or not raw.endswith(b"\n"):
-                            break
-                        nxt = i + 1
-                        item = _live_item(raw.decode("utf-8", "replace"))
-                        if item:
-                            total += 1
-                            last.append({"n": i, **item})
-            except OSError:
-                pass
-            return {"items": list(last), "next": nxt, "more": total > len(last)}
-        items, nxt, short = _live_lines(path, start)
+            saw_v2_line = False
+            if not has_v2_or_rounds:
+                try:
+                    with path.open("rb") as fh:
+                        for i, raw in enumerate(fh):
+                            if (before is not None and i >= before) or not raw.endswith(b"\n"):
+                                break
+                            nxt = i + 1
+                            decoded = raw.decode("utf-8", "replace")
+                            item = _live_item(decoded)
+                            if item:
+                                total += 1
+                                last.append({"n": i, **item})
+                            elif _v2_stream_item(decoded, default_agent=agent) is not None:
+                                saw_v2_line = True
+                                break
+                except OSError:
+                    pass
+                if not saw_v2_line and (total > 0 or agent not in (st.get("agents") or {})):
+                    return {"items": list(last), "next": nxt, "more": total > len(last)}
+
+            epoch, events = self.stream_events(agent)
+            end_idx = len(events) if before is None else max(0, min(len(events), before))
+            page_cap = min(LIVE_PAGE, tail)
+            start_idx = max(0, end_idx - page_cap)
+            page_items = [
+                {"n": idx, **_apply_viewport_limits(events[idx], mobile=False)}
+                for idx in range(start_idx, end_idx)
+            ]
+            covered_mids = {str(e.get("message_id") or "") for e in events if e.get("message_id")}
+            pending_inputs = self._pending_input_events(agent, st, covered_mids) if before is None else []
+            out: Dict[str, Any] = {
+                "items": page_items,
+                "next": end_idx,
+                "more": start_idx > 0,
+                "epoch": epoch,
+            }
+            if pending_inputs:
+                out["pending_inputs"] = pending_inputs
+            return out
+        items, nxt, short = _live_lines(path, start, default_agent=agent)
         if short:
-            items, nxt, _ = _live_lines(path, 0)
+            items, nxt, _ = _live_lines(path, 0, default_agent=agent)
             return {"items": items, "next": nxt, "reset": True}
         return {"items": items, "next": nxt}
 
@@ -2610,12 +2844,24 @@ class _WsClient:
     project_id: str = ""
     board: Optional[Board] = None
     client_id: str = ""
-    sub: Optional[_WsSub] = None
+    subs: Dict[str, _WsSub] = field(default_factory=dict)
     last_rev: int = -1
     last_status: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     watched_files: Dict[str, Tuple[bool, int, int, str]] = field(default_factory=dict)
     last_fs_seq: int = 0
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    def has_sub(self, sub: _WsSub) -> bool:
+        key = sub.viewer_id or "_default"
+        return self.subs.get(key) is sub
+
+    def find_sub(self, fence: Dict[str, Any], agent: str = "") -> Optional[_WsSub]:
+        sub_id = fence.get("subscriptionId")
+        want_agent = agent or str(fence.get("agent") or "")
+        for s in list(self.subs.values()):
+            if s.fence.get("subscriptionId") == sub_id and (not want_agent or s.agent == want_agent):
+                return s
+        return None
 
     async def send_json(self, payload: Dict[str, Any]) -> bool:
         if self.ws.closed:
@@ -2896,12 +3142,14 @@ def _build_app(
 
     async def _deliver_sub_initial(client: _WsClient, sub: _WsSub, cursor_in: Any) -> None:
         target_board = client.board
-        if target_board is None or not sub.shown or client.sub is not sub:
+        if target_board is None or not sub.shown or not client.has_sub(sub):
             return
         st = target_board.dashboard_state()
         epoch, events = target_board.stream_events(sub.agent)
         working = target_board.agent_working(sub.agent, st)
         latest_seq = events[-1]["cursor"]["seq"] if events else 0
+        covered_mids = {str(e.get("message_id") or "") for e in events if e.get("message_id")}
+        pending_inputs = target_board._pending_input_events(sub.agent, st, covered_mids)
 
         req_epoch: Optional[int] = None
         req_seq: Optional[int] = None
@@ -2923,8 +3171,9 @@ def _build_app(
                 "working": working,
                 "hasOlder": has_older,
                 "events": selected,
+                **({"pendingInputs": pending_inputs} if pending_inputs else {}),
             }
-        elif req_epoch != epoch or req_seq > latest_seq:
+        elif req_epoch != epoch or (req_seq > latest_seq and latest_seq == 0):
             clipped = [_apply_viewport_limits(e, mobile=sub.mobile) for e in events]
             selected, has_older = _fit_json_budget(clipped, sub.limit, SNAPSHOT_MAX_BYTES)
             frame_cursor = selected[-1]["cursor"] if selected else {"epoch": epoch, "seq": 0}
@@ -2935,11 +3184,13 @@ def _build_app(
                 "working": working,
                 "hasOlder": has_older,
                 "events": selected,
+                **({"pendingInputs": pending_inputs} if pending_inputs else {}),
             }
         else:
-            missed = [_apply_viewport_limits(e, mobile=sub.mobile) for e in events if e["cursor"]["seq"] > req_seq]
-            frame_cursor = {"epoch": epoch, "seq": latest_seq if missed else req_seq}
-            has_older = bool(events and events[0]["cursor"]["seq"] < (missed[0]["cursor"]["seq"] if missed else req_seq))
+            eff_req_seq = min(req_seq, latest_seq)
+            missed = [_apply_viewport_limits(e, mobile=sub.mobile) for e in events if e["cursor"]["seq"] > eff_req_seq]
+            frame_cursor = {"epoch": epoch, "seq": latest_seq if missed else eff_req_seq}
+            has_older = bool(events and events[0]["cursor"]["seq"] < (missed[0]["cursor"]["seq"] if missed else eff_req_seq))
             frame = {
                 "kind": "batch",
                 "fence": sub.fence,
@@ -2947,9 +3198,10 @@ def _build_app(
                 "working": working,
                 "hasOlder": has_older,
                 "events": missed,
+                **({"pendingInputs": pending_inputs} if pending_inputs else {}),
             }
 
-        if client.sub is not sub or not sub.shown:
+        if not client.has_sub(sub) or not sub.shown:
             return
         if await client.send_json(frame):
             sub.last_cursor = (int(frame["cursor"]["epoch"]), int(frame["cursor"]["seq"]))
@@ -2957,7 +3209,7 @@ def _build_app(
 
     async def _deliver_sub_live(client: _WsClient, sub: _WsSub, st: Dict[str, Any]) -> None:
         target_board = client.board
-        if target_board is None or not sub.shown or client.sub is not sub:
+        if target_board is None or not sub.shown or not client.has_sub(sub):
             return
         epoch, events = target_board.stream_events(sub.agent)
         working = target_board.agent_working(sub.agent, st)
@@ -2968,7 +3220,7 @@ def _build_app(
             return
 
         last_epoch, last_seq = sub.last_cursor
-        if epoch != last_epoch or last_seq > latest_seq:
+        if epoch != last_epoch or (last_seq > latest_seq and latest_seq == 0):
             clipped = [_apply_viewport_limits(e, mobile=sub.mobile) for e in events]
             selected, has_older = _fit_json_budget(clipped, sub.limit, SNAPSHOT_MAX_BYTES)
             frame_cursor = selected[-1]["cursor"] if selected else {"epoch": epoch, "seq": 0}
@@ -2980,7 +3232,7 @@ def _build_app(
                 "hasOlder": has_older,
                 "events": selected,
             }
-            if client.sub is not sub or not sub.shown:
+            if not client.has_sub(sub) or not sub.shown:
                 return
             if await client.send_json(frame):
                 sub.last_cursor = (int(frame_cursor["epoch"]), int(frame_cursor["seq"]))
@@ -2990,7 +3242,7 @@ def _build_app(
         new_events = [_apply_viewport_limits(e, mobile=sub.mobile) for e in events if e["cursor"]["seq"] > last_seq]
         if not new_events and working == sub.last_working:
             return
-        frame_cursor = {"epoch": epoch, "seq": new_events[-1]["cursor"]["seq"] if new_events else last_seq}
+        frame_cursor = {"epoch": epoch, "seq": new_events[-1]["cursor"]["seq"] if new_events else min(last_seq, latest_seq)}
         frame = {
             "kind": "batch",
             "fence": sub.fence,
@@ -2999,7 +3251,7 @@ def _build_app(
             "hasOlder": bool(events and events[0]["cursor"]["seq"] > 1),
             "events": new_events,
         }
-        if client.sub is not sub or not sub.shown:
+        if not client.has_sub(sub) or not sub.shown:
             return
         if await client.send_json(frame):
             sub.last_cursor = (int(frame_cursor["epoch"]), int(frame_cursor["seq"]))
@@ -3065,9 +3317,9 @@ def _build_app(
                                 if await client.send_json({"kind": "state", "rev": rev}):
                                     client.last_rev = rev
                             await _send_status_diffs(client, statuses)
-                            sub = client.sub
-                            if sub is not None and sub.shown:
-                                await _deliver_sub_live(client, sub, st)
+                            for sub in list(client.subs.values()):
+                                if sub.shown:
+                                    await _deliver_sub_live(client, sub, st)
                             if client.watched_files:
                                 await _deliver_fs_watch(client)
             except Exception:
@@ -3170,17 +3422,16 @@ def _build_app(
                             sub.last_cursor = (int(cursor_in["epoch"]), int(cursor_in["seq"]))
                         except (TypeError, ValueError):
                             sub.last_cursor = None
-                    client.sub = sub
+                    client.subs[viewer_id or "_default"] = sub
                     if sub.shown:
                         await _deliver_sub_initial(client, sub, cursor_in)
 
                 elif mtype == "liveTextShown":
-                    sub = client.sub
                     fence = data.get("fence")
-                    if sub is None or not isinstance(fence, dict):
+                    if not isinstance(fence, dict):
                         continue
-                    if (fence.get("subscriptionId") != sub.fence.get("subscriptionId")
-                            or fence.get("agent") != sub.agent):
+                    sub = client.find_sub(fence)
+                    if sub is None:
                         continue
                     viewer_id = str(data.get("viewerId") or "")
                     try:
@@ -3190,7 +3441,10 @@ def _build_app(
                     if viewer_id and viewer_id == sub.viewer_id and seq < sub.viewer_seq:
                         continue
                     was_shown = sub.shown
-                    sub.viewer_id = viewer_id or sub.viewer_id
+                    if viewer_id and viewer_id != sub.viewer_id:
+                        client.subs.pop(sub.viewer_id or "_default", None)
+                        sub.viewer_id = viewer_id
+                        client.subs[viewer_id] = sub
                     sub.viewer_seq = seq
                     sub.shown = bool(data.get("shown", False))
                     if sub.shown and not was_shown:
@@ -3198,13 +3452,13 @@ def _build_app(
                         await _deliver_sub_initial(client, sub, cur)
 
                 elif mtype == "before":
-                    sub = client.sub
                     fence = data.get("fence")
                     before = data.get("before")
                     agent = str(data.get("agent") or "")
-                    if (sub is None or not isinstance(fence, dict) or not isinstance(before, dict)
-                            or agent != sub.agent
-                            or fence.get("subscriptionId") != sub.fence.get("subscriptionId")):
+                    if not isinstance(fence, dict) or not isinstance(before, dict):
+                        continue
+                    sub = client.find_sub(fence, agent)
+                    if sub is None:
                         continue
                     try:
                         req_epoch = int(before["epoch"])
@@ -3224,7 +3478,7 @@ def _build_app(
                         ]
                     page, has_older = _fit_json_budget(older, limit, BEFORE_MAX_BYTES)
                     frame_cursor = {"epoch": req_epoch, "seq": page[-1]["cursor"]["seq"] if page else 0}
-                    if client.sub is sub:
+                    if client.has_sub(sub):
                         await client.send_json({
                             "kind": "before",
                             "fence": sub.fence,
@@ -3236,14 +3490,14 @@ def _build_app(
 
                 elif mtype == "unsubscribe":
                     fence = data.get("fence")
-                    if client.sub is not None and isinstance(fence, dict):
-                        if (fence.get("subscriptionId") == client.sub.fence.get("subscriptionId")
-                                and fence.get("agent") == client.sub.agent):
-                            client.sub = None
+                    if isinstance(fence, dict):
+                        sub = client.find_sub(fence)
+                        if sub is not None:
+                            client.subs.pop(sub.viewer_id or "_default", None)
         finally:
             clients.discard(client)
             active_ws.discard(ws)
-            client.sub = None
+            client.subs.clear()
         return ws
 
     # -- WebSocket: /api/ws/terminal?session=<id>

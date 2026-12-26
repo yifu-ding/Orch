@@ -1,5 +1,9 @@
 import React from 'react'
-import { DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
+import { Columns2, Kanban, Network, ScrollText } from 'lucide-react'
+import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
+import { useTranslate } from '@/i18n/use-translate'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { openOrchCenterViewTab } from '@/web/orch-ui/orch-tab-actions'
 import { ProjectedAgentMenuItems } from '../../agent/launch-menu/AgentMenuItems'
 import { OpenAgentSettingsMenuItem } from '../../agent/launch-menu/OpenAgentSettingsMenuItem'
 import { TabBarAgentPickerEntry } from '../create-entry/TabBarAgentPickerEntry'
@@ -74,6 +78,14 @@ type TabBarNewTabMenuBodyProps = {
 
 const NO_HOST_SHELLS: readonly BuiltInWindowsTerminalShell[] = []
 
+function isOrchWebMode(): boolean {
+  return (
+    isWebClientLocation() ||
+    (typeof window !== 'undefined' &&
+      Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__))
+  )
+}
+
 // Mounted inside DropdownMenuContent so picker/row hooks run only while the menu is open.
 const TabBarNewTabMenuBody = React.memo(function TabBarNewTabMenuBody({
   worktreeId,
@@ -108,12 +120,15 @@ const TabBarNewTabMenuBody = React.memo(function TabBarNewTabMenuBody({
   sharedBot,
   botGroup
 }: TabBarNewTabMenuBodyProps): React.JSX.Element {
+  const t = useTranslate()
+  const orchWebMode = isOrchWebMode()
+  const effectiveShowAgentLaunchItems = orchWebMode ? false : showAgentLaunchItems
   const createMenu = useTabBarCreateMenuController({
     worktreeId,
     resolvedGroupId,
     newTabMenuOpen,
     terminalOnly,
-    showAgentLaunchItems,
+    showAgentLaunchItems: effectiveShowAgentLaunchItems,
     includeChatOnlyInstalled: Boolean(bot && !sharedBot),
     mobileEmulatorEnabled,
     managedBrowserCreationEnabled,
@@ -175,8 +190,8 @@ const TabBarNewTabMenuBody = React.memo(function TabBarNewTabMenuBody({
             menuOpen={newTabMenuOpen}
             menuOptions={createMenuOptions}
             // A group's home offers its agents only through its thread, below; a bot's
-            // home searches its own chats in their place.
-            hideAgents={botGroup !== null}
+            // home searches its own chats in their place. In Orch Web mode, native agent launch is disabled.
+            hideAgents={botGroup !== null || orchWebMode}
             botHome={
               bot && botOffers && !terminalOnly ? { bot, agents: botOffers.searchAgents } : null
             }
@@ -230,7 +245,55 @@ const TabBarNewTabMenuBody = React.memo(function TabBarNewTabMenuBody({
           }
         />
       ) : null}
-      {showStaticCreateMenuItems && showAgentLaunchItems && !botGroup && workspaceTabs === 'all' ? (
+      {showStaticCreateMenuItems && orchWebMode && !terminalOnly ? (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            variant="create"
+            onSelect={() => {
+              openOrchCenterViewTab('board', { targetGroupId: resolvedGroupId })
+              setNewTabMenuOpen(false)
+            }}
+          >
+            <Kanban className="size-4 text-muted-foreground" />
+            <span className="flex-1">{t('orch.tabBar.views.board', 'Assignment Board')}</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            variant="create"
+            onSelect={() => {
+              openOrchCenterViewTab('rubrics', { targetGroupId: resolvedGroupId })
+              setNewTabMenuOpen(false)
+            }}
+          >
+            <Network className="size-4 text-muted-foreground" />
+            <span className="flex-1">{t('orch.tabBar.views.rubrics', 'Rubrics')}</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            variant="create"
+            onSelect={() => {
+              openOrchCenterViewTab('mirror', { targetGroupId: resolvedGroupId })
+              setNewTabMenuOpen(false)
+            }}
+          >
+            <Columns2 className="size-4 text-muted-foreground" />
+            <span className="flex-1">{t('orch.tabBar.views.mirror', 'Mirror')}</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            variant="create"
+            onSelect={() => {
+              openOrchCenterViewTab('log', { targetGroupId: resolvedGroupId })
+              setNewTabMenuOpen(false)
+            }}
+          >
+            <ScrollText className="size-4 text-muted-foreground" />
+            <span className="flex-1">{t('orch.tabBar.views.log', 'Message Log')}</span>
+          </DropdownMenuItem>
+        </>
+      ) : null}
+      {showStaticCreateMenuItems &&
+      effectiveShowAgentLaunchItems &&
+      !botGroup &&
+      workspaceTabs === 'all' ? (
         <>
           <DropdownMenuSeparator />
           {bot ? (

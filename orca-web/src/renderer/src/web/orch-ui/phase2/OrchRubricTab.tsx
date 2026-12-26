@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -518,7 +519,17 @@ export function OrchRubricTab({
   const rawSnap = pid ? stateSnapshotsByProject[pid] : undefined
   const snap = rawSnap as OrchRubricSnapshot | undefined
 
+  // Move a stable portal host so changing viewport never remounts the editor or loses drafts.
+  const dock = useRef<HTMLDivElement>(null)
+  const [host] = useState(() => document.createElement('div'))
   const [fullscreen, setFullscreen] = useState(false)
+  useLayoutEffect(() => {
+    const parent = fullscreen ? document.body : dock.current
+    host.className = 'contents'
+    parent?.appendChild(host)
+    if (fullscreen) host.querySelector<HTMLButtonElement>('[data-fullscreen-toggle]')?.focus({ preventScroll: true })
+    return () => host.remove()
+  }, [fullscreen, host, pid])
   const [switching, setSwitching] = useState(false)
   const [modeError, setModeError] = useState('')
   useEffect(() => {
@@ -580,10 +591,10 @@ export function OrchRubricTab({
 
   const isNight = snap?.settings?.night === true
 
-  return (
+  const content = (
     <div
       className={cn('flex h-full min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground tabular-nums',
-        fullscreen && 'fixed inset-0 z-40 orch-rubric-fullscreen')}
+        fullscreen && 'fixed inset-0 z-50 orch-rubric-fullscreen')}
       data-testid="orch-rubric-tab"
     >
       <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-muted/20 px-3 py-2">
@@ -643,7 +654,7 @@ export function OrchRubricTab({
           >
             <RefreshCw className="size-3.5" />
           </Button>
-          <Button size="icon-xs" variant="ghost-muted" aria-pressed={fullscreen}
+          <Button size="icon-xs" variant="ghost-muted" data-fullscreen-toggle aria-pressed={fullscreen}
             title={fullscreen ? 'Exit fullscreen (Esc)' : 'Fullscreen'}
             aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
             onClick={() => setFullscreen(!fullscreen)}>
@@ -673,6 +684,7 @@ export function OrchRubricTab({
       )}
     </div>
   )
+  return <div className="contents" ref={dock}>{createPortal(content, host)}</div>
 }
 
 function RubricEditor({

@@ -66,7 +66,8 @@ export function useStatusBarController(floatingTerminalOpen: boolean) {
   // Why: gate per-CLI bars on PATH detection so an uninstalled agent isn't shown a noisy empty bar (auto re-shows when installed).
   const localDetectedAgentIds = useAppStoreKey('detectedAgentIds')
   // Why: PATH detection describes this viewer, not the remote host whose bars are shown.
-  const detectedAgentIds = remoteOwned ? null : localDetectedAgentIds
+  // Browser PATH detection cannot see the CLIs on the Orch controller.
+  const detectedAgentIds = remoteOwned || 'orchProviders' in rateLimits ? null : localDetectedAgentIds
   const { ensureDetectedAgents, toggleStatusBarItem, refreshDetectedAgents } = appStoreActions
   // Why: pet segment is driven purely by experimentalPet, not statusBarItems, to avoid double-toggling the surface.
   const petEnabled = useAppStoreKey('settings', (settings) => settings?.experimentalPet === true)

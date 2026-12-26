@@ -18,6 +18,17 @@ import {
 } from './activity-inbox'
 import { useLiveAccessRequests } from './use-live-access-requests'
 import { botsWithItemMarkedUnread } from './activity-inbox-bot-item-marks'
+import { getOrchHubSnapshot, useOrchHubStore } from '@/web/orch-bridge/orch-hub-store'
+import {
+  readWebDispatchedNotifications,
+  subscribeWebDispatchedNotifications
+} from '@/web/preload-api/app/web-notifications-api'
+import {
+  getOrchInboxMarksSnapshot,
+  hasOrchActivityAttention,
+  isOrchWebMode,
+  useOrchInboxMarks
+} from './orch-activity-notifications'
 
 // Same-turn heartbeats keep the epoch, so they never rerun the scan; turn and freshness changes bump it.
 const createAgentAttentionSelector = () =>
@@ -77,6 +88,13 @@ export type ActivityInboxAttention = {
 
 // One-off measurements use the same sources as the dot without subscribing to them.
 export function readActivityInboxAttention(state: AppState): boolean {
+  if (isOrchWebMode()) {
+    return hasOrchActivityAttention(
+      getOrchHubSnapshot(),
+      getOrchInboxMarksSnapshot(),
+      readWebDispatchedNotifications()
+    )
+  }
   const enabled = selectBotsEnabled(state)
   const bots = enabled ? readBots() : []
   return (
@@ -97,6 +115,14 @@ export function readActivityInboxAttention(state: AppState): boolean {
 
 /** What the Activity inbox has for you. Reads only what the renderer already holds; never fetches. */
 export function useActivityInboxAttention(): ActivityInboxAttention {
+  const orchWebMode = isOrchWebMode()
+  const orchHub = useOrchHubStore()
+  const orchMarks = useOrchInboxMarks()
+  const orchDispatched = useSyncExternalStore(
+    subscribeWebDispatchedNotifications,
+    readWebDispatchedNotifications,
+    readWebDispatchedNotifications
+  )
   const [selectAgentAttention] = useState(createAgentAttentionSelector)
   const allBots = useSyncExternalStore(subscribeToBotChanges, readBots)
   const botsEnabled = useAppStore(selectBotsEnabled)
@@ -132,6 +158,13 @@ export function useActivityInboxAttention(): ActivityInboxAttention {
   )
   // A request is a to-do: it lights the dot until it is decided or expires.
   const access = useLiveAccessRequests().length > 0
+  if (orchWebMode) {
+    return {
+      agents: hasOrchActivityAttention(orchHub, orchMarks, orchDispatched),
+      bots: false,
+      unreadMarkBotKeys: ''
+    }
+  }
   return {
     agents,
     bots: botsEnabled && (botTasks || unreadMarkBotKeys !== '' || access),

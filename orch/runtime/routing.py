@@ -265,7 +265,7 @@ def _chat(snap: Snapshot, cmd: Chat) -> List[Action]:
         return _refuse(cmd, Refusal.EMPTY)
     if a.lifecycle != Lifecycle.OPEN:
         return _refuse(cmd, Refusal.CLOSED if a.lifecycle == Lifecycle.CLOSED else Refusal.DELETED)
-    if a.role in (Role.AUDITOR, Role.MONITOR):
+    if not snap.file_backed and a.role in (Role.AUDITOR, Role.MONITOR):
         return _refuse(cmd, Refusal.WRONG_ROLE)
     out = _Out(cmd)
     if isinstance(cmd, CriticTell):  # a critic never writes to a worker (docs/pairs.md)
@@ -375,7 +375,11 @@ def native_reply(snap: Snapshot, ev: TurnEnded) -> List[Action]:
     a, turn = snap.agents.get(ev.agent), snap.turns.get(ev.agent)
     if not a or not turn or turn.cancelled or turn.status == TurnStatus.STOPPED or TextKey.HANDOVER_WRITE in turn.keys:
         return []
-    if a.role not in (Role.WORKER, Role.CRITIC, Role.MANAGER, Role.FIXER):
+    user_direct = _user_chat_only(turn) or snap.run.side_chat
+    if a.role in (Role.MONITOR, Role.AUDITOR):
+        if not user_direct:
+            return []
+    elif a.role not in (Role.WORKER, Role.CRITIC, Role.MANAGER, Role.FIXER):
         return []
     body = turn.text or turn.detail
     failed = turn.status != TurnStatus.OK
@@ -384,7 +388,7 @@ def native_reply(snap: Snapshot, ev: TurnEnded) -> List[Action]:
     if not body.strip():
         return []
     out = _Out(ev)
-    if (a.role in (Role.MANAGER, Role.FIXER) or _user_chat_only(turn) or snap.run.side_chat or not snap.manager):
+    if (a.role in (Role.MANAGER, Role.FIXER, Role.MONITOR, Role.AUDITOR) or user_direct or not snap.manager):
         out.add(ToUser, out.message(a.id, USER, body, turn=turn.id))
         return out.actions
 

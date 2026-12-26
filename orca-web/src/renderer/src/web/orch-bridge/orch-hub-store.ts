@@ -71,6 +71,41 @@ const storeListeners = new Set<() => void>()
 const worktreeChangedListeners = new Set<(payload: { repoId: string }) => void>()
 const repoChangedListeners = new Set<() => void>()
 
+export type OrchUnreadNormalizer = (
+  projectId: string,
+  member: OrchRosterMember,
+  rawState?: Record<string, unknown>
+) => number
+
+let unreadNormalizer: OrchUnreadNormalizer | null = null
+
+export function isOrchUnreadEligibleRole(role: string | undefined, agentId?: string): boolean {
+  const r = (role ?? '').trim().toLowerCase()
+  if (r) {
+    return r === 'manager' || r === 'fixer'
+  }
+  const id = (agentId ?? '').trim().toLowerCase()
+  return id === 'manager' || /^fixer(?:-\d+)?$/.test(id)
+}
+
+export function registerOrchUnreadNormalizer(fn: OrchUnreadNormalizer | null): void {
+  unreadNormalizer = fn
+}
+
+function normalizeMemberUnread(
+  projectId: string,
+  member: OrchRosterMember,
+  rawState?: Record<string, unknown>
+): OrchRosterMember {
+  if (!isOrchUnreadEligibleRole(member.role, member.id)) {
+    return member.unread === 0 ? member : { ...member, unread: 0 }
+  }
+  const effective = unreadNormalizer
+    ? Math.max(0, unreadNormalizer(projectId, member, rawState))
+    : Math.max(0, member.unread ?? 0)
+  return member.unread === effective ? member : { ...member, unread: effective }
+}
+
 function emitStore(): void {
   for (const listener of storeListeners) {
     listener()
@@ -160,7 +195,9 @@ export function toOrcaWorktree(project: OrchHubProject): Worktree {
     linkedLinearIssue: null,
     linkedPR: null,
     isArchived: false,
-    isUnread: project.roster.some((m) => (m.unread ?? 0) > 0),
+    isUnread: project.roster.some(
+      (m) => isOrchUnreadEligibleRole(m.role, m.id) && (m.unread ?? 0) > 0
+    ),
     isPinned: false,
     sortOrder: 0,
     lastActivityAt: Date.now()
@@ -172,10 +209,15 @@ function recomputeDerived(
   preferredActiveId: string | null,
   extra?: Partial<Pick<OrchHubStoreSnapshot, 'loaded' | 'loading' | 'error' | 'stateSnapshotsByProject'>>
 ): void {
-  const normalizedProjects = projects.map((p) => ({
-    ...p,
-    roster: groupAndSortOrchRoster(p.roster ?? []).ordered
-  }))
+  const nextSnapshots = extra?.stateSnapshotsByProject ?? storeState.stateSnapshotsByProject
+  const normalizedProjects = projects.map((p) => {
+    const rawState = nextSnapshots[p.id]
+    const normalizedRoster = (p.roster ?? []).map((m) => normalizeMemberUnread(p.id, m, rawState))
+    return {
+      ...p,
+      roster: groupAndSortOrchRoster(normalizedRoster).ordered
+    }
+  })
   const chosen =
     normalizedProjects.find((p) => p.id === preferredActiveId) ?? normalizedProjects[0] ?? null
   const activeId = chosen?.id ?? preferredActiveId ?? 'default'
@@ -284,7 +326,27 @@ export async function refreshOrchProjectState(
   if (!target) return null
   try {
     const state = await orchFetchJson<Record<string, unknown>>('state', { project: target })
-    const updatedRoster = buildRosterFromStateSnapshot(state)
+    const rawAgents = (state.agents ?? {}) as Record<string, Record<string, unknown>>
+    const inboxByAgent = (state.inbox_by_agent ?? {}) as Record<string, unknown>
+    const hasInboxMap = Boolean(state.inbox_by_agent && typeof state.inbox_by_agent === 'object')
+    const prevProject = storeState.projects.find((p) => p.id === target)
+    const prevUnreadById = new Map<string, number>(
+      (prevProject?.roster ?? []).map((m) => [m.id, m.unread ?? 0])
+    )
+    const updatedRoster = buildRosterFromStateSnapshot(state).map((m) => {
+      if (!isOrchUnreadEligibleRole(m.role, m.id)) {
+        return { ...m, unread: 0 }
+      }
+      const rawAgent = rawAgents[m.id]
+      if (rawAgent && typeof rawAgent.unread === 'number') {
+        return { ...m, unread: Math.max(0, rawAgent.unread) }
+      }
+      if (hasInboxMap) {
+        const seqs = inboxByAgent[m.id]
+        return { ...m, unread: Array.isArray(seqs) ? seqs.length : 0 }
+      }
+      return { ...m, unread: prevUnreadById.get(m.id) ?? m.unread ?? 0 }
+    })
     const nextProjects = storeState.projects.map((p) => {
       if (p.id !== target) return p
       return {
@@ -325,17 +387,24 @@ export function applyLiveAgentStatusDiff(
   const nextRoster = project.roster.map((member) => {
     if (member.id !== event.agent) return member
     changed = true
-    return {
+    const patched: OrchRosterMember = {
       ...member,
       ...(event.status !== undefined ? { status: event.status } : {}),
       ...(event.active_tool !== undefined ? { active_tool: event.active_tool } : {}),
       ...(event.job_id !== undefined ? { job_id: event.job_id } : {}),
-      ...(event.unread !== undefined ? { unread: event.unread } : {}),
+      ...(event.unread !== undefined
+        ? { unread: isOrchUnreadEligibleRole(member.role, member.id) ? event.unread : 0 }
+        : {}),
       ...(event.pending_question !== undefined
         ? { pending_question: event.pending_question }
         : {}),
       ...(event.summary?.phrase !== undefined ? { summary_phrase: event.summary.phrase } : {})
     }
+    return normalizeMemberUnread(
+      projectId,
+      patched,
+      storeState.stateSnapshotsByProject[projectId]
+    )
   })
   if (!changed) return
   const nextProjects = [...storeState.projects]

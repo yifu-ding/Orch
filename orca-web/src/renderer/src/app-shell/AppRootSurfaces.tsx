@@ -47,6 +47,7 @@ import { usePrefetchAvatarCapability } from '../components/bots/avatars/avatar-g
 import { useLocalAgentCliUpdateCheck } from '../components/agent-cli-update/use-local-agent-cli-update-check'
 import * as surfaceSettings from './root-surfaces/app-root-surface-settings'
 import { OrchOnboardingGuide } from '@/web/orch-ui/onboarding/OrchOnboardingGuide'
+import { OrchTeamStatusModal } from '@/web/orch-ui/OrchTeamStatusModal'
 import type { FloatingWorkspacePanelState } from '../components/floating-terminal/workspace/use-floating-workspace-panel'
 import type { OnboardingGate } from './startup/use-onboarding-and-feature-tips'
 
@@ -390,6 +391,9 @@ export const AppRootSurfaces = memo(function AppRootSurfaces({
       {/* Its live terminal requires the link-routing preference context. */}
       <OverlayBoundary boundaryId="overlay.skill-freshness-update-dialog">
         <SkillFreshnessUpdateDialogHost />
+      </OverlayBoundary>
+      <OverlayBoundary boundaryId="overlay.orch-team-status-modal">
+        <OrchTeamStatusModal />
       </OverlayBoundary>
       <OverlayBoundary boundaryId="overlay.orch-onboarding-guide" resetKey={activeView}>
         <OrchOnboardingGuide />

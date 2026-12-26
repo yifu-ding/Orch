@@ -60,6 +60,8 @@ import { useActivityInboxKeyboard } from './use-activity-inbox-keyboard'
 import { useBotItemsByBot } from './use-bot-items-by-bot'
 import { orderActivityInboxEntries } from './activity-inbox-order'
 import { appStoreActions } from '@/store/actions'
+import { isOrchWebMode } from './orch-activity-notifications'
+import { OrchActivityInbox } from './OrchActivityInbox'
 
 type OpenItem = { key: string; worktreeId: string | null; windowed: boolean }
 
@@ -68,21 +70,30 @@ const NO_BOTS: readonly Bot[] = []
 const ROW_HEIGHT_ESTIMATE_PX = 96
 const getActivityInboxRowKey = (entry: ActivityInboxEntry): string => entry.key
 
-/**
- * Agents waiting on you, bots' items in Needs you, access requests, and finished turns, in one list, newest
- * first. A bot's own chats and workspaces show as that bot; dispatched child workers never show.
- */
-export default function ActivityInbox({
-  actionsTarget,
-  countTarget,
-  readFilter,
-  setReadFilter
-}: {
+type ActivityInboxProps = {
   actionsTarget?: HTMLElement | null
   countTarget?: HTMLElement | null
   readFilter: ThreadReadFilter
   setReadFilter: (filter: ThreadReadFilter) => void
-}): React.JSX.Element {
+}
+
+/**
+ * Agents waiting on you, bots' items in Needs you, access requests, and finished turns, in one list, newest
+ * first. A bot's own chats and workspaces show as that bot; dispatched child workers never show.
+ */
+export default function ActivityInbox(props: ActivityInboxProps): React.JSX.Element {
+  if (isOrchWebMode()) {
+    return <OrchActivityInbox {...props} />
+  }
+  return <NativeActivityInbox {...props} />
+}
+
+function NativeActivityInbox({
+  actionsTarget,
+  countTarget,
+  readFilter,
+  setReadFilter
+}: ActivityInboxProps): React.JSX.Element {
   const t = useTranslate()
   const { storeData, allThreads } = useAllAgentPaneThreads({ inbox: true })
   const allBots = useSyncExternalStore(subscribeToBotChanges, readBots)

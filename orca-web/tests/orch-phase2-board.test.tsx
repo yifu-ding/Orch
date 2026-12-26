@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   dependencies,
@@ -82,7 +82,7 @@ describe('OrchAssignmentBoardTab', () => {
   const post = vi.fn<() => Promise<Response>>()
   const http = vi.fn(async (url: string, init: RequestInit) => {
     if (init.method === 'POST') return post()
-    if (!url.includes('/api/state?')) throw new Error('Unexpected GET ' + url)
+    if (url.split('?')[0] !== '/proxy/test/api/state') throw new Error('Unexpected GET ' + url)
     return Response.json({ work_board: { items, flow_revision: revision } })
   })
 
@@ -108,6 +108,14 @@ describe('OrchAssignmentBoardTab', () => {
     return view
   }
 
+  function editDraft() {
+    const card = within(screen.getByRole('group', { name: 'a · Draft' }))
+    fireEvent.click(card.getByRole('button', { name: 'Details' }))
+    const details = within(screen.getByRole('dialog', { name: 'Draft' }))
+    details.getByText('Outline')
+    fireEvent.click(details.getByRole('button', { name: 'Edit' }))
+  }
+
   function expectPost(body: object) {
     expect(post).toHaveBeenCalledTimes(1)
     expect(http).toHaveBeenCalledWith('/proxy/test/api/assignments?project=' + project, expect.objectContaining({
@@ -125,7 +133,7 @@ describe('OrchAssignmentBoardTab', () => {
     }
     render(<OrchAssignmentBoardTab {...actions} />)
     await screen.findByText('Draft')
-    expect(http.mock.calls[0][0]).toBe('/proxy/test/api/state?project=default')
+    expect(http.mock.calls[0][0]).toBe('/proxy/test/api/state')
     expect(screen.queryByText('Archived')).toBeNull()
     expect(wire('a→b')).toBeTruthy()
     click('Open rubric for a')
@@ -213,7 +221,7 @@ describe('OrchAssignmentBoardTab', () => {
 
   it('preserves an edit on conflict and waits for a second save with the new revision', async () => {
     await openBoard()
-    click('Edit a')
+    editDraft()
     fireEvent.change(screen.getByLabelText('Assignment title'), { target: { value: 'My draft' } })
     post.mockImplementationOnce(async () => {
       revision = 'r2'
@@ -234,7 +242,7 @@ describe('OrchAssignmentBoardTab', () => {
   it('edits only title and description and keeps the draft on validation failure', async () => {
     await openBoard()
     post.mockImplementationOnce(async () => Response.json({ error: 'Invalid title' }, { status: 400 }))
-    click('Edit a')
+    editDraft()
     expect(screen.getByDisplayValue('Outline')).toBeTruthy()
     fireEvent.change(screen.getByLabelText('Assignment title'), { target: { value: 'Revise' } })
     click('Save assignment')

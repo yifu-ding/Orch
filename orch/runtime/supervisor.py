@@ -91,6 +91,8 @@ def _monitor_reply(snap: Snapshot, ev: TurnEnded) -> List[Action]:
     mon, turn = snap.agents.get(ev.agent), snap.turns.get(ev.agent)
     if mon is None or mon.role != Role.MONITOR or turn is None or turn.status == TurnStatus.STOPPED:
         return []
+    if set(turn.triggers) == {Trigger.USER_CHAT}:
+        return []
     ids = set(turn.started_by + turn.joined)
     for mid in ids:
         request = snap.messages.get(mid)

@@ -11,5 +11,12 @@ export type WorkspaceBoardRolloutSettings = {
 export function isWorkspaceBoardAvailable(
   settings: WorkspaceBoardRolloutSettings | null | undefined
 ): boolean {
-  return settings?.workspaceBoardAvailable !== false
+  return isOrchWorkspaceBoard() || settings?.workspaceBoardAvailable !== false
+}
+
+export function isOrchWorkspaceBoard(): boolean {
+  if (typeof window === 'undefined') return false
+  const shell = window as Window & { __ORCH_WEB_SHELL__?: boolean; __ORCA_WEB_CLIENT__?: boolean }
+  return !!(shell.__ORCH_WEB_SHELL__ || shell.__ORCA_WEB_CLIENT__ ||
+    shell.location?.pathname?.endsWith('/web-index.html'))
 }

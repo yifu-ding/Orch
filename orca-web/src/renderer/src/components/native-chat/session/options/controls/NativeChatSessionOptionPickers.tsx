@@ -1,4 +1,4 @@
-import { memo, useContext, useEffect, useRef, useState } from 'react'
+import { memo, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent } from '@/components/ui/popover'
 import { useTranslate } from '@/i18n/use-translate'
@@ -37,7 +37,11 @@ import {
 } from './native-chat-harness-switcher-options'
 import type { NativeChatHarnessSwitchControl } from '../structured/use-native-chat-harness-switch'
 import { isAgentSessionProviderSwitchReleased } from '../../../../../../../shared/agent-session/lifecycle/provider-switch/agent-session-provider-switch-release'
-import { OrchSwitchModelDialog } from '@/web/orch-ui/OrchAgentControls'
+import { OrchSwitchModelDialog, orchApplyTiming, orchEffortDescriptor, orchModelLabel, useOrchCatalog } from '@/web/orch-ui/OrchAgentControls'
+import { agentIsBusy, cleanOrchModelName, mapOrchBackendToOrcaAgent } from '@/web/orch-bridge/orch-roster'
+import { switchOrchAgentModelAndBackup, type OrchModelEntry } from '@/web/orch-bridge/orch-skills-accounts-api'
+import { refreshOrchProjectState } from '@/web/orch-bridge/orch-hub-store'
+import type { AgentPickerEntry } from '#shared/agent-launch/picker/agent-launch-picker'
 import { useOrchHubStore } from '@/web/orch-bridge/orch-hub-store'
 import { NativeChatViewTabContext, useNativeChatViewGuard } from '../../../pane/ownership/native-chat-view-memory'
 import { useNativeChatShownChat } from '../../../pane/ownership/use-native-chat-shown-chat'
@@ -88,6 +92,7 @@ function withPendingValue(
 }
 
 function SessionOptionPopover(props: {
+  footer?: (close: () => void) => React.ReactNode
   demandModelCatalog?: () => void
   checkCliUpdate?: () => void
   cliUpdate?: SessionOptionsCliUpdate
@@ -355,33 +360,127 @@ function SessionOptionPopover(props: {
             />
           </>
         )}
+        {props.footer?.(() => setOpen(false))}
       </PopoverContent>
     </Popover>
   )
 }
 
-// Use the owning chat, including in split panes where the focused tab can be a different agent.
-function OrchSessionPicker({ projectId, agentId, request, isWorking }: {
-  projectId: string
-  agentId: string
-  request?: NativeChatOptionPickerRequest | null
-  isWorking: boolean
-}) {
+// Keep Orch catalog ids intact through the native rail and search. Labels are for display only.
+function orchPickerEntries(models: OrchModelEntry[]): AgentPickerEntry[] {
+  const entries: AgentPickerEntry[] = []
+  for (const backend of new Set(models.map(m => m.backend))) {
+    const rows = models.filter(m => m.backend === backend)
+    const agent = mapOrchBackendToOrcaAgent(backend)
+    entries.push({
+      agent, label: rows[0]?.harness_label || structuredAgentLabel(agent),
+      rows: [], surfaces: ['chat'], defaultSurface: 'chat', terminal: {}, structured: {},
+      catalogRead: 'settled',
+      catalog: {
+        origin: 'probe', fetchedAt: Date.now(),
+        models: rows.map((m, index) => ({
+          id: m.id, label: orchModelLabel(m), isDefault: index === 0, defaultEffort: m.default_effort,
+          efforts: (m.efforts ?? []).map(value => ({ value, label: value }))
+        }))
+      }
+    })
+  }
+  return entries
+}
+
+export function useOrchChatOwner() {
+  const conversation = useContext(NativeChatViewTabContext)?.conversation
+  const match = /(?:^|:)orch:([^:]+):([^:]+)$/.exec(conversation ?? '')
   const { projects } = useOrchHubStore()
-  const member = projects.find((p) => p.id === projectId)?.roster.find((m) => m.id === agentId)
-  const [open, setOpen] = useState(false)
-  useEffect(() => { if (request) setOpen(true) }, [request])
+  if (!match) return null
+  const projectId = match[1]!
+  return { projectId, member: projects.find(p => p.id === projectId)?.roster.find(m => m.id === match[2]) }
+}
+
+function OrchSessionOptions({ owner, isWorking, pickerRequest, focusComposer, defaultOpen }: Pick<
+  NativeChatSessionOptionPickersProps, 'isWorking' | 'pickerRequest' | 'focusComposer' | 'defaultOpen'
+> & { owner: NonNullable<ReturnType<typeof useOrchChatOwner>> }) {
+  const { projectId, member } = owner
+  const [request, setRequest] = useState(0)
+  const [backups, setBackups] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const { data, error: loadError } = useOrchCatalog(projectId, { agent: member?.id, request })
+  const models = useMemo(() => data?.models.filter(m => m.available !== false) ?? [], [data])
+  const entries = useMemo(() => orchPickerEntries(models), [models])
   if (!member) return null
+  const { id, backend, effort } = member
+  const activeAgent = mapOrchBackendToOrcaAgent(backend)
+  const current = models.find(m => m.id === member.model)
+  const label = cleanOrchModelName(member.model_name || current?.model || member.model, effort)
+  const model: SessionOptionDescriptor = {
+    id: 'model', category: 'model', label: 'Model', settable: true, valueSource: 'reported',
+    transport: 'agent-session',
+    kind: { type: 'select', currentValue: member.model, choices: [{ value: member.model, label }] }
+  }
+  const apply = async (modelId: string, level?: string) => {
+    const target = models.find(m => m.id === modelId)
+    const nextEffort = level ?? target?.default_effort ?? ''
+    setSaving(true)
+    setError('')
+    try {
+      await switchOrchAgentModelAndBackup({ projectId, agentId: id, model: modelId, effort: nextEffort })
+      await refreshOrchProjectState(projectId)
+      return true
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+      return false
+    } finally {
+      setSaving(false)
+    }
+  }
+  // The native active-harness picker emits model and effort synchronously as separate writes.
+  // Orch needs one atomic SwitchModel command for the pair.
+  const writes: Record<string, string> = {}
+  const onSet = (row: SessionOptionDescriptor, value: SessionOptionValue) => {
+    if (!Object.keys(writes).length) {
+      queueMicrotask(() => {
+        const { model, effort } = writes
+        delete writes.model
+        delete writes.effort
+        void apply(model || member.model, effort)
+      })
+    }
+    writes[row.id] = String(value)
+  }
+  const harnessSwitch: NativeChatHarnessSwitchControl = {
+    activeAgent, selectedAgent: activeAgent, switching: saving, pendingSwitch: null,
+    targetModelLabel: label, entries,
+    switchTo: async (agent, options) => {
+      if (agent === activeAgent) return true
+      const target = models.find(m => mapOrchBackendToOrcaAgent(m.backend) === agent &&
+        (!options?.model || m.id === options.model))
+      return target ? apply(target.id, options?.effort) : false
+    }
+  }
   return (
-    <>
-      <Button size="xs" variant="ghost" className="min-w-0 max-w-60" title="Switch Model & Backups"
-        aria-label="Switch Model & Backups" onClick={() => setOpen(true)}>
-        <span className="truncate">{[member.model, member.effort].filter(Boolean).join(' · ')}</span>
-        {member.queued_model && <span className="truncate text-muted-foreground">Queued · {member.queued_model}</span>}
-      </Button>
-      {open && <OrchSwitchModelDialog projectId={projectId} member={member}
-        isWorking={isWorking} onClose={() => setOpen(false)} />}
-    </>
+    <div className="flex min-w-0 items-center text-chat-foreground-faint">
+      <SessionOptionPopover
+        model={model} options={[orchEffortDescriptor(current, effort)]} harnessSwitch={harnessSwitch}
+        request={pickerRequest ?? null} focusComposer={focusComposer} defaultOpen={defaultOpen}
+        isWorking={isWorking} pendingIds={new Set(saving ? ['model', 'effort'] : [])}
+        demandModelCatalog={() => setRequest(n => n + 1)} onSet={onSet} onAction={() => {}}
+        footer={close => (
+          <div className="shrink-0 space-y-1 border-t px-2 py-1 text-xs text-muted-foreground">
+            {(error || loadError) && <p role="alert" className="text-destructive">{error || loadError}</p>}
+            {member.queued_model && <p>Queued · {cleanOrchModelName(member.queued_model)}</p>}
+            <div className="flex items-center justify-between gap-2">
+              <span>{orchApplyTiming(isWorking || agentIsBusy(member))}</span>
+              <Button variant="ghost" size="xs" disabled={saving} onClick={() => { close(); setBackups(true) }}>
+                Backup Models
+              </Button>
+            </div>
+          </div>
+        )}
+      />
+      {backups && <OrchSwitchModelDialog projectId={projectId} member={member}
+        isWorking={isWorking} onClose={() => setBackups(false)} />}
+    </div>
   )
 }
 
@@ -399,11 +498,10 @@ function NativeChatSessionOptionPickersInner({
   const shownChat = useNativeChatShownChat()
   // Consume requests even without a usable picker so composer remounts cannot reopen them.
   useEffect(() => pickerRequest?.consume(), [pickerRequest])
-  const conversation = useContext(NativeChatViewTabContext)?.conversation
-  const orch = /(?:^|:)orch:([^:]+):([^:]+)$/.exec(conversation ?? '')
-  if (orch) {
-    return <OrchSessionPicker key={conversation} projectId={orch[1]!} agentId={orch[2]!}
-      request={pickerRequest} isWorking={isWorking} />
+  const owner = useOrchChatOwner()
+  if (owner) {
+    return <OrchSessionOptions key={owner.projectId + ':' + owner.member?.id} owner={owner}
+      pickerRequest={pickerRequest} focusComposer={focusComposer} defaultOpen={popover.defaultOpen} isWorking={isWorking} />
   }
   const reportedModel = snapshot.find((descriptor) => descriptor.category === 'model')
   if (!surface || !reportedModel) {

@@ -34,7 +34,7 @@ def decide(snap: Snapshot, event: Event, prior: Sequence[Action] = (),
     # WRK-4: nothing another module sends now may reach a worker (or its critic) that is not open
     return [Drop(a.message.id, DropReason.WORKER_CLOSED) for a in prior
             if isinstance(a, Send) and a.message.recipient in snap.agents
-            and snap.agents[a.message.recipient].role in (Role.WORKER, Role.CRITIC)
+            and snap.agents[a.message.recipient].role != Role.MANAGER
             and not snap.agents[a.message.recipient].is_open] + _pair_up(snap, prior)
 
 
@@ -89,7 +89,7 @@ def _refuse(cmd: Any, why: Refusal) -> List[Action]:
 
 def _worker(snap: Snapshot, cmd: Any) -> Optional[Agent]:
     a = snap.agents.get(cmd.agent)
-    if a and a.role == Role.CRITIC and isinstance(cmd, (WorkerDelete, WorkerRestore)):
+    if a and a.role in (Role.CRITIC, Role.MONITOR, Role.AUDITOR) and isinstance(cmd, (WorkerDelete, WorkerRestore)):
         return a
     return a if a is not None and a.role in (Role.WORKER, Role.FIXER) else None
 
@@ -180,7 +180,10 @@ def _end(snap: Snapshot, cmd: Any) -> List[Action]:
         return _refuse(cmd, Refusal.DELETED)
     if a.lifecycle == target:
         return _refuse(cmd, Refusal.ALREADY)
+    critic = snap.critic_of(a.id) if a.role == Role.WORKER else None
     running = snap.running_jobs(a.id)
+    if critic and isinstance(cmd, WorkerDelete):
+        running += snap.running_jobs(critic.id)
     if running and cmd.jobs is None:
         choices = tuple({"label": c.value, "set": {"jobs": c.value}} for c in (JobsChoice.FINISH, JobsChoice.STOP))
         return [CommandReply(cmd.id, False, TextRef(_ASK[type(cmd)], {"worker": a.id,
@@ -190,7 +193,6 @@ def _end(snap: Snapshot, cmd: Any) -> List[Action]:
     if running and cmd.jobs == JobsChoice.STOP:
         acts += [StopJob(j.id) for j in running]  # no notice to the critic: its reminder shows the worker as stopped
     acts.append(SetLifecycle(a.id, target, detach=a.role == Role.CRITIC))
-    critic = snap.critic_of(a.id) if a.role == Role.WORKER else None
     pair = {a.id} | ({critic.id} if critic else set())
     if critic is not None and critic.lifecycle != Lifecycle.DELETED:  # its critic goes with it
         acts.append(SetLifecycle(critic.id, target))
@@ -229,7 +231,7 @@ def _reopen(snap: Snapshot, cmd: WorkerReopen) -> List[Action]:
                  if w.lifecycle != Lifecycle.DELETED and w.id != a.id}
         if want.lower() in taken:
             display = _next_display(snap, a.role, exclude=a.id)
-    critic = snap.critic_of(a.id)
+    critic = snap.critic_of(a.id) if a.role == Role.WORKER else None
     cdisplay = _critic_display(display or snap.public_name(a.id)) if restoring and critic is not None else ""
     again = ([SetLifecycle(critic.id, Lifecycle.OPEN, restore=restoring, display=cdisplay)]
              if critic is not None and critic.lifecycle == a.lifecycle else [])

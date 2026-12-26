@@ -36,7 +36,8 @@ from ..contracts import (AgentEvent, AgentSpec, Caps, Choice, Clock, ErrorClass,
                          SessionChanged, SessionRef, Text, ToolEnd, ToolStart, TurnEnded, TurnStarted, TurnStatus, USER)
 from ..mcp_server import build_client_config, extract_spec_mcp
 from ..models import same_model
-from .base import AdapterError, BaseAdapter, SteerRejected, classify_error, describe_delivery_target, job_id, running_process_start
+from .base import (AdapterError, BaseAdapter, SteerRejected, apply_permission_mode_options,
+                   classify_error, describe_delivery_target, job_id, running_process_start)
 
 UNLOAD_SECS = 31536000  # thread_unload_delay_secs: jobs must outlive a client-less minute
 TURN_STATUS_POLL_SECS = 15  # recover a missing turn/completed notification from the server's history
@@ -320,6 +321,11 @@ class CodexAdapter(BaseAdapter):
         os.makedirs(self._dir, exist_ok=True)
         self._sock_path = _socket_path(self._dir)
         _, want_mcp_digest = self._mcp_toml_args(spec)
+        eff_o = self._effective_options(spec)
+        if eff_o.get("permission_mode"):
+            want_mcp_digest = hashlib.sha256(
+                f"{want_mcp_digest}|{eff_o.get('sandbox', 'workspace-write')}|{eff_o.get('approval_policy', 'never')}".encode("utf-8")
+            ).hexdigest()
         pid, ws = self._join_old(want_mcp_digest=want_mcp_digest)
         if ws is None:
             pid, ws = self._spawn(spec)
@@ -378,12 +384,28 @@ class CodexAdapter(BaseAdapter):
             pass
         return 0, None
 
+    def _effective_options(self, spec: Optional[AgentSpec] = None) -> Dict[str, Any]:
+        target = spec if spec is not None else self.spec
+        o = dict(target.choice.options or {}) if target else {}
+        if o.get("permission_mode") and ("sandbox" not in o or "approval_policy" not in o):
+            try:
+                o = apply_permission_mode_options("codex", o, str(o.get("permission_mode") or ""))
+            except ValueError:
+                pass
+        return o
+
     def _spawn(self, spec: AgentSpec) -> Tuple[int, _WS]:
-        o = spec.choice.options
+        o = self._effective_options(spec)
         mcp_args, mcp_digest = self._mcp_toml_args(spec)
+        sandbox_mode = str(o.get("sandbox", "workspace-write"))
+        approval_policy = str(o.get("approval_policy", "never"))
+        if o.get("permission_mode"):
+            mcp_digest = hashlib.sha256(
+                f"{mcp_digest}|{sandbox_mode}|{approval_policy}".encode("utf-8")
+            ).hexdigest()
         cmd = [self._exe(), "app-server", "--listen", "unix://" + self._sock_path,
-               "-c", "sandbox_mode=" + json.dumps(str(o.get("sandbox", "workspace-write"))),
-               "-c", "approval_policy=" + json.dumps(str(o.get("approval_policy", "never"))),
+               "-c", "sandbox_mode=" + json.dumps(sandbox_mode),
+               "-c", "approval_policy=" + json.dumps(approval_policy),
                "-c", f"thread_unload_delay_secs={UNLOAD_SECS}"] + mcp_args + _args(o.get("app_server_args"))
         try:
             os.unlink(self._sock_path)
@@ -432,7 +454,7 @@ class CodexAdapter(BaseAdapter):
         self._ws.send({"method": "initialized"})
 
     def _thread_params(self, session_id: str = "") -> Dict[str, Any]:
-        spec, o = self.spec, self._options
+        spec, o = self.spec, self._effective_options()
         c = spec.choice if spec else Choice()
         p: Dict[str, Any] = {"sandbox": str(o.get("sandbox", "workspace-write")),
                              "approvalPolicy": str(o.get("approval_policy", "never"))}
@@ -785,6 +807,8 @@ class CodexAdapter(BaseAdapter):
                     if isinstance(last.get(k), (int, float))
                 )
             if isinstance(win, (int, float)) and win > 0 and isinstance(used, (int, float)) and used > 0:
+                self.context_tokens_used = int(used)
+                self.context_window = int(win)
                 self.context_usage_pct = round(max(0.0, min(100.0, (float(used) / float(win)) * 100.0)), 2)
 
     def _turn_of(self, p: Dict[str, Any]) -> Optional[_Turn]:

@@ -529,6 +529,12 @@ class _Change:
         usage = ev.meta.get("context_usage_pct")
         if type(usage) in (int, float) and 0 <= usage <= 100:
             a.context_usage_pct = usage
+        toks_used = ev.meta.get("context_tokens_used")
+        if type(toks_used) is int and toks_used > 0:
+            a.context_tokens_used = toks_used
+        ctx_win = ev.meta.get("context_window")
+        if type(ctx_win) is int and ctx_win > 0 and a.context_window <= 0:
+            a.context_window = ctx_win
         ok = ev.status == TurnStatus.OK
         t.status, t.ended, t.text, t.error, t.detail = ev.status, at, ev.text, ev.error, ev.detail
         t.ending = Ending.INTERMEDIATE if self.s.open_jobs(a.id) else Ending.FINAL
@@ -566,6 +572,7 @@ class _Change:
                 ref.compacted_at = at
                 a.stream_epoch += 1
                 a.context_usage_pct = None
+                a.context_tokens_used = 0
                 if self.s.file_backed and a.role == Role.MANAGER:
                     ref.post_compact_memory_pending = True
             a.compact_pending, a.compact_request = False, ""
@@ -1565,6 +1572,7 @@ class Store:
             a.stream_epoch += 1
             a.resume_idle = True
             a.context_usage_pct = None
+            a.context_tokens_used = 0
             a.compact_pending, a.compact_request = False, ""
 
     def set_summary(self, agent: str, turn_id: str, summary: C.Summary) -> bool:
@@ -1624,7 +1632,8 @@ class Store:
                 if k == "tier":
                     v = C.WorkerTier(v)
                 if k not in ("caps", "choices", "display", "cwd", "fresh_session", "route_digest",
-                             "tier", "compact_pending", "context_usage_pct", "compact_request",
+                             "tier", "compact_pending", "context_usage_pct", "context_tokens_used",
+                             "context_window", "permission_mode", "compact_request",
                              "skills", "unresolved_skills", "skills_dirty", "pending_backups"):
                     raise StoreError(f"not the engine's: {k}")
                 if k == "skills" and list(v) != a.skills:

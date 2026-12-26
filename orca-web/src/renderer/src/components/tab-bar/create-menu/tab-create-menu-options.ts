@@ -14,6 +14,10 @@ export type TabCreateMenuOptionKind =
   | 'new-terminal-shell'
   | 'open-markdown'
   | 'new-plugin-file'
+  | 'orch-board'
+  | 'orch-rubrics'
+  | 'orch-mirror'
+  | 'orch-log'
 
 /** A plugin's new-file type, as the + menu offers it. */
 export type TabCreateMenuPluginNewFile = {
@@ -42,6 +46,7 @@ export type TabCreateMenuOptionsContext = {
   hasSimulator: boolean
   simulatorIsGoTo: boolean
   terminalOnly: boolean
+  includeOrchViews?: boolean
   windowsShellEntries?: readonly { label: string; shell: BuiltInWindowsTerminalShell }[]
 }
 
@@ -197,6 +202,35 @@ export function buildTabCreateMenuOptions(
         ]
       })
     }
+  }
+
+  if (context.includeOrchViews) {
+    options.push(
+      {
+        id: 'orch-board',
+        kind: 'orch-board',
+        label: t('orch.tabBar.views.board', 'Assignment Board'),
+        keywords: ['assignment', 'assignments', 'board', 'dag', 'tasks']
+      },
+      {
+        id: 'orch-rubrics',
+        kind: 'orch-rubrics',
+        label: t('orch.tabBar.views.rubrics', 'Rubrics'),
+        keywords: ['rubric', 'rubrics', 'mind map', 'criteria']
+      },
+      {
+        id: 'orch-mirror',
+        kind: 'orch-mirror',
+        label: t('orch.tabBar.views.mirror', 'Mirror'),
+        keywords: ['mirror', 'compare', 'candidates', 'ab']
+      },
+      {
+        id: 'orch-log',
+        kind: 'orch-log',
+        label: t('orch.tabBar.views.log', 'Message Log'),
+        keywords: ['message', 'messages', 'log', 'audit', 'history']
+      }
+    )
   }
 
   return options

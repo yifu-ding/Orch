@@ -37,7 +37,8 @@ from ..contracts import (USER, AgentEvent, AgentSpec, Caps, Clock, ErrorClass, J
                          SessionChanged, SessionRef, Text, ToolEnd, ToolStart, TurnEnded, TurnStarted, TurnStatus,
                          redact)
 from ..mcp_server import build_client_config, extract_spec_mcp
-from .base import AdapterError, ProcessNotRunning, BaseAdapter, classify_error, describe_delivery_target, job_id, running_process_start
+from .base import (AdapterError, ProcessNotRunning, BaseAdapter, apply_permission_mode_options,
+                   classify_error, describe_delivery_target, job_id, running_process_start)
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _TAIL = 2000  # bytes of stderr kept for a failure's detail
@@ -321,7 +322,12 @@ class AgyAdapter(BaseAdapter):
             return 0, ""
 
     def _args(self, choice: Any, session: Optional[SessionRef], terminal: bool = False) -> List[str]:
-        o = choice.options or {}
+        o = dict(choice.options or {})
+        if o.get("permission_mode") and "mode" not in o:
+            try:
+                o = apply_permission_mode_options("agy", o, str(o.get("permission_mode") or ""))
+            except ValueError:
+                pass
         args = [] if terminal else ["--input-format", "stream-json", "--output-format", "stream-json"]
         if session and session.session_id:
             args += ["--conversation", session.session_id]
@@ -671,6 +677,10 @@ class AgyAdapter(BaseAdapter):
             if pct is not None:
                 self.context_usage_pct = pct
                 meta["context_usage_pct"] = pct
+                if self.context_tokens_used > 0:
+                    meta["context_tokens_used"] = self.context_tokens_used
+                if self.context_window > 0:
+                    meta["context_window"] = self.context_window
             text = str(r.get("response") or "")
             if r.get("status") == "SUCCESS":
                 if not text.strip() and r.get("denied_actions"):
@@ -713,6 +723,8 @@ class AgyAdapter(BaseAdapter):
         ) or int(usage.get("total_tokens") or 0)
         if used <= 0:
             return None
+        self.context_tokens_used = int(used)
+        self.context_window = int(win)
         return round(max(0.0, min(100.0, (float(used) / float(win)) * 100.0)), 2)
 
     def _parse_step(self, s: Dict[str, Any], now: float) -> List[Tuple[type, Dict[str, Any]]]:
@@ -832,11 +844,16 @@ class AgyAdapter(BaseAdapter):
         return [replace(j) for j in self.job_map.values()]
 
     def stop_job(self, job_id_: str) -> bool:
-        """End the job's shell (`<shell> -c <command>`, a child of agy leading its own group); agy tells the turn."""
+        """End the job's shell (`<shell> -c <command>` or exec'd `<command>`, a child of agy leading its own group); agy tells the turn."""
         job = self.job_map.get(job_id_)
         if job is None or job.state != JobState.RUNNING or not job.command or not self._alive_now():
             return False
-        shells = [r for r in _ps() if r[1] == self.pid and r[0] == r[2] and r[3].endswith(" -c " + job.command)]
+        cmd = job.command.strip()
+        shells = [
+            r for r in _ps()
+            if r[1] == self.pid and r[0] == r[2]
+            and (r[3].endswith(" -c " + job.command) or r[3].strip() == cmd)
+        ]
         if len(shells) != 1:  # none, or two alike: which one is not known
             return False
         try:

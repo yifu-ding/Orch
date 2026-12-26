@@ -1,4 +1,7 @@
-import { useCallback } from 'react'
+import { useCallback, useState } from 'react'
+import { orchFetchJson } from '@/web/orch-bridge/orch-url'
+import { refreshOrchProjectState } from '@/web/orch-bridge/orch-hub-store'
+import { assignmentLane, type Assignment } from '@/web/orch-ui/phase2/assignment-dag'
 import { useAppStore } from '@/store'
 import {
   getWorkspaceStatus,
@@ -132,4 +135,27 @@ export function useWorkspaceKanbanStatusActions(args: {
     handleAddStatus,
     handleRemoveStatus
   }
+}
+
+export function useOrchKanbanStatusActions(project: string, revision?: string) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  async function move(item: Assignment, status: ReturnType<typeof assignmentLane>) {
+    if (!project || busy || assignmentLane(item.status) === status) return
+    setBusy(true)
+    setError('')
+    try {
+      await orchFetchJson('assignments', {
+        method: 'POST', project,
+        body: { action: 'upsert', id: item.id, status, flow_revision: revision }
+      })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      const refreshed = await refreshOrchProjectState(project)
+      if (!refreshed) setError(previous => previous || 'Could not refresh assignments.')
+      setBusy(false)
+    }
+  }
+  return { move, busy, error }
 }

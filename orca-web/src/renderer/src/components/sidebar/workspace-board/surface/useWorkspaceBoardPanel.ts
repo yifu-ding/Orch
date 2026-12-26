@@ -1,3 +1,4 @@
+import { TOGGLE_WORKSPACE_BOARD_EVENT, CLOSE_WORKSPACE_BOARD_EVENT } from './workspace-board-open-state'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { isEditableTarget } from '@/lib/text-input/focus/editable-target'
 import { isImeOwnedKeyboardEvent } from '@/lib/text-input/ime/ime-composition-keyboard-event'
@@ -27,9 +28,7 @@ const WORKSPACE_BOARD_ESCAPE_BLOCKING_OVERLAY_SELECTOR = [
   '[role="menu"][data-state="open"]',
   '[role="listbox"][data-state="open"]'
 ].join(', ')
-
-export const TOGGLE_WORKSPACE_BOARD_EVENT = 'orca:toggle-workspace-board'
-export const CLOSE_WORKSPACE_BOARD_EVENT = 'orca:close-workspace-board'
+export { TOGGLE_WORKSPACE_BOARD_EVENT, CLOSE_WORKSPACE_BOARD_EVENT }
 
 export type WorkspaceBoardPanelState = {
   workspaceBoardOpen: boolean

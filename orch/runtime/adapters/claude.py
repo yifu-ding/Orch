@@ -199,6 +199,18 @@ class ClaudeAdapter(BaseAdapter):
     history = "~/.claude/projects"  # where the sessions are kept, for transcript()
     efforts = ["low", "medium", "high", "xhigh", "max"]
     models = ["opus", "sonnet", "haiku"]
+    PERMISSION_MODES = {
+        "default": "default",
+        "ask": "default",
+        "plan": "plan",
+        "acceptEdits": "acceptEdits",
+        "accept-edits": "acceptEdits",
+        "autoEdit": "acceptEdits",
+        "auto": "auto",
+        "fullAuto": "auto",
+        "bypassPermissions": "bypassPermissions",
+        "full-access": "bypassPermissions",
+    }
 
     def __init__(self, clock: Any):
         super().__init__(clock)
@@ -324,11 +336,14 @@ class ClaudeAdapter(BaseAdapter):
     @staticmethod
     def _spec_digest(spec: AgentSpec) -> str:
         mcp = extract_spec_mcp(spec)
+        o = spec.choice.options or {}
         blob = json.dumps(
             {
                 "system_prompt": spec.system_prompt or "",
                 "model": spec.choice.model or "",
                 "effort": spec.choice.effort or "",
+                "permission_mode": str(o.get("permission_mode") or ""),
+                "approval_mode": str(o.get("approval_mode") or ""),
                 "mcp_url": mcp.get("url", ""),
                 "mcp_token": mcp.get("token", ""),
                 "mcp_cmd": mcp.get("command", ""),
@@ -356,10 +371,14 @@ class ClaudeAdapter(BaseAdapter):
             cmd += ["--system-prompt" if o.get("system_prompt_mode") == "replace" else "--append-system-prompt",
                     spec.system_prompt]
         if o.get("permission_mode"):  # only what the agent's own configuration asks for
-            cmd += ["--permission-mode", str(o["permission_mode"])]
+            raw_pm = str(o["permission_mode"])
+            mapped_pm = self.PERMISSION_MODES.get(raw_pm, raw_pm)
+            cmd += ["--permission-mode", mapped_pm]
+        else:
+            mapped_pm = ""
         allowed = self._list(o.get("allowed_tools"))
         if mcp_path and "mcp__orch__*" not in allowed:
-            if allowed or o.get("permission_mode") != "bypassPermissions":
+            if allowed or mapped_pm != "bypassPermissions":
                 allowed = [*allowed, "mcp__orch__*"]
         if allowed:
             cmd += ["--allowedTools", self._csv(allowed)]
@@ -1170,6 +1189,7 @@ class ClaudeAdapter(BaseAdapter):
 
     def _context_compacted(self) -> None:
         self.context_usage_pct = None
+        self.context_tokens_used = 0
         self._last_msg_tokens = 0
 
     def _default_context_window(self, model_name: str) -> int:
@@ -1230,6 +1250,8 @@ class ClaudeAdapter(BaseAdapter):
                     )
         if used <= 0:
             return None
+        self.context_tokens_used = int(used)
+        self.context_window = int(ctx_win)
         return round(max(0.0, min(100.0, (used / ctx_win) * 100.0)), 2)
 
     def _result(self, r: Dict[str, Any]) -> List[AgentEvent]:
@@ -1269,6 +1291,10 @@ class ClaudeAdapter(BaseAdapter):
         if pct is not None:
             self.context_usage_pct = pct
             meta["context_usage_pct"] = pct
+            if self.context_tokens_used > 0:
+                meta["context_tokens_used"] = self.context_tokens_used
+            if self.context_window > 0:
+                meta["context_window"] = self.context_window
         out.append(self._ev(TurnEnded, text=reply, status=status, error=error, detail=detail,
                             session_id=str(r.get("session_id") or self._sid), meta=meta))
         self._open, self._parts, self._synth, self._last_msg_tokens = False, [], None, 0
@@ -1380,8 +1406,10 @@ class QoderAdapter(ClaudeAdapter):
     history = "~/.qoder/projects"
     efforts = ["none", "low", "medium", "high", "xhigh", "max"]
     default_model = "Qwen4-Max"  # always passed: never Qoder's global default, which a `/model` elsewhere changes
-    PERMISSION_MODES = {"default": "default", "plan": "plan", "acceptEdits": "accept_edits",
-                        "bypassPermissions": "bypass_permissions", "dontAsk": "dont_ask", "auto": "auto"}
+    PERMISSION_MODES = {"default": "default", "ask": "default", "plan": "plan", "acceptEdits": "accept_edits",
+                        "accept-edits": "accept_edits", "autoEdit": "accept_edits",
+                        "bypassPermissions": "bypass_permissions", "full-access": "bypass_permissions",
+                        "dontAsk": "dont_ask", "auto": "auto", "fullAuto": "auto"}
     NO_BACKGROUND = ("Bash(nohup:*)", "Bash(setsid:*)")
 
     def _args(self, spec: AgentSpec, sid: str, resume: bool, terminal: bool) -> List[str]:
@@ -1458,8 +1486,9 @@ class QwenAdapter(ClaudeAdapter):
     history = ""
     efforts: List[str] = []  # not settable from outside (MOD-2: hidden)
     models: List[str] = []
-    APPROVAL_MODES = {"default": "default", "acceptEdits": "auto-edit", "plan": "plan", "auto": "auto",
-                      "bypassPermissions": "yolo"}
+    APPROVAL_MODES = {"default": "default", "ask": "default", "acceptEdits": "auto-edit", "accept-edits": "auto-edit",
+                      "autoEdit": "auto-edit", "plan": "plan", "auto": "auto", "fullAuto": "auto",
+                      "bypassPermissions": "yolo", "full-access": "yolo"}
     NO_BACKGROUND = ("run_shell_command(nohup)", "run_shell_command(setsid)")  # CHECK: the syntax was not tried live
 
     def __init__(self, clock: Any):

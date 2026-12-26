@@ -2,18 +2,9 @@ import type { PreloadApi } from '../../../../preload/api-types'
 import { createEmptyRateLimitState } from '../../../../shared/agent-usage/rate-limits/rate-limit-state-factory'
 import type { ProviderRateLimits, RateLimitState, RateLimitWindow } from '../../../../shared/agent-usage/rate-limits/rate-limit-types'
 import { getActiveOrchProjectId, orchFetchJson, subscribeActiveOrchProjectId } from './orch-url'
-import type { OrchProviderAccountInfo } from './orch-skills-accounts-api'
+import type { OrchAccountsResponse, OrchUsageCounter } from './orch-skills-accounts-api'
 
-type Counter = { used_percent: number; window_minutes?: number; resets_at?: number | null }
-type Usage = {
-  plan?: string
-  tier?: string
-  logged_in?: boolean
-  session?: Counter
-  weekly?: Counter
-  monthly?: Counter
-}
-type Accounts = { providers: OrchProviderAccountInfo[]; usage?: Record<string, Usage> }
+type Accounts = Pick<OrchAccountsResponse, 'providers' | 'usage'>
 type OrchReading = Pick<ProviderRateLimits, 'session' | 'weekly' | 'monthly' | 'planType'> & {
   backend: string
   label: string
@@ -25,7 +16,7 @@ type OrchReading = Pick<ProviderRateLimits, 'session' | 'weekly' | 'monthly' | '
 // Qwen and Qoder have no native Orca provider key. Keep their readings under their own names.
 export type OrchUsageState = RateLimitState & { orchProviders: OrchReading[]; stale?: boolean }
 
-function counter(value: Counter | undefined, minutes: number): RateLimitWindow | null {
+function counter(value: OrchUsageCounter | undefined, minutes: number): RateLimitWindow | null {
   if (!value || !Number.isFinite(value.used_percent)) return null
   return {
     usedPercent: Math.max(0, Math.min(100, value.used_percent)),
@@ -56,9 +47,24 @@ export function mapOrchRateLimits(accounts: Accounts): OrchUsageState {
     })
     const key = backend === 'agy' ? 'antigravity' : backend === 'opencode' ? 'opencodeGo' : backend
     if (key === 'claude' || key === 'codex' || key === 'antigravity' || key === 'opencodeGo') {
-      state[key] = {
+      const accountId = account?.id || provider.active_account_id || null
+      const reading: ProviderRateLimits = {
         ...windows, provider: key === 'opencodeGo' ? 'opencode-go' : key,
-        status: loggedIn ? 'ok' : 'unavailable', error: null, updatedAt: Date.now()
+        status: loggedIn || hasUsage || windows.planType ? 'ok' : 'unavailable',
+        error: null, updatedAt: usage?.updated_at ?? Date.now(),
+        usageMetadata: {
+          source: 'cli',
+          ...(key === 'claude' || key === 'codex'
+            ? { readingAccount: { accountId, runtime: 'host' as const, wslDistro: null } }
+            : key === 'antigravity' ? { account: { id: accountId, email: account?.email || null } } : {})
+        }
+      }
+      state[key] = reading
+      if (key === 'antigravity') {
+        state.antigravityAccounts = (provider.accounts ?? []).map(a => ({
+          accountId: a.id, email: a.email ?? null, displayName: a.label,
+          active: a.id === accountId, rateLimits: a.id === accountId ? reading : null
+        }))
       }
     }
   }
@@ -129,7 +135,18 @@ export function createOrchRateLimitsApi(): NonNullable<PreloadApi['rateLimits']>
     fetchInactiveAntigravityAccounts: noOp,
     refreshGrok: refresh, refreshKimi: refresh, refreshCursor: refresh, refreshCopilot: refresh,
     refreshOpenCodeGo: refresh, refreshZcode: refresh, refreshDeepSeek: refresh, refreshAntigravity: refresh,
-    readUsageForRuntimeTarget: async () => null,
-    readAntigravityUsageForTarget: async () => null
+    readUsageForRuntimeTarget: async (target, providers) => {
+      if (target.runtime !== 'host') return null
+      const state = await refresh()
+      return Object.fromEntries(providers.flatMap(key => {
+        const reading = state[key]
+        return reading ? [[key, { reading, accountId: reading.usageMetadata?.readingAccount?.accountId ?? null }]] : []
+      }))
+    },
+    readAntigravityUsageForTarget: async target => {
+      if (target.runtime !== 'host') return null
+      const state = await refresh()
+      return { reading: state.antigravity, accounts: state.antigravityAccounts ?? [] }
+    }
   }
 }

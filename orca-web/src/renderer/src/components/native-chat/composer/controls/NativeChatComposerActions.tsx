@@ -1,7 +1,7 @@
 import { NativeChatComposerDraftNotSavedIcon } from '../../drafts/NativeChatComposerDraftNotSavedIcon'
 import { NativeChatRoomContext } from '../../native-chat-room-context'
 import { memo, useContext } from 'react'
-import { ArrowUp, CircleStop, CornerDownRight, ListEnd, Loader2, Save, Square } from 'lucide-react'
+import { ArrowUp, CircleStop, CornerDownRight, ListEnd, Loader2, Save, Settings2, Square } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useTranslate } from '@/i18n/use-translate'
@@ -19,7 +19,8 @@ import {
   NativeChatComposerToolbar,
   type NativeChatComposerControl
 } from './NativeChatComposerToolbar'
-import { NativeChatSessionOptionPickers } from '../../session/options/controls/NativeChatSessionOptionPickers'
+import { OrchAgentControls } from '@/web/orch-ui/OrchAgentControls'
+import { NativeChatSessionOptionPickers, useOrchChatOwner } from '../../session/options/controls/NativeChatSessionOptionPickers'
 import type { NativeChatHarnessSwitchControl } from '../../session/options/structured/use-native-chat-harness-switch'
 import { NativeChatComposerPermissionPicker } from '../../session/options/controls/NativeChatPermissionModePicker'
 import { NativeChatComposerGoalChip } from './NativeChatComposerGoalChip'
@@ -119,6 +120,7 @@ export const NativeChatComposerActions = memo(function NativeChatComposerActions
   const sendShortcut = useAppStoreKey('settings', nativeChatSendShortcut)
   const saveReason =
     editSession && sendDisabled && saveReasonId ? editSession.saveBlockedReason : undefined
+  const owner = useOrchChatOwner()
   const room = useContext(NativeChatRoomContext)
   const roomReplies = room?.replies
   const mode = useNativeChatPlanMode({
@@ -235,6 +237,23 @@ export const NativeChatComposerActions = memo(function NativeChatComposerActions
   }
 
   const left: NativeChatComposerControl[] = [
+    ...(owner?.member ? [{
+      id: 'orch-agent-settings',
+      content: (
+        <OrchAgentControls key={owner.projectId + ':' + owner.member.id} projectId={owner.projectId}
+          member={owner.member} isWorking={isWorking} trigger={open => (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button type="button" variant="chat-ghost" size="icon-sm" className="pointer-coarse:size-11"
+                  aria-label="Agent Settings" onClick={open}>
+                  <Settings2 className="size-4" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="top" sideOffset={4}>Agent Settings &amp; Jobs</TooltipContent>
+            </Tooltip>
+          )} />
+      )
+    }] : []),
     { id: 'attach', priority: 6, content: attach },
     ...(roomReplies ? [{ id: 'room-replies', priority: 6, content: roomReplies }] : []),
     {

@@ -14,7 +14,7 @@ import { cn } from '@/lib/class-names'
 import { useAppStore } from '@/store'
 import { useOrchHubStore } from '../orch-bridge/orch-hub-store'
 import { OrchAgentControls, OrchNamingCard, OrchTeamActions } from './OrchAgentControls'
-import { agentIsBusy, openJobIds, waitingForJob, type OrchRosterMember } from '../orch-bridge/orch-roster'
+import { agentIsBusy, cleanOrchModelName, showsOrchUnread, openJobIds, waitingForJob, type OrchRosterMember } from '../orch-bridge/orch-roster'
 import {
   getFocusedOrchAgentId,
   getFocusedOrchCenterViewKind,
@@ -34,13 +34,6 @@ const WORKBENCH_LAUNCH_ITEMS: ReadonlyArray<{
   { kind: 'mirror', label: 'Mirror', title: 'Open Mirror Comparison', icon: Columns2 },
   { kind: 'log', label: 'Log', title: 'Open Message Log', icon: ScrollText }
 ]
-
-function shortModelLabel(model: string, effort?: string): string {
-  const clean = model
-    .replace(/^(claude|codex|opencode|agy|qwen|qoder)\./i, '')
-    .replace(/^(anthropic|openai|google)\./i, '')
-  return effort ? `${clean} · ${effort}` : clean
-}
 
 function StatusPip({ member }: { member: OrchRosterMember }): React.JSX.Element {
   if (waitingForJob(member)) {
@@ -85,7 +78,7 @@ function RosterAgentButton({
 }): React.JSX.Element {
   const tierLabel =
     member.role === 'worker' ? (member.tier?.toLowerCase() === 'deep' ? 'Deep' : 'Fast') : null
-  const modelText = shortModelLabel(member.model, member.effort)
+  const modelText = cleanOrchModelName(member.model_name || member.model, member.effort)
   const activityNote = member.stopped_by_user
     ? 'Stopped'
     : member.active_tool ? `Tool: ${member.active_tool}` : member.summary_phrase || ''
@@ -136,7 +129,7 @@ function RosterAgentButton({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
-            {member.unread > 0 ? (
+            {showsOrchUnread(member.role) && member.unread > 0 ? (
               <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-emerald-600 px-1 text-[10px] font-semibold text-white tabular-nums">
                 {member.unread}
               </span>
@@ -152,7 +145,7 @@ function RosterAgentButton({
         </div>
         {member.queued_model && (
           <span className="max-w-full truncate pl-3.5 text-[11px] text-muted-foreground">
-            Queued · {member.queued_model}
+            Queued · {cleanOrchModelName(member.queued_model)}
           </span>
         )}
         {waitingForJob(member) && (

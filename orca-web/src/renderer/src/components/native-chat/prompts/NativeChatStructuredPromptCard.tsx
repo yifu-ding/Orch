@@ -46,7 +46,18 @@ export function NativeChatStructuredPromptCard({
 }): React.JSX.Element | null {
   const joined = useNativeChatDockJoinedCard('prompt')
   const declineWords = useNativeChatApprovalDeclineWords(prompt, promptResponse, declineReply)
-  const promptKey = prompt ? `${prompt.itemId}:${prompt.revision}` : undefined
+  const isOrchWebShell =
+    typeof window !== 'undefined' &&
+    Boolean(
+      (window as { __ORCH_WEB_SHELL__?: boolean; __ORCA_WEB_CLIENT__?: boolean })
+        .__ORCH_WEB_SHELL__ ||
+        (window as { __ORCA_WEB_CLIENT__?: boolean }).__ORCA_WEB_CLIENT__
+    )
+  const promptKey = prompt
+    ? isOrchWebShell && prompt.body.resolution.state === 'pending'
+      ? prompt.itemId
+      : `${prompt.itemId}:${prompt.revision}`
+    : undefined
   // Kept with the chat tab: a released chat returns with the question folded if the reader folded it.
   const [collapsed, setCollapsed] = useNativeChatViewState(
     promptKey === undefined ? undefined : `prompt-collapsed:${promptKey}`,
@@ -118,7 +129,7 @@ export function NativeChatStructuredPromptCard({
         {/* No composer follows the strip, so it keeps the card's bottom gutter. */}
         {collapsed ? <NativeChatDockDetachedCardSlot card={joined} /> : null}
         {collapsed ? (
-          <div className="shrink-0 bg-chat-pane pb-4">
+          <div className={isOrchWebShell ? 'shrink-0 bg-chat-pane pb-1.5' : 'shrink-0 bg-chat-pane pb-4'}>
             <NativeChatPromptStrip
               card={{ kind: 'question', prompt: structuredQuestionCard(questions).prompt }}
               onExpand={() => setCollapsed(false)}

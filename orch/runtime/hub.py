@@ -256,25 +256,54 @@ def _choice_id(choice: Any) -> str:
     return choice if isinstance(choice, str) else ""
 
 
-def _running_job_ids(state: Mapping[str, Any]) -> Dict[str, List[str]]:
-    jobs = state.get("open_jobs")
-    if jobs is None:
-        jobs = state.get("jobs")
-    pairs = jobs.items() if isinstance(jobs, Mapping) else enumerate(jobs if isinstance(jobs, list) else [])
-    result: Dict[str, List[str]] = {}
-    for key, job in pairs:
-        if not isinstance(job, Mapping) or job.get("ended") or job.get("stopped_by_user"):
-            continue
-        if (job.get("state") or job.get("status")) in ("ended", "lost", "done", "failed", "stopped"):
-            continue
-        owner = job.get("agent") or job.get("owner")
-        jid = job.get("id") or job.get("job_id") or key
-        if owner and isinstance(jid, str):
-            result.setdefault(str(owner), []).append(jid)
-    return result
+def _roster_jobs(state: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """The snapshot already retains all active jobs and up to 50 recent completions."""
+    now = state.get("now") or time.time()
+    rows: Dict[str, Dict[str, Any]] = {}
+    for source in ("jobs", "open_jobs"):
+        jobs = state.get(source)
+        pairs = jobs.items() if isinstance(jobs, Mapping) else enumerate(jobs if isinstance(jobs, list) else [])
+        for key, job in pairs:
+            if not isinstance(job, Mapping):
+                continue
+            jid = str(job.get("id") or job.get("job_id") or key)
+            job = {**rows.get(jid, {}), **job}
+            owner = job.get("agent") or job.get("owner")
+            if not owner:
+                continue
+            started, ended = job.get("started") or 0, job.get("ended") or 0
+            status = job.get("state") or job.get("status") or "running"
+            if job.get("stopped_by_user"):
+                status = "stopped"
+            elif ended and status == "running":
+                status = "ended"
+            elapsed = job.get("elapsed_sec", 0)
+            if started and (ended or status == "running"):
+                elapsed = (ended or now) - started
+            rows[jid] = {
+                "id": jid, "agent": owner, "label": job.get("label") or "",
+                "command": job.get("command") or "", "state": status,
+                "started": started, "ended": ended, "elapsed_sec": max(0, int(elapsed or 0)),
+                "exit_code": job.get("exit_code"),
+            }
+    return sorted(rows.values(), key=lambda j: (j["state"] != "running", -j["ended"]))
 
 
-def build_team_roster(state_dict: Mapping[str, Any]) -> List[Dict[str, Any]]:
+def _assignment_summary(state: Mapping[str, Any], aid: str, agent: Mapping[str, Any]) -> str:
+    assignment = agent.get("assignment")
+    if isinstance(assignment, Mapping):
+        assignment = assignment.get("line") or assignment.get("text") or assignment.get("summary")
+    text = agent.get("assignment_summary") or assignment
+    if not text:
+        items = (state.get("work_board") or {}).get("items") or {}
+        assigned = [item for item in items.values() if aid in (item.get("assignees") or [])
+                    and item.get("status") not in ("done", "dropped")]
+        card = max(assigned, key=lambda item: item.get("status") == "current", default={})
+        text = card.get("title")
+    return " ".join(text.split()) if isinstance(text, str) else ""
+
+
+def build_team_roster(state_dict: Mapping[str, Any], *, jobs: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
     """Build deterministic Team Roster ordering (`v2-orca-preload-wire-api.md` §2):
       1. `group = "manager"`: `Role.MANAGER`
       2. `group = "workers"`: `Role.WORKER` sorted numerically, each immediately followed by its paired
@@ -288,7 +317,9 @@ def build_team_roster(state_dict: Mapping[str, Any]) -> List[Dict[str, Any]]:
     if not isinstance(inbox_by_agent, Mapping):
         inbox_by_agent = {}
 
-    jobs = _running_job_ids(state_dict)
+    if jobs is None:
+        jobs = _roster_jobs(state_dict)
+    known_jobs = {job["id"] for job in jobs}
     turns = state_dict.get("turns") or {}
     gates = state_dict.get("gates") or {}
     questions = {g.get("agent") for g in gates.values()
@@ -317,8 +348,10 @@ def build_team_roster(state_dict: Mapping[str, Any]) -> List[Dict[str, Any]]:
         tier = str(a.get("tier") or "deep").strip().lower() or "deep"
         status = str(a.get("status") or "idle").strip().lower() or "idle"
         unread = len(inbox_by_agent.get(aid) or ())
-        ids = list(dict.fromkeys(jobs.get(aid, []) + [
-            j for j in (a.get("open_job_ids") or a.get("jobs") or []) if isinstance(j, str) and j
+        owned = [job for job in jobs if job["agent"] == aid]
+        running = [job["id"] for job in owned if job["state"] == "running"]
+        ids = list(dict.fromkeys(running + [
+            j for j in (a.get("open_job_ids") or a.get("jobs") or []) if isinstance(j, str) and j and j not in known_jobs
         ]))
         choices = a.get("choices") or []
         backups = a.get("backups") if a.get("backups") is not None else choices[1:]
@@ -341,6 +374,9 @@ def build_team_roster(state_dict: Mapping[str, Any]) -> List[Dict[str, Any]]:
             "unread": unread,
             "waiting_for_job": bool(ids or status in ("waiting_job", "waiting_for_job")),
             "open_job_ids": ids,
+            "jobs": owned,
+            "assignment_summary": _assignment_summary(state_dict, aid, a),
+            "model_name": choice.get("model") or a.get("actual_model") or model,
             "backups": [mid for c in backups if (mid := _choice_id(c))],
             "queued_model": _choice_id(a.get("queued_model") or switch.get("target")),
             "active_tool": str(a.get("active_tool") or (tools[-1] if tools else "")),
@@ -1619,6 +1655,7 @@ class ProjectHub:
             except Exception:
                 state_dict = {}
 
+        jobs = _roster_jobs(state_dict)
         return {
             "id": slot.id,
             "name": slot.name,
@@ -1632,7 +1669,8 @@ class ProjectHub:
             "has_orch_run": has_run,
             "mode": slot.mode,
             "is_primary": slot.is_primary,
-            "roster": build_team_roster(state_dict),
+            "jobs": jobs,
+            "roster": build_team_roster(state_dict, jobs=jobs),
         }
 
     def list_workspaces(self) -> Dict[str, Any]:

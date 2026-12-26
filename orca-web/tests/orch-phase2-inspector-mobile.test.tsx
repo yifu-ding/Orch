@@ -578,7 +578,8 @@ describe('Phase 2 Slice D — OrchInspectorPanel, OrchNeedsYouBar, OrchMobileNav
 
       const nav = screen.getByTestId('orch-mobile-nav')
       expect(nav.className).toContain('md:hidden')
-      expect(screen.getByTestId('orch-mobile-nav-unread').textContent).toBe('3')
+      // Only Manager and Fixer contribute unread messages. Open questions have their own dot.
+      expect(screen.getByTestId('orch-mobile-nav-unread').textContent).toBe('2')
       expect(screen.getByTestId('orch-mobile-nav-question-dot')).toBeTruthy()
 
       // Primary 4 tabs

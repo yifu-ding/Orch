@@ -27,8 +27,8 @@ import {
 } from './app-rail-list-state'
 import { ActivityRailButton } from './ActivityRailButton'
 import { RevealCurrentRailButton } from './RevealCurrentRailButton'
-import { WorkspaceBoardRailButton } from './WorkspaceBoardRailButton'
-import { isWorkspaceBoardAvailable } from '../../../../shared/settings/workspace-board-availability'
+import { OrchAssignmentBoardRailButton, WorkspaceBoardRailButton } from './WorkspaceBoardRailButton'
+import { isWorkspaceBoardAvailable, isOrchWorkspaceBoard } from '../../../../shared/settings/workspace-board-availability'
 import {
   APP_RAIL_ICON_SIZE,
   APP_RAIL_ICON_STROKE_WIDTH,
@@ -125,10 +125,10 @@ export function AppRail({
   // Reveal current sits above the account button only while the Workspaces list is in front (its rows are what it
   // scrolls to). Like Activity, it never folds, so each takes one slot before partitioning.
   const revealCurrentShown = workspacesActive && listVisible
-  // The board is a drawer off the Workspaces list, so its toggle shows under the same condition.
-  const workspaceBoardShown = revealCurrentShown && workspaceBoardAvailable
+  const orchWebMode = isOrchWorkspaceBoard()
+  const workspaceBoardShown = (orchWebMode || revealCurrentShown) && workspaceBoardAvailable
   const fixedExtraSlots =
-    (activityInbox ? 1 : 0) + (revealCurrentShown ? 1 : 0) + (workspaceBoardShown ? 1 : 0)
+    (activityInbox ? 1 : 0) + (revealCurrentShown ? 1 : 0) + (workspaceBoardShown ? 1 : 0) + (orchWebMode ? 1 : 0)
   const partition = partitionAppRail(
     shownDestinations.length,
     Math.max(0, capacity - fixedExtraSlots)
@@ -143,6 +143,7 @@ export function AppRail({
     ...railDestinations,
     partition.more ? 'more' : 'customize',
     ...(revealCurrentShown ? (['revealCurrent'] as const) : []),
+    ...(orchWebMode ? (['orchAssignmentBoard'] as const) : []),
     ...(workspaceBoardShown ? (['workspaceBoard'] as const) : []),
     'account'
   ]
@@ -268,10 +269,6 @@ export function AppRail({
     }
   }
   const shownDestinationSet = new Set<AppRailDestinationId>(shownDestinations)
-  const orchWebMode =
-    isWebClientLocation() ||
-    (typeof window !== 'undefined' &&
-      Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__))
   const customizeRows: AppRailCustomizeRow[] = APP_RAIL_DESTINATION_IDS.filter((id) => {
     if (orchWebMode) {
       return id === 'artifacts' || (id === 'skills' && skillsPageAvailable)
@@ -420,6 +417,7 @@ export function AppRail({
           {revealCurrentShown ? (
             <RevealCurrentRailButton tabStop={tabStopItem === 'revealCurrent'} />
           ) : null}
+          {orchWebMode && <OrchAssignmentBoardRailButton tabStop={tabStopItem === 'orchAssignmentBoard'} />}
           {workspaceBoardShown ? (
             <WorkspaceBoardRailButton tabStop={tabStopItem === 'workspaceBoard'} />
           ) : null}

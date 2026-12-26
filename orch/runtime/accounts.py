@@ -23,6 +23,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from datetime import datetime
 from itertools import islice
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
@@ -998,6 +999,8 @@ def set_naming_model(workspace: Optional[Path], body: Mapping[str, Any]) -> Tupl
 _USAGE_FILES = {
     "claude": (".claude", (".credentials.json", "account.json")),
     "codex": (".codex", ("auth.json", "account.json")),
+    "opencode": (".local/share/opencode", ("account.json",)),
+    "qoder": (".qoder", ("account.json",)),
     "qwen": (".qwen", ("oauth_creds.json", "settings.json")),
     "agy": (".gemini/antigravity-cli", ("account.json", "user.json", "settings.json")),
 }
@@ -1022,7 +1025,14 @@ def _usage_window(value: Any, minutes: int) -> Optional[Dict[str, Any]]:
         percent = 100 * (1 - fraction)
     if percent is None:
         return None
-    reset = number("resets_at", "resetsAt", "reset_at")
+    reset = number("resets_at", "resetsAt", "reset_at", "resetTime")
+    if reset is None:
+        stamp = value.get("resets_at") or value.get("resetsAt") or value.get("resetTime")
+        if isinstance(stamp, str):
+            try:
+                reset = datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+            except (ValueError, OverflowError, OSError):
+                pass
     return {
         "used_percent": round(max(0, min(100, percent)), 2),
         "window_minutes": number("window_minutes", "windowMinutes", "window_duration_mins") or minutes,
@@ -1104,14 +1114,19 @@ def _cached_usage(home: Path, providers: Sequence[Mapping[str, Any]]) -> Dict[st
                         row[label] = text.strip()
                         break
             for window, keys, minutes in (
-                ("session", ("session", "primary", "five_hour"), 300),
-                ("weekly", ("weekly", "secondary", "seven_day"), 10080),
+                ("session", ("session", "primary", "five_hour", "fiveHour"), 300),
+                ("weekly", ("weekly", "secondary", "seven_day", "sevenDay"), 10080),
                 ("monthly", ("monthly", "thirty_day"), 43200),
             ):
                 raw = next((data[k] for k in keys if k in data), data if window == "session" else None)
                 reading = _usage_window(raw, minutes)
                 if reading:
                     row[window] = reading
+                    if path is not None:
+                        try:
+                            row["updated_at"] = max(row.get("updated_at", 0), int(path.stat().st_mtime * 1000))
+                        except OSError:
+                            pass
     return usage
 
 

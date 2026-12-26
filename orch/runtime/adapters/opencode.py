@@ -47,7 +47,8 @@ from ..contracts import (AgentEvent, AgentSpec, Caps, Choice, ErrorClass, Job, J
                          SessionChanged, SessionRef, Text, ToolEnd, ToolStart, TurnEnded, TurnStarted, TurnStatus,
                          USER)
 from ..mcp_server import build_client_config, extract_spec_mcp
-from .base import AdapterError, BaseAdapter, classify_error, describe_delivery_target, job_id, running_process_start
+from .base import (AdapterError, BaseAdapter, classify_error, describe_delivery_target,
+                   job_id, normalize_permission_mode, running_process_start)
 
 OURS = re.compile(r"^(?:[0-9a-f]{12})?(x[0-9a-f]{12})$")
 # JOB-1: only simple forms are caught (probe 9); a deny rule never widens what the user's own config allows
@@ -162,6 +163,13 @@ def _tool_rules(o: Dict[str, Any]) -> List[Dict[str, str]]:
     raw = o.get("disallowed_tools")
     tools = raw if isinstance(raw, list) else str(raw or "").split(",")
     rules = [{"action": str(t).strip(), "resource": "*", "effect": "deny"} for t in tools if str(t).strip()]
+    try:
+        pm = normalize_permission_mode(o.get("permission_mode")) if o.get("permission_mode") else ""
+    except ValueError:
+        pm = ""
+    if pm == "plan":
+        for write_tool in ("edit", "write", "patch", "shell", "bash"):
+            rules.append({"action": write_tool, "resource": "*", "effect": "deny"})
     dirs = o.get("add_dirs")
     for d in (shlex.split(dirs) if isinstance(dirs, str) else [str(x) for x in dirs or []]):
         rules.append({"action": "external_directory", "resource": os.path.join(os.path.expanduser(d), "*"),
@@ -389,13 +397,21 @@ class OpenCodeAdapter(BaseAdapter):
         o = spec.choice.options or {}
         self.spec, self.agent, self.cwd, self._gone = spec, spec.agent, spec.cwd, False
         self.exe = str(o.get("executable", self.exe))
-        self.auto = bool(o.get("auto", True)) or o.get("permission_mode") == "bypassPermissions"
+        try:
+            pm = normalize_permission_mode(o.get("permission_mode")) if o.get("permission_mode") else ""
+        except ValueError:
+            pm = ""
+        if pm:
+            self.auto = pm in ("autoEdit", "fullAuto", "bypassPermissions")
+        else:
+            self.auto = bool(o.get("auto", True))
         self.dir = Path(spec.run_dir or tempfile.mkdtemp(prefix="orch-oc-")) / "cli" / spec.agent
         self.dir.mkdir(parents=True, exist_ok=True)
         os.chmod(self.dir, 0o700)
         self.wait_stopped()
         config, agent = self._server_config(spec)
-        cfg_digest = hashlib.sha256(config.encode("utf-8")).hexdigest() if config else ""
+        digest_src = f"{config}|pm={pm}" if pm else config
+        cfg_digest = hashlib.sha256(digest_src.encode("utf-8")).hexdigest() if digest_src else ""
         adopted = self._adopt(want_config_digest=cfg_digest)
         if not adopted:
             info = self._read_info()
@@ -1082,6 +1098,8 @@ class OpenCodeAdapter(BaseAdapter):
         win = opts.get("context_window") or self._read_info().get("context_window")
         if not isinstance(win, (int, float)) or win <= 0:
             return None
+        self.context_tokens_used = int(self._last_tokens)
+        self.context_window = int(win)
         return round(max(0.0, min(100.0, (float(self._last_tokens) / float(win)) * 100.0)), 2)
 
     def _idle(self, rec: Dict[str, Any], rid: str) -> List[Tuple[type, str, Dict[str, Any]]]:
@@ -1096,6 +1114,13 @@ class OpenCodeAdapter(BaseAdapter):
         if pct is not None:
             self.context_usage_pct = pct
             meta["context_usage_pct"] = pct
+            if self.context_tokens_used > 0:
+                meta["context_tokens_used"] = self.context_tokens_used
+            if self.context_window > 0:
+                meta["context_window"] = self.context_window
+        elif self._last_tokens > 0:
+            self.context_tokens_used = int(self._last_tokens)
+            meta["context_tokens_used"] = self.context_tokens_used
         if outcome == "interrupted" or (isinstance(err, dict) and err.get("type") == "MessageAbortedError"):
             meta["interrupted"] = True
             kw.update(status=TurnStatus.ERROR, error=ErrorClass.TRANSIENT, detail="turn interrupted")

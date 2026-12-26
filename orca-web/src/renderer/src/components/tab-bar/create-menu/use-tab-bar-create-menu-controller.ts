@@ -21,6 +21,16 @@ import type {
 import type { TabBarCreateMenuController } from './tab-bar-create-menu-contract'
 import type { TabBarCreateMenuShell } from './use-tab-bar-create-menu-shell'
 import { usePluginNewFileMenuOptions } from './use-plugin-new-file-menu-options'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { openOrchCenterViewTab } from '@/web/orch-ui/orch-tab-actions'
+
+function isOrchWebMode(): boolean {
+  return (
+    isWebClientLocation() ||
+    (typeof window !== 'undefined' &&
+      Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__))
+  )
+}
 
 export function useTabBarCreateMenuController({
   worktreeId,
@@ -94,10 +104,12 @@ export function useTabBarCreateMenuController({
       setCreateMenuHasQuery(false)
     }
   }
+  const orchWebMode = isOrchWebMode()
+  const effectiveShowAgentLaunchItems = orchWebMode ? false : showAgentLaunchItems
   const agentDetectionTarget = useAgentDetectionTargetForWorktree(worktreeId)
   const agentMenu = useNewTabAgentMenuRows(
     worktreeId,
-    newTabMenuOpen && showAgentLaunchItems,
+    newTabMenuOpen && effectiveShowAgentLaunchItems,
     agentDetectionTarget,
     { observationGroup: { worktreeId, groupId: resolvedGroupId }, includeChatOnlyInstalled }
   )
@@ -106,7 +118,7 @@ export function useTabBarCreateMenuController({
   const agentPickerInventory = useAgentLaunchPickerInventorySource(
     worktreeId,
     agentMenu,
-    newTabMenuOpen && showAgentLaunchItems,
+    newTabMenuOpen && effectiveShowAgentLaunchItems,
     selectedPickerAgent,
     'chat'
   )
@@ -144,7 +156,8 @@ export function useTabBarCreateMenuController({
           mobileEmulatorEnabled &&
           mobileEmulatorCreationEnabled &&
           Boolean(onNewSimulatorTab),
-        simulatorIsGoTo: workspaceHasSimulatorTab
+        simulatorIsGoTo: workspaceHasSimulatorTab,
+        includeOrchViews: orchWebMode && !terminalOnly
       }),
     [
       mobileEmulatorEnabled,
@@ -153,6 +166,7 @@ export function useTabBarCreateMenuController({
       onNewFileTab,
       onNewSimulatorTab,
       onOpenFileTab,
+      orchWebMode,
       terminalOnly,
       windowsShellEntries,
       workspaceHasSimulatorTab
@@ -196,6 +210,18 @@ export function useTabBarCreateMenuController({
         break
       case 'choose-simulator-device':
         onNewSimulatorTab?.({ chooseDevice: true })
+        break
+      case 'orch-board':
+        openOrchCenterViewTab('board', { targetGroupId: resolvedGroupId })
+        break
+      case 'orch-rubrics':
+        openOrchCenterViewTab('rubrics', { targetGroupId: resolvedGroupId })
+        break
+      case 'orch-mirror':
+        openOrchCenterViewTab('mirror', { targetGroupId: resolvedGroupId })
+        break
+      case 'orch-log':
+        openOrchCenterViewTab('log', { targetGroupId: resolvedGroupId })
         break
       case 'new-plugin-file': // usePluginNewFileMenuOptions handles these first.
     }

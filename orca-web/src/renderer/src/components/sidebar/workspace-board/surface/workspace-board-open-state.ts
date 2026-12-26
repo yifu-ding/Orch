@@ -18,3 +18,14 @@ const getOpen = (): boolean => open
 export function useWorkspaceBoardOpenState(): boolean {
   return useSyncExternalStore(listeners.subscribe, getOpen, getOpen)
 }
+
+export const TOGGLE_WORKSPACE_BOARD_EVENT = 'orca:toggle-workspace-board'
+export const CLOSE_WORKSPACE_BOARD_EVENT = 'orca:close-workspace-board'
+
+export function toggleWorkspaceBoard(): void {
+  window.dispatchEvent(new Event(TOGGLE_WORKSPACE_BOARD_EVENT))
+}
+
+export function closeWorkspaceBoard(): void {
+  window.dispatchEvent(new Event(CLOSE_WORKSPACE_BOARD_EVENT))
+}

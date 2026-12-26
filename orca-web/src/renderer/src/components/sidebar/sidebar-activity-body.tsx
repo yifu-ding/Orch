@@ -5,6 +5,8 @@ import { lazyWithPreload } from '@/app-shell/startup/lazy-with-retry'
 import { useAppStoreFields } from '@/store/use-app-store-keys'
 import { selectRailPageHidesWorkspaceList } from '@/components/app-rail/app-rail-layout'
 import type { SidebarAgentsListProps } from '../activity/sidebar/SidebarAgentsList'
+import { isOrchWebMode } from '../activity/inbox/orch-activity-notifications'
+import { OrchActivityInbox } from '../activity/inbox/OrchActivityInbox'
 
 // Load the shared Activity badge/list pipeline after the sidebar shell.
 const SidebarAgentsList = lazyWithPreload(() => import('../activity/sidebar/SidebarAgentsList'))
@@ -50,6 +52,16 @@ export function SidebarActivityBody({
     selectRailPageHidesWorkspaceList
   )
   const visible = props.active && !hiddenByRailPage
+  if (isOrchWebMode()) {
+    return visible ? (
+      <OrchActivityInbox
+        actionsTarget={props.optionsTarget}
+        countTarget={countTarget}
+        readFilter={props.readFilter}
+        setReadFilter={props.setReadFilter}
+      />
+    ) : null
+  }
   if (!inbox) {
     return !hiddenByRailPage || SidebarAgentsList.isLoaded() ? (
       <RecoverableRenderErrorBoundary

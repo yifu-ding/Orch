@@ -144,6 +144,8 @@ export function OrchInspectorPanel({
   const snap = (rawSnap ?? {}) as Record<string, unknown>
   const optimistic = useOrchOptimisticGateState(pid)
 
+  const [showDone, setShowDone] = useState(true)
+  const night = isRecord(snap.settings) && snap.settings.night === true
   const [busyAction, setBusyAction] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
@@ -335,7 +337,7 @@ export function OrchInspectorPanel({
   const runCommand = useCallback(
     async (
       actionKey: string,
-      command: 'PauseRun' | 'ResumeRun' | 'DiscussionStart' | 'DiscussionApply' | 'DiscussionEnd',
+      command: 'ConfigureRun' | 'StopJobCommand' | 'PauseRun' | 'ResumeRun' | 'DiscussionStart' | 'DiscussionApply' | 'DiscussionEnd',
       fields: Record<string, unknown> = {}
     ) => {
       if (busyAction) return
@@ -392,6 +394,8 @@ export function OrchInspectorPanel({
     }
   }, [pid, refreshing])
 
+  const visibleCards = parsed.cards.filter(card =>
+    showDone || !DONE_CARD_STATUSES.has((card.status ?? '').toLowerCase()))
   const discussionPhase = parsed.discussion?.phase
   const isDiscussionOpen = discussionPhase === 'open'
   const isDiscussionApplying = discussionPhase === 'applying'
@@ -414,9 +418,6 @@ export function OrchInspectorPanel({
               </Badge>
             ) : null}
           </div>
-          {project?.name ? (
-            <p className="truncate font-mono text-[11px] text-muted-foreground">{project.name}</p>
-          ) : null}
         </div>
         <Button
           type="button"
@@ -433,6 +434,14 @@ export function OrchInspectorPanel({
       {/* Run Lifecycle + Live/Discussion Mode */}
       <Card size="sm" className="border-border/80 bg-card/85">
         <CardContent className="space-y-2.5 px-3">
+          <div className="flex items-center justify-between gap-2 text-xs font-medium">
+            Night Mode
+            <Button size="xs" variant={night ? 'default' : 'outline'} role="switch"
+              aria-label="Night Mode" aria-checked={night} disabled={!rawSnap || !!busyAction}
+              onClick={() => void runCommand('night', 'ConfigureRun', { night: !night })}>
+              {night ? 'Night' : 'Day'}
+            </Button>
+          </div>
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-1.5">
               <span className="text-xs font-medium text-foreground">Run</span>
@@ -758,6 +767,9 @@ export function OrchInspectorPanel({
         </CardContent>
       </Card>
 
+      <InspectorJobs snap={snap} busy={!!busyAction}
+        cancel={(job_id) => void runCommand('cancel-' + job_id, 'StopJobCommand', { job_id })} />
+
       {/* Assignment Progress */}
       <Card size="sm" className="border-border/80 bg-card/85">
         <CardContent className="space-y-2.5 px-3">
@@ -765,6 +777,8 @@ export function OrchInspectorPanel({
             <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
               Assignments
             </span>
+            <Button variant="outline" size="xs" aria-pressed={showDone}
+              onClick={() => setShowDone(!showDone)}>{showDone ? 'Hide Done' : 'Show Done'}</Button>
             <span
               data-testid="orch-inspector-assignment-ratio"
               className="font-mono text-[11px] font-medium tabular-nums text-muted-foreground"
@@ -782,11 +796,11 @@ export function OrchInspectorPanel({
             <Progress value={parsed.progressPct} aria-label="Assignment progress" />
           </button>
 
-          {parsed.cards.length === 0 ? (
+          {visibleCards.length === 0 ? (
             <p className="text-xs text-muted-foreground">No active assignments yet.</p>
           ) : (
             <div className="space-y-1.5" data-testid="orch-inspector-assignment-list">
-              {parsed.cards.map((card) => {
+              {visibleCards.map((card) => {
                 const hasRubric = Boolean(card.rubric_id || parsed.rubricsMap[card.id])
                 const isDone = DONE_CARD_STATUSES.has((card.status ?? '').toLowerCase())
                 return (
@@ -966,5 +980,73 @@ export function OrchInspectorPanel({
         </CardContent>
       </Card>
     </div>
+  )
+}
+
+function jobTime(value: unknown): number {
+  const n = Number(value)
+  if (Number.isFinite(n)) return n < 1e12 ? n * 1000 : n
+  return Date.parse(String(value)) || 0
+}
+
+function InspectorJobs({ snap, busy, cancel }: {
+  snap: Record<string, unknown>
+  busy: boolean
+  cancel: (id: string) => void
+}) {
+  const jobs = new Map<string, Record<string, unknown>>()
+  for (const source of [snap.jobs, snap.open_jobs]) {
+    if (!isRecord(source) && !Array.isArray(source)) continue
+    for (const [key, raw] of Object.entries(source)) {
+      if (!isRecord(raw) && typeof raw !== 'string') continue
+      const fields = isRecord(raw) ? raw : {}
+      const id = String(fields.id ?? fields.job_id ?? (typeof raw === 'string' ? raw : key))
+      jobs.set(id, { ...jobs.get(id), ...fields })
+    }
+  }
+  const rows = Array.from(jobs, ([id, job]) => {
+    const started = jobTime(job.started)
+    const ended = jobTime(job.ended)
+    const reported = String(job.state || job.status || 'running')
+    const state = job.stopped_by_user ? 'stopped' : ended && reported === 'running' ? 'ended' : reported
+    const active = !ended && !job.stopped_by_user && typeof job.exit_code !== 'number' &&
+      !/^(ended|lost|done|failed|stopped|completed|cancelled|canceled|exited|finished|killed|succeeded|success|terminated|timed_out)$/i.test(state)
+    return { id, job, started, ended, state, active }
+  }).sort((a, b) => (b.ended || b.started) - (a.ended || a.started))
+  const active = rows.filter(row => row.active)
+  const serverNow = jobTime(snap.now)
+  const [clock, setClock] = useState(Date.now)
+  const offset = useMemo(() => serverNow ? serverNow - Date.now() : 0, [serverNow])
+  const now = clock + offset
+  useEffect(() => {
+    if (!active.length) return
+    const timer = window.setInterval(() => setClock(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [active.length])
+  return (
+    <Card size="sm">
+      <CardContent className="space-y-2 px-3 text-xs">
+        <h3 className="font-semibold">Active &amp; Recent Jobs</h3>
+        {!rows.length && <p className="text-muted-foreground">No jobs yet.</p>}
+        {[...active, ...rows.filter(row => !row.active).slice(0, 5)].map(row => {
+          const { job, id, started, ended, state } = row
+          const duration = started && (ended || row.active)
+            ? Math.max(0, Math.floor(((ended || now) - started) / 1000)) + 's'
+            : String(job.elapsed ?? (job.elapsed_sec != null ? job.elapsed_sec + 's' : '—'))
+          return (
+            <div key={id} className="space-y-1 border-t pt-2 wrap-anywhere">
+              <strong>{String(job.label || id)}</strong>
+              <code className="block text-muted-foreground">{String(job.command ?? '')}</code>
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant="compactMuted">{state}</Badge>
+                <span className="tabular-nums" title="Elapsed">{duration}</span>
+                {row.active && <Button size="xs" variant="outline" disabled={busy}
+                  onClick={() => cancel(id)}>Cancel Job</Button>}
+              </div>
+            </div>
+          )
+        })}
+      </CardContent>
+    </Card>
   )
 }

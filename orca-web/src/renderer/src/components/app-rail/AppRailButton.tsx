@@ -19,6 +19,7 @@ const APP_RAIL_ITEM_IDS = [
   'customize',
   'more',
   'workspaceBoard',
+  'orchAssignmentBoard',
   'revealCurrent',
   'account'
 ] as const

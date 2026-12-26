@@ -61,13 +61,26 @@ export type OrchCustomChannel = {
   models: string[]
 }
 
+export type OrchUsageCounter = { used_percent: number; window_minutes?: number; resets_at?: number | null }
 export type OrchAccountsResponse = {
+  usage?: Record<string, {
+    plan?: string
+    tier?: string
+    logged_in?: boolean
+    updated_at?: number
+    session?: OrchUsageCounter
+    weekly?: OrchUsageCounter
+    monthly?: OrchUsageCounter
+  }>
   ok: boolean
   providers: OrchProviderAccountInfo[]
   channels: OrchCustomChannel[]
 }
 
 export type OrchModelEntry = {
+  provider?: string
+  harness_label?: string
+  legacy?: boolean
   id: string
   label?: string
   backend: string
@@ -169,42 +182,7 @@ export async function fetchOrchAccounts(projectId?: string): Promise<OrchAccount
   try {
     return await orchFetchJson<OrchAccountsResponse>('hub/accounts', { project: pid })
   } catch {
-    return {
-      ok: true,
-      providers: [
-        {
-          backend: 'claude',
-          label: 'Claude Code',
-          installed: true,
-          binary_path: 'claude',
-          version: '',
-          logged_in: true,
-          active_account_id: 'default',
-          accounts: [{ id: 'default', label: 'Local CLI session', active: true }]
-        },
-        {
-          backend: 'codex',
-          label: 'Codex CLI',
-          installed: true,
-          binary_path: 'codex',
-          version: '',
-          logged_in: true,
-          active_account_id: 'default',
-          accounts: [{ id: 'default', label: 'Local CLI session', active: true }]
-        },
-        {
-          backend: 'agy',
-          label: 'Antigravity CLI',
-          installed: true,
-          binary_path: 'agy',
-          version: '',
-          logged_in: true,
-          active_account_id: 'default',
-          accounts: [{ id: 'default', label: 'Local CLI session', active: true }]
-        }
-      ],
-      channels: []
-    }
+    return { ok: false, providers: [], channels: [] }
   }
 }
 

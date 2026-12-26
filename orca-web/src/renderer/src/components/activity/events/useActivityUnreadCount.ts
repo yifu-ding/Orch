@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 
 import { migrationUnsupportedToAgentStatusEntry } from '../../../../../shared/agent-status/presentation/migration-unsupported-agent-entry'
 import { useAppStore } from '@/store'
@@ -9,6 +9,16 @@ import type { AgentStatusEntry } from '../../../../../shared/agent-status/contra
 import { freshActivityLiveAgentState, isHistoricalActivityState } from './activity-event-state'
 import { readWebChatMark } from '@/store/slices/agent-status/structured-sessions/chat-read-mark-aliases'
 import { useAllBotOthersWorkPaneKeys } from '@/lib/bot-own-work'
+import { useOrchHubStore } from '@/web/orch-bridge/orch-hub-store'
+import {
+  readWebDispatchedNotifications,
+  subscribeWebDispatchedNotifications
+} from '@/web/preload-api/app/web-notifications-api'
+import {
+  countOrchUnreadNotifications,
+  isOrchWebMode,
+  useOrchInboxMarks
+} from '../inbox/orch-activity-notifications'
 
 type ActivityUnreadCountSource = Pick<
   AppState,
@@ -92,9 +102,17 @@ const createActivityUnreadCountSelector = () =>
   )
 
 export function useActivityUnreadCount(): number {
+  const orchWebMode = isOrchWebMode()
+  const orchHub = useOrchHubStore()
+  const orchMarks = useOrchInboxMarks()
+  const orchDispatched = useSyncExternalStore(
+    subscribeWebDispatchedNotifications,
+    readWebDispatchedNotifications,
+    readWebDispatchedNotifications
+  )
   const [selectActivityUnreadCount] = useState(createActivityUnreadCountSelector)
   const othersPaneKeys = useAllBotOthersWorkPaneKeys()
-  return useAppStore((state) =>
+  const nativeCount = useAppStore((state) =>
     selectActivityUnreadCount(
       state,
       state.migrationUnsupportedByPtyId,
@@ -104,4 +122,8 @@ export function useActivityUnreadCount(): number {
       othersPaneKeys
     )
   )
+  if (orchWebMode) {
+    return countOrchUnreadNotifications(orchHub, orchMarks, orchDispatched)
+  }
+  return nativeCount
 }

@@ -15,6 +15,15 @@ import {
 } from './tab-agent-launch-options'
 import TabBarCreateEntry from './TabBarCreateEntry'
 import type { TabBarCreateEntryProps } from './tab-create-entry-props'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+
+function isOrchWebMode(): boolean {
+  return (
+    isWebClientLocation() ||
+    (typeof window !== 'undefined' &&
+      Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__))
+  )
+}
 
 type PickerEntryProps = Omit<TabBarCreateEntryProps, 'agentPickerEntries' | 'agentOptions'> & {
   inventory: AgentPickerInventorySource
@@ -32,12 +41,16 @@ export function TabBarAgentPickerEntry({
    *  `agents` are the ones its + menu offers (a shared agent's are its owner's). */
   botHome?: { bot: Bot; agents: BotNewChatAgent[] } | null
 }): React.JSX.Element {
+  const orchWebMode = isOrchWebMode()
   const entries = useAgentPickerInventoryEntries(inventory)
   const commandOverrides = useAppStoreKey('settings', (settings) => settings?.agentCmdOverrides)
   const launchOptions = useMemo(
-    () => buildAgentPickerLaunchOptions(entries, commandOverrides),
-    [entries, commandOverrides]
+    () => (orchWebMode ? [] : buildAgentPickerLaunchOptions(entries, commandOverrides)),
+    [entries, commandOverrides, orchWebMode]
   )
+  if (orchWebMode) {
+    return <TabBarCreateEntry {...props} />
+  }
   if (botHome) {
     return <BotChatPickerEntry {...props} {...botHome} overrides={commandOverrides} />
   }

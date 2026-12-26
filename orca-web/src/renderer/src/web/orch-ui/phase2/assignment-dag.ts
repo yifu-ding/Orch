@@ -128,3 +128,29 @@ export function moveStage(
   stages(order, edges)
   return { ids: order, after: edges }
 }
+
+export function assignmentLane(status = 'pending'): 'pending' | 'current' | 'done' {
+  if (['done', 'completed', 'passed'].includes(status)) return 'done'
+  if (['current', 'active', 'in_progress', 'running', 'in-progress'].includes(status)) return 'current'
+  return 'pending'
+}
+
+// Filter only the displayed graph. Reordering still uses the complete revision, including hidden cards.
+export function hideDone(graph: { ids: string[]; after: Edges }, cards: Record<string, Assignment>) {
+  const ids = graph.ids.filter(id => assignmentLane(cards[id]?.status) !== 'done')
+  const visible = new Set(ids)
+  const after: Edges = Object.create(null)
+  for (const id of ids) {
+    const seen = new Set<string>()
+    const parents = new Set<string>()
+    const visit = (parent: string) => {
+      if (seen.has(parent)) return
+      seen.add(parent)
+      if (visible.has(parent)) parents.add(parent)
+      else graph.after[parent]?.forEach(visit)
+    }
+    graph.after[id].forEach(visit)
+    after[id] = [...parents]
+  }
+  return { ids, after }
+}

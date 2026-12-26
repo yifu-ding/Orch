@@ -28,6 +28,7 @@ import {
   warmTabBarNewTabMenu
 } from '../create-menu/tab-bar-new-tab-menu-preload'
 import { PinnedHomeTabSlot } from './PinnedHomeTabSlot'
+import { OrchTabBarBatchCloseMenu } from '../pane-actions/OrchCloseTabItems'
 import {
   newTabButtonHideClassName,
   type RenderedTabStrip,
@@ -270,6 +271,13 @@ export function renderTabBarSurface(
           botGroup={botGroup}
         />
       </DropdownMenu>
+      {strip.orderedItems.length > 0 ? (
+        <OrchTabBarBatchCloseMenu
+          worktreeId={worktreeId}
+          groupId={resolvedGroupId}
+          activeUnifiedTabId={itemProjection.activeUnifiedTabId}
+        />
+      ) : null}
     </div>
   )
 }

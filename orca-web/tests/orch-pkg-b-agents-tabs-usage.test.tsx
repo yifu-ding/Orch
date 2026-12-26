@@ -1,10 +1,14 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, afterEach, expect, it, vi } from 'vitest'
 import { OrchTeamRosterSection } from '@/web/orch-ui/OrchTeamRosterSection'
 import { OrchAgentControls, OrchSwitchModelDialog } from '@/web/orch-ui/OrchAgentControls'
 import { buildRosterFromStateSnapshot, groupAndSortOrchRoster, waitingForJob } from '@/web/orch-bridge/orch-roster'
 import { setActiveOrchProjectId } from '@/web/orch-bridge/orch-url'
-import { createOrchRateLimitsApi } from '@/web/orch-bridge/orch-rate-limits-api'
+import { useAppStore } from '@/store'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { OrchTeamStatusModal } from '@/web/orch-ui/OrchTeamStatusModal'
+import { openOrchAgentChatTab } from '@/web/orch-ui/orch-tab-actions'
+import { createOrchRateLimitsApi, readOrchUsage } from '@/web/orch-bridge/orch-rate-limits-api'
 import { OrchSubscriptionUsage } from '@/components/status-bar/OrchSubscriptionUsage'
 import { OrchCloseTabItems } from '@/components/tab-bar/pane-actions/OrchCloseTabItems'
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
@@ -24,9 +28,6 @@ const store = {
   openFiles: [{ id: 'saved', isDirty: false }, { id: 'dirty', isDirty: true }],
   closeUnifiedTab: close
 }
-vi.mock('@/store', () => ({
-  useAppStore: Object.assign((selector: (value: unknown) => unknown) => selector(store), { getState: () => store })
-}))
 vi.mock('@/web/orch-ui/orch-tab-actions', () => ({
   getFocusedOrchAgentId: () => null, getFocusedOrchCenterViewKind: () => null,
   openOrchAgentChatTab: vi.fn(), openOrchCenterViewTab: vi.fn()
@@ -36,15 +37,16 @@ const roster = buildRosterFromStateSnapshot({
   agents: {
     manager: { role: 'manager', status: 'idle', choice: { backend: 'claude', model_id: 'a' }, backups: ['b'] },
     worker: { role: 'worker', tier: 'fast', choice: { model_id: 'a', model: 'raw', backend: 'codex', effort: 'low' },
-      tools: ['read'], choices: [{ model_id: 'a' }, { model_id: 'b' }], queued_model: { model_id: 'c' } }
+      assignment: { line: 'Review changes' }, tools: ['read'], choices: [{ model_id: 'a' }, { model_id: 'b' }], queued_model: { model_id: 'c' } }
   },
   turns: { worker: { reply: { split_summary: { phrase: 'Reviewing' } } } },
   open_jobs: { 'worker/1': { agent: 'worker' }, 'worker/2': { agent: 'worker', ended: 1 } },
   gates: { q: { kind: 'question', agent: 'worker' } }
 })
-const project = { id: 'p', has_orch_run: true, roster }
+const project = { id: 'p', name: 'Test project', has_orch_run: true, roster }
 vi.mock('@/web/orch-bridge/orch-hub-store', () => ({
   useOrchHubStore: () => ({
+    activeProjectId: 'p', stateSnapshotsByProject: { p: {} },
     activeProject: project, projects: [project], groupedRoster: groupAndSortOrchRoster(roster)
   }),
   refreshOrchProjectState: vi.fn()
@@ -77,11 +79,11 @@ const http = vi.fn(async (url: string, init: RequestInit) => {
     posts.push(body)
     return Response.json({ ok: true, naming_model: body.naming_model })
   }
-  if (url.includes('team-status')) return Response.json({ text: '# Live team' })
   if (url.includes('/models')) return Response.json(models)
   if (url.includes('hub/accounts')) return Response.json(accounts)
   throw new Error(url)
 })
+const initialStore = useAppStore.getState()
 beforeEach(() => {
   posts.length = 0
   vi.clearAllMocks()
@@ -91,6 +93,8 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  useAppStore.setState(initialStore)
+  vi.restoreAllMocks()
   setActiveOrchProjectId(null, false)
   vi.unstubAllGlobals()
   window.history.replaceState(null, '', '/')
@@ -98,12 +102,17 @@ afterEach(() => {
 
 const button = (name: string) => screen.getByRole('button', { name })
 const click = (name: string) => fireEvent.click(button(name))
-const pick = (name: string, value: string) =>
-  fireEvent.change(screen.getByRole('combobox', { name }), { target: { value } })
+const radio = (name: string) => fireEvent.click(screen.getByRole('radio', { name }))
+const submitAdd = () => fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Add Agent' }))
 const menu = (name: string) => screen.getByRole('menuitem', { name })
 async function team() {
-  render(<OrchTeamRosterSection />)
-  await screen.findByText('qwen/flash')
+  render(<TooltipProvider><OrchTeamRosterSection /><OrchTeamStatusModal /></TooltipProvider>)
+  await screen.findByRole('button', { name: 'Auxiliary Naming Model flash' })
+}
+
+function settings(id: string) {
+  fireEvent.contextMenu(screen.getByTestId('orch-roster-agent-' + id))
+  fireEvent.click(menu('Agent Settings'))
 }
 
 it('projects dashboard jobs, queued choice, open gates and latest activity', () => {
@@ -113,70 +122,76 @@ it('projects dashboard jobs, queued choice, open gates and latest activity', () 
   expect(waitingForJob({ ...roster[0]!, status: 'waiting_job' })).toBe(true)
 })
 
-it('shows the orange wake-up hint and live roster alongside status.md', async () => {
+it('opens the live team modal from the roster and routes the assigned worker to chat', async () => {
   await team()
   const pill = screen.getByText('Waiting · Job')
   expect(pill.className).toContain('orange')
   expect(pill.title).toMatch(/worker\/1.*wakes automatically/)
   click('Team Status')
-  await screen.findByText('# Live team')
-  expect(screen.getByRole('dialog').textContent).toContain('Reviewing')
+  const dialog = await screen.findByRole('dialog', { name: 'Team Status' })
+  const row = within(dialog).getByRole('button', { name: /Review changes/ })
+  expect(row.textContent).toContain('Reviewing')
+  expect(row.textContent).toContain('worker/1')
+  expect(row.textContent).not.toContain('raw')
+  fireEvent.click(row)
+  expect(openOrchAgentChatTab).toHaveBeenCalledWith(project, expect.objectContaining({ id: 'worker' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
 })
 
 it('adds a worker with tier and catalog model', async () => {
   await team()
-  click('+ Add Agent')
-  await screen.findByText('codex · model-b')
-  pick('Tier', 'fast')
-  pick('Model', 'b')
   click('Add Agent')
+  radio('Fast')
+  fireEvent.click(await screen.findByRole('option', { name: 'model-b' }))
+  submitAdd()
   expect(posts[0]).toMatchObject({ type: 'WorkerAdd', role: 'worker', tier: 'fast', model_id: 'b', effort: 'low' })
 })
 
 it('pairs a critic only to the selected unpaired worker', async () => {
   await team()
-  click('+ Add Agent')
-  pick('Role', 'critic')
-  pick('Unpaired worker', 'worker')
   click('Add Agent')
+  radio('Critic')
+  expect(within(screen.getByRole('dialog')).getByRole('button', { name: 'Add Agent' }).hasAttribute('disabled')).toBe(true)
+  radio('worker')
+  submitAdd()
   expect(posts[0]).toMatchObject({ type: 'CriticAdd', agent: 'worker' })
 })
 
-it('offers card controls by right-click and requires confirmation to close', async () => {
+it('offers card controls by right-click and requires confirmation to delete', async () => {
   await team()
   fireEvent.contextMenu(screen.getByTestId('orch-roster-agent-worker'))
   expect(menu('Switch Model & Backups')).toBeTruthy()
   expect(menu('Set Tier · Deep')).toBeTruthy()
-  fireEvent.click(menu('Close Worker'))
+  fireEvent.click(menu('Delete'))
   expect(posts).toEqual([])
-  click('Confirm close')
-  expect(posts[0]).toMatchObject({ type: 'WorkerClose', agent: 'worker', jobs: 'finish' })
+  click('Confirm delete')
+  expect(posts[0]).toMatchObject({ type: 'WorkerDelete', agent: 'worker', jobs: 'finish' })
 })
 
 it.each([
   ['Compact Session', { type: 'CompactWorker', agent: 'worker' }],
   ['Set Tier · Deep', { type: 'SetWorkerTier', agent: 'worker', tier: 'deep' }],
-  ['Stop Agent', { type: 'StopAgents', agents: ['worker'] }]
-] as const)('opens Info and targets only one worker for %s', async (label, payload) => {
+  ['Cancel Job', { type: 'StopJobCommand', job_id: 'worker/1' }]
+] as const)('opens Agent Settings and targets only one worker for %s', async (label, payload) => {
   await team()
-  click('Info for worker')
-  expect(screen.getByText('Open jobs')).toBeTruthy()
+  settings('worker')
+  expect(screen.getByText('Active & Recent Jobs')).toBeTruthy()
   click(label)
   expect(posts[0]).toMatchObject(payload)
 })
 
-it('starts just the stopped agent using the hover popover', () => {
+it('starts just the stopped agent using the card menu', () => {
   render(<OrchAgentControls member={{ ...roster[1]!, stopped_by_user: true }} projectId="p">
     Worker
   </OrchAgentControls>)
-  fireEvent.mouseEnter(button('Info for worker'))
-  click('Start Agent')
+  fireEvent.contextMenu(screen.getByText('Worker'))
+  fireEvent.click(menu('Start Agent'))
   expect(posts[0]).toMatchObject({ type: 'StartAgents', agents: ['worker'] })
 })
 
 it('waits for explicit reset confirmation on the manager', async () => {
   await team()
-  click('Info for manager')
+  settings('manager')
   click('Reset Session')
   expect(posts).toEqual([])
   click('Confirm reset')
@@ -185,13 +200,14 @@ it('waits for explicit reset confirmation on the manager', async () => {
 
 it('edits the coupled backup order and confirms a busy switch without staging a message', async () => {
   await team()
-  click('Info for worker')
+  settings('worker')
   click('Switch Model & Backups')
-  await screen.findByText('Queued after current turn')
-  await screen.findByText('codex · model-b')
-  pick('Model', 'b')
-  pick('Effort', 'high')
-  pick('Add backup', 'd')
+  await screen.findByText('Queued — applies after current turn finishes')
+  fireEvent.click(await screen.findByRole('option', { name: 'model-b' }))
+  fireEvent.keyDown(screen.getByRole('slider'), { key: 'End' })
+  click('+ Add backup')
+  const backups = within(screen.getByRole('group', { name: 'Backup Models' }))
+  fireEvent.click(backups.getByRole('option', { name: 'model-d' }))
   click('Move d up')
   click('Remove a')
   expect(posts).toHaveLength(0)
@@ -200,12 +216,15 @@ it('edits the coupled backup order and confirms a busy switch without staging a 
 })
 
 it('opens the same picker from the owning chat and switches an idle manager immediately', async () => {
-  render(<NativeChatViewTabContext value={{ tabId: 'manager', worktreeId: 'p', conversation: 'local:orch:p:manager' }}>
+  render(<TooltipProvider><NativeChatViewTabContext value={{ tabId: 'manager', worktreeId: 'p', conversation: 'local:orch:p:manager' }}>
     <NativeChatSessionOptionPickers surface={null} snapshot={[]} isWorking={false} />
-  </NativeChatViewTabContext>)
-  click('Switch Model & Backups')
-  await screen.findByText('Immediate')
-  await screen.findByText('codex · model-b')
+  </NativeChatViewTabContext></TooltipProvider>)
+  const pill = screen.getByRole('button', { name: /Claude/i })
+  expect(pill.querySelector('[data-agent-icon="claude"]')).toBeTruthy()
+  fireEvent.click(pill)
+  await screen.findByText('Applies immediately (agent is idle)')
+  click('Backup Models')
+  await screen.findByRole('option', { name: 'model-b' })
   click('Remove b')
   click('Confirm switch')
   expect(posts[0]).toMatchObject({ type: 'SwitchModel', agent: 'manager', model: 'a', backups: [] })
@@ -213,8 +232,8 @@ it('opens the same picker from the owning chat and switches an idle manager imme
 
 it('preserves the switch dialog when the command fails', async () => {
   const onClose = vi.fn()
-  render(<OrchSwitchModelDialog member={roster[0]!} projectId="p" onClose={onClose} />)
-  await screen.findByText('codex · model-b')
+  render(<TooltipProvider><OrchSwitchModelDialog member={roster[0]!} projectId="p" onClose={onClose} /></TooltipProvider>)
+  await screen.findByRole('option', { name: 'model-b' })
   http.mockResolvedValueOnce(Response.json({ error: 'Unavailable' }, { status: 400 }))
   click('Confirm switch')
   await screen.findByRole('alert')
@@ -224,14 +243,14 @@ it('preserves the switch dialog when the command fails', async () => {
 it('persists the naming picker in Support without any support agents', async () => {
   await team()
   fireEvent.click(screen.getByText('Auxiliary Naming Model'))
-  await screen.findByText('codex · model-b')
-  pick('Model', 'b')
+  fireEvent.click(await screen.findByRole('option', { name: 'model-b' }))
   click('Save naming model')
-  await screen.findByText('codex/model-b · low')
+  await screen.findByRole('button', { name: 'Auxiliary Naming Model model-b' })
   expect(posts[0]).toEqual({ action: 'set_naming_model', naming_model: { backend: 'codex', model: 'model-b', effort: 'low' } })
 })
 
 it.each([['Close Saved', 'saved'], ['Close Agent Tabs', 'worker']])('limits %s to eligible tabs in this group', (action, id) => {
+  useAppStore.setState(store as unknown as Pick<typeof initialStore, keyof typeof store>)
   render(<ContextMenu><ContextMenuTrigger>Tabs</ContextMenuTrigger>
     <ContextMenuContent><OrchCloseTabItems anchorId="worker" /></ContextMenuContent>
   </ContextMenu>)
@@ -257,11 +276,20 @@ it('maps native quota windows, coalesces refresh and stops publishing on unsubsc
   expect(update).not.toHaveBeenCalled()
 })
 
-it('shows active CLI usage in the footer and keeps Qwen in the popover', async () => {
-  render(<OrchSubscriptionUsage backend="codex" />)
-  await waitFor(() => expect(button('Provider & Subscription Usage').textContent).toContain('Codex · Plus · 37% used'))
-  click('Provider & Subscription Usage')
-  expect(screen.getByText('Qwen')).toBeTruthy()
-  expect(screen.getByText('14% used')).toBeTruthy()
-  expect(screen.getByText('Lab')).toBeTruthy()
+it('renders the native usage meter and preserves account and Qwen data in the bridge', async () => {
+  const rateLimits = await readOrchUsage()
+  expect(rateLimits.orchProviders).toEqual(expect.arrayContaining([
+    expect.objectContaining({ backend: 'qwen', session: expect.objectContaining({ usedPercent: 14 }) }),
+    expect.objectContaining({ backend: 'codex', account: 'Lab', planType: 'Plus' })
+  ]))
+  // happy-dom has no layout. Give the native usage row enough space to avoid its overflow chip.
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    return new DOMRect(0, 0, this.hasAttribute('data-usage-area') ? 800 : 60, 24)
+  })
+  useAppStore.setState({
+    rateLimits, statusBarItems: ['codex'], statusBarVisible: true, usagePercentageDisplay: 'used',
+    detectedAgentIds: [], ensureDetectedAgents: vi.fn()
+  })
+  render(<TooltipProvider><OrchSubscriptionUsage /></TooltipProvider>)
+  await waitFor(() => expect(button('Usage').textContent).toContain('37%'))
 })

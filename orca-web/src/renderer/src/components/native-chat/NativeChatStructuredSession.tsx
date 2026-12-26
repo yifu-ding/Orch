@@ -154,7 +154,15 @@ export function NativeChatStructuredSession(props: Omit<NativeChatStructuredView
   // Unknown prompts leave the composer usable; a send starts a turn whose cancel can resolve them.
   const promptsUnanswerable = pendingPromptsAllUnanswerableHere(controller.prompts)
   const subagents = useStructuredNativeChatSubagents({ ...activeProps, paneKey, controller })
-  const composerShown = (prompt === null || promptsUnanswerable) && readFailure?.final !== true
+  const isOrchWebShell =
+    typeof window !== 'undefined' &&
+    Boolean(
+      (window as { __ORCH_WEB_SHELL__?: boolean; __ORCA_WEB_CLIENT__?: boolean })
+        .__ORCH_WEB_SHELL__ ||
+        (window as { __ORCA_WEB_CLIENT__?: boolean }).__ORCA_WEB_CLIENT__
+    )
+  const composerShown =
+    (isOrchWebShell || prompt === null || promptsUnanswerable) && readFailure?.final !== true
   // An owned prompt keeps its card; otherwise a missing program leaves the composer disabled.
   const sessionActive = hostExecution.phase === 'ready' || controller.turnId !== null
   const installLayout = viewState.kind === 'empty' ? 'hero' : 'strip'
@@ -343,12 +351,28 @@ export function NativeChatStructuredSession(props: Omit<NativeChatStructuredView
               {composerShown ? null : <NativeChatPromptSlotNotices notices={notices} />}
               {subagents.promptSlot(
                 <NativeChatStructuredPromptCard
-                  key={prompt ? `${prompt.itemId}:${prompt.revision}` : undefined}
+                  key={
+                    prompt
+                      ? isOrchWebShell && prompt.body.resolution.state === 'pending'
+                        ? prompt.itemId
+                        : `${prompt.itemId}:${prompt.revision}`
+                      : undefined
+                  }
                   {...{ prompt, promptResponse }}
                   awaitingAuthority={controller.awaitingPromptAuthority}
                   declineReply={{ send: transport.send, sessionId: props.sessionId, agentLabel }}
                   onCancel={() => cancelStructuredPrompt(controller, prompt)}
-                  shouldFocus={!promptsUnanswerable && props.isVisible && props.isFocusedGroup}
+                  shouldFocus={
+                    !promptsUnanswerable &&
+                    props.isVisible &&
+                    props.isFocusedGroup &&
+                    !(
+                      isOrchWebShell &&
+                      typeof document !== 'undefined' &&
+                      document.activeElement instanceof Element &&
+                      Boolean(document.activeElement.closest('[data-native-chat-composer]'))
+                    )
+                  }
                   answerInputRef={questionAnswerInputRef}
                   attachTo={{
                     target: props.target,
@@ -368,7 +392,7 @@ export function NativeChatStructuredSession(props: Omit<NativeChatStructuredView
                 submits
               )}
               <NativeChatStructuredComposerTrayStack
-                hideTabStrips={prompt !== null}
+                hideTabStrips={!isOrchWebShell && prompt !== null}
                 runtimeContext={imageRuntimeContext}
                 {...{ controller, pane: activeProps, transport, focusComposer }}
                 queue={{

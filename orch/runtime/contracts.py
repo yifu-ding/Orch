@@ -892,6 +892,8 @@ class StreamEvent:
     delivery_target: str = ""
     receipt: str = ""
     status: str = ""
+    sender: str = ""
+    sender_role: str = ""
 
 
 @dataclass(frozen=True)
@@ -1108,6 +1110,9 @@ class Agent:
     config_like: str = ""  # read the original agent's launch options for a worktree clone
     compact_pending: bool = False
     context_usage_pct: Optional[float] = None
+    context_tokens_used: int = 0
+    context_window: int = 0
+    permission_mode: str = ""
     skills: List[str] = field(default_factory=list)
     unresolved_skills: List[str] = field(default_factory=list)
     skills_dirty: bool = False
@@ -1387,6 +1392,7 @@ class Settings:
     approve_milestones: bool = True
     idle_compact_after: float = 1800.0  # seconds
     auto_compact_threshold_pct: float = 30.0
+    context_window: int = 0
     batch_window_s: float = 30.0
     delegated_review: bool = False
 
@@ -1970,6 +1976,8 @@ class ConfigureRun(UserCommand):
     auto_compact_threshold_pct: Optional[float] = None
     batch_window_s: Optional[float] = None
     milestone_mode: Optional[MilestoneMode] = None
+    permission_mode: Optional[str] = None
+    context_window: Optional[int] = None
 
 
 @dataclass(frozen=True)

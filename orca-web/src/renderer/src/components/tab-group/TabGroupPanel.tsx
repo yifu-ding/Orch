@@ -1,7 +1,23 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
+import { Columns2, FilePlus, Kanban, Network, ScrollText, TerminalSquare, X } from 'lucide-react'
 import { useAppStore } from '../../store/index'
 import type { AppState } from '../../store/types'
 import { TabGroupHeaderStrip } from './panel/TabGroupHeaderStrip'
+import { PaneCard } from './panel/PaneCard'
+import { Button } from '@/components/ui/button'
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList
+} from '@/components/ui/command'
+import { useTranslate } from '@/i18n/use-translate'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { openOrchCenterViewTab } from '@/web/orch-ui/orch-tab-actions'
+import { openNewTerminalTabInWorkspace } from '@/store/terminals/tabs/creation/terminal-active-workspace-creation'
+import { showClientCreationActionError } from '@/lib/workspace/creation/surface-policy/client-creation-action-error'
 import {
   ALL_OUTER_EDGES,
   tabGroupOuterEdgeAttributes,
@@ -38,6 +54,171 @@ import { dispatchWorkspaceTabCommand } from '@/lib/workspace/tabs/workspace-tab-
 
 const EMPTY_GROUPS: readonly TabGroup[] = []
 const EMPTY_UNIFIED_TABS: readonly Tab[] = []
+
+function isOrchWebMode(): boolean {
+  return (
+    isWebClientLocation() ||
+    (typeof window !== 'undefined' &&
+      Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__))
+  )
+}
+
+function OrchEmptyTabGroupLanding({
+  worktreeId,
+  groupId,
+  autoFocus,
+  onClosePane,
+  header
+}: {
+  worktreeId: string
+  groupId: string
+  autoFocus: boolean
+  onClosePane: (() => void) | undefined
+  header?: React.ReactNode
+}): React.JSX.Element {
+  const t = useTranslate()
+  const [query, setQuery] = useState('')
+  const q = query.trim().toLowerCase()
+
+  const actions = [
+    {
+      id: 'terminal',
+      label: t('components.tabGroup.splitPaneLanding.terminal', 'Terminal'),
+      icon: TerminalSquare,
+      keywords: 'terminal shell bash pty',
+      onSelect: () => {
+        void openNewTerminalTabInWorkspace(useAppStore.getState, worktreeId, groupId).catch(
+          showClientCreationActionError
+        )
+      }
+    },
+    {
+      id: 'board',
+      label: t('orch.tabBar.views.board', 'Assignment Board'),
+      icon: Kanban,
+      keywords: 'assignment board tasks dag',
+      onSelect: () => {
+        openOrchCenterViewTab('board', { targetGroupId: groupId })
+      }
+    },
+    {
+      id: 'rubrics',
+      label: t('orch.tabBar.views.rubrics', 'Rubrics'),
+      icon: Network,
+      keywords: 'rubrics mind map criteria',
+      onSelect: () => {
+        openOrchCenterViewTab('rubrics', { targetGroupId: groupId })
+      }
+    },
+    {
+      id: 'mirror',
+      label: t('orch.tabBar.views.mirror', 'Mirror'),
+      icon: Columns2,
+      keywords: 'mirror compare candidates',
+      onSelect: () => {
+        openOrchCenterViewTab('mirror', { targetGroupId: groupId })
+      }
+    },
+    {
+      id: 'log',
+      label: t('orch.tabBar.views.log', 'Message Log'),
+      icon: ScrollText,
+      keywords: 'message log audit history',
+      onSelect: () => {
+        openOrchCenterViewTab('log', { targetGroupId: groupId })
+      }
+    },
+    {
+      id: 'markdown',
+      label: t('components.tabGroup.splitPaneLanding.markdown', 'New Markdown'),
+      icon: FilePlus,
+      keywords: 'markdown file note',
+      onSelect: () => {
+        void useAppStore
+          .getState()
+          .openNewMarkdownInActiveWorkspace(groupId)
+          .catch(showClientCreationActionError)
+      }
+    }
+  ].filter(
+    (action) =>
+      !q ||
+      action.label.toLowerCase().includes(q) ||
+      action.keywords.includes(q)
+  )
+
+  return (
+    <PaneCard
+      className="absolute inset-0"
+      surfaceClassName="bg-background"
+    >
+      <div
+        data-orch-empty-tab-group-landing="true"
+        className="order-2 min-h-0 flex-1 overflow-auto scrollbar-sleek"
+      >
+        <div className="flex min-h-full w-full flex-col items-center justify-center gap-4 px-4 py-10">
+          {header}
+          <div className="split-pane-landing @container w-full max-w-[380px]">
+            <Command
+              density="card"
+              label={t('orch.tabGroup.emptyLandingLabel', 'Open a view or terminal')}
+              shouldFilter={false}
+              loop
+              className="h-auto overflow-hidden"
+            >
+              <CommandInput
+                autoFocus={autoFocus}
+                value={query}
+                onValueChange={setQuery}
+                placeholder={t(
+                  'orch.tabGroup.emptyLandingPlaceholder',
+                  'Filter terminal and Orch views…'
+                )}
+              />
+              <CommandList data-focus-behavior="page">
+                <CommandEmpty>
+                  {t('components.tabGroup.splitPaneLanding.noMatches', 'No matches')}
+                </CommandEmpty>
+                <CommandGroup>
+                  {actions.map((action) => (
+                    <CommandItem
+                      key={action.id}
+                      value={action.id}
+                      selection="palette"
+                      onSelect={action.onSelect}
+                    >
+                      <action.icon className="text-muted-foreground" />
+                      <span className="min-w-0 flex-1 truncate">{action.label}</span>
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              </CommandList>
+            </Command>
+          </div>
+          <p className="text-center text-xs text-muted-foreground">
+            {t(
+              'orch.tabGroup.addAgentHint',
+              'Use + Add Agent in the Team Roster to create agents.'
+            )}
+          </p>
+        </div>
+      </div>
+      {onClosePane ? (
+        <div className="order-1 flex h-6 shrink-0 items-center justify-end pr-0.5">
+          <Button
+            type="button"
+            variant="ghost-muted-inset"
+            size="icon-xs"
+            aria-label={t('components.tabGroup.splitPaneLanding.closePane', 'Close pane')}
+            onClick={onClosePane}
+          >
+            <X className="size-3" />
+          </Button>
+        </div>
+      ) : null}
+    </PaneCard>
+  )
+}
 
 export type TabGroupBodyState = {
   activeTabId: string | null
@@ -313,13 +494,23 @@ export default function TabGroupPanel({
           )}
 
         {isVisible && (showsSplitLanding || allTabsElsewhere) ? (
-          <SplitPaneLanding
-            worktreeId={worktreeId}
-            groupId={groupId}
-            autoFocus={isFocused}
-            onClosePane={hasSplitGroups ? closeGroup : undefined}
-            header={allTabsElsewhere ? <AllTabsElsewhereNotice windows={allTabsElsewhere} /> : null}
-          />
+          isOrchWebMode() ? (
+            <OrchEmptyTabGroupLanding
+              worktreeId={worktreeId}
+              groupId={groupId}
+              autoFocus={isFocused}
+              onClosePane={hasSplitGroups ? closeGroup : undefined}
+              header={allTabsElsewhere ? <AllTabsElsewhereNotice windows={allTabsElsewhere} /> : null}
+            />
+          ) : (
+            <SplitPaneLanding
+              worktreeId={worktreeId}
+              groupId={groupId}
+              autoFocus={isFocused}
+              onClosePane={hasSplitGroups ? closeGroup : undefined}
+              header={allTabsElsewhere ? <AllTabsElsewhereNotice windows={allTabsElsewhere} /> : null}
+            />
+          )
         ) : null}
       </div>
     </div>

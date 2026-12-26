@@ -1,3 +1,17 @@
+import { ClipboardList, X } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
+import { isOrchWorkspaceBoard } from '../../../../../../shared/settings/workspace-board-availability'
+import { DEFAULT_STATUS_VISUALS } from '../../../../../../shared/workspace/status/workspace-status-defaults'
+import { useOrchHubStore } from '@/web/orch-bridge/orch-hub-store'
+import { openOrchCenterViewTab } from '@/web/orch-ui/orch-tab-actions'
+import { useBoardTranslation } from '@/web/orch-ui/phase2/OrchAssignmentBoardTab'
+import type { Assignment } from '@/web/orch-ui/phase2/assignment-dag'
+import { useOrchKanbanProjection } from '../projection/use-workspace-kanban-board-projection'
+import { useOrchKanbanStatusActions } from './use-workspace-kanban-status-actions'
+import { WorkspaceKanbanLaneFrame } from '../viewport/WorkspaceKanbanStatusLane'
+import { WorkspaceKanbanAssignmentCard } from './WorkspaceKanbanCard'
+import WorkspaceKanbanSheet from './WorkspaceKanbanSheet'
 import React, { useCallback, useMemo, useRef } from 'react'
 import { useAppStore } from '@/store'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
@@ -31,7 +45,7 @@ import {
 import type { WorkspaceKanbanDrawerProps } from './WorkspaceKanbanDrawer'
 import { appStoreActions } from '@/store/actions'
 
-export default function WorkspaceKanbanDrawerContent({
+function WorktreeDrawerContent({
   leftSidebarStyle,
   open,
   statusBarVisible,
@@ -289,5 +303,91 @@ export default function WorkspaceKanbanDrawerContent({
         onColumnResizeKeyDown
       }}
     />
+  )
+}
+
+export default function WorkspaceKanbanDrawerContent(props: WorkspaceKanbanDrawerProps) {
+  return isOrchWorkspaceBoard() ? <OrchDrawer {...props} /> : <WorktreeDrawerContent {...props} />
+}
+
+function OrchDrawer(props: WorkspaceKanbanDrawerProps) {
+  const { activeProjectId } = useOrchHubStore()
+  return <OrchProjectDrawer key={activeProjectId} project={activeProjectId} {...props} />
+}
+
+function OrchProjectDrawer({ project, ...props }: WorkspaceKanbanDrawerProps & { project: string }) {
+  const t = useBoardTranslation()
+  const boardRef = useRef<HTMLDivElement>(null)
+  const sidebarOpen = useAppStore(selectWorkspaceListOpen)
+  const sidebarWidth = useAppStoreKey('sidebarWidth')
+  const resize = useWorkspaceKanbanColumnResize(
+    useAppStoreKey('workspaceBoardColumnWidth'), appStoreActions.setWorkspaceBoardColumnWidth
+  )
+  useWorkspaceKanbanOutsideDismiss({ ...props, boardRef })
+  const [showDone, setShowDone] = React.useState(true)
+  const [drag, setDrag] = React.useState<Assignment>()
+  const [target, setTarget] = React.useState('')
+  const { lanes, revision } = useOrchKanbanProjection(project)
+  const { move, busy, error } = useOrchKanbanStatusActions(project, revision)
+  const statuses = [
+    { id: 'pending', label: t('pending', 'Not Started', '未开始'), ...DEFAULT_STATUS_VISUALS.todo },
+    { id: 'current', label: t('current', 'In Progress', '进行中'), ...DEFAULT_STATUS_VISUALS['in-progress'] },
+    { id: 'done', label: t('done', 'Done', '已完成'), ...DEFAULT_STATUS_VISUALS.completed }
+  ] as const
+  function activate(targetId?: string) {
+    props.onOpenChange(false)
+    if (targetId) openOrchCenterViewTab('rubrics', { targetId })
+    else openOrchCenterViewTab('board')
+  }
+  return (
+    <WorkspaceKanbanSheet {...props} sidebarOpen={sidebarOpen} sidebarWidth={sidebarWidth} boardRef={boardRef}>
+      <SheetHeader className="flex-row flex-wrap items-center gap-2 border-b px-4 py-2">
+        <SheetTitle className="mr-auto text-sm">{t('kanban', 'Kanban', '看板')}</SheetTitle>
+        <SheetDescription className="sr-only">{t('dragHint', 'Drag assignments between columns.', '在列之间拖动任务。')}</SheetDescription>
+        <Button size="sm" variant="outline" onClick={() => activate()}>
+          <ClipboardList /> {t('title', 'Assignment Board', '任务板')}
+        </Button>
+        <Button size="sm" variant="outline" aria-pressed={showDone} onClick={() => setShowDone(!showDone)}>
+          {showDone ? t('hideDone', 'Hide Done', '隐藏已完成') : t('showDone', 'Show Done', '显示已完成')}
+        </Button>
+        <Button size="icon-xs" variant="ghost" aria-label={t('close', 'Close', '关闭')}
+          onClick={() => props.onOpenChange(false)}><X /></Button>
+      </SheetHeader>
+      {error && <p role="alert" className="px-3 text-xs text-destructive">{error}</p>}
+      <div ref={boardRef} data-workspace-board-lane-grid="" aria-busy={busy}
+        className="scrollbar-sleek flex min-h-0 flex-1 gap-3 overflow-x-auto p-3">
+        {statuses.map(status => {
+          const id = status.id
+          if (!showDone && id === 'done') return null
+          return (
+            <div key={id} className="h-full shrink-0" style={{ width: resize.columnWidth }}>
+              <WorkspaceKanbanLaneFrame {...resize} status={status} statusLabel={status.label}
+                count={lanes[id].length} isDragTarget={target === id}
+                onDragOver={event => {
+                  if (!drag) return
+                  event.preventDefault()
+                  setTarget(id)
+                }}
+                onDragLeave={() => setTarget('')}
+                onDrop={event => {
+                  if (!drag) return
+                  event.preventDefault()
+                  event.stopPropagation()
+                  void move(drag, id)
+                  setDrag(undefined)
+                  setTarget('')
+                }}>
+                {lanes[id].map((item, index) => (
+                  <WorkspaceKanbanAssignmentCard key={item.id} item={item} index={index} busy={busy}
+                    destinations={statuses.filter(other => other.id !== id)}
+                    onMove={next => void move(item, next)} onActivate={() => activate(item.id)}
+                    onDrag={item => { setDrag(item); setTarget('') }} />
+                ))}
+              </WorkspaceKanbanLaneFrame>
+            </div>
+          )
+        })}
+      </div>
+    </WorkspaceKanbanSheet>
   )
 }

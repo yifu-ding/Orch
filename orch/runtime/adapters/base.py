@@ -6,7 +6,7 @@ import re
 import subprocess
 import sys
 import time
-from typing import Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from ..contracts import (AgentEvent, AgentSpec, Caps, Clock, ErrorClass, Job, ModelInfo, ProcRef, Said, SessionRef)
 
@@ -137,6 +137,117 @@ def describe_delivery_target(
     }
 
 
+CANONICAL_PERMISSION_MODES = ("default", "plan", "autoEdit", "fullAuto", "bypassPermissions")
+
+PERMISSION_MODE_ALIASES: Dict[str, str] = {
+    "default": "default",
+    "ask": "default",
+    "plan": "plan",
+    "read-only": "plan",
+    "readonly": "plan",
+    "autoedit": "autoEdit",
+    "auto-edit": "autoEdit",
+    "auto_edit": "autoEdit",
+    "acceptedits": "autoEdit",
+    "accept-edits": "autoEdit",
+    "accept_edits": "autoEdit",
+    "fullauto": "fullAuto",
+    "full-auto": "fullAuto",
+    "full_auto": "fullAuto",
+    "auto": "fullAuto",
+    "bypasspermissions": "bypassPermissions",
+    "bypass-permissions": "bypassPermissions",
+    "bypass_permissions": "bypassPermissions",
+    "full-access": "bypassPermissions",
+    "full_access": "bypassPermissions",
+    "fullaccess": "bypassPermissions",
+    "yolo": "bypassPermissions",
+}
+
+
+def normalize_permission_mode(mode: Optional[str]) -> str:
+    """Normalize an Orca UI or Orch CLI permission mode token to a canonical Orch permission mode."""
+    if mode is None:
+        return ""
+    raw = str(mode).strip()
+    if not raw:
+        return ""
+    found = PERMISSION_MODE_ALIASES.get(raw.lower())
+    if found is None:
+        raise ValueError(
+            f"Unsupported permission_mode {mode!r}; choose one of {', '.join(CANONICAL_PERMISSION_MODES)}"
+        )
+    return found
+
+
+def apply_permission_mode_options(
+    backend: str,
+    options: Optional[Dict[str, Any]],
+    permission_mode: Optional[str],
+) -> Dict[str, Any]:
+    """Return a copy of adapter `options` configured for `permission_mode` on `backend`."""
+    out: Dict[str, Any] = dict(options or {})
+    canonical = normalize_permission_mode(permission_mode)
+    if not canonical:
+        return out
+    b = (backend or "").strip().lower()
+    if b == "codex":
+        codex_map = {
+            "default": ("workspace-write", "on-request"),
+            "plan": ("read-only", "on-request"),
+            "autoEdit": ("workspace-write", "on-failure"),
+            "fullAuto": ("workspace-write", "never"),
+            "bypassPermissions": ("danger-full-access", "never"),
+        }
+        sandbox, approval = codex_map[canonical]
+        out.update(sandbox=sandbox, approval_policy=approval, permission_mode=canonical)
+    elif b == "agy":
+        agy_map = {
+            "default": ("ask", False),
+            "plan": ("plan", False),
+            "autoEdit": ("accept-edits", False),
+            "fullAuto": ("auto", False),
+            "bypassPermissions": ("accept-edits", True),
+        }
+        agy_mode, skip_perms = agy_map[canonical]
+        out.update(mode=agy_mode, dangerously_skip_permissions=skip_perms, permission_mode=canonical)
+        if skip_perms:
+            out["sandbox"] = False
+    elif b == "opencode":
+        out.update(
+            auto=canonical in ("autoEdit", "fullAuto", "bypassPermissions"),
+            permission_mode=canonical,
+        )
+    elif b == "qwen":
+        qwen_map = {
+            "default": "default",
+            "plan": "plan",
+            "autoEdit": "auto-edit",
+            "fullAuto": "auto",
+            "bypassPermissions": "yolo",
+        }
+        out.update(permission_mode=canonical, approval_mode=qwen_map[canonical])
+    elif b == "qoder":
+        qoder_map = {
+            "default": "default",
+            "plan": "plan",
+            "autoEdit": "accept_edits",
+            "fullAuto": "auto",
+            "bypassPermissions": "bypass_permissions",
+        }
+        out["permission_mode"] = qoder_map[canonical]
+    else:
+        claude_map = {
+            "default": "default",
+            "plan": "plan",
+            "autoEdit": "acceptEdits",
+            "fullAuto": "auto",
+            "bypassPermissions": "bypassPermissions",
+        }
+        out["permission_mode"] = claude_map[canonical]
+    return out
+
+
 class BaseAdapter:
     """Base of the adapters; a subclass overrides what its CLI can do and sets `caps` to match."""
 
@@ -149,6 +260,8 @@ class BaseAdapter:
         self.spec: Optional[AgentSpec] = None
         self.proc: Optional[ProcRef] = None
         self.context_usage_pct: Optional[float] = None
+        self.context_tokens_used: int = 0
+        self.context_window: int = 0
         self._compact_queued: bool = False
         self._delivery: Dict[str, Dict[str, str]] = {}
 

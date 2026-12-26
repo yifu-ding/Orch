@@ -1,4 +1,6 @@
-import { useLayoutEffect, useMemo } from 'react'
+import { assignmentLane, type Assignment } from '@/web/orch-ui/phase2/assignment-dag'
+import { useOrchHubStore, refreshOrchProjectState } from '@/web/orch-bridge/orch-hub-store'
+import { useEffect, useLayoutEffect, useMemo } from 'react'
 import type { useAppStore } from '@/store'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
 import {
@@ -130,4 +132,25 @@ export function useWorkspaceKanbanBoardProjection(args: {
     worktreeByKey,
     worktreesByStatus
   }
+}
+
+export function useOrchKanbanProjection(project: string) {
+  const { stateSnapshotsByProject } = useOrchHubStore()
+  const snapshot = stateSnapshotsByProject[project]
+  useEffect(() => {
+    if (project && !snapshot) void refreshOrchProjectState(project)
+  }, [project, snapshot])
+  const board = snapshot?.work_board as {
+    items?: Record<string, Assignment>
+    flow_revision?: string
+  } | undefined
+  return useMemo(() => {
+    const lanes: Record<ReturnType<typeof assignmentLane>, Assignment[]> = {
+      pending: [], current: [], done: []
+    }
+    for (const item of Object.values(board?.items ?? {}).sort((a, b) => a.order - b.order)) {
+      if (item.status !== 'dropped') lanes[assignmentLane(item.status)].push(item)
+    }
+    return { lanes, revision: board?.flow_revision }
+  }, [board])
 }

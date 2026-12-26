@@ -341,34 +341,85 @@ function Sidebar({
                       onProjectsCollapseTargetChange={setCollapseTarget}
                     />
                   ) : (
-                    <>
-                      {!rowsMounted || (activityInbox && sidebarBody === 'agents') ? null : (
-                        <>
-                          <SidebarNav
-                            searchAccessory={
-                              bellBySearch ? (
-                                <SidebarHeader
-                                  activityOnly
-                                  activityBadgeTarget={setAgentBadgeTarget}
-                                  activityTooltipTarget={setAgentBadgeTooltipTarget}
-                                  onWorkspaceBoardMenuOpenChange={setWorkspaceBoardMenuOpen}
+                    (() => {
+                      const orchWebMode =
+                        isWebClientLocation() ||
+                        (typeof window !== 'undefined' &&
+                          Boolean(
+                            (window as unknown as { __ORCH_WEB_SHELL__?: boolean })
+                              .__ORCH_WEB_SHELL__
+                          ))
+                      if (orchWebMode) {
+                        if (!rowsMounted) {
+                          return null
+                        }
+                        if (sidebarBody === 'agents') {
+                          return (
+                            <>
+                              {header}
+                              <ActivityThreadCollapseContext.Provider value={agentsCollapseState}>
+                                <SidebarActivityBody
+                                  inbox={activityInbox}
+                                  active={true}
+                                  readFilter={agentReadFilter}
+                                  setReadFilter={appStoreActions.setAgentsReadFilter}
+                                  groupBy={agentGroupBy}
+                                  setGroupBy={appStoreActions.setAgentsGroupBy}
+                                  query={agentQuery}
+                                  setQuery={setAgentQuery}
+                                  optionsTarget={agentOptionsTarget}
+                                  countTarget={activityCountTarget}
+                                  badgeTarget={agentBadgeTarget}
+                                  badgeTooltipTarget={agentBadgeTooltipTarget}
+                                  scrollTopRef={agentsScrollTopRef}
                                 />
-                              ) : null
-                            }
-                          />
-                          <OrchTeamRosterSection />
-                        </>
-                      )}
-                      {isWebClientLocation() ||
-                      (typeof window !== 'undefined' &&
-                        Boolean(
-                          (window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__
-                        ))
-                        ? null
-                        : sectionOrder.map((section) =>
+                              </ActivityThreadCollapseContext.Provider>
+                            </>
+                          )
+                        }
+                        return (
+                          <>
+                            <SidebarNav
+                              searchAccessory={
+                                bellBySearch ? (
+                                  <SidebarHeader
+                                    activityOnly
+                                    activityBadgeTarget={setAgentBadgeTarget}
+                                    activityTooltipTarget={setAgentBadgeTooltipTarget}
+                                    onWorkspaceBoardMenuOpenChange={setWorkspaceBoardMenuOpen}
+                                  />
+                                ) : null
+                              }
+                            />
+                            <OrchTeamRosterSection />
+                          </>
+                        )
+                      }
+                      return (
+                        <>
+                          {!rowsMounted || (activityInbox && sidebarBody === 'agents') ? null : (
+                            <>
+                              <SidebarNav
+                                searchAccessory={
+                                  bellBySearch ? (
+                                    <SidebarHeader
+                                      activityOnly
+                                      activityBadgeTarget={setAgentBadgeTarget}
+                                      activityTooltipTarget={setAgentBadgeTooltipTarget}
+                                      onWorkspaceBoardMenuOpenChange={setWorkspaceBoardMenuOpen}
+                                    />
+                                  ) : null
+                                }
+                              />
+                              <OrchTeamRosterSection />
+                            </>
+                          )}
+                          {sectionOrder.map((section) =>
                             rowsMounted || section === 'threads' ? sections[section] : null
                           )}
-                    </>
+                        </>
+                      )
+                    })()
                   )}
                 </SidebarContentViewport>
               </SidebarSectionDragArea>

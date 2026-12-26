@@ -1,3 +1,6 @@
+import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import type { Assignment, assignmentLane } from '@/web/orch-ui/phase2/assignment-dag'
 import React from 'react'
 import { Pin } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
@@ -84,3 +87,38 @@ function WorkspaceKanbanCard({
 }
 
 export default React.memo(WorkspaceKanbanCard)
+
+type Lane = ReturnType<typeof assignmentLane>
+
+export function WorkspaceKanbanAssignmentCard({ item, index, busy, destinations, onMove, onActivate, onDrag }: {
+  item: Assignment
+  index: number
+  busy: boolean
+  destinations: { id: Lane; label: string }[]
+  onMove: (lane: Lane) => void
+  onActivate: () => void
+  onDrag: (item?: Assignment) => void
+}) {
+  return (
+    <Card size="sm" data-workspace-board-card-id={item.id} data-workspace-board-card-index={index}
+      draggable={!busy} onDragStart={event => {
+        event.dataTransfer.effectAllowed = 'move'
+        event.dataTransfer.setData('text/plain', item.id)
+        onDrag(item)
+      }} onDragEnd={() => onDrag()}
+      className="mb-2 gap-1 rounded-lg px-2 hover:border-worktree-sidebar-ring">
+      <button type="button" className="grid gap-1 rounded text-left text-[13px] font-medium wrap-anywhere hover:underline"
+        onClick={onActivate}>
+        {item.title || item.id}
+        {item.description && <span className="line-clamp-2 text-xs font-normal text-muted-foreground">{item.description}</span>}
+        {item.assignees?.length ? <span className="text-xs text-muted-foreground">{item.assignees.join(', ')}</span> : null}
+      </button>
+      <div className="flex flex-wrap gap-1">
+        {destinations.map(({ id, label }) => (
+          <Button key={id} size="xs" variant="outline" disabled={busy}
+            aria-label={item.id + ' → ' + label} onClick={() => onMove(id)}>→ {label}</Button>
+        ))}
+      </div>
+    </Card>
+  )
+}

@@ -7,7 +7,10 @@ import {
   shouldShowMobileButton
 } from '@/components/sidebar/chrome/SidebarNav'
 import { isRailDestinationShown } from '@/components/app-rail/app-rail-destinations'
-import { WorkspaceBoardRailButton } from '@/components/app-rail/WorkspaceBoardRailButton'
+import {
+  OrchAssignmentBoardRailButton,
+  WorkspaceBoardRailButton
+} from '@/components/app-rail/WorkspaceBoardRailButton'
 import { RevealCurrentRailButton } from '@/components/app-rail/RevealCurrentRailButton'
 import { HelpMenuItems } from '@/components/sidebar/chrome/HelpMenuItems'
 import { AppRailAccountMenuContent } from '@/components/app-rail/AppRailAccountMenuContent'
@@ -120,7 +123,7 @@ describe('Package D — Shell Slimming, File Search, Composer, Settings/Updater 
     vi.restoreAllMocks()
   })
 
-  it('hides unused Orca destinations while keeping Artifacts visible and renaming Workspace Board -> Assignment Board', () => {
+  it('hides unused destinations, keeps Artifacts visible and separates Kanban from Assignment Board', () => {
     expect(shouldShowAutomationsButton({ showAutomationsButton: true })).toBe(false)
     expect(shouldShowMobileButton({ showMobileButton: true })).toBe(false)
     expect(shouldShowArtifactsButton({ showArtifactsButton: false })).toBe(true)
@@ -150,18 +153,26 @@ describe('Package D — Shell Slimming, File Search, Composer, Settings/Updater 
       threads: false
     })
 
-    // WorkspaceBoardRailButton labeled Assignment Board and routes to orch-view::board (#12)
+    const dispatch = vi.spyOn(window, 'dispatchEvent')
     const openTabSpy = vi
       .spyOn(orchTabActions, 'openOrchCenterViewTab')
       .mockImplementation(() => null)
     render(
       <TooltipProvider>
         <WorkspaceBoardRailButton tabStop />
+        <OrchAssignmentBoardRailButton tabStop={false} />
       </TooltipProvider>
     )
-    const boardBtn = screen.getByRole('button', { name: 'Assignment Board' })
-    fireEvent.click(boardBtn)
-    expect(openTabSpy).toHaveBeenCalledWith('board')
+    fireEvent.click(screen.getByRole('button', { name: 'Kanban' }))
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'orca:toggle-workspace-board' }))
+    expect(openTabSpy).not.toHaveBeenCalled()
+
+    dispatch.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Assignment Board' }))
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'orca:close-workspace-board' }))
+    expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'orca:toggle-workspace-board' }))
+    expect(openTabSpy).toHaveBeenCalledExactlyOnceWith('board')
+    expect(orchTabActions.buildOrchCenterViewEntityId(openTabSpy.mock.calls[0]![0])).toBe('orch-view::board')
 
     // Preserved items (#28, #32) remain exported components
     expect(typeof RevealCurrentRailButton).toBe('function')

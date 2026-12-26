@@ -26,7 +26,8 @@ import yaml
 from ..config import ConfigError
 from . import contracts as C, discussion, mirror, model_picker, skills, summarizer
 from . import recovery, routing, golden, labels, milestones, models, reminders, texts
-from .adapters.base import AdapterError, ProcessNotRunning, SteerRejected
+from .adapters.base import (AdapterError, ProcessNotRunning, SteerRejected,
+                            apply_permission_mode_options, normalize_permission_mode)
 from .adapters.agy import AgyAdapter
 from .adapters.claude import surviving_shell_jobs
 from .adapters.codex import CodexAdapter, codex_env
@@ -81,6 +82,7 @@ class Engine:
         self._awaiting_turn = set()
         self._last_jobs = {}
         self._closing_workers = set()
+        self._interrupted_closed_turns = set()
         self._opening = set()
         self._status_markdown = None
         self._starting = True
@@ -596,14 +598,40 @@ class Engine:
         if isinstance(ev, C.MirrorDeleteCandidate):
             return mirror.delete(snap, ev)
         if isinstance(ev, C.ConfigureRun):
+            norm_pm: Optional[str] = None
+            if ev.permission_mode is not None:
+                norm_pm = normalize_permission_mode(ev.permission_mode)
+            norm_cw: Optional[int] = None
+            if ev.context_window is not None:
+                if type(ev.context_window) is not int or ev.context_window < 0 or (0 < ev.context_window < 1000):
+                    raise ValueError("Invalid context_window")
+                norm_cw = ev.context_window
             patch = {k: getattr(ev, k) for k in ("delegated_review", "idle_compact_after",
                      "auto_compact_threshold_pct", "batch_window_s") if getattr(ev, k) is not None}
             for key, value in patch.items():
                 if key != "delegated_review" and (not math.isfinite(value) or value < 0 or
                         (key == "auto_compact_threshold_pct" and value > 100)):
                     raise ValueError(f"Invalid {key}")
+            if norm_cw is not None and not ev.agent:
+                patch["context_window"] = norm_cw
             options = {k: getattr(ev, k) for k in ("night", "milestone_mode") if getattr(ev, k) is not None}
-            self.store.configure(settings=replace(snap.settings, **patch), **options)
+            if patch or options:
+                self.store.configure(settings=replace(snap.settings, **patch), **options)
+            target_agent_id = ev.agent or (snap.manager.id if (norm_pm is not None and snap.manager) else "")
+            if target_agent_id:
+                target_agent = snap.agents.get(target_agent_id)
+                if not target_agent or not target_agent.is_open:
+                    raise ValueError("Choose an open agent")
+                agent_patch: Dict[str, Any] = {}
+                if norm_pm is not None:
+                    agent_patch["permission_mode"] = norm_pm
+                if norm_cw is not None and ev.agent:
+                    agent_patch["context_window"] = norm_cw
+                if agent_patch:
+                    prev_pm = target_agent.permission_mode
+                    self.store.set_agent(target_agent_id, **agent_patch)
+                    if norm_pm is not None and norm_pm != prev_pm and target_agent.proc:
+                        self._refresh_mcp.add(target_agent_id)
             return [ok]
         if isinstance(ev, C.PauseRun):
             if snap.paused:
@@ -757,6 +785,19 @@ class Engine:
             item.update(tool_id=event.tool_id, call=C.redact(event.call))
         self._append_live(event.agent, item)
 
+    @staticmethod
+    def _sender_attribution(snap: C.Snapshot, msg: C.Message):
+        if msg.sender == C.USER:
+            return "user", "user"
+        if msg.sender == C.ORCH:
+            if msg.trigger in (C.Trigger.USER_CHAT, C.Trigger.GATE_ANSWER):
+                return "user", "user"
+            return "orch", "system"
+        sender_agent = snap.agents.get(msg.sender)
+        if sender_agent is not None:
+            return snap.public_name(msg.sender), str(sender_agent.role)
+        return str(msg.sender or "orch"), "system"
+
     def _stream_event(self, snap, ev):
         """Record what actually entered a session, including mid-turn receipts."""
         name = ev.agent
@@ -789,8 +830,10 @@ class Engine:
                 if marker in body and body.endswith("\n</system-reminder>") and body != msg.body:
                     body, block = body.rsplit(marker, 1)
                     reminders = (C.redact(block.removesuffix("\n</system-reminder>")),)
+                sender_name, sender_role = self._sender_attribution(snap, msg)
                 emit(kind.INPUT, message_id=mid, text=C.redact(body), skills=tuple(msg.skills),
-                     reminders=reminders, delivery_target=msg.delivery_target, receipt=msg.receipt)
+                     reminders=reminders, delivery_target=msg.delivery_target, receipt=msg.receipt,
+                     sender=sender_name, sender_role=sender_role)
         elif isinstance(ev, C.Text):
             emit((kind.THINKING if ev.thinking else kind.TEXT) if ev.text else kind.RETRY,
                  text=C.redact(ev.text), block_id=ev.block_id)
@@ -1495,14 +1538,15 @@ class Engine:
         snap = self.store.snapshot()
         agent = snap.agents[name]
         resolved = self._resolved_choice(name, choice)
-        if agent.role == C.Role.FIXER:
-            options = dict(resolved.options)
-            if resolved.backend == "codex":
-                options.update(sandbox="danger-full-access", approval_policy="never")
-            elif resolved.backend == "agy":
-                options.update(dangerously_skip_permissions=True, sandbox=False)
-            elif resolved.backend in ("claude", "qoder", "qwen", "opencode"):
-                options.update(permission_mode="bypassPermissions")
+        options = dict(resolved.options)
+        if agent.permission_mode:
+            options = apply_permission_mode_options(resolved.backend, options, agent.permission_mode)
+        elif agent.role == C.Role.FIXER:
+            options = apply_permission_mode_options(resolved.backend, options, "bypassPermissions")
+        eff_cw = agent.context_window or snap.settings.context_window
+        if eff_cw > 0:
+            options["context_window"] = eff_cw
+        if options != resolved.options:
             resolved = replace(resolved, options=options)
         connection = {}
         if (snap.file_backed and run_dir == self.run_dir and
@@ -1584,16 +1628,31 @@ class Engine:
 
     def _reconcile_lifecycle(self) -> bool:
         changed = False
-        for agent in self.store.snapshot().agents.values():
+        snap = self.store.snapshot()
+        for agent in snap.agents.values():
             if agent.id not in self.adapters or agent.id in self._closing_workers:
                 continue
-            if agent.stopped_by_user or not agent.is_open and not self.store.snapshot().running_jobs(agent.id):
+            active_jobs = [j for j in snap.running_jobs(agent.id) if not j.stopped_by_user]
+            if agent.stopped_by_user or (not agent.is_open and not active_jobs):
                 self._closing_workers.add(agent.id)
                 try:
                     self._stop(agent.id)
                 finally:
                     self._closing_workers.discard(agent.id)
+                self._interrupted_closed_turns.discard(agent.id)
                 changed = True
+            elif not agent.is_open and active_jobs:
+                turn = snap.turns.get(agent.id)
+                adapter = self.adapters.get(agent.id)
+                if (turn and turn.status == C.TurnStatus.RUNNING and turn.cli_turn_id
+                        and adapter and adapter.caps.interrupts_turn
+                        and (agent.id, turn.id) not in self._interrupted_closed_turns):
+                    self._interrupted_closed_turns.add((agent.id, turn.id))
+                    try:
+                        adapter.interrupt_turn(turn.cli_turn_id)
+                        changed = True
+                    except Exception:
+                        pass
         return changed
 
     def _drain(self, name: str, adapter: C.Adapter, *, catching_up: bool = False, flush: bool = True) -> bool:
@@ -1611,10 +1670,22 @@ class Engine:
             except Exception as exc:
                 self._adapter_failed(name, exc, "events")
                 return True
-            if isinstance(ev, C.TurnEnded) and "context_usage_pct" not in ev.meta:
-                usage = getattr(adapter, "context_usage_pct", None)
-                if type(usage) in (int, float) and 0 <= usage <= 100:
-                    ev = replace(ev, meta={**ev.meta, "context_usage_pct": usage})
+            if isinstance(ev, C.TurnEnded):
+                meta_patch: Dict[str, Any] = {}
+                if "context_usage_pct" not in ev.meta:
+                    usage = getattr(adapter, "context_usage_pct", None)
+                    if type(usage) in (int, float) and 0 <= usage <= 100:
+                        meta_patch["context_usage_pct"] = usage
+                if "context_tokens_used" not in ev.meta:
+                    toks = getattr(adapter, "context_tokens_used", 0)
+                    if type(toks) is int and toks > 0:
+                        meta_patch["context_tokens_used"] = toks
+                if "context_window" not in ev.meta:
+                    cwin = getattr(adapter, "context_window", 0)
+                    if type(cwin) is int and cwin > 0:
+                        meta_patch["context_window"] = cwin
+                if meta_patch:
+                    ev = replace(ev, meta={**ev.meta, **meta_patch})
             if isinstance(ev, C.TurnEnded) and not catching_up and ev.status != C.TurnStatus.STOPPED:
                 if not self.store.handled(ev.key):
                     self._check_jobs(name, adapter, ev.key)

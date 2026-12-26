@@ -2,12 +2,16 @@ import { tabAgentLaunchOptionDisabled } from './tab-agent-launch-options'
 import { terminalPendingLabel } from '@/lib/agent-session/launch/new-tab/new-tab-agent-menu-model'
 import React, { useEffect, useRef, useState } from 'react'
 import {
+  Columns2,
   FilePlus,
   FileText,
   GitCompare,
   Globe,
+  Kanban,
   Loader2,
   MessageSquare,
+  Network,
+  ScrollText,
   Search,
   Smartphone,
   TabletSmartphone,
@@ -297,6 +301,14 @@ function getActionPresentation(
         <Smartphone className="size-3.5 shrink-0" aria-hidden="true" />
       ) : option.option.kind === 'choose-simulator-device' ? (
         <TabletSmartphone className="size-3.5 shrink-0" aria-hidden="true" />
+      ) : option.option.kind === 'orch-board' ? (
+        <Kanban className="size-3.5 shrink-0" aria-hidden="true" />
+      ) : option.option.kind === 'orch-rubrics' ? (
+        <Network className="size-3.5 shrink-0" aria-hidden="true" />
+      ) : option.option.kind === 'orch-mirror' ? (
+        <Columns2 className="size-3.5 shrink-0" aria-hidden="true" />
+      ) : option.option.kind === 'orch-log' ? (
+        <ScrollText className="size-3.5 shrink-0" aria-hidden="true" />
       ) : (
         <TerminalSquare className="size-3.5 shrink-0" aria-hidden="true" />
       )

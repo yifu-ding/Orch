@@ -1,7 +1,22 @@
 import { translate } from '@/i18n/i18n'
 import type { Translate } from '@/i18n/use-translate'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+
+function isOrchWebMode(): boolean {
+  return (
+    isWebClientLocation() ||
+    (typeof window !== 'undefined' &&
+      Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__))
+  )
+}
 
 export function getTabEntryOmniboxPlaceholder(t: Translate = translate): string {
+  if (isOrchWebMode()) {
+    return t(
+      'orch.tabBar.createEntry.placeholder',
+      'Search open tabs, files, views…'
+    )
+  }
   return t(
     'auto.components.tab.bar.TabBarCreateEntry.omniboxPlaceholderWithHistory',
     'Search open tabs, history, files, URLs, agents…'

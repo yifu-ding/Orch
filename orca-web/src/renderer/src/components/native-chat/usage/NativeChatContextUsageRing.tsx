@@ -1,14 +1,25 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Progress } from '@/components/ui/progress'
 import { useTranslate, type Translate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
+import { NativeChatViewTabContext } from '../pane/ownership/native-chat-view-memory'
+import { refreshOrchProjectState, useOrchHubStore } from '@/web/orch-bridge/orch-hub-store'
+import { sendOrchCommand } from '@/web/orch-bridge/orch-url'
 import {
   contextUsageRingReadout,
   formatContextTokenCount,
   keyContextUsageRows,
   type NativeChatContextUsageSummary
 } from '../../../../../shared/native-chat/native-chat-context-usage-summary'
+
+export type OrchContextUsageSummary = NativeChatContextUsageSummary & {
+  projectId?: string
+  agentId?: string
+  autoCompactThresholdPct?: number
+}
 
 const RING_SIZE = 16
 const RING_STROKE = 2
@@ -143,13 +154,264 @@ function ContextUsageRowList({
   )
 }
 
+const CONTEXT_WINDOW_PRESETS = [
+  { label: '128k', value: 128_000 },
+  { label: '200k', value: 200_000 },
+  { label: '400k', value: 400_000 },
+  { label: '1M', value: 1_000_000 }
+] as const
+
+function isOrchWebMode(): boolean {
+  if (typeof window === 'undefined') return false
+  const w = window as { __ORCH_WEB_SHELL__?: boolean; __ORCA_WEB_CLIENT__?: boolean }
+  return Boolean(w.__ORCH_WEB_SHELL__ || w.__ORCA_WEB_CLIENT__)
+}
+
+function OrchContextControlsSection({
+  usage,
+  onInteracting
+}: {
+  usage: OrchContextUsageSummary
+  onInteracting: () => void
+}): React.JSX.Element {
+  const conversation = useContext(NativeChatViewTabContext)?.conversation
+  const { activeProjectId, stateSnapshotsByProject } = useOrchHubStore()
+  const parsedConv = /(?:^|:)orch:([^:]+):([^:]+)$/.exec(conversation ?? '')
+  const projectId = usage.projectId || parsedConv?.[1] || activeProjectId
+  const agentId = usage.agentId || parsedConv?.[2] || 'manager'
+  const rawState = projectId ? stateSnapshotsByProject[projectId] : undefined
+  const rawSettings = (rawState?.settings ?? {}) as Record<string, unknown>
+  const rawAgents = (rawState?.agents ?? {}) as Record<string, Record<string, unknown>>
+  const rawAgent = rawAgents[agentId]
+
+  const serverThreshold =
+    typeof rawSettings.auto_compact_threshold_pct === 'number'
+      ? rawSettings.auto_compact_threshold_pct
+      : typeof usage.autoCompactThresholdPct === 'number'
+        ? usage.autoCompactThresholdPct
+        : 30
+  const serverWindow =
+    (typeof rawAgent?.context_window === 'number' && rawAgent.context_window > 0
+      ? rawAgent.context_window
+      : undefined) ??
+    (typeof rawSettings.context_window === 'number' && rawSettings.context_window > 0
+      ? rawSettings.context_window
+      : undefined) ??
+    usage.windowTokens ??
+    200_000
+
+  const [thresholdInput, setThresholdInput] = useState(String(serverThreshold))
+  const [windowInput, setWindowInput] = useState(String(serverWindow))
+  const [busyAction, setBusyAction] = useState<'threshold' | 'window' | 'compact' | null>(null)
+  const [feedback, setFeedback] = useState<string | null>(null)
+
+  useEffect(() => {
+    setThresholdInput(String(serverThreshold))
+  }, [serverThreshold])
+
+  useEffect(() => {
+    setWindowInput(String(serverWindow))
+  }, [serverWindow])
+
+  const commitThreshold = async (rawValue?: string): Promise<void> => {
+    const parsed = Number((rawValue ?? thresholdInput).trim())
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100 || busyAction) return
+    setBusyAction('threshold')
+    setFeedback(null)
+    try {
+      await sendOrchCommand(
+        'ConfigureRun',
+        { auto_compact_threshold_pct: Math.round(parsed) },
+        projectId
+      )
+      await refreshOrchProjectState(projectId)
+      setFeedback(`Auto-compact set to ${Math.round(parsed)}%`)
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusyAction(null)
+    }
+  }
+
+  const commitContextWindow = async (nextTokens?: number): Promise<void> => {
+    const parsed = nextTokens ?? Number(windowInput.trim())
+    if (!Number.isFinite(parsed) || parsed < 1000 || busyAction) return
+    const rounded = Math.round(parsed)
+    setWindowInput(String(rounded))
+    setBusyAction('window')
+    setFeedback(null)
+    try {
+      await sendOrchCommand(
+        'ConfigureRun',
+        { agent: agentId, context_window: rounded },
+        projectId
+      )
+      await refreshOrchProjectState(projectId)
+      setFeedback(`Context length set to ${formatContextTokenCount(rounded)}`)
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusyAction(null)
+    }
+  }
+
+  const handleCompactNow = async (): Promise<void> => {
+    if (busyAction) return
+    setBusyAction('compact')
+    setFeedback(null)
+    try {
+      await sendOrchCommand('CompactWorker', { agent: agentId }, projectId)
+      await refreshOrchProjectState(projectId)
+      setFeedback('Compaction requested')
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusyAction(null)
+    }
+  }
+
+  return (
+    <div
+      data-testid="orch-context-usage-controls"
+      className="mt-3 space-y-2.5 border-t border-border pt-3"
+      onPointerDown={onInteracting}
+      onFocusCapture={onInteracting}
+    >
+      <div className="space-y-1">
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <label
+            htmlFor="orch-context-threshold-field"
+            className="text-muted-foreground"
+          >
+            Auto-compact threshold (%)
+          </label>
+          <div className="flex items-center gap-1">
+            <Input
+              id="orch-context-threshold-field"
+              type="number"
+              min={0}
+              max={100}
+              density="compact"
+              aria-label="Auto-compact threshold (%)"
+              data-testid="orch-context-threshold-input"
+              className="h-6 w-16 px-1.5 text-right text-xs tabular-nums"
+              value={thresholdInput}
+              disabled={busyAction !== null}
+              onChange={(e) => setThresholdInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  void commitThreshold()
+                }
+              }}
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              data-testid="orch-context-threshold-apply"
+              disabled={busyAction !== null}
+              onClick={() => void commitThreshold()}
+            >
+              Set
+            </Button>
+          </div>
+        </div>
+      </div>
+
+      <div className="space-y-1">
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <label
+            htmlFor="orch-context-window-field"
+            className="text-muted-foreground"
+          >
+            Context length
+          </label>
+          <div className="flex items-center gap-1">
+            <Input
+              id="orch-context-window-field"
+              type="number"
+              min={1000}
+              step={1000}
+              density="compact"
+              aria-label="Context length"
+              data-testid="orch-context-window-input"
+              className="h-6 w-24 px-1.5 text-right text-xs tabular-nums"
+              value={windowInput}
+              disabled={busyAction !== null}
+              onChange={(e) => setWindowInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  void commitContextWindow()
+                }
+              }}
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              data-testid="orch-context-window-apply"
+              disabled={busyAction !== null}
+              onClick={() => void commitContextWindow()}
+            >
+              Set
+            </Button>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-1">
+          {CONTEXT_WINDOW_PRESETS.map((preset) => (
+            <Button
+              key={preset.value}
+              type="button"
+              variant={Number(windowInput) === preset.value ? 'secondary' : 'ghost-muted'}
+              size="xs"
+              data-testid={`orch-context-preset-${preset.label}`}
+              disabled={busyAction !== null}
+              className="h-5 px-1.5 text-[11px] tabular-nums"
+              onClick={() => void commitContextWindow(preset.value)}
+            >
+              {preset.label}
+            </Button>
+          ))}
+        </div>
+      </div>
+
+      <div className="flex items-center justify-between gap-2 pt-0.5">
+        {feedback ? (
+          <span
+            data-testid="orch-context-feedback"
+            className="min-w-0 truncate text-[11px] text-muted-foreground"
+          >
+            {feedback}
+          </span>
+        ) : (
+          <span />
+        )}
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          data-testid="orch-context-compact-now"
+          disabled={busyAction !== null}
+          onClick={() => void handleCompactNow()}
+        >
+          Compact Now
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 /** Composer ring for context-window usage; hover, click, tap, or Enter shows the provider's breakdown. */
 export function NativeChatContextUsageRing({
   usage
 }: {
-  usage: NativeChatContextUsageSummary
+  usage: OrchContextUsageSummary
 }): React.JSX.Element {
   const t = useTranslate()
+  const orchWeb = isOrchWebMode()
+  const [pinnedOpen, setPinnedOpen] = useState(false)
   const { filled, critical, tokens } = contextUsageRingReadout(usage)
   const percent = String(Math.round(usage.percentage * 10) / 10)
   const label = tokens
@@ -162,9 +424,18 @@ export function NativeChatContextUsageRing({
         percent
       })
   const { open, setOpen, setOpenAfterHover } = useContextCardOpen()
+  const handleOpenChange = useCallback(
+    (next: boolean) => {
+      if (!next) {
+        setPinnedOpen(false)
+      }
+      setOpen(next)
+    },
+    [setOpen]
+  )
   const rows = keyContextUsageRows(usage.rows)
   const counted = rows.filter(({ row }) => !row.deferred)
-  const deferred = rows.filter(({ row }) => row.deferred)
+  const deferred = rows.filter(({ row }) => !row.deferred ? false : true)
   return (
     <div
       className="flex"
@@ -175,18 +446,19 @@ export function NativeChatContextUsageRing({
         }
       }}
       onPointerLeave={(event) => {
-        if (event.pointerType === 'mouse') {
+        if (event.pointerType === 'mouse' && !pinnedOpen) {
           setOpenAfterHover(false)
         }
       }}
-      onContextMenu={() => setOpen(false)}
+      onContextMenu={() => handleOpenChange(false)}
     >
-      <Popover open={open} onOpenChange={setOpen}>
+      <Popover open={open} onOpenChange={handleOpenChange}>
         <PopoverTrigger asChild>
           <button
             type="button"
             aria-label={label}
             aria-expanded={open}
+            data-testid="orch-context-usage-ring-trigger"
             data-native-chat-context-usage={usage.percentage}
             data-native-chat-context-usage-estimated={usage.estimated ? 'true' : undefined}
             className={cn(
@@ -198,6 +470,7 @@ export function NativeChatContextUsageRing({
             onClick={(event) => {
               // Open, never toggle: a hover already opened it, and a click must not close it.
               event.preventDefault()
+              setPinnedOpen(true)
               setOpen(true)
             }}
           >
@@ -270,6 +543,12 @@ export function NativeChatContextUsageRing({
                   'Estimated from the last response.'
                 )}
               </p>
+            ) : null}
+            {orchWeb ? (
+              <OrchContextControlsSection
+                usage={usage}
+                onInteracting={() => setPinnedOpen(true)}
+              />
             ) : null}
           </div>
         </PopoverContent>

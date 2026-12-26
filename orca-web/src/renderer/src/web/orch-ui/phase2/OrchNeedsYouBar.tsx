@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Check, MessageSquare, SlidersHorizontal, Sparkles, X } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -116,6 +116,17 @@ function extractOpenDiscussion(
   return null
 }
 
+type GateDraftEntry = {
+  selectedOption?: number
+  freeText: string
+}
+
+const needsYouGateDrafts = new Map<string, GateDraftEntry>()
+
+function gateDraftKey(projectId: string, gateId: string): string {
+  return `${projectId}:${gateId}`
+}
+
 function NeedsYouGateCard({
   gate,
   projectId,
@@ -127,10 +138,25 @@ function NeedsYouGateCard({
   onOpenChat?: () => void
   onAnswered?: () => void
 }): React.JSX.Element {
-  const [selectedOption, setSelectedOption] = useState<number | undefined>(undefined)
-  const [freeText, setFreeText] = useState('')
+  const draftKey = gateDraftKey(projectId, gate.id)
+  const initialDraft = needsYouGateDrafts.get(draftKey)
+  const [selectedOption, setSelectedOption] = useState<number | undefined>(
+    initialDraft?.selectedOption
+  )
+  const [freeText, setFreeText] = useState(initialDraft?.freeText ?? '')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  const persistDraft = useCallback(
+    (nextOpt: number | undefined, nextText: string) => {
+      if (nextOpt === undefined && !nextText) {
+        needsYouGateDrafts.delete(draftKey)
+      } else {
+        needsYouGateDrafts.set(draftKey, { selectedOption: nextOpt, freeText: nextText })
+      }
+    },
+    [draftKey]
+  )
 
   const submitAnswer = useCallback(
     async (discuss = false) => {
@@ -153,6 +179,7 @@ function NeedsYouGateCard({
           },
           projectId
         )
+        needsYouGateDrafts.delete(draftKey)
         markOrchGatesOptimisticallyClosed(projectId, [gate.id])
         if (discuss) {
           clearOrchDiscussionOptimisticOverride(projectId, gate.agent)
@@ -171,7 +198,7 @@ function NeedsYouGateCard({
         setBusy(false)
       }
     },
-    [busy, freeText, selectedOption, gate.id, projectId, onOpenChat, onAnswered]
+    [busy, freeText, selectedOption, gate.id, gate.agent, draftKey, projectId, onOpenChat, onAnswered]
   )
 
   return (
@@ -212,6 +239,7 @@ function NeedsYouGateCard({
               if (Number.isInteger(parsedIdx)) {
                 setSelectedOption(parsedIdx)
                 setFreeText('')
+                persistDraft(parsedIdx, '')
               }
             }}
             className="gap-1.5"
@@ -254,9 +282,13 @@ function NeedsYouGateCard({
           value={freeText}
           disabled={busy}
           onChange={(e) => {
-            setFreeText(e.target.value)
-            if (e.target.value.length > 0) {
+            const nextVal = e.target.value
+            setFreeText(nextVal)
+            if (nextVal.length > 0) {
               setSelectedOption(undefined)
+              persistDraft(undefined, nextVal)
+            } else {
+              persistDraft(selectedOption, nextVal)
             }
           }}
           onKeyDown={(e) => {
@@ -308,9 +340,17 @@ export function OrchNeedsYouBar({
   onOpenAgentChat,
   onOpenInspector
 }: OrchNeedsYouBarProps): React.JSX.Element | null {
-  const { activeProjectId, stateSnapshotsByProject } = useOrchHubStore()
+  const { activeProjectId, loading, stateSnapshotsByProject } = useOrchHubStore()
   const pid = projectId ?? activeProjectId
-  const snap = (pid ? stateSnapshotsByProject[pid] : undefined) ?? {}
+  const rawSnap = pid ? stateSnapshotsByProject[pid] : undefined
+  const lastValidSnapRef = useRef<{ pid: string; snap: Record<string, unknown> } | null>(null)
+  if (pid && rawSnap && isRecord(rawSnap)) {
+    lastValidSnapRef.current = { pid, snap: rawSnap }
+  }
+  const snap =
+    rawSnap ??
+    (loading && lastValidSnapRef.current?.pid === pid ? lastValidSnapRef.current.snap : undefined) ??
+    {}
   const optimistic = useOrchOptimisticGateState(pid)
 
   const [open, setOpen] = useState(false)

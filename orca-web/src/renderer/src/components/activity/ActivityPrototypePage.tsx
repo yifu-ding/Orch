@@ -30,8 +30,27 @@ import {
   selectWorktreesByRepo
 } from '@/store/workspaces/catalog/workspace-record-fields'
 import { appStoreActions } from '@/store/actions'
+import { isOrchWebMode } from './inbox/orch-activity-notifications'
+import { OrchActivityInbox } from './inbox/OrchActivityInbox'
+
+function OrchActivityPrototypePage(): React.JSX.Element {
+  const readFilter = useAppStoreKey('agentsReadFilter')
+  const setReadFilter = appStoreActions.setAgentsReadFilter
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-background pb-3">
+      <OrchActivityInbox fullPage readFilter={readFilter} setReadFilter={setReadFilter} />
+    </div>
+  )
+}
 
 export default function ActivityPrototypePage(): React.JSX.Element {
+  if (isOrchWebMode()) {
+    return <OrchActivityPrototypePage />
+  }
+  return <NativeActivityPrototypePage />
+}
+
+function NativeActivityPrototypePage(): React.JSX.Element {
   const [query, setQuery] = useState('')
   const activityFilterInputRef = useRef<HTMLInputElement | null>(null)
   // Auto-acknowledge each selected thread turn once.

@@ -82,7 +82,6 @@ function WorkspaceKanbanStatusLane({
   const t = useTranslate()
   useUiLanguageRevision()
   const laneScrollRef = useRef<HTMLDivElement | null>(null)
-  const meta = getWorkspaceStatusVisualMeta(status, t)
   const statusLabel = translateWorkspaceBoardStatusLabel(status, t)
   const isHostManaged = useAppStoreKey(
     'workspaceStatuses',
@@ -123,6 +122,106 @@ function WorkspaceKanbanStatusLane({
     </Button>
   )
 
+  return (
+    <WorkspaceKanbanLaneFrame
+      status={status} statusLabel={statusLabel} laneFullIdsAttribute={laneFullIdsAttribute}
+      count={isFiltered ? `${items.length} / ${laneTotalCount}` : items.length}
+      columnWidth={columnWidth} isResizingColumn={isResizingColumn} isDragTarget={isDragTarget}
+      onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}
+      onColumnResizeStart={onColumnResizeStart} onColumnResizeKeyDown={onColumnResizeKeyDown}
+      laneScrollRef={laneScrollRef}
+      tools={<>
+        {isHostManaged ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span
+                role="img"
+                aria-label={hostManagedLabel}
+                tabIndex={0}
+                className="shrink-0 rounded-sm text-muted-foreground focus-visible:outline-1 focus-visible:outline-ring"
+              >
+                <Lock aria-hidden="true" className="size-3.5" />
+              </span>
+            </TooltipTrigger>
+            <TooltipContent side="bottom" sideOffset={6}>
+              {hostManagedLabel}
+            </TooltipContent>
+          </Tooltip>
+        ) : null}
+        <Tooltip>
+          <TooltipTrigger asChild>{createButton}</TooltipTrigger>
+          <TooltipContent side="bottom" sideOffset={6}>
+            {createTooltip}
+          </TooltipContent>
+        </Tooltip>
+      </>}
+    >
+        {items.length > 0 ? (
+          renderCards ? (
+            <WorkspaceKanbanLaneCardList
+              items={items}
+              repoMap={repoMap}
+              activeWorktreeIdentity={activeWorktreeIdentity}
+              scrollRef={laneScrollRef}
+              selectedWorktreeIds={selectedWorktreeIds}
+              selectedWorktrees={selectedWorktrees}
+              nativeDragEnabled={nativeDragEnabled}
+              onActivate={onActivate}
+              onSelectionGesture={onSelectionGesture}
+              onContextMenuSelect={onContextMenuSelect}
+              onAssignWorkspaceStatus={onAssignWorkspaceStatus}
+            />
+          ) : null
+        ) : (
+          <div className="flex h-20 items-center justify-center rounded-md border border-dashed border-border/70 text-[11px] text-muted-foreground">
+            {isFiltered
+              ? t('auto.components.sidebar.WorkspaceKanbanStatusLane.2df01a03ff', 'No matches')
+              : t('auto.components.sidebar.WorkspaceKanbanStatusLane.8ad104642b', 'Empty')}
+          </div>
+        )}
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              className={cn(
+                'mt-2 h-7 w-full can-hover:opacity-0 transition-opacity',
+                'group-hover/lane:opacity-100 group-focus-within/lane:opacity-100'
+              )}
+              aria-label={createTooltip}
+              onClick={() => onCreateWorktree(status.id)}
+            >
+              <Plus className="size-3.5" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="top" sideOffset={6}>
+            {createTooltip}
+          </TooltipContent>
+        </Tooltip>
+    </WorkspaceKanbanLaneFrame>
+  )
+}
+
+type LaneFrameProps = Pick<WorkspaceKanbanStatusLaneProps,
+  'status' | 'columnWidth' | 'isResizingColumn' | 'isDragTarget' | 'onDragOver' |
+  'onDragLeave' | 'onDrop' | 'onColumnResizeStart' | 'onColumnResizeKeyDown'> & {
+  statusLabel: string
+  count: React.ReactNode
+  tools?: React.ReactNode
+  laneFullIdsAttribute?: string
+  laneScrollRef?: React.RefObject<HTMLDivElement | null>
+  children: React.ReactNode
+}
+
+// The native lane owns scrolling, resizing, status visuals and drop targets for both data sources.
+export function WorkspaceKanbanLaneFrame({
+  status, statusLabel, count, tools, laneFullIdsAttribute, laneScrollRef, columnWidth,
+  isResizingColumn, isDragTarget, onDragOver, onDragLeave, onDrop, onColumnResizeStart,
+  onColumnResizeKeyDown, children
+}: LaneFrameProps) {
+  const t = useTranslate()
+  const meta = getWorkspaceStatusVisualMeta(status, t)
   return (
     <section
       data-workspace-status-drop-target=""
@@ -184,32 +283,10 @@ function WorkspaceKanbanStatusLane({
             {statusLabel}
           </div>
           <div className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[9px] font-medium leading-none text-muted-foreground">
-            {isFiltered ? `${items.length} / ${laneTotalCount}` : items.length}
+            {count}
           </div>
         </div>
-        {isHostManaged ? (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <span
-                role="img"
-                aria-label={hostManagedLabel}
-                tabIndex={0}
-                className="shrink-0 rounded-sm text-muted-foreground focus-visible:outline-1 focus-visible:outline-ring"
-              >
-                <Lock aria-hidden="true" className="size-3.5" />
-              </span>
-            </TooltipTrigger>
-            <TooltipContent side="bottom" sideOffset={6}>
-              {hostManagedLabel}
-            </TooltipContent>
-          </Tooltip>
-        ) : null}
-        <Tooltip>
-          <TooltipTrigger asChild>{createButton}</TooltipTrigger>
-          <TooltipContent side="bottom" sideOffset={6}>
-            {createTooltip}
-          </TooltipContent>
-        </Tooltip>
+        {tools}
       </div>
 
       <div
@@ -217,49 +294,7 @@ function WorkspaceKanbanStatusLane({
         data-workspace-board-lane-scroll=""
         className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-1.5 py-2 scrollbar-sleek"
       >
-        {items.length > 0 ? (
-          renderCards ? (
-            <WorkspaceKanbanLaneCardList
-              items={items}
-              repoMap={repoMap}
-              activeWorktreeIdentity={activeWorktreeIdentity}
-              scrollRef={laneScrollRef}
-              selectedWorktreeIds={selectedWorktreeIds}
-              selectedWorktrees={selectedWorktrees}
-              nativeDragEnabled={nativeDragEnabled}
-              onActivate={onActivate}
-              onSelectionGesture={onSelectionGesture}
-              onContextMenuSelect={onContextMenuSelect}
-              onAssignWorkspaceStatus={onAssignWorkspaceStatus}
-            />
-          ) : null
-        ) : (
-          <div className="flex h-20 items-center justify-center rounded-md border border-dashed border-border/70 text-[11px] text-muted-foreground">
-            {isFiltered
-              ? t('auto.components.sidebar.WorkspaceKanbanStatusLane.2df01a03ff', 'No matches')
-              : t('auto.components.sidebar.WorkspaceKanbanStatusLane.8ad104642b', 'Empty')}
-          </div>
-        )}
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              variant="secondary"
-              size="xs"
-              className={cn(
-                'mt-2 h-7 w-full can-hover:opacity-0 transition-opacity',
-                'group-hover/lane:opacity-100 group-focus-within/lane:opacity-100'
-              )}
-              aria-label={createTooltip}
-              onClick={() => onCreateWorktree(status.id)}
-            >
-              <Plus className="size-3.5" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="top" sideOffset={6}>
-            {createTooltip}
-          </TooltipContent>
-        </Tooltip>
+        {children}
       </div>
     </section>
   )
