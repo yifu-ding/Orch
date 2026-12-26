@@ -1,0 +1,71 @@
+/* Ported and adapted from stablyai/orca src/renderer/src/assets/terminal.css (MIT). */
+
+:root {
+  --terminal-pane-title-on-dark-fg: rgb(255 255 255 / 0.62);
+  --terminal-pane-title-on-dark-active-fg: rgb(255 255 255 / 0.86);
+  --terminal-pane-title-on-dark-button-fg: rgb(255 255 255 / 0.62);
+  --terminal-pane-title-on-dark-button-hover-fg: rgb(255 255 255 / 0.96);
+  --terminal-pane-title-on-dark-border: rgb(255 255 255 / 0.1);
+  --orca-pane-surface: #111316;
+}
+
+.terminal-pane-frame {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  background: var(--orca-pane-surface);
+  color: var(--terminal-pane-title-on-dark-fg);
+  overflow: hidden;
+}
+
+.terminal-pane-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 34px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--terminal-pane-title-on-dark-border);
+  background: #16181d;
+  font-family: var(--font-sans);
+  font-size: var(--text-2xs, 11px);
+  font-weight: 500;
+  color: var(--terminal-pane-title-on-dark-active-fg);
+}
+
+.terminal-keybar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--terminal-pane-title-on-dark-border);
+  background: #14161a;
+  overflow-x: auto;
+}
+
+.terminal-keybar [data-slot='button'] {
+  color: rgb(255 255 255 / 0.78);
+  border-color: rgb(255 255 255 / 0.14);
+  background: rgb(255 255 255 / 0.05);
+}
+
+.terminal-keybar [data-slot='button']:hover:not(:disabled) {
+  color: #ffffff;
+  background: rgb(255 255 255 / 0.13);
+}
+
+.terminal-keybar [data-slot='button'][aria-pressed='true'] {
+  color: #092218;
+  background: #7fdcb4;
+  border-color: #7fdcb4;
+}
+
+.terminalHost {
+  flex: 1;
+  min-height: 120px;
+  overflow: hidden;
+  background: var(--orca-pane-surface);
+  padding: 6px 8px;
+  contain: paint;
+}

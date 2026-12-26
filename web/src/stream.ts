@@ -144,7 +144,8 @@ export function connect(run: string, storage: Storage, paint: (state: State) => 
   function open() {
     clearTimeout(timer)
     socket?.close()
-    const url = new URL('/api/ws', location.href)
+    const base = location.pathname.replace(/[^/]*$/, '')
+    const url = new URL((base.endsWith('/') ? base : base + '/') + 'api/ws', location.href)
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
     const ws = socket = new WebSocket(url)
     ws.onopen = () => {

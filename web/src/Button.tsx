@@ -1,17 +1,49 @@
-import * as Tooltip from '@radix-ui/react-tooltip'
 import type { LucideIcon } from 'lucide-react'
+import { UiButton, type ButtonSize, type ButtonVariant } from './components/ui/button'
+import { Tooltip, TooltipContent, TooltipTrigger } from './components/ui/tooltip'
 
-type Props = { label: string; onClick(): void; active?: boolean; disabled?: boolean } &
-  ({ word: string; icon?: never } | { word?: never; icon: LucideIcon })
+type Props = {
+  label: string
+  onClick(): void
+  active?: boolean
+  disabled?: boolean
+  variant?: ButtonVariant
+  size?: ButtonSize
+  className?: string
+} & ({ word: string; icon?: never } | { word?: never; icon: LucideIcon })
 
-export function Button({ label, word, icon: Icon, onClick, active, disabled }: Props) {
+export function Button({
+  label,
+  word,
+  icon: Icon,
+  onClick,
+  active,
+  disabled,
+  variant,
+  size,
+  className
+}: Props) {
   if (!Icon && !/^[a-z]+$/i.test(word ?? '')) throw Error('Use one word or icon')
-  return <Tooltip.Root>
-    <Tooltip.Trigger asChild>
-      <button type="button" disabled={disabled} title={label} aria-label={label} aria-pressed={active} onClick={onClick}>
-        {Icon ? <Icon size={18} aria-hidden /> : word}
-      </button>
-    </Tooltip.Trigger>
-    <Tooltip.Portal><Tooltip.Content sideOffset={6} className="tooltip">{label}</Tooltip.Content></Tooltip.Portal>
-  </Tooltip.Root>
+  const resolvedVariant = variant ?? (active ? 'strip-pill' : Icon ? 'ghost-muted' : 'outline')
+  const resolvedSize = size ?? (Icon ? 'icon-toolbar' : 'toolbar')
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <UiButton
+          variant={resolvedVariant}
+          size={resolvedSize}
+          disabled={disabled}
+          aria-label={label}
+          aria-pressed={active}
+          className={className}
+          onClick={onClick}
+        >
+          {Icon ? <Icon className="size-3.5" aria-hidden="true" /> : word}
+        </UiButton>
+      </TooltipTrigger>
+      <TooltipContent side="top" sideOffset={5}>
+        {label}
+      </TooltipContent>
+    </Tooltip>
+  )
 }

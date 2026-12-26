@@ -4,6 +4,7 @@ import {loadDraft, saveDraft} from './persistence'
 
 export type Choice = {id?:string; model_id?:string; backend:string; model:string; effort:string}
 export type Agent = Partial<Status> & {
+  lifecycle?:string; mirror_group?:string
   id:string; role:string; choice?:Choice; choices?:Choice[]; tier?:string; detached?:boolean
   worker_only?:boolean; skills?:string[]; unresolved_skills?:string[]; jobs?:string[]
   caps?:{inserts_while_writing?:boolean}; cancel_turn?:string; cancel_unavailable?:string
@@ -21,13 +22,14 @@ export type Rubric = {assignment_id:string; active_version:number; pending_versi
     reason:string; approved_by?:string; base_version:number}[]
   verdicts?:{rubric_version:number; node_id:string; verdict:string; critic:string; detail:string}[]}
 export type Snapshot = {run:{id:string;project?:string;run_dir?:string}; agents:Record<string,Agent>
+  mirror_groups?:Record<string,MirrorGroup>
   rev?:number; paused?:boolean; settings?:{night?:boolean;delegated_review?:boolean}
   turns?:Record<string,{started:number;reply?:{split_summary?:{phrase:string}}}>
   gates?:Record<string,Gate>; discussions?:Record<string,{phase:string;question_ids?:string[]}>
   jobs?:Record<string,{command:string;agent:string;ended?:number}>
   work_board?:BoardData; rubrics?:Record<string,Rubric>; milestone_mode?:string; milestones_error?:string
   milestones?:{id:string;title:string;status:string;summary:string}[]; golden?:{path:string};task_board?:{path:string}}
-export type Result = {ok:boolean; shown?:string; data?:{receipt?:string;delivery_target?:string}}
+export type Result = {ok:boolean; shown?:string; data?:{mirror_id?:string;worker_ids?:string[];receipt?:string;delivery_target?:string}}
 export class ApiError extends Error {
   status:number
   detail:Record<string,string>
@@ -37,8 +39,12 @@ export class ApiError extends Error {
     this.detail=detail
   }
 }
+export function apiUrl(path:string):string {
+  const base=typeof location!=='undefined'?location.pathname.replace(/[^/]*$/,''):'/'
+  return (base.endsWith('/')?base:base+'/')+'api/'+path.replace(/^\/+/,'')
+}
 export async function api<T>(path:string, body?:object, method=body?'POST':'GET'):Promise<T> {
-  const response=await fetch('/api/'+path,{method,headers:body?{'Content-Type':'application/json'}:undefined,
+  const response=await fetch(apiUrl(path),{method,headers:body?{'Content-Type':'application/json'}:undefined,
     body:body && JSON.stringify(body),cache:'no-store'})
   const data=response.status===204?{}:await response.json()
   if (!response.ok || data?.ok===false) throw new ApiError(response.status,data)
@@ -85,3 +91,19 @@ export function useDraft<T>(key:string, initial:T){
 export const activeCards=(s:Snapshot)=>Object.values(s.work_board?.items??{}).filter(a=>a.status!=='dropped').sort((a,b)=>a.order-b.order)
 export const questions=(s:Snapshot)=>Object.values(s.gates??{}).filter(g=>g.kind==='question'&&!g.closed&&
   !g.resolution&&g.answerer!=='manager' && (s.agents[g.agent]?.role==='manager'||g.agent==='manager'))
+
+export type MirrorCandidate = {
+  worker_id:string; critic_id:string; model:string; effort:string
+  branch:string; worktree:string; worktree_rel:string; base_commit:string; head_commit:string
+  changed_files:string[]; diff_stat:string; worker_output:string; critic_output:string
+  status:'armed'|'running'|'reviewing'|'completed'|'failed'|'selected'|'retired'|'deleted'
+  started_at:number; completed_at:number; deleted_at:number
+}
+export type MirrorGroup = {
+  id:string; base_worker:string; assignment_id:string; task_ref:string
+  worker_ids:string[]; critic_ids:string[]; review_enabled:boolean
+  status:'armed'|'running'|'awaiting_selection'|'selected'|'cancelled'
+  rounds_remaining:number; instruction:string; critic_instructions:string
+  candidates:Record<string,MirrorCandidate>; winner_id:string; selection_reason:string; selected_by:string
+  created_at:number; started_at:number; completed_at:number; selected_at:number
+}

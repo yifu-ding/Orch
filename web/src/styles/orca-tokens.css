@@ -1,0 +1,423 @@
+/* Ported and adapted from stablyai/orca src/renderer/src/assets/main.css (MIT). */
+
+@font-face {
+  font-family: 'Geist';
+  src: url('../fonts/Geist-Variable.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light;
+  --pill-height: 26px;
+  --pane-card-header-height: 28px;
+  --app-header-height: 44px;
+  --shell-card-radius: var(--radius-md);
+  --shell-card-inset: 6px;
+  --app-font-family: 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-sans: var(--app-font-family);
+  --font-mono:
+    'SF Mono', SFMono-Regular, 'Cascadia Mono', 'Cascadia Code', Menlo, Consolas, 'Liberation Mono',
+    ui-monospace, monospace;
+  --radius: 0.625rem;
+  --markdown-reading-measure-em: 60;
+  --chat-content-max-width: 46rem;
+
+  /* Neutral monochrome light surface hierarchy */
+  --background: #ffffff;
+  --editor-surface: #ffffff;
+  --foreground: #0a0a0a;
+  --card: #ffffff;
+  --card-foreground: #0a0a0a;
+  --popover: #ffffff;
+  --popover-foreground: #0a0a0a;
+  --floating-surface: rgba(255, 255, 255, 0.94);
+  --dialog-surface: #ffffff;
+  --panel-surface: #ffffff;
+  --floating-border-default: rgb(0 0 0 / 0.12);
+  --panel-border-default: rgb(0 0 0 / 0.16);
+  --menu-border-default: rgb(0 0 0 / 0.08);
+  --menu-separator-default: rgb(0 0 0 / 0.07);
+
+  --primary: #171717;
+  --primary-foreground: #fafafa;
+  --secondary: #f4f4f5;
+  --secondary-foreground: #171717;
+  --muted: #f4f4f5;
+  --muted-foreground: #68686e;
+  --quiet-banner-surface: color-mix(in srgb, var(--muted) 72%, transparent);
+  --accent: #f4f4f5;
+  --accent-foreground: #171717;
+  --border: #e5e5e7;
+  --input: #e2e2e5;
+  --ring: #a1a1aa;
+
+  /* Sidebar & shell frame */
+  --worktree-sidebar: #f5f5f6;
+  --worktree-sidebar-foreground: #0a0a0a;
+  --worktree-sidebar-accent: #ebebed;
+  --worktree-sidebar-accent-foreground: #171717;
+  --worktree-sidebar-border: #e4e4e7;
+  --worktree-sidebar-section-divider: #d4d4d8;
+  --worktree-sidebar-ring: #a1a1aa;
+  --sidebar: #fafafa;
+  --sidebar-foreground: #0a0a0a;
+  --sidebar-primary: #171717;
+  --sidebar-primary-foreground: #fafafa;
+  --sidebar-accent: #f0f0f2;
+  --sidebar-accent-foreground: #171717;
+  --sidebar-border: #e4e4e7;
+  --sidebar-ring: #a1a1aa;
+  --shell-frame: var(--worktree-sidebar);
+
+  /* Pill tabs */
+  --tab-contrast-mix: 11%;
+  --tab-active-base: var(--background);
+  --tab-active: color-mix(in srgb, var(--foreground) var(--tab-contrast-mix), var(--tab-active-base));
+  --pill-hover-mix: 5%;
+  --tab-strip-divider: var(--worktree-sidebar-border);
+
+  /* Orch brand accent & 4 role pips */
+  --orch-brand: #0f7a55;
+  --orch-brand-foreground: #ffffff;
+  --orch-brand-surface: color-mix(in srgb, var(--orch-brand) 10%, transparent);
+  --orch-brand-border: color-mix(in srgb, var(--orch-brand) 26%, transparent);
+  --role-manager: #0f7a55;
+  --role-worker: #2563eb;
+  --role-critic: #7c3aed;
+  --role-monitor: #d97706;
+
+  /* Semantic state & agent status tokens */
+  --destructive: #dc2626;
+  --destructive-foreground: #ffffff;
+  --status-success: #147638;
+  --status-success-background: color-mix(in srgb, var(--status-success) 10%, transparent);
+  --status-success-border: color-mix(in srgb, var(--status-success) 25%, transparent);
+  --status-warning: #ca8a04;
+  --status-warning-text: color-mix(in srgb, var(--status-warning) 72%, var(--foreground));
+  --status-warning-background: color-mix(in srgb, var(--status-warning) 11%, transparent);
+  --status-warning-border: color-mix(in srgb, var(--status-warning) 26%, transparent);
+  --status-warning-foreground: color-mix(in srgb, var(--status-warning) 72%, var(--foreground));
+  --callout-note: #0969da;
+  --callout-important: #8250df;
+  --unread: #2563eb;
+  --agent-question: #ea580c;
+  --agent-question-text: #c2410c;
+  --agent-working: #eab308;
+  --agent-working-text: #b45309;
+
+  /* Git & diff decoration tokens */
+  --git-decoration-added: #16793b;
+  --git-decoration-modified: #895503;
+  --git-decoration-deleted: #b91c1c;
+  --diff-added: var(--git-decoration-added);
+  --diff-removed: var(--git-decoration-deleted);
+  --diff-added-background: color-mix(in srgb, var(--diff-added) 11%, transparent);
+  --diff-added-gutter: color-mix(in srgb, var(--diff-added) 22%, transparent);
+  --diff-removed-background: color-mix(in srgb, var(--diff-removed) 10%, transparent);
+  --diff-removed-gutter: color-mix(in srgb, var(--diff-removed) 20%, transparent);
+
+  /* Native chat mix ratios */
+  --chat-canvas-mix: 0%;
+  --chat-foreground-mix: 90%;
+  --chat-strong-mix: 98%;
+  --chat-faint-mix: 100%;
+  --chat-hint-mix: 72%;
+  --chat-user-mix: 4.5%;
+  --chat-user-border-mix: 8%;
+  --chat-code-mix: 2.5%;
+  --chat-code-base: var(--chat-canvas);
+  --chat-inline-code-mix: 4.5%;
+  --chat-inline-code-base: var(--chat-canvas);
+  --chat-inline-code-border-mix: 9%;
+  --chat-composer-mix: 0%;
+  --chat-composer-base: var(--card);
+  --chat-composer-border-mix: 13%;
+  --question-card-border-mix: 14%;
+  --question-option-border-mix: 16%;
+
+  /* Notice & media stage tokens */
+  --notice-surface: var(--popover);
+  --notice-border: color-mix(in srgb, var(--popover-foreground) 18%, transparent);
+  --notice-shadow: 0 16px 40px -8px rgb(0 0 0 / 0.22), 0 3px 8px rgb(0 0 0 / 0.1);
+  --media-scrim: rgb(242 242 245 / 0.72);
+  --media-canvas: #f4f4f6;
+  --media-canvas-foreground: #0a0a0a;
+  --media-surface: rgb(255 255 255 / 0.9);
+  --media-surface-hover: rgb(240 240 244 / 0.96);
+  --media-surface-border: rgb(0 0 0 / 0.11);
+  --media-note: #2f5bd3;
+  --media-note-hover: #244bb5;
+  --media-note-foreground: #ffffff;
+  --media-note-ring: #1d4ed8;
+  --text-link: #0969da;
+}
+
+.dark {
+  color-scheme: dark;
+  --background: #0c0c0e;
+  --editor-surface: #141417;
+  --foreground: #f0f0f2;
+  --card: #161619;
+  --card-foreground: #f0f0f2;
+  --popover: #18181b;
+  --popover-foreground: #f0f0f2;
+  --floating-surface: rgba(24, 24, 27, 0.95);
+  --dialog-surface: #18181b;
+  --panel-surface: #1c1c20;
+  --floating-border-default: rgb(255 255 255 / 0.13);
+  --panel-border-default: rgb(255 255 255 / 0.18);
+  --menu-border-default: rgb(255 255 255 / 0.09);
+  --menu-separator-default: rgb(255 255 255 / 0.09);
+
+  --primary: #e5e5e7;
+  --primary-foreground: #141416;
+  --secondary: #252529;
+  --secondary-foreground: #f0f0f2;
+  --muted: #232327;
+  --muted-foreground: #a3a3ab;
+  --quiet-banner-surface: color-mix(in srgb, var(--muted) 42%, var(--background));
+  --accent: #2c2c31;
+  --accent-foreground: #f0f0f2;
+  --border: rgb(255 255 255 / 0.09);
+  --input: rgb(255 255 255 / 0.14);
+  --ring: #71717a;
+
+  --worktree-sidebar: #131316;
+  --worktree-sidebar-foreground: #f0f0f2;
+  --worktree-sidebar-accent: #202025;
+  --worktree-sidebar-accent-foreground: #f0f0f2;
+  --worktree-sidebar-border: rgb(255 255 255 / 0.08);
+  --worktree-sidebar-section-divider: rgb(255 255 255 / 0.13);
+  --worktree-sidebar-ring: #71717a;
+  --sidebar: #141417;
+  --sidebar-foreground: #f0f0f2;
+  --sidebar-primary: #e5e5e7;
+  --sidebar-primary-foreground: #141416;
+  --sidebar-accent: #222227;
+  --sidebar-accent-foreground: #f0f0f2;
+  --sidebar-border: rgb(255 255 255 / 0.08);
+  --sidebar-ring: #71717a;
+  --shell-frame: var(--worktree-sidebar);
+
+  --tab-contrast-mix: 16%;
+  --pill-hover-mix: 7%;
+  --tab-strip-divider: rgb(255 255 255 / 0.14);
+
+  --orch-brand: #7fdcb4;
+  --orch-brand-foreground: #092218;
+  --orch-brand-surface: color-mix(in srgb, var(--orch-brand) 13%, transparent);
+  --orch-brand-border: color-mix(in srgb, var(--orch-brand) 30%, transparent);
+  --role-manager: #7fdcb4;
+  --role-worker: #60a5fa;
+  --role-critic: #c084fc;
+  --role-monitor: #fbbf24;
+
+  --destructive: #f87171;
+  --destructive-foreground: #3b0808;
+  --status-success: #86efac;
+  --status-warning: #eab308;
+  --status-warning-text: #facc15;
+  --callout-note: #58a6ff;
+  --callout-important: #c084fc;
+  --unread: #60a5fa;
+  --agent-question: #fb923c;
+  --agent-question-text: #fdba74;
+  --agent-working: #facc15;
+  --agent-working-text: #fde047;
+
+  --git-decoration-added: #6ee7b7;
+  --git-decoration-modified: #fcd34d;
+  --git-decoration-deleted: #f87171;
+  --diff-added: var(--git-decoration-added);
+  --diff-removed: var(--git-decoration-deleted);
+  --diff-added-background: color-mix(in srgb, var(--diff-added) 14%, transparent);
+  --diff-added-gutter: color-mix(in srgb, var(--diff-added) 26%, transparent);
+  --diff-removed-background: color-mix(in srgb, var(--diff-removed) 15%, transparent);
+  --diff-removed-gutter: color-mix(in srgb, var(--diff-removed) 28%, transparent);
+
+  --chat-canvas-mix: 2%;
+  --chat-faint-mix: 86%;
+  --chat-user-mix: 7%;
+  --chat-user-border-mix: 8%;
+  --chat-code-mix: 4.5%;
+  --chat-code-base: var(--background);
+  --chat-inline-code-mix: 7%;
+  --chat-inline-code-base: var(--background);
+  --chat-composer-mix: 4%;
+  --chat-composer-base: var(--card);
+  --chat-composer-border-mix: 11%;
+
+  --notice-surface: color-mix(in srgb, var(--foreground) 12%, var(--popover));
+  --notice-border: color-mix(in srgb, var(--popover-foreground) 20%, transparent);
+  --notice-shadow:
+    0 18px 48px -8px rgb(0 0 0 / 0.65), 0 4px 12px rgb(0 0 0 / 0.35),
+    inset 0 1px 0 rgb(255 255 255 / 0.08);
+  --media-scrim: rgb(8 8 10 / 0.72);
+  --media-canvas: #111114;
+  --media-canvas-foreground: #f5f5f5;
+  --media-surface: rgb(24 24 27 / 0.9);
+  --media-surface-hover: rgb(44 44 49 / 0.95);
+  --media-surface-border: rgb(255 255 255 / 0.12);
+  --media-note-ring: #8fb0ff;
+  --text-link: #58a6ff;
+}
+
+/* Re-evaluate derived native-chat tokens across light, dark, and Orch Sage presets */
+:root,
+.dark,
+.shell,
+.native-chat-appearance {
+  --chat-source-background: var(--background);
+  --chat-source-foreground: var(--foreground);
+  --chat-source-muted-foreground: var(--muted-foreground);
+  --chat-canvas: color-mix(
+    in srgb,
+    var(--chat-source-foreground) var(--chat-canvas-mix),
+    var(--chat-source-background)
+  );
+  --chat-pane: var(--chat-canvas);
+  --chat-foreground: color-mix(
+    in srgb,
+    var(--chat-source-foreground) var(--chat-foreground-mix),
+    var(--chat-canvas)
+  );
+  --chat-foreground-strong: color-mix(
+    in srgb,
+    var(--chat-source-foreground) var(--chat-strong-mix),
+    var(--chat-canvas)
+  );
+  --chat-foreground-faint: color-mix(
+    in srgb,
+    var(--chat-source-muted-foreground) var(--chat-faint-mix),
+    var(--chat-canvas)
+  );
+  --chat-user-surface: color-mix(
+    in srgb,
+    var(--chat-source-foreground) var(--chat-user-mix),
+    var(--chat-canvas)
+  );
+  --chat-user-border: color-mix(
+    in srgb,
+    var(--chat-source-foreground) var(--chat-user-border-mix),
+    transparent
+  );
+  --chat-code-foreground: color-mix(
+    in srgb,
+    var(--chat-source-foreground) 88%,
+    var(--chat-canvas)
+  );
+  --chat-code-surface: color-mix(
+    in srgb,
+    var(--chat-source-foreground) var(--chat-code-mix),
+    var(--chat-code-base)
+  );
+  --chat-code-border: color-mix(in srgb, var(--chat-source-foreground) 9%, transparent);
+  --chat-inline-code-surface: color-mix(
+    in srgb,
+    var(--chat-source-foreground) var(--chat-inline-code-mix),
+    var(--chat-inline-code-base)
+  );
+  --chat-inline-code-border-color: color-mix(
+    in srgb,
+    var(--chat-source-foreground) var(--chat-inline-code-border-mix),
+    transparent
+  );
+  --chat-composer-surface: color-mix(
+    in srgb,
+    var(--chat-source-foreground) var(--chat-composer-mix),
+    var(--chat-composer-base)
+  );
+  --chat-composer-border: color-mix(
+    in srgb,
+    var(--chat-source-foreground) var(--chat-composer-border-mix),
+    transparent
+  );
+  --question-card-border: color-mix(
+    in srgb,
+    var(--chat-source-foreground) var(--question-card-border-mix),
+    transparent
+  );
+  --question-option-border: color-mix(
+    in srgb,
+    var(--chat-source-foreground) var(--question-option-border-mix),
+    transparent
+  );
+  --chat-focus-ring: color-mix(in srgb, var(--chat-source-foreground) 50%, var(--chat-canvas));
+}
+
+/* Orca cmdk jump-palette keyboard selection highlight recipe (main.css:3187) */
+[data-slot='command-item'].jump-palette-item[data-selected='true'],
+[role='option'].jump-palette-item[data-selected='true'],
+.jump-palette-command [data-slot='command-item'][data-selected='true'] {
+  --jump-palette-selection-surface: color-mix(in srgb, var(--foreground) 9%, var(--background));
+  background: var(--jump-palette-selection-surface);
+  border-color: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 16%, transparent);
+  color: var(--foreground);
+}
+
+.dark [data-slot='command-item'].jump-palette-item[data-selected='true'],
+.dark [role='option'].jump-palette-item[data-selected='true'],
+.dark .jump-palette-command [data-slot='command-item'][data-selected='true'] {
+  --jump-palette-selection-surface: var(--accent);
+  background: var(--jump-palette-selection-surface);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 16%, transparent);
+  color: var(--accent-foreground);
+}
+
+/* Stepped compositor-friendly spinner rotation */
+@keyframes agent-spinner-rotate {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.loading-spinner {
+  animation: agent-spinner-rotate 0.85s steps(12, end) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .loading-spinner {
+    animation: none;
+  }
+}
+
+/* Scoped Settings density rules (Orca main.css:4502) */
+@keyframes settings-shell-enter {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.settings-view-shell {
+  animation: settings-shell-enter 160ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-view-shell {
+    animation: none;
+  }
+}
+
+.settings-view-shell [data-settings-row]:not(:has([data-settings-row])) {
+  padding-block: 10px;
+  min-height: 46px;
+}
+
+.settings-view-shell [data-settings-group-heading] {
+  font-size: var(--text-settings-heading);
+}
+
+.settings-view-shell [data-settings-group-description] {
+  font-size: var(--text-settings-detail);
+}
