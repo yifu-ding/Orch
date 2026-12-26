@@ -1,0 +1,1 @@
+function e(e,t){let n=t===`M`?`B`:`b`;return Math.round(e/1e6)>=1e3?`${(e/1e9).toFixed(Math.round(e/1e8)>=100?0:1)}${n}`:Math.round(e/1e3)>=1e3?`${(e/1e6).toFixed(Math.round(e/1e5)>=100?0:1)}${t}`:`${(e/1e3).toFixed(Math.round(e/100)>=100?0:1)}k`}export{e as t};

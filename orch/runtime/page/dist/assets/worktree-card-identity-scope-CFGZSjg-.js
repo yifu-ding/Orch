@@ -1,0 +1,1 @@
+import{TTt as e,kwt as t}from"./index-CkzuWeqp.js";function n(n){let r=n.projectGroups.length>0,i=!1,a=!1;for(let t of n.repos)e(t)?a=!0:i=!0;let o=a||t(n).length>0;return r||o&&i?`both`:o?`folder`:`branch`}export{n as t};

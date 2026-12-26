@@ -1,0 +1,1 @@
+var e=class{static async create(){throw Error(`@pierre/diffs Shiki backend is disabled in Orca; use preferredHighlighter: "highlights".`)}};export{e as ShikiHighlighter};

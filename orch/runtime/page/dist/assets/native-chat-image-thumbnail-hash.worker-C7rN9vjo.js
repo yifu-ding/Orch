@@ -1,0 +1,1 @@
+const e=new TextEncoder;self.onmessage=async({data:t})=>{try{let n=await crypto.subtle.digest(`SHA-256`,e.encode(t.src)),r=``;for(let e of new Uint8Array(n))r+=e.toString(16).padStart(2,`0`);self.postMessage({id:t.id,hex:r})}catch{self.postMessage({id:t.id,hex:null})}};

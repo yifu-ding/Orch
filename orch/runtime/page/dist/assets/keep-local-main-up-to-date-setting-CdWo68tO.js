@@ -1,0 +1,1 @@
+import{qHt as e}from"./index-CkzuWeqp.js";function t(t=e){return t(`auto.components.settings.keep.local.main.up.to.date.setting.f4c23aee76`,`Update the local base branch`)}var n=`git-keep-local-main-up-to-date`;export{t as n,n as t};

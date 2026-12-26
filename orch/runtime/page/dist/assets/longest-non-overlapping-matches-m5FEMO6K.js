@@ -1,0 +1,1 @@
+function e(e,t){let n=[],r=[...e].sort((e,n)=>t.length(n)-t.length(e)||t.compareStart(e,n));for(let e of r)n.some(n=>t.overlaps(n,e))||n.push(e);return n.sort(t.compareStart)}export{e as t};

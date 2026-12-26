@@ -1,0 +1,408 @@
+import { useSyncExternalStore } from 'react'
+import type { Repo } from '../../../../shared/repository/repo-types'
+import type { Worktree } from '../../../../shared/worktree/types'
+import {
+  buildRosterFromStateSnapshot,
+  groupAndSortOrchRoster,
+  type OrchGroupedRoster,
+  type OrchRosterMember
+} from './orch-roster'
+import {
+  getActiveOrchProjectId,
+  orchFetchJson,
+  OrchHttpError,
+  setActiveOrchProjectId
+} from './orch-url'
+
+export type OrchHubProject = {
+  id: string
+  name: string
+  workspace: string
+  run_id: string
+  run_dir: string
+  is_git: boolean
+  branch: string
+  paused: boolean
+  has_orch_run: boolean
+  mode: 'local' | 'proxy' | 'workspace_only' | string
+  roster: OrchRosterMember[]
+}
+
+export type OrchBrowseDirEntry = {
+  name: string
+  path: string
+  is_git?: boolean
+  has_orch?: boolean
+}
+
+export type OrchBrowseDirResponse = {
+  ok: boolean
+  path: string
+  parent: string
+  entries: OrchBrowseDirEntry[]
+}
+
+export type OrchHubStoreSnapshot = {
+  loaded: boolean
+  loading: boolean
+  error: string | null
+  activeProjectId: string
+  projects: OrchHubProject[]
+  activeProject: OrchHubProject | null
+  groupedRoster: OrchGroupedRoster
+  stateSnapshotsByProject: Record<string, Record<string, unknown>>
+}
+
+const EMPTY_GROUPED = groupAndSortOrchRoster([])
+
+let storeState: OrchHubStoreSnapshot = {
+  loaded: false,
+  loading: false,
+  error: null,
+  activeProjectId: getActiveOrchProjectId() ?? 'default',
+  projects: [],
+  activeProject: null,
+  groupedRoster: EMPTY_GROUPED,
+  stateSnapshotsByProject: {}
+}
+
+const storeListeners = new Set<() => void>()
+const worktreeChangedListeners = new Set<() => void>()
+const repoChangedListeners = new Set<() => void>()
+
+function emitStore(): void {
+  for (const listener of storeListeners) {
+    listener()
+  }
+}
+
+export function onOrchReposChanged(listener: () => void): () => void {
+  repoChangedListeners.add(listener)
+  return () => repoChangedListeners.delete(listener)
+}
+
+export function onOrchWorktreesChanged(listener: () => void): () => void {
+  worktreeChangedListeners.add(listener)
+  return () => worktreeChangedListeners.delete(listener)
+}
+
+function notifyCatalogListeners(): void {
+  for (const listener of repoChangedListeners) listener()
+  for (const listener of worktreeChangedListeners) listener()
+}
+
+export function getOrchHubSnapshot(): OrchHubStoreSnapshot {
+  return storeState
+}
+
+export function subscribeOrchHubStore(listener: () => void): () => void {
+  storeListeners.add(listener)
+  return () => storeListeners.delete(listener)
+}
+
+export function useOrchHubStore(): OrchHubStoreSnapshot {
+  return useSyncExternalStore(subscribeOrchHubStore, getOrchHubSnapshot, getOrchHubSnapshot)
+}
+
+export function worktreeIdForOrchProject(project: Pick<OrchHubProject, 'id' | 'workspace'>): string {
+  return `${project.id}::${project.workspace}`
+}
+
+export function projectForWorktreePathOrId(pathOrId: string | undefined | null): OrchHubProject | null {
+  const { projects, activeProject } = storeState
+  if (!pathOrId) return activeProject
+  for (const project of projects) {
+    if (
+      project.id === pathOrId ||
+      worktreeIdForOrchProject(project) === pathOrId ||
+      project.workspace === pathOrId ||
+      (project.workspace && pathOrId.startsWith(`${project.workspace}/`))
+    ) {
+      return project
+    }
+  }
+  const sep = pathOrId.indexOf('::')
+  if (sep > 0) {
+    const repoId = pathOrId.slice(0, sep)
+    const found = projects.find((p) => p.id === repoId)
+    if (found) return found
+  }
+  return activeProject
+}
+
+export function toOrcaRepo(project: OrchHubProject): Repo {
+  return {
+    id: project.id,
+    path: project.workspace,
+    displayName: project.name || project.id,
+    badgeColor: '#0f7a55',
+    addedAt: Date.now(),
+    kind: project.is_git ? 'git' : 'folder'
+  }
+}
+
+export function toOrcaWorktree(project: OrchHubProject): Worktree {
+  return {
+    id: worktreeIdForOrchProject(project),
+    repoId: project.id,
+    path: project.workspace,
+    head: '',
+    branch: project.is_git ? `refs/heads/${project.branch || 'main'}` : '',
+    isBare: false,
+    isMainWorktree: true,
+    displayName: project.name || project.id,
+    comment: '',
+    linkedIssue: null,
+    linkedLinearIssue: null,
+    linkedPR: null,
+    isArchived: false,
+    isUnread: project.roster.some((m) => (m.unread ?? 0) > 0),
+    isPinned: false,
+    sortOrder: 0,
+    lastActivityAt: Date.now()
+  }
+}
+
+function recomputeDerived(
+  projects: OrchHubProject[],
+  preferredActiveId: string | null,
+  extra?: Partial<Pick<OrchHubStoreSnapshot, 'loaded' | 'loading' | 'error' | 'stateSnapshotsByProject'>>
+): void {
+  const normalizedProjects = projects.map((p) => ({
+    ...p,
+    roster: groupAndSortOrchRoster(p.roster ?? []).ordered
+  }))
+  const chosen =
+    normalizedProjects.find((p) => p.id === preferredActiveId) ?? normalizedProjects[0] ?? null
+  const activeId = chosen?.id ?? preferredActiveId ?? 'default'
+  setActiveOrchProjectId(chosen ? chosen.id : getActiveOrchProjectId())
+  storeState = {
+    ...storeState,
+    ...extra,
+    activeProjectId: activeId,
+    projects: normalizedProjects,
+    activeProject: chosen,
+    groupedRoster: chosen ? groupAndSortOrchRoster(chosen.roster) : EMPTY_GROUPED
+  }
+  emitStore()
+}
+
+async function synthesizeFromSingleProjectState(): Promise<{
+  active_project_id: string
+  projects: OrchHubProject[]
+  rawState: Record<string, unknown>
+}> {
+  const state = await orchFetchJson<Record<string, unknown>>('state', { omitProject: true })
+  const run = (state.run ?? {}) as Record<string, unknown>
+  const projectName =
+    (typeof run.project === 'string' && run.project) ||
+    (typeof run.id === 'string' && run.id) ||
+    'workspace'
+  const runDir = typeof run.run_dir === 'string' ? run.run_dir : ''
+  const workspaceFromRunDir = runDir.includes('/.orch/')
+    ? runDir.split('/.orch/')[0]!
+    : (typeof run.workspace === 'string' && run.workspace) || `/workspace/${projectName}`
+  const roster = buildRosterFromStateSnapshot(state)
+  const project: OrchHubProject = {
+    id: projectName,
+    name: projectName,
+    workspace: workspaceFromRunDir,
+    run_id: typeof run.id === 'string' ? run.id : '',
+    run_dir: runDir,
+    is_git: true,
+    branch: typeof run.branch === 'string' && run.branch ? run.branch : 'main',
+    paused: state.paused === true,
+    has_orch_run: true,
+    mode: 'local',
+    roster
+  }
+  return {
+    active_project_id: project.id,
+    projects: [project],
+    rawState: state
+  }
+}
+
+let inflightRefresh: Promise<OrchHubStoreSnapshot> | null = null
+
+export async function refreshOrchHubWorkspaces(): Promise<OrchHubStoreSnapshot> {
+  if (inflightRefresh) return inflightRefresh
+  inflightRefresh = (async () => {
+    storeState = { ...storeState, loading: true, error: null }
+    emitStore()
+    try {
+      const reply = await orchFetchJson<{
+        ok: boolean
+        active_project_id: string
+        projects: OrchHubProject[]
+      }>('hub/workspaces', { omitProject: true })
+      const savedActive = getActiveOrchProjectId()
+      const targetId =
+        savedActive && reply.projects.some((p) => p.id === savedActive)
+          ? savedActive
+          : reply.active_project_id
+      recomputeDerived(reply.projects ?? [], targetId, { loaded: true, loading: false, error: null })
+      if (storeState.activeProject) {
+        void refreshOrchProjectState(storeState.activeProject.id).catch(() => {})
+      }
+      notifyCatalogListeners()
+      return storeState
+    } catch (err) {
+      if (err instanceof OrchHttpError && err.status === 404) {
+        const fallback = await synthesizeFromSingleProjectState()
+        recomputeDerived(fallback.projects, fallback.active_project_id, {
+          loaded: true,
+          loading: false,
+          error: null,
+          stateSnapshotsByProject: {
+            ...storeState.stateSnapshotsByProject,
+            [fallback.active_project_id]: fallback.rawState
+          }
+        })
+        notifyCatalogListeners()
+        return storeState
+      }
+      const message = err instanceof Error ? err.message : String(err)
+      storeState = { ...storeState, loaded: true, loading: false, error: message }
+      emitStore()
+      return storeState
+    } finally {
+      inflightRefresh = null
+    }
+  })()
+  return inflightRefresh
+}
+
+export async function refreshOrchProjectState(
+  projectId?: string
+): Promise<Record<string, unknown> | null> {
+  const target = projectId ?? storeState.activeProjectId
+  if (!target) return null
+  try {
+    const state = await orchFetchJson<Record<string, unknown>>('state', { project: target })
+    const updatedRoster = buildRosterFromStateSnapshot(state)
+    const nextProjects = storeState.projects.map((p) => {
+      if (p.id !== target) return p
+      return {
+        ...p,
+        paused: typeof state.paused === 'boolean' ? state.paused : p.paused,
+        roster: updatedRoster.length > 0 ? updatedRoster : p.roster
+      }
+    })
+    recomputeDerived(nextProjects, storeState.activeProjectId, {
+      stateSnapshotsByProject: {
+        ...storeState.stateSnapshotsByProject,
+        [target]: state
+      }
+    })
+    return state
+  } catch {
+    return null
+  }
+}
+
+export function applyLiveAgentStatusDiff(
+  projectId: string,
+  event: {
+    agent?: string
+    status?: string
+    active_tool?: string
+    job_id?: string
+    unread?: number
+    pending_question?: boolean
+    summary?: { phrase?: string }
+  }
+): void {
+  if (!event.agent) return
+  const idx = storeState.projects.findIndex((p) => p.id === projectId)
+  if (idx < 0) return
+  const project = storeState.projects[idx]!
+  let changed = false
+  const nextRoster = project.roster.map((member) => {
+    if (member.id !== event.agent) return member
+    changed = true
+    return {
+      ...member,
+      ...(event.status !== undefined ? { status: event.status } : {}),
+      ...(event.active_tool !== undefined ? { active_tool: event.active_tool } : {}),
+      ...(event.job_id !== undefined ? { job_id: event.job_id } : {}),
+      ...(event.unread !== undefined ? { unread: event.unread } : {}),
+      ...(event.pending_question !== undefined
+        ? { pending_question: event.pending_question }
+        : {}),
+      ...(event.summary?.phrase !== undefined ? { summary_phrase: event.summary.phrase } : {})
+    }
+  })
+  if (!changed) return
+  const nextProjects = [...storeState.projects]
+  nextProjects[idx] = { ...project, roster: nextRoster }
+  recomputeDerived(nextProjects, storeState.activeProjectId)
+}
+
+export async function switchOrchHubProject(projectId: string): Promise<OrchHubProject | null> {
+  try {
+    await orchFetchJson('hub/workspaces', {
+      method: 'POST',
+      omitProject: true,
+      body: { action: 'switch', project_id: projectId }
+    })
+  } catch (err) {
+    if (!(err instanceof OrchHttpError && err.status === 404)) {
+      throw err
+    }
+  }
+  setActiveOrchProjectId(projectId)
+  recomputeDerived(storeState.projects, projectId)
+  void refreshOrchProjectState(projectId).catch(() => {})
+  notifyCatalogListeners()
+  return storeState.activeProject
+}
+
+export async function addOrchHubProject(
+  workspacePath: string,
+  name?: string
+): Promise<OrchHubProject> {
+  const reply = await orchFetchJson<{
+    ok: boolean
+    active_project_id?: string
+    project?: OrchHubProject
+    projects?: OrchHubProject[]
+  }>('hub/workspaces', {
+    method: 'POST',
+    omitProject: true,
+    body: {
+      action: 'add',
+      path: workspacePath.trim(),
+      ...(name?.trim() ? { name: name.trim() } : {})
+    }
+  })
+  await refreshOrchHubWorkspaces()
+  const added =
+    reply.project ??
+    storeState.projects.find((p) => p.workspace === workspacePath.trim()) ??
+    storeState.activeProject
+  if (!added) {
+    throw new Error('Failed to register project workspace')
+  }
+  return added
+}
+
+export async function removeOrchHubProject(projectId: string): Promise<void> {
+  await orchFetchJson('hub/workspaces', {
+    method: 'POST',
+    omitProject: true,
+    body: { action: 'remove', project_id: projectId }
+  })
+  await refreshOrchHubWorkspaces()
+}
+
+export async function browseOrchHubDirectory(dirPath?: string): Promise<OrchBrowseDirResponse> {
+  return orchFetchJson<OrchBrowseDirResponse>('hub/workspaces', {
+    method: 'POST',
+    omitProject: true,
+    body: {
+      action: 'browse_dir',
+      ...(dirPath?.trim() ? { path: dirPath.trim() } : {})
+    }
+  })
+}

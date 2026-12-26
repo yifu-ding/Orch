@@ -1,0 +1,1 @@
+function e(e,t){return e.isComposing||t&&e.shiftKey}function t(e,t){return e instanceof HTMLElement?t?.contains(e)?!0:t?e.contains(t):!1:!1}export{e as n,t};

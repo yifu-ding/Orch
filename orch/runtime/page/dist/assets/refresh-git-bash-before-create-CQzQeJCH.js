@@ -1,0 +1,1 @@
+import{Ci as e,aF as t,kyt as n,nF as r,y9 as i}from"./index-CkzuWeqp.js";function a(){let{settings:a,pendingWorktreeCreations:o}=e.getState();r()&&n(a?.terminalWindowsShell)&&t()!==!0&&!Object.values(o).some(({status:e})=>e===`creating`)&&i()}export{a as t};

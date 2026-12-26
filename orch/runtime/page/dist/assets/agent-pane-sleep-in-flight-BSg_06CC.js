@@ -1,0 +1,1 @@
+var e=new Map;function t(t,n){let r=(e.get(t)??Promise.resolve()).catch(()=>{}).then(n);e.set(t,r);let i=n=>{e.get(t)===r&&(e.delete(t),n||window.api.ui.notifySleepingMailAvailability?.(t))};return r.then(()=>i(!1),e=>i(String(e).includes(`orchestration_busy`))),r}async function n(t){for(let n=e.get(t);n;n=e.get(t))await n}export{n,t};

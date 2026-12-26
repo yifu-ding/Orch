@@ -1,0 +1,1 @@
+import{o as e}from"./rolldown-runtime-CRPlNszT.js";import{bWt as t,sMt as n,yWt as r}from"./index-CkzuWeqp.js";var i=r(),a=e(t(),1);function o(){let e=i.c(3),[t,r]=a.useState(null),o=n(),s;return!o&&t===`people`&&r(null),e[0]!==t||e[1]!==o?(s={sharing:t,setSharing:r,sharingOffered:o},e[0]=t,e[1]=o,e[2]=s):s=e[2],s}export{o as t};

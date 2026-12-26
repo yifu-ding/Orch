@@ -1,0 +1,1 @@
+function e(e){return e?.nativeChatQueueFollowUps!==!1}function t(e){let t=e();return{action:t?`queue`:`steer`,offersChoice:t!==e(!0)}}function n(e){return e?.action===`queue`&&e.offersChoice?{alternate:!0}:void 0}export{e as n,t as r,n as t};

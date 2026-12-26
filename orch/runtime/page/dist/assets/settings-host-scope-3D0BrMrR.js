@@ -1,0 +1,1 @@
+var e={target:{kind:`local`},available:!0};function t(t){let n=t.choice===null?t.defaultEnvironmentId?.trim()||null:t.choice.kind===`environment`?t.choice.environmentId:null;return n?{target:{kind:`environment`,environmentId:n},available:!t.catalogHydrated||t.savedEnvironmentIds.includes(n)}:e}export{t as n,e as t};

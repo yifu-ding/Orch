@@ -1,0 +1,1 @@
+var e={claude:`claude-system-default`,codex:`codex-system-default`};function t(t,n){return n?.runtime===`wsl`?null:e[t]}export{t as n,e as t};

@@ -1,0 +1,1 @@
+var e=`orca:thread-home`,t=`thread-home-`;export{e as n,t};

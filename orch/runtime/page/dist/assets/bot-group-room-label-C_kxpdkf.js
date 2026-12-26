@@ -1,0 +1,1 @@
+import{qHt as e}from"./index-CkzuWeqp.js";function t(t,n){return n?t.threads?.find(e=>e.id===n)?.title??e(`bots.groups.newThreadTab`,`New thread`):t.name}export{t};

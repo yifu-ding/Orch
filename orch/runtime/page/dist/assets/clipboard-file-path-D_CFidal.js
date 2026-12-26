@@ -1,0 +1,1 @@
+import{VM as e,amt as t,zTt as n}from"./index-CkzuWeqp.js";import{i as r}from"./local-path-open-guard-Cc8P7qwU.js";function i(i,a){return e()!==`win32`||t()||r(a)||!n(i)?i:i.replace(/\//g,`\\`)}export{i as t};

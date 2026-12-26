@@ -1,0 +1,1 @@
+var e=`bots`,t=`bot-`;function n(e){return`${t}${e}`}function r(e){return e.startsWith(t)?e.slice(4):null}function i(e){return e===`bots`||r(e)!==null}function a(e){let t=r(e);return t===null?null:{pane:`bots`,repoId:null,sectionId:t}}export{i as a,a as i,r as n,n as r,e as t};

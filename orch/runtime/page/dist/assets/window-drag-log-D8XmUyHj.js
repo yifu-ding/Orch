@@ -1,0 +1,1 @@
+import{Qmt as e}from"./index-CkzuWeqp.js";var t=null;function n(e){t={...t,...e}}function r(e){t&&(t.lateReleaseMs=e)}function i(n){let r={...t,...n===void 0?{}:{outsidePx:n}};t=null;let i=!1;return t=>{i||(i=!0,e(`window_drag_ended`,{reason:t,...r}))}}function a(e){t&&i()(e)}export{i,r as n,n as r,a as t};

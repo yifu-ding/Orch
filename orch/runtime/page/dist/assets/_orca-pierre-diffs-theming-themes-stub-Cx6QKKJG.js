@@ -1,0 +1,1 @@
+const e={getTheme(){}};export{e as themes};

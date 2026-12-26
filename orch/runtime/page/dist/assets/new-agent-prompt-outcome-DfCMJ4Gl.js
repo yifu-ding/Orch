@@ -1,0 +1,1 @@
+function e(e){return e.delivery.then(e=>e.delivered||e.inComposer||e.recipientOwned?{delivered:!0}:e.failureNotified||e.unconfirmed?{delivered:!1}:{delivered:!1,failure:e.busy?{status:`not-ready`,code:`session-send-refused`}:{status:`not-writable`,code:`session-send-refused`}},()=>({delivered:!1}))}function t(t){return!t||e({delivery:t}).then(e=>e.delivered)}export{e as n,t};

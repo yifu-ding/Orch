@@ -1,0 +1,1 @@
+import{O5 as e,T5 as t,xi as n}from"./index-CkzuWeqp.js";function r(){return n(e,t,t)}export{r as t};

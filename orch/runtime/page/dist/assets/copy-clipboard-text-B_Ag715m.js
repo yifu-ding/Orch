@@ -1,0 +1,1 @@
+import{Gn as e,Wn as t,_Ot as n}from"./index-CkzuWeqp.js";import{Kt as r}from"./worktree-activation-yvKC6Kx7.js";async function i(i){let a=t();try{let t=window.api.ui.writeClipboardText(i.text);a=e(),await t}catch(e){return a()&&n.error(i.failureMessage,{description:r(e)}),!1}return a()?(i.successMessage&&n.success(i.successMessage),!0):!1}export{i as t};

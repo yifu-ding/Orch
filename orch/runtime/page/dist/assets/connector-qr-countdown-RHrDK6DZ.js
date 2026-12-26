@@ -1,0 +1,1 @@
+function e(e){if(e<=0||e>=12e4)return null;let t=Math.ceil(e/1e3);return`${Math.floor(t/60)}:${String(t%60).padStart(2,`0`)}`}export{e as t};

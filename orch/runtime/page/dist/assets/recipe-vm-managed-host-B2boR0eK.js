@@ -1,0 +1,1 @@
+import{dHt as e,hHt as t,mCt as n}from"./index-CkzuWeqp.js";function r(r,i){let a=t(i);if(a?.kind!==`runtime`)return null;let o=r.find(e=>e.id===a.environmentId),s=o?n(o):null;return s&&e(s)?s:null}export{r as t};

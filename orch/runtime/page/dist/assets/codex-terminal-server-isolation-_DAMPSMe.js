@@ -1,0 +1,1 @@
+function e(e){return e?.codexTerminalServerIsolation!==!1}function t(t){return e(t)&&t?.codexSharedServerWarning!==!1}export{e as n,t};

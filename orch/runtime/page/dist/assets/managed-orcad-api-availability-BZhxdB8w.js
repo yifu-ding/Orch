@@ -1,0 +1,1 @@
+import{amt as e}from"./index-CkzuWeqp.js";function t(){return e()?void 0:window.api.runtimeEnvironments.managedOrcad}export{t};

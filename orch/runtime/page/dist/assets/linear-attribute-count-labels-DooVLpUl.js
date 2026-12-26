@@ -1,0 +1,1 @@
+import{qHt as e}from"./index-CkzuWeqp.js";function t(t,n=e){return n(`auto.components.TaskPage.labelCount`,`{{count}} labels`,{count:t,defaultValue_one:`{{count}} label`})}function n(t,n=e){return n(`auto.components.TaskPage.memberCount`,`{{count}} members`,{count:t,defaultValue_one:`{{count}} member`})}export{n,t};

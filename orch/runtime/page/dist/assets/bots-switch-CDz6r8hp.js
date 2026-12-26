@@ -1,0 +1,1 @@
+var e=`bots_disabled`;function t(e){return e?.botsEnabled!==!1}export{t as n,e as t};

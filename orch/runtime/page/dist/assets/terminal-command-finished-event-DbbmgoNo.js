@@ -1,0 +1,1 @@
+var e=`orca:terminal-command-finished`;function t(t,n){typeof window.dispatchEvent==`function`&&window.dispatchEvent(new CustomEvent(e,{detail:{worktreeId:t,exitCode:n}}))}export{t as n,e as t};

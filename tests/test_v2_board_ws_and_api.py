@@ -795,8 +795,8 @@ class TestV2RestEndpoints(unittest.TestCase):
         raw_text = json.dumps(data)
         self.assertNotIn("sk-secret-do-not-leak", raw_text)
         self.assertNotIn("sk-openai-secret", raw_text)
-        ids = {m["id"] for m in data["models"]}
-        self.assertEqual(ids, {"claude.sonnet", "codex.gpt5", "qwen.flash"})
+        configured_ids = {m["id"] for m in data["models"] if m.get("source", "configured") == "configured"}
+        self.assertEqual(configured_ids, {"claude.sonnet", "codex.gpt5", "qwen.flash"})
         # codex.gpt5 has explicit default_backup -> ["claude.sonnet"]
         self.assertEqual(data["backup_preview"]["codex.gpt5"], ["claude.sonnet"])
         # Switching manager from claude.sonnet -> qwen.flash rotates claude.sonnet to front (if healthy) or behind codex.gpt5

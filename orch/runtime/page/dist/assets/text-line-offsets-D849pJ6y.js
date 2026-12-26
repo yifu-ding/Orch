@@ -1,0 +1,1 @@
+function e(e,t){let n=0,r=1;for(let i=0;i<=e.length;i+=1){if(i<e.length&&e.charCodeAt(i)!==10)continue;let a=i>n&&e.charCodeAt(i-1)===13?i-1:i;if(t(n,a,r)===!1)return;n=i+1,r+=1}}export{e as t};

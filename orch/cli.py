@@ -345,8 +345,14 @@ def _run_new_runtime(a: argparse.Namespace, cfg: Config, selected: List[Any]) ->
                 from .runtime import board as rt_board
                 from .runtime import texts as rt_texts
                 words = (lambda ref, eng=eng: rt_texts.words(ref, eng.store.snapshot()))
-                srv, url = rt_board.serve(rt_board.Board(eng, run_dir, words=words, runs_root=base.parent),
-                                          host=getattr(a, "host", "127.0.0.1"), port=getattr(a, "port", 8765))
+                reg_raw = getattr(a, "hub_registry", None)
+                reg_path = Path(reg_raw).expanduser().resolve() if reg_raw else None
+                srv, url = rt_board.serve(
+                    rt_board.Board(eng, run_dir, words=words, runs_root=base.parent),
+                    host=getattr(a, "host", "127.0.0.1"),
+                    port=getattr(a, "port", 8765),
+                    hub_registry_path=reg_path,
+                )
                 servers.append(srv)
                 print(f"{m.name}: board at {url}", flush=True)
         # every monitor runs at the same time, as in the old modes
@@ -433,18 +439,30 @@ def cmd_run(a: argparse.Namespace) -> int:
 
 
 def cmd_serve(a: argparse.Namespace) -> int:
-    """The dashboard for saved runs, without running them: a project or config (its latest run; the others in the run
-    list), or a run folder. Old runs are read-only; a command for a new one waits in its commands/ folder for its Orch."""
+    """The dashboard for saved runs (or a Multi-Project Hub workspace), without running them: a project or config
+    (its latest run; the others in the run list), a run folder, or a plain workspace directory."""
     from .runtime import board as rt_board
+    from .runtime import hub as rt_hub
     from .runtime import texts as rt_texts
+
     runs = resolve_runs(a.target, a.monitor)
-    if not runs:
-        raise SystemExit("nothing to show")
-    run = max(runs, key=lambda r: (r / "state.json").stat().st_mtime if (r / "state.json").exists() else 0)
-    viewer = rt_board.Viewer(run)
-    words = (lambda ref: rt_texts.words(ref, viewer.snapshot()))
-    _, url = rt_board.serve(rt_board.Board(viewer, run, words=words, runs_root=run.parent.parent),
-                            host=a.host, port=a.port)
+    if runs:
+        run = max(runs, key=lambda r: (r / "state.json").stat().st_mtime if (r / "state.json").exists() else 0)
+        viewer = rt_board.Viewer(run)
+        words = (lambda ref: rt_texts.words(ref, viewer.snapshot()))
+        primary = rt_board.Board(viewer, run, words=words, runs_root=run.parent.parent)
+    else:
+        target_dir = Path(a.target).expanduser().resolve()
+        if not target_dir.is_dir():
+            raise SystemExit("nothing to show")
+        rt = rt_hub.WorkspaceOnlyRuntime(target_dir)
+        primary = rt_board.Board(rt, target_dir / ".orch" / "workspace_slot")
+
+    reg_raw = getattr(a, "hub_registry", None)
+    reg_path = Path(reg_raw).expanduser().resolve() if reg_raw else None
+    srv, url = rt_board.serve(primary, host=a.host, port=a.port, hub_registry_path=reg_path)
+    for extra in (getattr(a, "project", None) or ()):
+        srv.hub.add_workspace(str(Path(extra).expanduser().resolve()))
     print(f"board: {url}   (Ctrl-C to quit)", flush=True)
     if a.open:
         import webbrowser
@@ -453,6 +471,7 @@ def cmd_serve(a: argparse.Namespace) -> int:
         while True:
             time.sleep(3600)
     except KeyboardInterrupt:
+        srv.shutdown()
         return 0
 
 
@@ -814,6 +833,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--host", default="127.0.0.1",
                    help="board address (default 127.0.0.1, this machine only; 0.0.0.0 opens it to your network, "
                         "with no password: anyone who reaches it can steer the run)")
+    p.add_argument("--hub-registry", default=None,
+                   help="path to multi-project Hub registry JSON (default: ~/.orch/hub_projects.json)")
     p.add_argument("--open", action="store_true", help="open the board in the browser")
     p.set_defaults(func=cmd_run)
 
@@ -824,6 +845,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--host", default="127.0.0.1",
                    help="board address (default 127.0.0.1, this machine only; 0.0.0.0 opens it to your network, "
                         "with no password: anyone who reaches it can steer the run)")
+    p.add_argument("--hub-registry", default=None,
+                   help="path to multi-project Hub registry JSON (default: ~/.orch/hub_projects.json)")
+    p.add_argument("--project", action="append",
+                   help="additional project workspace path to register in the Hub (repeatable)")
     p.add_argument("--open", action="store_true")
     p.set_defaults(func=cmd_serve)
 

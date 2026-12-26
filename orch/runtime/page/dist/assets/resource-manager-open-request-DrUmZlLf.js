@@ -1,0 +1,1 @@
+var e=0;function t(){return e>0}function n(){return e+=1,()=>{--e}}export{n,t};

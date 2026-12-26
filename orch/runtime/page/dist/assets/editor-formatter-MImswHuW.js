@@ -1,0 +1,1 @@
+import{NVt as e,OVt as t,mVt as n,yVt as r}from"./index-CkzuWeqp.js";var i=n(()=>t({command:e().max(4096),include:r(e().min(1).max(512)).max(32)})),a=`**/*.{ts,tsx,js,jsx,json,css,scss,html,md,yaml,yml}`;export{i as n,a as t};

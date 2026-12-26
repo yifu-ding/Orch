@@ -1,0 +1,1 @@
+var e=new URL(`tree-sitter-ruby-CrLLF7UR.wasm`,import.meta.url).href;export{e as default};

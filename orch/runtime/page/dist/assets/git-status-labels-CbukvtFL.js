@@ -1,0 +1,1 @@
+var e={modified:`M`,added:`A`,deleted:`D`,renamed:`R`,untracked:`U`,copied:`C`};export{e as t};

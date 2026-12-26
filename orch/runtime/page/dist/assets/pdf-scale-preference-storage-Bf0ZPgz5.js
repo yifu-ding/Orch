@@ -1,0 +1,1 @@
+import{i as e,r as t}from"./file-view-preference-storage-CrgZ05Px.js";var n=`orca.pdf.scale-preferences.v1`;function r(e){let r=t(n,e);return r===`page-width`||typeof r==`number`&&Number.isFinite(r)?r:null}function i(t,r){e(n,t,r)}export{n as PDF_SCALE_PREFERENCES_STORAGE_KEY,r as readPdfScalePreference,i as writePdfScalePreference};

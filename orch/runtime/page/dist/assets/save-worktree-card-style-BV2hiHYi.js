@@ -1,0 +1,1 @@
+import{$f as e,Ci as t,Qf as n}from"./index-CkzuWeqp.js";import{n as r}from"./use-worktree-card-style-labels-0vk0lhAD.js";function i(i,a,o){let s=n(t.getState().settings);Promise.resolve(o(e(i))).then(()=>{let e=t.getState();n(e.settings)===i&&(e.setWorktreeCardsIntroChoice(null),i!==s&&r(i,a))})}export{i as t};

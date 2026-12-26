@@ -1,0 +1,1 @@
+import{cu as e}from"./App-Cm4mYdCY.js";function t(e){return e.getClientRects().length>0}function n(n,r,i){let a=i.scrollElement;if(a&&!t(a)){let e=i.indexFromElement(n);return i.itemSizeCache.get(i.options.getItemKey(e))??i.options.estimateSize(e)}return e(n,r,i)}export{n,t};

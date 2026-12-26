@@ -1,0 +1,40 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "lib": ["ESNext", "DOM", "DOM.Iterable", "WebWorker"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noImplicitAny": false,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "resolveJsonModule": true,
+    "allowSyntheticDefaultImports": true,
+    "esModuleInterop": true,
+    "types": ["node", "vite/client", "chrome"],
+    "paths": {
+      "@renderer/*": ["./src/renderer/src/*"],
+      "@/*": ["./src/renderer/src/*"],
+      "#shared/*": ["./src/shared/*"]
+    }
+  },
+  "include": [
+    "src/renderer/src/env.d.ts",
+    "src/renderer/src/ambient-node-stubs.d.ts",
+    "src/renderer/src/**/*",
+    "src/renderer/src/**/*.tsx",
+    "tests/**/*"
+  ],
+  "exclude": [
+    "node_modules",
+    "src/renderer/src/component-fixtures/**",
+    "src/renderer/src/**/*fixture*",
+    "src/renderer/src/store/testing/**",
+    "src/preload/api/**/*-bridge.ts",
+    "src/preload/api/**/*-bridge-api.ts",
+    "src/shared/secure-storage/windows-*",
+    "src/shared/secure-storage/secure-path-windows-acl.ts"
+  ]
+}

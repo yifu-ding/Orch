@@ -1,0 +1,1 @@
+import"./index-CkzuWeqp.js";var e=`ownership:createdElsewhere`;export{e as t};

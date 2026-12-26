@@ -1,0 +1,1 @@
+function e(e){let t=e.indexOf(`/`);return t<=0||t===e.length-1?null:{remoteName:e.slice(0,t),branchName:e.slice(t+1)}}function t(t,n){let r=t?.trim();return!r||!n?!1:r.startsWith(`refs/heads/`)?r.slice(11)===n:r.startsWith(`refs/remotes/`)?e(r.slice(13))?.branchName===n:r===n||e(r)?.branchName===n}export{t};

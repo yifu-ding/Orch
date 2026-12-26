@@ -1,0 +1,1 @@
+import{r as e}from"./repository-settings-targets-BSIPcjcq.js";function t(t){let{hostId:n,openSettingsPage:r,openSettingsTarget:i,repoId:a,setSettingsSearchQuery:o}=t;o(``),i({pane:`repo`,repoId:a,hostId:n,sectionId:e(a)}),r()}export{t};

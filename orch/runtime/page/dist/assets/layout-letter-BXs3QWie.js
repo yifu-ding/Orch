@@ -1,0 +1,1 @@
+function e(e){let t=e.key;if([...t].length!==1||!/\p{L}/u.test(t))return``;if(/\p{Script=Latin}/u.test(t))return t.toLowerCase();let n=e.code??``;return n.startsWith(`Key`)&&n.length===4?n.slice(3).toLowerCase():``}export{e as t};

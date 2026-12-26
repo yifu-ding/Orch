@@ -1,0 +1,1 @@
+function e(e){return e?.botFollowUps===`queue`}export{e as t};

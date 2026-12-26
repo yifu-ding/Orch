@@ -1,0 +1,1 @@
+import{$Bt as e,MBt as t}from"./index-CkzuWeqp.js";function n(e){return e===`disconnected`}function r(e){return!!(e?.checkedAt&&e.transport!==`ready`&&e.verification!==`verified`)}function i(n){return new t({id:n,ok:!1,error:{code:`remote_runtime_unavailable`,message:`${e}.`}})}export{r as n,i as r,n as t};

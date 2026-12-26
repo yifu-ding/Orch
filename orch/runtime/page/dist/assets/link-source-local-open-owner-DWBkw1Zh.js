@@ -1,0 +1,1 @@
+import{L4 as e,_Ht as t,vHt as n}from"./index-CkzuWeqp.js";function r(r,i,a){switch(i.kind){case`runtime`:return t(i.runtimeEnvironmentId);case`ssh`:return n(i.connectionId);case`unknown`:return`unresolved`;case`local`:return a?e(r,a)??`unresolved`:`local`}}export{r as t};

@@ -1,0 +1,1 @@
+function e(){throw Error(`@pierre/diffs Shiki backend is disabled in Orca; use preferredHighlighter: "highlights".`)}export{e as createCssVariablesTheme,e as createHighlighterCore,e as normalizeTheme};

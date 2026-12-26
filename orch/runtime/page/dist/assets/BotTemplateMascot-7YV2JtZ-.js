@@ -1,0 +1,1 @@
+import{gWt as e,yWt as t}from"./index-CkzuWeqp.js";import{D as n}from"./BotAvatar-Oil33E-U.js";var r=t(),i=e();function a(e){let t=r.c(3),{template:a,className:o}=e,s=o===void 0?`size-8 rounded-lg`:o,c;return t[0]!==s||t[1]!==a.mascot?(c=i.jsx(n,{id:a.mascot,color:null,className:s}),t[0]=s,t[1]=a.mascot,t[2]=c):c=t[2],c}export{a as t};

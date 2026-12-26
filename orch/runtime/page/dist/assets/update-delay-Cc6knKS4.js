@@ -1,0 +1,1 @@
+var e=[0,1,3,7,14,30],t=90;function n(e){return typeof e!=`number`||!Number.isFinite(e)||e<=0?0:Math.min(Math.round(e),t)}function r(e,t){return Date.parse(e.availableAt)>t}export{r as n,n as r,e as t};

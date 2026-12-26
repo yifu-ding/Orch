@@ -1,0 +1,964 @@
+"""Unified Provider Accounts & Auto-Discovered CLI Model Catalog (Task 16 / v2.1).
+
+Provides:
+- Non-secret auto-discovery of the 6 local CLI harnesses (`claude`, `codex`, `opencode`, `agy`,
+  `qwen`, `qoder`): installed status, binary path, version, logged-in state, non-secret local
+  account profiles, and `switch_cli_account` profile switching.
+- Auto-discovery of available models & efforts from installed local CLIs (fast local config /
+  cached CLI probes + well-known fallback defaults) so `GET /api/models` works out of the box
+  even when a workspace has no pre-authored `.orch/settings.yaml`.
+- Optional `<workspace>/.orch/settings.yaml` custom API key / proxy `*_BASE_URL` channel CRUD
+  (`upsert_channel`, `delete_channel`), storing entries cleanly inside `settings.yaml`'s `models:`
+  mapping (100% compatible with `orch.config.parse_models` and `orch.runtime.models` failover
+  chains), enforcing `0600` permissions when secrets are written, and masking API keys as
+  `sk-...****` so raw secrets are NEVER returned by `GET` endpoints.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+
+import yaml
+
+from .contracts import ModelInfo
+from .models import FIXED_EFFORTS
+
+SUPPORTED_BACKENDS: Tuple[str, ...] = ("claude", "codex", "opencode", "agy", "qwen", "qoder")
+
+PROVIDER_SPECS: Dict[str, Dict[str, Any]] = {
+    "claude": {
+        "label": "Claude Code",
+        "exe": "claude",
+        "base_url_env": "ANTHROPIC_BASE_URL",
+        "api_key_env": "ANTHROPIC_AUTH_TOKEN",
+        "alt_key_envs": ("ANTHROPIC_API_KEY",),
+        "default_efforts": list(FIXED_EFFORTS.get("claude", ())),
+        "default_models": (
+            ("claude-opus-4-6", "Claude Opus 4.6"),
+            ("claude-sonnet-4-6", "Claude Sonnet 4.6"),
+            ("claude-haiku-4-5", "Claude Haiku 4.5"),
+        ),
+    },
+    "codex": {
+        "label": "Codex",
+        "exe": "codex",
+        "base_url_env": "OPENAI_BASE_URL",
+        "api_key_env": "OPENAI_API_KEY",
+        "alt_key_envs": ("CODEX_API_KEY",),
+        "default_efforts": ["low", "medium", "high", "xhigh"],
+        "default_models": (
+            ("gpt-5.4", "GPT-5.4"),
+            ("gpt-5.3-codex", "GPT-5.3 Codex"),
+            ("gpt-5.2-codex", "GPT-5.2 Codex"),
+            ("gpt-5.1-codex-mini", "GPT-5.1 Codex Mini"),
+            ("o3", "o3"),
+            ("o4-mini", "o4-mini"),
+        ),
+    },
+    "opencode": {
+        "label": "OpenCode",
+        "exe": "opencode",
+        "base_url_env": "OPENAI_BASE_URL",
+        "api_key_env": "OPENAI_API_KEY",
+        "alt_key_envs": ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"),
+        "default_efforts": ["low", "medium", "high"],
+        "default_models": (
+            ("opencode/deepseek-v4.1-flash-free", "DeepSeek v4.1 Flash (Free)"),
+            ("anthropic/claude-sonnet-4-6", "Claude Sonnet 4.6"),
+            ("openai/gpt-5.3-codex", "GPT-5.3 Codex"),
+        ),
+    },
+    "agy": {
+        "label": "AGY",
+        "exe": "agy",
+        "base_url_env": "GEMINI_BASE_URL",
+        "api_key_env": "GEMINI_API_KEY",
+        "alt_key_envs": ("GOOGLE_API_KEY",),
+        "default_efforts": list(FIXED_EFFORTS.get("agy", ())),
+        "default_models": (
+            ("gemini-2.5-pro", "Gemini 2.5 Pro"),
+            ("gemini-2.5-flash", "Gemini 2.5 Flash"),
+        ),
+    },
+    "qwen": {
+        "label": "Qwen Code",
+        "exe": "qwen",
+        "base_url_env": "OPENAI_BASE_URL",
+        "api_key_env": "OPENAI_API_KEY",
+        "alt_key_envs": ("DASHSCOPE_API_KEY",),
+        "default_efforts": list(FIXED_EFFORTS.get("qwen", ())),
+        "default_models": (
+            ("qwen3-coder-plus", "Qwen3 Coder Plus"),
+            ("qwen3-max", "Qwen3 Max"),
+            ("qwen3-flash", "Qwen3 Flash"),
+        ),
+    },
+    "qoder": {
+        "label": "Qoder",
+        "exe": "qodercli",
+        "base_url_env": "OPENAI_BASE_URL",
+        "api_key_env": "OPENAI_API_KEY",
+        "alt_key_envs": ("QODER_API_KEY",),
+        "default_efforts": list(FIXED_EFFORTS.get("qoder", ())),
+        "default_models": (
+            ("Qwen4-Max", "Qwen4-Max"),
+            ("auto", "Qoder Auto"),
+        ),
+    },
+}
+
+_VERSION_RE = re.compile(r"\b(\d+\.\d+(?:\.\d+)?(?:-[A-Za-z0-9._-]+)?)\b")
+_CHANNEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+_SAFE_ID_CHARS_RE = re.compile(r"[^A-Za-z0-9_.-]+")
+_KEY_ENV_RE = re.compile(r"_(API_KEY|AUTH_TOKEN|ACCESS_TOKEN|TOKEN|SECRET)$", re.IGNORECASE)
+_URL_ENV_RE = re.compile(r"_BASE_URL$", re.IGNORECASE)
+_JSONC_LINE_COMMENT_RE = re.compile(r"(?m)//[^\n]*$")
+_JSONC_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_JSONC_TRAILING_COMMA_RE = re.compile(r",(\s*[}\]])")
+
+_PROBE_CACHE_LOCK = threading.Lock()
+_VERSION_CACHE: Dict[Tuple[str, str], Tuple[float, str]] = {}
+_CLI_MODELS_CACHE: Dict[Tuple[str, str, str], Tuple[float, List[ModelInfo]]] = {}
+_CACHE_TTL_S = 300.0
+
+
+def clear_discovery_caches() -> None:
+    """Clear in-memory CLI version and model discovery caches (useful in tests)."""
+    with _PROBE_CACHE_LOCK:
+        _VERSION_CACHE.clear()
+        _CLI_MODELS_CACHE.clear()
+
+
+def mask_api_key(value: str) -> str:
+    """Mask an API key or secret token so raw credentials are never returned over HTTP."""
+    s = (value or "").strip()
+    if not s:
+        return ""
+    if s.lower().startswith("sk-"):
+        return "sk-...****"
+    if s.startswith("${") and s.endswith("}"):
+        return "${...}****"
+    return "****"
+
+
+def _sanitize_model_id_segment(raw: str) -> str:
+    cleaned = _SAFE_ID_CHARS_RE.sub("-", (raw or "").strip()).strip("-.")
+    return cleaned or "default"
+
+
+def _slugify_channel_id(raw: str, backend: str) -> str:
+    cleaned = _SAFE_ID_CHARS_RE.sub("-", (raw or "").strip().lower()).strip("-.")
+    if not cleaned:
+        cleaned = f"{backend}-custom"
+    if not cleaned[0].isalnum():
+        cleaned = f"ch-{cleaned}"
+    return cleaned[:64]
+
+
+def _default_run_cmd(args: Sequence[str], timeout: float = 2.5) -> Tuple[int, str]:
+    try:
+        proc = subprocess.run(
+            list(args),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return proc.returncode, (proc.stdout or proc.stderr or "")
+    except (OSError, subprocess.SubprocessError):
+        return 1, ""
+
+
+def _probe_version(
+    backend: str,
+    binary_path: str,
+    *,
+    run_fn: Optional[Callable[[Sequence[str], float], Tuple[int, str]]] = None,
+) -> str:
+    if not binary_path:
+        return ""
+    use_cache = run_fn is None
+    cache_key = (backend, binary_path)
+    now = time.monotonic()
+    if use_cache:
+        with _PROBE_CACHE_LOCK:
+            hit = _VERSION_CACHE.get(cache_key)
+            if hit is not None and now - hit[0] < _CACHE_TTL_S:
+                return hit[1]
+
+    runner = run_fn or _default_run_cmd
+    rc, out = runner([binary_path, "--version"], 2.5)
+    version = ""
+    if rc == 0 and out.strip():
+        first_line = out.strip().splitlines()[0].strip()
+        m = _VERSION_RE.search(first_line)
+        version = m.group(1) if m else first_line[:64]
+    if use_cache:
+        with _PROBE_CACHE_LOCK:
+            _VERSION_CACHE[cache_key] = (now, version)
+    return version
+
+
+def _read_json_safe(path: Path) -> Optional[Dict[str, Any]]:
+    try:
+        if not path.is_file() or path.stat().st_size > 2 << 20:
+            return None
+        raw = path.read_text(encoding="utf-8", errors="replace")
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _read_jsonc_safe(path: Path) -> Optional[Dict[str, Any]]:
+    try:
+        if not path.is_file() or path.stat().st_size > 2 << 20:
+            return None
+        raw = path.read_text(encoding="utf-8", errors="replace")
+        # Strip comments outside of strings conservatively (line comments not after http(s):)
+        cleaned = _JSONC_BLOCK_COMMENT_RE.sub("", raw)
+        lines: List[str] = []
+        for ln in cleaned.splitlines():
+            # Keep URLs like "https://..." intact while stripping standalone/trailing `//` comments.
+            idx = ln.find("//")
+            if idx != -1:
+                prefix = ln[:idx]
+                if not prefix.rstrip().endswith((":", "http:", "https:")) and prefix.count('"') % 2 == 0:
+                    ln = prefix
+            lines.append(ln)
+        cleaned = _JSONC_TRAILING_COMMA_RE.sub(r"\1", "\n".join(lines))
+        data = json.loads(cleaned)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _read_toml_safe(path: Path) -> Optional[Dict[str, Any]]:
+    try:
+        if not path.is_file() or path.stat().st_size > 2 << 20:
+            return None
+        try:
+            import tomllib
+        except ImportError:  # pragma: no cover
+            import tomli as tomllib  # type: ignore[no-redef]
+        with path.open("rb") as fh:
+            data = tomllib.load(fh)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _nonempty_file(path: Path) -> bool:
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _cli_accounts_state_path(home_dir: Path) -> Path:
+    return home_dir / ".orch" / "cli_accounts.json"
+
+
+def _load_selected_accounts(home_dir: Path) -> Dict[str, str]:
+    data = _read_json_safe(_cli_accounts_state_path(home_dir)) or {}
+    sel = data.get("selected")
+    if isinstance(sel, dict):
+        return {str(k): str(v) for k, v in sel.items() if isinstance(k, str) and isinstance(v, str)}
+    return {}
+
+
+def _save_selected_accounts(home_dir: Path, selected: Dict[str, str]) -> None:
+    path = _cli_accounts_state_path(home_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"version": 1, "selected": dict(selected)}
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".cli_accounts.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2, ensure_ascii=False)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _discover_backend_profiles(
+    backend: str,
+    home_dir: Path,
+    env: Mapping[str, str],
+) -> Tuple[bool, List[Dict[str, Any]]]:
+    """Return `(logged_in, non_secret_profiles)` for one CLI harness. Never reads raw secrets."""
+    profiles: List[Dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    def add_profile(pid: str, label: str, email: str = "", auth_kind: str = "cli_login") -> None:
+        clean_id = (pid or "").strip()
+        if not clean_id or clean_id in seen_ids:
+            return
+        seen_ids.add(clean_id)
+        profiles.append({
+            "id": clean_id,
+            "label": label.strip() or clean_id,
+            "email": email.strip(),
+            "auth_kind": auth_kind,
+            "active": False,
+        })
+
+    if backend == "claude":
+        cred = home_dir / ".claude" / ".credentials.json"
+        settings = home_dir / ".claude" / "settings.json"
+        if _nonempty_file(cred):
+            add_profile("default", "Local CLI session", "", "cli_login")
+        elif _nonempty_file(settings):
+            add_profile("default", "Claude settings profile", "", "cli_login")
+        if env.get("ANTHROPIC_API_KEY") or env.get("ANTHROPIC_AUTH_TOKEN"):
+            add_profile("env-api-key", "Environment API key", "", "api_key")
+
+    elif backend == "codex":
+        codex_dir = home_dir / ".codex"
+        cfg = _read_toml_safe(codex_dir / "config.toml") or {}
+        if _nonempty_file(codex_dir / "auth.json"):
+            add_profile("default", "Local CLI session", "", "cli_login")
+        active_prov = str(cfg.get("model_provider") or "").strip()
+        providers_map = cfg.get("model_providers")
+        if isinstance(providers_map, dict):
+            for pname in sorted(providers_map.keys()):
+                ps = str(pname).strip()
+                if ps:
+                    add_profile(f"provider:{ps}", f"Codex provider ({ps})", "", "profile")
+        elif active_prov:
+            add_profile(f"provider:{active_prov}", f"Codex provider ({active_prov})", "", "profile")
+        if not profiles and _nonempty_file(codex_dir / "config.toml"):
+            add_profile("default", "Local CLI config", "", "cli_login")
+        if env.get("OPENAI_API_KEY"):
+            add_profile("env-api-key", "Environment OpenAI key", "", "api_key")
+
+    elif backend == "opencode":
+        oc_dir = home_dir / ".config" / "opencode"
+        oc_cfg = _read_jsonc_safe(oc_dir / "opencode.jsonc") or _read_jsonc_safe(oc_dir / "opencode.json") or {}
+        auth_file = home_dir / ".local" / "share" / "opencode" / "auth.json"
+        if _nonempty_file(auth_file):
+            add_profile("default", "Local CLI session", "", "cli_login")
+        prov_map = oc_cfg.get("provider")
+        if isinstance(prov_map, dict):
+            for pname in sorted(prov_map.keys()):
+                ps = str(pname).strip()
+                if ps:
+                    add_profile(f"provider:{ps}", f"OpenCode provider ({ps})", "", "profile")
+        if not profiles and bool(oc_cfg):
+            add_profile("default", "Local OpenCode config", "", "cli_login")
+
+    elif backend == "agy":
+        agy_dir = home_dir / ".gemini" / "antigravity-cli"
+        # Check existence/non-empty ONLY; never read OAuth token file contents.
+        if _nonempty_file(agy_dir / "antigravity-oauth-token"):
+            add_profile("default", "Local Antigravity OAuth", "", "cli_login")
+        if env.get("GEMINI_API_KEY") or env.get("GOOGLE_API_KEY"):
+            add_profile("env-api-key", "Environment Gemini key", "", "api_key")
+
+    elif backend == "qwen":
+        qwen_dir = home_dir / ".qwen"
+        if _nonempty_file(qwen_dir / "oauth_creds.json") or _nonempty_file(qwen_dir / "settings.json"):
+            add_profile("default", "Local Qwen session", "", "cli_login")
+        elif _nonempty_file(qwen_dir / "model-registry.json"):
+            add_profile("default", "Local Qwen registry", "", "cli_login")
+        if env.get("DASHSCOPE_API_KEY") or env.get("OPENAI_API_KEY"):
+            add_profile("env-api-key", "Environment Qwen key", "", "api_key")
+
+    elif backend == "qoder":
+        user_file = home_dir / ".qoder" / ".auth" / "user"
+        if _nonempty_file(user_file):
+            email = ""
+            label = "Local Qoder session"
+            udata = _read_json_safe(user_file)
+            if isinstance(udata, dict):
+                # Read strictly non-secret display fields only.
+                raw_email = udata.get("email") or udata.get("mail") or ""
+                raw_name = udata.get("name") or udata.get("username") or udata.get("nickname") or ""
+                if isinstance(raw_email, str) and "@" in raw_email:
+                    email = raw_email.strip()
+                if isinstance(raw_name, str) and raw_name.strip():
+                    label = raw_name.strip()
+            add_profile("default", label, email, "cli_login")
+        if env.get("QODER_API_KEY"):
+            add_profile("env-api-key", "Environment Qoder key", "", "api_key")
+
+    return bool(profiles), profiles
+
+
+def discover_providers(
+    *,
+    home_dir: Optional[Path] = None,
+    which_fn: Callable[[str], Optional[str]] = shutil.which,
+    run_fn: Optional[Callable[[Sequence[str], float], Tuple[int, str]]] = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> List[Dict[str, Any]]:
+    """Auto-discover all 6 local CLI harnesses and their non-secret account profiles."""
+    home = Path(home_dir).expanduser().resolve() if home_dir else Path.home().resolve()
+    env_map = os.environ if env is None else env
+    selected_map = _load_selected_accounts(home)
+
+    out: List[Dict[str, Any]] = []
+    for backend in SUPPORTED_BACKENDS:
+        spec = PROVIDER_SPECS[backend]
+        binary = which_fn(str(spec["exe"])) or ""
+        installed = bool(binary)
+        version = _probe_version(backend, binary, run_fn=run_fn) if installed else ""
+        logged_in, accounts = _discover_backend_profiles(backend, home, env_map)
+
+        active_id = ""
+        if accounts:
+            saved = selected_map.get(backend, "")
+            if saved and any(a["id"] == saved for a in accounts):
+                active_id = saved
+            else:
+                active_id = accounts[0]["id"]
+            for acc in accounts:
+                acc["active"] = (acc["id"] == active_id)
+
+        out.append({
+            "backend": backend,
+            "label": str(spec["label"]),
+            "installed": installed,
+            "binary_path": binary,
+            "version": version,
+            "logged_in": logged_in,
+            "active_account_id": active_id,
+            "accounts": accounts,
+        })
+    return out
+
+
+def switch_cli_account(
+    backend: str,
+    account_id: str,
+    *,
+    home_dir: Optional[Path] = None,
+    which_fn: Callable[[str], Optional[str]] = shutil.which,
+    run_fn: Optional[Callable[[Sequence[str], float], Tuple[int, str]]] = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> Tuple[int, Dict[str, Any]]:
+    """Select an active non-secret local CLI account profile for `backend`."""
+    b = (backend or "").strip().lower()
+    aid = (account_id or "").strip()
+    if b not in SUPPORTED_BACKENDS:
+        return 400, {"ok": False, "error": f"Unknown backend: {backend!r}"}
+    if not aid:
+        return 400, {"ok": False, "error": "account_id is required"}
+
+    home = Path(home_dir).expanduser().resolve() if home_dir else Path.home().resolve()
+    providers = discover_providers(home_dir=home, which_fn=which_fn, run_fn=run_fn, env=env)
+    prov = next((p for p in providers if p["backend"] == b), None)
+    if prov is None:
+        return 404, {"ok": False, "error": f"Provider not found: {b}"}
+    known_ids = {a["id"] for a in prov["accounts"]}
+    if known_ids and aid not in known_ids:
+        return 404, {"ok": False, "error": f"Unknown account_id {aid!r} for {b}"}
+
+    selected = _load_selected_accounts(home)
+    selected[b] = aid
+    _save_selected_accounts(home, selected)
+
+    updated_providers = discover_providers(home_dir=home, which_fn=which_fn, run_fn=run_fn, env=env)
+    updated_prov = next(p for p in updated_providers if p["backend"] == b)
+    return 200, {"ok": True, "provider": updated_prov}
+
+
+# --------------------------------------------------------------------------- CLI model auto-discovery
+
+
+def _discover_models_for_backend(
+    backend: str,
+    binary_path: str,
+    home_dir: Path,
+    *,
+    run_fn: Optional[Callable[[Sequence[str], float], Tuple[int, str]]] = None,
+    probe_cli: bool = True,
+) -> List[ModelInfo]:
+    """Discover models for one installed CLI harness via fast local metadata and optional CLI probe."""
+    spec = PROVIDER_SPECS[backend]
+    default_efforts = list(spec.get("default_efforts") or ())
+    found: List[ModelInfo] = []
+    seen: set[Tuple[str, str]] = set()
+
+    def add_model(
+        model_name: str,
+        *,
+        provider: str = "",
+        label: str = "",
+        efforts: Optional[Sequence[str]] = None,
+        default_effort: str = "",
+    ) -> None:
+        m = (model_name or "").strip()
+        p = (provider or "").strip()
+        if not m:
+            return
+        key = (p.lower(), m.lower())
+        if key in seen:
+            return
+        seen.add(key)
+        eff = list(default_efforts if efforts is None else efforts)
+        mid = f"{p}/{m}" if (backend == "opencode" and p and "/" not in m) else m
+        found.append(
+            ModelInfo(
+                id=mid,
+                backend=backend,
+                provider=p,
+                model=m,
+                label=(label or m).strip(),
+                efforts=eff,
+                default_effort=default_effort or (eff[0] if eff and backend == "claude" else ""),
+            )
+        )
+
+    if backend == "codex":
+        cfg = _read_toml_safe(home_dir / ".codex" / "config.toml") or {}
+        cfg_model = str(cfg.get("model") or "").strip()
+        cfg_eff = str(cfg.get("model_reasoning_effort") or "").strip()
+        cfg_prov = str(cfg.get("model_provider") or "").strip()
+        if cfg_model:
+            add_model(cfg_model, provider=cfg_prov, label=cfg_model, default_effort=cfg_eff)
+
+    elif backend == "opencode":
+        oc_dir = home_dir / ".config" / "opencode"
+        oc_cfg = _read_jsonc_safe(oc_dir / "opencode.jsonc") or _read_jsonc_safe(oc_dir / "opencode.json") or {}
+        top_model = str(oc_cfg.get("model") or "").strip()
+        if top_model and "/" in top_model:
+            p, _, m = top_model.partition("/")
+            add_model(m, provider=p, label=f"{m} ({p})")
+        prov_map = oc_cfg.get("provider")
+        if isinstance(prov_map, dict):
+            for pname, pval in prov_map.items():
+                if not isinstance(pval, dict):
+                    continue
+                models_map = pval.get("models")
+                if isinstance(models_map, dict):
+                    for mkey, mval in models_map.items():
+                        mlabel = str(mval.get("name") or mkey) if isinstance(mval, dict) else str(mkey)
+                        variants = mval.get("variants") if isinstance(mval, dict) else None
+                        effs = list(variants.keys()) if isinstance(variants, dict) else default_efforts
+                        add_model(str(mkey), provider=str(pname), label=mlabel, efforts=effs)
+
+    elif backend == "qwen":
+        reg = _read_json_safe(home_dir / ".qwen" / "model-registry.json") or {}
+        raw_models = reg.get("models")
+        if isinstance(raw_models, list):
+            for entry in raw_models:
+                if isinstance(entry, dict):
+                    mid = str(entry.get("id") or entry.get("model") or "").strip()
+                    mlabel = str(entry.get("name") or entry.get("label") or mid).strip()
+                    if mid:
+                        add_model(mid, label=mlabel, efforts=[])
+        elif isinstance(raw_models, dict):
+            for mid, entry in raw_models.items():
+                mlabel = str(entry.get("name") or entry.get("label") or mid) if isinstance(entry, dict) else str(mid)
+                add_model(str(mid), label=mlabel, efforts=[])
+
+    elif backend == "agy" and probe_cli and binary_path:
+        runner = run_fn or _default_run_cmd
+        rc, out = runner([binary_path, "models"], 3.0)
+        if rc == 0 and out:
+            for line in out.splitlines():
+                mid, tab, label = line.partition("\t")
+                mid = mid.strip()
+                if tab and mid and " " not in mid:
+                    add_model(mid, label=label.strip() or mid, efforts=[])
+
+    elif backend == "qoder" and probe_cli and binary_path:
+        runner = run_fn or _default_run_cmd
+        rc, out = runner([binary_path, "--list-models"], 3.0)
+        if rc == 0 and out:
+            for line in out.splitlines():
+                tok = line.strip()
+                if tok and " " not in tok and not tok.startswith(("Error", "Warning", "-")):
+                    add_model(tok, label=tok)
+
+    # Always supplement with well-known default models for installed harnesses so zero-YAML works out of the box.
+    for m_id, m_label in spec.get("default_models", ()):
+        if backend == "opencode" and "/" in m_id:
+            p, _, m = m_id.partition("/")
+            add_model(m, provider=p, label=m_label)
+        else:
+            add_model(m_id, label=m_label)
+
+    return found
+
+
+def discover_cli_models(
+    *,
+    home_dir: Optional[Path] = None,
+    which_fn: Callable[[str], Optional[str]] = shutil.which,
+    run_fn: Optional[Callable[[Sequence[str], float], Tuple[int, str]]] = None,
+    probe_cli: bool = True,
+) -> Dict[str, List[ModelInfo]]:
+    """Return `{backend: [ModelInfo, ...]}` for every installed local CLI harness."""
+    home = Path(home_dir).expanduser().resolve() if home_dir else Path.home().resolve()
+    use_cache = run_fn is None and which_fn is shutil.which
+    now = time.monotonic()
+
+    result: Dict[str, List[ModelInfo]] = {}
+    for backend in SUPPORTED_BACKENDS:
+        exe = str(PROVIDER_SPECS[backend]["exe"])
+        binary = which_fn(exe) or ""
+        if not binary:
+            continue
+        cache_key = (backend, binary, str(home))
+        if use_cache:
+            with _PROBE_CACHE_LOCK:
+                hit = _CLI_MODELS_CACHE.get(cache_key)
+                if hit is not None and now - hit[0] < _CACHE_TTL_S:
+                    result[backend] = list(hit[1])
+                    continue
+        models = _discover_models_for_backend(backend, binary, home, run_fn=run_fn, probe_cli=probe_cli)
+        if use_cache:
+            with _PROBE_CACHE_LOCK:
+                _CLI_MODELS_CACHE[cache_key] = (now, list(models))
+        result[backend] = models
+    return result
+
+
+# --------------------------------------------------------------------------- Custom channels in .orch/settings.yaml
+
+
+def _settings_file(workspace: Path) -> Path:
+    return Path(workspace).expanduser().resolve() / ".orch" / "settings.yaml"
+
+
+def _load_settings_yaml(workspace: Optional[Path]) -> Dict[str, Any]:
+    if workspace is None:
+        return {}
+    path = _settings_file(workspace)
+    if not path.is_file():
+        return {}
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_settings_yaml(workspace: Path, data: Dict[str, Any], *, has_secrets: bool = False) -> Path:
+    path = _settings_file(workspace)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rendered = yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=10 ** 6)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".settings.")
+    try:
+        if has_secrets:
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                pass
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(rendered)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+        if has_secrets:
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def _parse_channel_tags(tags: Any) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    if not isinstance(tags, (list, tuple)):
+        return out
+    for raw in tags:
+        s = str(raw or "")
+        if s == "channel_placeholder":
+            out["placeholder"] = "1"
+        elif ":" in s:
+            k, _, v = s.partition(":")
+            if k in ("channel", "channel_label", "channel_provider"):
+                out[k] = v
+    return out
+
+
+def _extract_env_url_and_key(env: Mapping[str, Any]) -> Tuple[str, str]:
+    base_url = ""
+    api_key = ""
+    for k, v in env.items():
+        ks = str(k or "")
+        vs = str(v or "").strip()
+        if not vs:
+            continue
+        if not base_url and _URL_ENV_RE.search(ks):
+            base_url = vs
+        if not api_key and _KEY_ENV_RE.search(ks):
+            api_key = vs
+    return base_url, api_key
+
+
+def _entry_model_name(backend: str, entry: Mapping[str, Any], mid: str) -> str:
+    opts = entry.get("backend_options")
+    raw_model = str((opts if isinstance(opts, Mapping) else {}).get("model") or "").strip()
+    if backend == "opencode" and "/" in raw_model:
+        raw_model = raw_model.partition("/")[2]
+    if "#" in raw_model:
+        raw_model = raw_model.partition("#")[0]
+    return raw_model or mid
+
+
+def list_channels(
+    workspace: Optional[Path],
+    settings: Optional[Mapping[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """List custom API key / proxy `*_BASE_URL` channels from `<workspace>/.orch/settings.yaml`.
+
+    NEVER returns raw API keys or tokens; keys are masked as `sk-...****` / `****`.
+    """
+    cfg = dict(settings) if isinstance(settings, Mapping) and settings else _load_settings_yaml(workspace)
+    raw_models = cfg.get("models")
+    if not isinstance(raw_models, Mapping):
+        return []
+
+    grouped: Dict[str, Dict[str, Any]] = {}
+    order: List[str] = []
+
+    for mid, entry in raw_models.items():
+        if not isinstance(entry, Mapping):
+            continue
+        backend = str(entry.get("backend") or "claude").strip().lower()
+        env = entry.get("env")
+        env_map = env if isinstance(env, Mapping) else {}
+        base_url, api_key = _extract_env_url_and_key(env_map)
+        tag_info = _parse_channel_tags(entry.get("tags"))
+
+        cid = tag_info.get("channel", "")
+        if not cid:
+            # Also surface hand-authored settings.yaml models that declare *_BASE_URL or *_API_KEY/*_AUTH_TOKEN.
+            if not base_url and not api_key:
+                continue
+            parts = str(mid).split(".")
+            inferred_prov = parts[1] if len(parts) >= 3 and parts[0].lower() == backend else ""
+            cid = _slugify_channel_id(f"{backend}-{inferred_prov or 'custom'}", backend)
+            label = f"{PROVIDER_SPECS.get(backend, {}).get('label', backend.title())} ({inferred_prov or 'Custom'})"
+            provider = inferred_prov
+        else:
+            label = tag_info.get("channel_label") or cid
+            provider = tag_info.get("channel_provider") or ""
+
+        if cid not in grouped:
+            order.append(cid)
+            grouped[cid] = {
+                "id": cid,
+                "label": label,
+                "backend": backend,
+                "provider": provider,
+                "base_url": base_url,
+                "has_api_key": bool(api_key),
+                "api_key_masked": mask_api_key(api_key),
+                "models": [],
+            }
+        else:
+            ch = grouped[cid]
+            if base_url and not ch["base_url"]:
+                ch["base_url"] = base_url
+            if api_key and not ch["has_api_key"]:
+                ch["has_api_key"] = True
+                ch["api_key_masked"] = mask_api_key(api_key)
+            if provider and not ch["provider"]:
+                ch["provider"] = provider
+
+        if tag_info.get("placeholder") != "1":
+            m_name = _entry_model_name(backend, entry, str(mid))
+            if m_name and m_name not in grouped[cid]["models"]:
+                grouped[cid]["models"].append(m_name)
+
+    return [grouped[cid] for cid in order]
+
+
+def _find_channel_model_keys(raw_models: Mapping[str, Any], channel_id: str) -> Tuple[List[str], str]:
+    """Return `(matching_model_ids, existing_secret_key)` owned by `channel_id`."""
+    keys: List[str] = []
+    existing_secret = ""
+    for mid, entry in raw_models.items():
+        if not isinstance(entry, Mapping):
+            continue
+        tag_info = _parse_channel_tags(entry.get("tags"))
+        backend = str(entry.get("backend") or "claude").strip().lower()
+        env = entry.get("env") if isinstance(entry.get("env"), Mapping) else {}
+        base_url, api_key = _extract_env_url_and_key(env)
+        cid = tag_info.get("channel", "")
+        if not cid and (base_url or api_key):
+            parts = str(mid).split(".")
+            inferred_prov = parts[1] if len(parts) >= 3 and parts[0].lower() == backend else ""
+            cid = _slugify_channel_id(f"{backend}-{inferred_prov or 'custom'}", backend)
+        if cid == channel_id:
+            keys.append(str(mid))
+            if api_key and not existing_secret:
+                existing_secret = api_key
+    return keys, existing_secret
+
+
+def upsert_channel(
+    workspace: Optional[Path],
+    body: Mapping[str, Any],
+) -> Tuple[int, Dict[str, Any]]:
+    """Create or update a custom API key / proxy `*_BASE_URL` channel in `<workspace>/.orch/settings.yaml`."""
+    if workspace is None:
+        return 400, {"ok": False, "error": "No workspace configured for this project"}
+    ws = Path(workspace).expanduser().resolve()
+    if not ws.is_dir():
+        return 400, {"ok": False, "error": "Workspace directory does not exist"}
+
+    backend = str(body.get("backend") or "").strip().lower()
+    if backend not in SUPPORTED_BACKENDS:
+        return 400, {"ok": False, "error": f"Unsupported backend {backend!r}; choose one of {', '.join(SUPPORTED_BACKENDS)}"}
+
+    raw_id = str(body.get("id") or "").strip()
+    label = str(body.get("label") or "").strip()
+    provider = str(body.get("provider") or "").strip()
+    base_url = str(body.get("base_url") or "").strip()
+    raw_api_key = body.get("api_key")
+    if raw_api_key is not None and not isinstance(raw_api_key, str):
+        return 400, {"ok": False, "error": "api_key must be a string"}
+    api_key_in = raw_api_key.strip() if isinstance(raw_api_key, str) else None
+
+    if raw_id:
+        if not _CHANNEL_ID_RE.fullmatch(raw_id):
+            return 400, {"ok": False, "error": "Channel id may only use letters, digits, '_', '.', '-'"}
+        cid = raw_id
+    else:
+        cid = _slugify_channel_id(label or provider or f"{backend}-custom", backend)
+    if not label:
+        label = cid
+
+    raw_models_list = body.get("models")
+    models_list: List[str] = []
+    if raw_models_list is not None:
+        if not isinstance(raw_models_list, list):
+            return 400, {"ok": False, "error": "models must be a list of model names"}
+        for m in raw_models_list:
+            ms = str(m or "").strip()
+            if ms and ms not in models_list:
+                models_list.append(ms)
+
+    cfg = _load_settings_yaml(ws)
+    models_map = dict(cfg.get("models") or {}) if isinstance(cfg.get("models"), Mapping) else {}
+
+    old_keys, existing_secret = _find_channel_model_keys(models_map, cid)
+    for k in old_keys:
+        models_map.pop(k, None)
+
+    effective_key = existing_secret if api_key_in is None else api_key_in
+    spec = PROVIDER_SPECS[backend]
+    env_dict: Dict[str, str] = {}
+    if base_url:
+        env_dict[str(spec["base_url_env"])] = base_url
+    if effective_key:
+        env_dict[str(spec["api_key_env"])] = effective_key
+
+    base_tags = [f"channel:{cid}", f"channel_label:{label}"]
+    if provider:
+        base_tags.append(f"channel_provider:{provider}")
+
+    if models_list:
+        prov_seg = _sanitize_model_id_segment(provider or cid)
+        for m_name in models_list:
+            m_seg = _sanitize_model_id_segment(m_name)
+            mid = f"{backend}.{prov_seg}.{m_seg}"
+            if mid in models_map:
+                mid = f"{backend}.{_sanitize_model_id_segment(cid)}.{m_seg}"
+            opts: Dict[str, Any] = {}
+            if backend == "opencode" and provider and "/" not in m_name:
+                opts["model"] = f"{provider}/{m_name}"
+            else:
+                opts["model"] = m_name
+            entry: Dict[str, Any] = {
+                "backend": backend,
+                "backend_options": opts,
+                "label": f"{m_name} ({label})",
+                "tags": list(base_tags),
+            }
+            if env_dict:
+                entry["env"] = dict(env_dict)
+            models_map[mid] = entry
+    else:
+        placeholder_id = f"{backend}.{_sanitize_model_id_segment(cid)}"
+        entry = {
+            "backend": backend,
+            "backend_options": {},
+            "label": label,
+            "tags": [*base_tags, "channel_placeholder"],
+        }
+        if env_dict:
+            entry["env"] = dict(env_dict)
+        models_map[placeholder_id] = entry
+
+    cfg["models"] = models_map
+    any_secret = bool(effective_key) or any(
+        bool(_extract_env_url_and_key(v.get("env") or {})[1])
+        for v in models_map.values()
+        if isinstance(v, Mapping)
+    )
+    _write_settings_yaml(ws, cfg, has_secrets=any_secret)
+
+    channels = list_channels(ws, cfg)
+    saved = next((c for c in channels if c["id"] == cid), None)
+    return 200, {"ok": True, "channel": saved, "channels": channels}
+
+
+def delete_channel(
+    workspace: Optional[Path],
+    channel_id: str,
+) -> Tuple[int, Dict[str, Any]]:
+    """Delete a custom channel and its entries from `<workspace>/.orch/settings.yaml`."""
+    if workspace is None:
+        return 400, {"ok": False, "error": "No workspace configured for this project"}
+    cid = (channel_id or "").strip()
+    if not cid:
+        return 400, {"ok": False, "error": "Channel id is required"}
+    ws = Path(workspace).expanduser().resolve()
+    cfg = _load_settings_yaml(ws)
+    models_map = dict(cfg.get("models") or {}) if isinstance(cfg.get("models"), Mapping) else {}
+    old_keys, _ = _find_channel_model_keys(models_map, cid)
+    if not old_keys:
+        return 404, {"ok": False, "error": f"Channel not found: {cid}"}
+    for k in old_keys:
+        models_map.pop(k, None)
+    cfg["models"] = models_map
+    any_secret = any(
+        bool(_extract_env_url_and_key(v.get("env") or {})[1])
+        for v in models_map.values()
+        if isinstance(v, Mapping)
+    )
+    _write_settings_yaml(ws, cfg, has_secrets=any_secret)
+    return 200, {"ok": True, "deleted": cid, "channels": list_channels(ws, cfg)}
+
+
+def get_accounts_payload(
+    workspace: Optional[Path],
+    *,
+    settings: Optional[Mapping[str, Any]] = None,
+    home_dir: Optional[Path] = None,
+    which_fn: Callable[[str], Optional[str]] = shutil.which,
+    run_fn: Optional[Callable[[Sequence[str], float], Tuple[int, str]]] = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> Dict[str, Any]:
+    """Build the complete `GET /api/hub/accounts` response payload (strictly secret-free)."""
+    return {
+        "ok": True,
+        "providers": discover_providers(home_dir=home_dir, which_fn=which_fn, run_fn=run_fn, env=env),
+        "channels": list_channels(workspace, settings),
+    }

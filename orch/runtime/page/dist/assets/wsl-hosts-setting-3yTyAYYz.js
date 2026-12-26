@@ -1,0 +1,1 @@
+function e(e,t){let n=e?.wslDriveLegacyGitRepoIds;return Array.isArray(n)&&n.includes(t)}function t(e){return!!e&&e.experimentalWslHosts!==!1}export{t as n,e as t};

@@ -34,15 +34,15 @@ from collections import deque
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
-from urllib.parse import parse_qs, quote, unquote, urlparse
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Union
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 
-from aiohttp import WSMsgType, web
+from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
 
 from .. import boards as B
 from ..boards import digest as text_digest
 from ..recorder import read_json
-from . import model_picker, skills as rt_skills
+from . import accounts as rt_accounts, hub as rt_hub, model_picker, skills as rt_skills
 from .contracts import (
     CONTRACT_VERSION,
     ORCH,
@@ -532,6 +532,36 @@ class Board:
         self.streams = threading.BoundedSemaphore(MAX_SSE)
         self._pty_host: Optional[PtyHost] = None
         self._wake_callbacks: List[Callable[[], None]] = []
+        self._fs_changes: deque[Tuple[int, str, float]] = deque(maxlen=256)
+        self._fs_seq: int = 0
+
+    def record_fs_change(self, paths: Sequence[str]) -> None:
+        cleaned = [str(p).strip().lstrip("/") for p in paths if str(p).strip()]
+        if not cleaned:
+            return
+        now = time.time()
+        with self._lock:
+            for p in cleaned:
+                self._fs_seq += 1
+                self._fs_changes.append((self._fs_seq, p, now))
+        self.invalidate_state()
+
+    def fs_change_seq(self) -> int:
+        with self._lock:
+            return self._fs_seq
+
+    def fs_changes_since(self, since_seq: int) -> Tuple[int, List[str]]:
+        with self._lock:
+            cur = self._fs_seq
+            if cur <= since_seq:
+                return cur, []
+            paths: List[str] = []
+            seen: Set[str] = set()
+            for seq, p, _at in self._fs_changes:
+                if seq > since_seq and p not in seen:
+                    seen.add(p)
+                    paths.append(p)
+            return cur, paths
 
     def close(self) -> None:
         """Close any workspace PTY sessions owned by this Board."""
@@ -577,8 +607,7 @@ class Board:
 
     def _settings_dict(self) -> Dict[str, Any]:
         s = getattr(self.runtime, "settings", None)
-        if isinstance(s, dict):
-            return s
+        base: Dict[str, Any] = dict(s) if isinstance(s, dict) else {}
         ws = self._workspace_dir()
         if ws is not None:
             cfg = ws / ".orch" / "settings.yaml"
@@ -587,10 +616,15 @@ class Board:
                     import yaml
                     loaded = yaml.safe_load(cfg.read_text(encoding="utf-8"))
                     if isinstance(loaded, dict):
-                        return loaded
+                        if not base:
+                            return loaded
+                        merged = dict(base)
+                        if isinstance(loaded.get("models"), dict):
+                            merged["models"] = {**(base.get("models") or {}), **loaded["models"]}
+                        return merged
                 except Exception:
                     pass
-        return {}
+        return base
 
     def get_pty_host(self) -> PtyHost:
         with self._lock:
@@ -732,7 +766,7 @@ class Board:
         return None
 
     # -- v2 models
-    def models_catalog(self, agent_id: str = "") -> Dict[str, Any]:
+    def models_catalog(self, agent_id: str = "", *, include_discovered: bool = True) -> Dict[str, Any]:
         st = self.dashboard_state()
         settings = self._settings_dict()
         listed: Dict[str, List[ModelInfo]] = {}
@@ -747,7 +781,14 @@ class Board:
             if info.backend:
                 listed.setdefault(info.backend, []).append(info)
 
-        picker_models = model_picker.build_picker_catalog(settings, listed, include_discovered=False)
+        if include_discovered:
+            picker_models = model_picker.build_unified_picker_catalog(
+                settings, listed, home_dir=self.home_dir
+            )
+        else:
+            picker_models = model_picker.build_picker_catalog(
+                settings, listed, include_discovered=False
+            )
         known_ids = {m.id for m in picker_models}
         # Fallback for runtimes/tests that populate snap.catalog without settings.yaml.
         for entry in raw_catalog:
@@ -794,6 +835,7 @@ class Board:
                 "available": m.available,
                 "unavailable_reason": m.unavailable_reason,
                 "default_backup": list(m.default_backup),
+                "source": m.source,
             })
 
         # Compute OQ-6 backup_preview:
@@ -1619,8 +1661,113 @@ class Board:
                         store.sync_boards()
                 except Exception:
                     pass
-        self.invalidate_state()
+        self.record_fs_change([_disp])
         return 200, {"ok": True, "sha256": new_sha}
+
+    # -- v2.1 hub helpers (roster, hierarchical fs, git, accounts)
+    def team_roster(self) -> List[Dict[str, Any]]:
+        return rt_hub.build_team_roster(self.dashboard_state())
+
+    def hub_fs_get(self, q: Dict[str, List[str]]) -> Tuple[int, Dict[str, Any]]:
+        def one(k: str, default: str = "") -> str:
+            return (q.get(k) or [default])[0]
+
+        action = one("action").strip().lower()
+        ws = self._workspace_dir()
+        if action == "readdir":
+            show_hidden = one("show_hidden", "0") in ("1", "true", "yes")
+            return rt_hub.fs_readdir(ws, one("path"), show_hidden=show_hidden)
+        if action == "stat":
+            return rt_hub.fs_stat(ws, one("path"))
+        if action == "search":
+            try:
+                limit = int(one("limit") or rt_hub.FS_SEARCH_DEFAULT_LIMIT)
+            except ValueError:
+                limit = rt_hub.FS_SEARCH_DEFAULT_LIMIT
+            return rt_hub.fs_search(ws, one("q"), limit=limit)
+        return 400, {"ok": False, "error": f"Unknown filesystem action: {action!r}"}
+
+    def hub_fs_post(self, body: Any) -> Tuple[int, Dict[str, Any]]:
+        ws = self._workspace_dir()
+        status, payload, changed = rt_hub.fs_mutate(ws, body, self._file_lock)
+        if status == 200 and changed:
+            if any(p == ".orch/golden.md" for p in changed):
+                store = self._store()
+                if store is not None and hasattr(store, "sync_boards"):
+                    try:
+                        with self._runtime_lock():
+                            store.sync_boards()
+                    except Exception:
+                        pass
+            self.record_fs_change(changed)
+        return status, payload
+
+    def hub_git_get(self, q: Dict[str, List[str]]) -> Tuple[int, Dict[str, Any]]:
+        def one(k: str, default: str = "") -> str:
+            return (q.get(k) or [default])[0]
+
+        action = one("action").strip().lower()
+        ws = self._workspace_dir()
+        if action == "status":
+            return rt_hub.git_status(ws)
+        if action == "diff":
+            staged_raw = one("staged").strip().lower()
+            if staged_raw in ("1", "true"):
+                staged: Optional[bool] = True
+            elif staged_raw in ("0", "false"):
+                staged = False
+            else:
+                staged = None
+            return rt_hub.git_diff(ws, one("path"), staged=staged, base=one("base"))
+        return 400, {"ok": False, "error": f"Unknown git action: {action!r}"}
+
+    def hub_accounts_get(self) -> Dict[str, Any]:
+        return rt_accounts.get_accounts_payload(
+            self._workspace_dir(),
+            settings=self._settings_dict(),
+            home_dir=self.home_dir,
+        )
+
+    def hub_accounts_post(self, body: Any) -> Tuple[int, Dict[str, Any]]:
+        if not isinstance(body, dict):
+            return 400, {"ok": False, "error": "Invalid accounts request"}
+        action = str(body.get("action") or "").strip().lower()
+        ws = self._workspace_dir()
+        if action == "switch_cli_account":
+            return rt_accounts.switch_cli_account(
+                str(body.get("backend") or ""),
+                str(body.get("account_id") or ""),
+                home_dir=self.home_dir,
+            )
+        if action == "upsert_channel":
+            status, payload = rt_accounts.upsert_channel(ws, body)
+            if status == 200:
+                self._sync_runtime_settings_from_disk()
+                self.invalidate_state()
+            return status, payload
+        if action == "delete_channel":
+            status, payload = rt_accounts.delete_channel(ws, str(body.get("id") or ""))
+            if status == 200:
+                self._sync_runtime_settings_from_disk()
+                self.invalidate_state()
+            return status, payload
+        return 400, {"ok": False, "error": f"Unknown accounts action: {action!r}"}
+
+    def _sync_runtime_settings_from_disk(self) -> None:
+        ws = self._workspace_dir()
+        rt_settings = getattr(self.runtime, "settings", None)
+        if ws is None or not isinstance(rt_settings, dict):
+            return
+        cfg = ws / ".orch" / "settings.yaml"
+        if not cfg.is_file():
+            return
+        try:
+            import yaml
+            loaded = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and isinstance(loaded.get("models"), dict):
+                rt_settings["models"] = loaded["models"]
+        except Exception:
+            pass
 
     def _synthesize_v1_prefix(
         self,
@@ -2408,10 +2555,14 @@ class _WsSub:
 @dataclass(eq=False)
 class _WsClient:
     ws: web.WebSocketResponse
+    project_id: str = ""
+    board: Optional[Board] = None
     client_id: str = ""
     sub: Optional[_WsSub] = None
     last_rev: int = -1
     last_status: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    watched_files: Dict[str, Tuple[bool, int, int, str]] = field(default_factory=dict)
+    last_fs_seq: int = 0
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     async def send_json(self, payload: Dict[str, Any]) -> bool:
@@ -2428,6 +2579,53 @@ class _WsClient:
 
 
 # ------------------------------------------------------------------------------------------------------- aiohttp server
+
+
+def _stat_watched_path(workspace: Optional[Path], rel_path: str) -> Tuple[bool, int, int, str]:
+    """Snapshot `(exists, size, mtime_ns, digest)` for a watched workspace path."""
+    if workspace is None:
+        return (False, 0, 0, "")
+    ws = workspace.expanduser().resolve()
+    target = ws if rel_path == "" else (ws / rel_path)
+    try:
+        resolved = target.resolve()
+        if resolved != ws and not _is_inside(resolved, ws):
+            return (False, 0, 0, "")
+        st = resolved.stat()
+    except OSError:
+        return (False, 0, 0, "")
+    if resolved.is_dir():
+        try:
+            count = sum(1 for _ in os.scandir(resolved))
+        except OSError:
+            count = 0
+        return (True, count, st.st_mtime_ns, "dir")
+    digest = ""
+    if st.st_size <= 256 * 1024:
+        try:
+            digest = hashlib.sha256(resolved.read_bytes()).hexdigest()[:16]
+        except OSError:
+            digest = ""
+    return (True, st.st_size, st.st_mtime_ns, digest)
+
+
+def _watched_matches(watched_key: str, changed_path: str) -> bool:
+    if watched_key == "":
+        return True
+    if changed_path == watched_key:
+        return True
+    if changed_path.startswith(watched_key + "/"):
+        return True
+    if watched_key.startswith(changed_path + "/"):
+        return True
+    return False
+
+
+def _strip_project_query(query_string: str) -> str:
+    if not query_string:
+        return ""
+    pairs = [(k, v) for k, vals in parse_qs(query_string, keep_blank_values=True).items() if k != "project" for v in vals]
+    return urlencode(pairs)
 
 
 def _sse_live_lines(run_dir: Path, offsets: Dict[str, Any]) -> bytes:
@@ -2518,7 +2716,13 @@ class _RawStreamResponse(web.StreamResponse):
     _length_check = False
 
 
-def _build_app(board: Board, preview_host: str, shutdown_ev: asyncio.Event, wake_ev: asyncio.Event) -> web.Application:
+def _build_app(
+    hub: rt_hub.ProjectHub,
+    preview_host: str,
+    shutdown_ev: asyncio.Event,
+    wake_ev: asyncio.Event,
+    register_board_wake: Optional[Callable[[Board], None]] = None,
+) -> web.Application:
     clients: Set[_WsClient] = set()
     active_ws: Set[web.WebSocketResponse] = set()
     broadcaster_task: List[Optional[asyncio.Task[None]]] = [None]
@@ -2528,6 +2732,108 @@ def _build_app(board: Board, preview_host: str, shutdown_ev: asyncio.Event, wake
             return _json_response({"error": "forbidden"}, 403)
         return None
 
+    def _project_id_from_request(request: web.Request) -> str:
+        qp = (request.query.get("project") or "").strip()
+        if qp:
+            return qp
+        return (request.headers.get("X-Orch-Project") or "").strip()
+
+    def _resolve_project(request: web.Request) -> Tuple[Optional[rt_hub.ProjectSlot], Optional[web.Response]]:
+        pid = _project_id_from_request(request)
+        slot = hub.resolve_slot(pid)
+        if slot is None:
+            return None, _json_response({"ok": False, "error": f"Unknown project: {pid}"}, 404)
+        return slot, None
+
+    async def _proxy_http(request: web.Request, slot: rt_hub.ProjectSlot) -> web.StreamResponse:
+        base = rt_hub.validate_loopback_proxy_url(slot.proxy_url, protected_ports=hub.protected_ports)
+        if not base:
+            return _json_response({"ok": False, "error": "Invalid proxy upstream"}, 502)
+        qs = _strip_project_query(request.query_string)
+        target_url = f"{base}{request.path}" + (f"?{qs}" if qs else "")
+        parsed = urlparse(base)
+        headers: Dict[str, str] = {"Host": parsed.netloc}
+        ctype = request.headers.get("Content-Type")
+        if ctype:
+            headers["Content-Type"] = ctype
+        body = await request.read() if request.method in ("POST", "PUT", "PATCH") else None
+        timeout = ClientTimeout(total=15.0)
+        try:
+            async with ClientSession(timeout=timeout) as sess:
+                async with sess.request(request.method, target_url, headers=headers, data=body) as up:
+                    data = await up.read()
+                    out_headers: Dict[str, str] = {}
+                    for hk in ("Content-Type", "Cache-Control", "X-Content-Type-Options",
+                               "X-Frame-Options", "Content-Security-Policy", "Referrer-Policy"):
+                        hv = up.headers.get(hk)
+                        if hv:
+                            out_headers[hk] = hv
+                    return web.Response(status=up.status, body=data, headers=out_headers)
+        except Exception:
+            return _json_response({"ok": False, "error": f"Upstream project server unavailable ({slot.id})"}, 502)
+
+    async def _proxy_ws(request: web.Request, slot: rt_hub.ProjectSlot) -> web.StreamResponse:
+        base = rt_hub.validate_loopback_proxy_url(slot.proxy_url, protected_ports=hub.protected_ports)
+        if not base:
+            return _json_response({"ok": False, "error": "Invalid proxy upstream"}, 502)
+        qs = _strip_project_query(request.query_string)
+        target_url = f"{base}{request.path}" + (f"?{qs}" if qs else "")
+        parsed = urlparse(base)
+        ws_client = web.WebSocketResponse(heartbeat=25.0, max_msg_size=MAX_WS_MESSAGE_BYTES)
+        await ws_client.prepare(request)
+        active_ws.add(ws_client)
+        try:
+            async with ClientSession() as sess:
+                async with sess.ws_connect(
+                    target_url,
+                    headers={"Host": parsed.netloc},
+                    heartbeat=25.0,
+                    max_msg_size=MAX_WS_MESSAGE_BYTES,
+                ) as ws_up:
+                    async def c2u() -> None:
+                        async for m in ws_client:
+                            if m.type == WSMsgType.TEXT:
+                                await ws_up.send_str(m.data)
+                            elif m.type == WSMsgType.BINARY:
+                                await ws_up.send_bytes(m.data)
+                            elif m.type in (WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED):
+                                break
+
+                    async def u2c() -> None:
+                        async for m in ws_up:
+                            if m.type == WSMsgType.TEXT:
+                                payload_str = m.data
+                                if '"fs_changed"' in payload_str:
+                                    try:
+                                        parsed_ev = json.loads(payload_str)
+                                        if isinstance(parsed_ev, dict) and parsed_ev.get("kind") == "fs_changed":
+                                            parsed_ev["project"] = slot.id
+                                            payload_str = json.dumps(parsed_ev, ensure_ascii=False, default=str)
+                                    except ValueError:
+                                        pass
+                                await ws_client.send_str(payload_str)
+                            elif m.type == WSMsgType.BINARY:
+                                await ws_client.send_bytes(m.data)
+                            elif m.type in (WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED):
+                                break
+
+                    t1 = asyncio.create_task(c2u())
+                    t2 = asyncio.create_task(u2c())
+                    done, pending = await asyncio.wait({t1, t2}, return_when=asyncio.FIRST_COMPLETED)
+                    for p in pending:
+                        p.cancel()
+                        try:
+                            await p
+                        except BaseException:
+                            pass
+        except Exception:
+            pass
+        finally:
+            active_ws.discard(ws_client)
+            if not ws_client.closed:
+                await ws_client.close()
+        return ws_client
+
     async def _send_status_diffs(client: _WsClient, statuses: Dict[str, Dict[str, Any]]) -> None:
         for aid, ev in statuses.items():
             if client.last_status.get(aid) != ev:
@@ -2535,11 +2841,12 @@ def _build_app(board: Board, preview_host: str, shutdown_ev: asyncio.Event, wake
                     client.last_status[aid] = dict(ev)
 
     async def _deliver_sub_initial(client: _WsClient, sub: _WsSub, cursor_in: Any) -> None:
-        if not sub.shown or client.sub is not sub:
+        target_board = client.board
+        if target_board is None or not sub.shown or client.sub is not sub:
             return
-        st = board.dashboard_state()
-        epoch, events = board.stream_events(sub.agent)
-        working = board.agent_working(sub.agent, st)
+        st = target_board.dashboard_state()
+        epoch, events = target_board.stream_events(sub.agent)
+        working = target_board.agent_working(sub.agent, st)
         latest_seq = events[-1]["cursor"]["seq"] if events else 0
 
         req_epoch: Optional[int] = None
@@ -2552,7 +2859,6 @@ def _build_app(board: Board, preview_host: str, shutdown_ev: asyncio.Event, wake
                 req_epoch, req_seq = None, None
 
         if req_epoch is None or req_seq is None:
-            # Cold snapshot: newest `limit` (default 75) items <= 1 MiB JSON.
             clipped = [_apply_viewport_limits(e, mobile=sub.mobile) for e in events]
             selected, has_older = _fit_json_budget(clipped, sub.limit, SNAPSHOT_MAX_BYTES)
             frame_cursor = selected[-1]["cursor"] if selected else {"epoch": epoch, "seq": 0}
@@ -2565,7 +2871,6 @@ def _build_app(board: Board, preview_host: str, shutdown_ev: asyncio.Event, wake
                 "events": selected,
             }
         elif req_epoch != epoch or req_seq > latest_seq:
-            # Epoch bumped (/reset) or server stream truncated -> reset frame with bounded tail.
             clipped = [_apply_viewport_limits(e, mobile=sub.mobile) for e in events]
             selected, has_older = _fit_json_budget(clipped, sub.limit, SNAPSHOT_MAX_BYTES)
             frame_cursor = selected[-1]["cursor"] if selected else {"epoch": epoch, "seq": 0}
@@ -2578,7 +2883,6 @@ def _build_app(board: Board, preview_host: str, shutdown_ev: asyncio.Event, wake
                 "events": selected,
             }
         else:
-            # Incremental catch-up batch on matching epoch.
             missed = [_apply_viewport_limits(e, mobile=sub.mobile) for e in events if e["cursor"]["seq"] > req_seq]
             frame_cursor = {"epoch": epoch, "seq": latest_seq if missed else req_seq}
             has_older = bool(events and events[0]["cursor"]["seq"] < (missed[0]["cursor"]["seq"] if missed else req_seq))
@@ -2598,10 +2902,11 @@ def _build_app(board: Board, preview_host: str, shutdown_ev: asyncio.Event, wake
             sub.last_working = working
 
     async def _deliver_sub_live(client: _WsClient, sub: _WsSub, st: Dict[str, Any]) -> None:
-        if not sub.shown or client.sub is not sub:
+        target_board = client.board
+        if target_board is None or not sub.shown or client.sub is not sub:
             return
-        epoch, events = board.stream_events(sub.agent)
-        working = board.agent_working(sub.agent, st)
+        epoch, events = target_board.stream_events(sub.agent)
+        working = target_board.agent_working(sub.agent, st)
         latest_seq = events[-1]["cursor"]["seq"] if events else 0
 
         if sub.last_cursor is None:
@@ -2646,24 +2951,71 @@ def _build_app(board: Board, preview_host: str, shutdown_ev: asyncio.Event, wake
             sub.last_cursor = (int(frame_cursor["epoch"]), int(frame_cursor["seq"]))
             sub.last_working = working
 
+    async def _deliver_fs_watch(client: _WsClient) -> None:
+        target_board = client.board
+        if target_board is None or not client.watched_files:
+            return
+        ws_dir = target_board._workspace_dir()
+        changed: List[str] = []
+        seen: Set[str] = set()
+
+        new_seq, api_paths = target_board.fs_changes_since(client.last_fs_seq)
+        client.last_fs_seq = new_seq
+        for ap in api_paths:
+            if any(_watched_matches(wk, ap) for wk in client.watched_files):
+                if ap not in seen:
+                    seen.add(ap)
+                    changed.append(ap)
+                if ap in client.watched_files:
+                    client.watched_files[ap] = _stat_watched_path(ws_dir, ap)
+
+        for wk, prev_sig in list(client.watched_files.items()):
+            cur_sig = _stat_watched_path(ws_dir, wk)
+            if cur_sig != prev_sig:
+                client.watched_files[wk] = cur_sig
+                if wk and wk not in seen:
+                    seen.add(wk)
+                    changed.append(wk)
+                elif not wk and "." not in seen and not changed:
+                    seen.add(".")
+                    changed.append(".")
+
+        if changed:
+            await client.send_json({
+                "kind": "fs_changed",
+                "project": client.project_id,
+                "paths": changed,
+                "at": time.time(),
+            })
+
     async def _broadcast_loop() -> None:
         while not shutdown_ev.is_set():
             try:
                 if clients:
-                    st = board.dashboard_state()
-                    rev = int(st.get("rev") or 0)
-                    statuses = board.status_events(st)
+                    by_board: Dict[Board, List[_WsClient]] = {}
                     for client in list(clients):
-                        if client.ws.closed:
+                        if client.ws.closed or client.board is None:
                             clients.discard(client)
                             continue
-                        if client.last_rev != rev:
-                            if await client.send_json({"kind": "state", "rev": rev}):
-                                client.last_rev = rev
-                        await _send_status_diffs(client, statuses)
-                        sub = client.sub
-                        if sub is not None and sub.shown:
-                            await _deliver_sub_live(client, sub, st)
+                        by_board.setdefault(client.board, []).append(client)
+
+                    for target_board, b_clients in by_board.items():
+                        st = target_board.dashboard_state()
+                        rev = int(st.get("rev") or 0)
+                        statuses = target_board.status_events(st)
+                        for client in b_clients:
+                            if client.ws.closed:
+                                clients.discard(client)
+                                continue
+                            if client.last_rev != rev:
+                                if await client.send_json({"kind": "state", "rev": rev}):
+                                    client.last_rev = rev
+                            await _send_status_diffs(client, statuses)
+                            sub = client.sub
+                            if sub is not None and sub.shown:
+                                await _deliver_sub_live(client, sub, st)
+                            if client.watched_files:
+                                await _deliver_fs_watch(client)
             except Exception:
                 pass
             wake_ev.clear()
@@ -2677,12 +3029,19 @@ def _build_app(board: Board, preview_host: str, shutdown_ev: asyncio.Event, wake
         denied = _guard(request)
         if denied is not None:
             return denied
+        slot, err_resp = _resolve_project(request)
+        if err_resp is not None or slot is None:
+            return err_resp or _json_response({"ok": False, "error": "Unknown project"}, 404)
+        if slot.mode == "proxy":
+            return await _proxy_ws(request, slot)
+        target_board: Board = slot.board
+
         ws = web.WebSocketResponse(heartbeat=25.0, max_msg_size=MAX_WS_MESSAGE_BYTES)
         await ws.prepare(request)
         active_ws.add(ws)
-        client = _WsClient(ws=ws)
+        client = _WsClient(ws=ws, project_id=slot.id, board=target_board, last_fs_seq=target_board.fs_change_seq())
         try:
-            st = board.dashboard_state()
+            st = target_board.dashboard_state()
             client.last_rev = int(st.get("rev") or 0)
         except Exception:
             client.last_rev = -1
@@ -2704,9 +3063,26 @@ def _build_app(board: Board, preview_host: str, shutdown_ev: asyncio.Event, wake
                 if mtype == "hello":
                     client.client_id = str(data.get("clientId") or "")
                     try:
-                        await _send_status_diffs(client, board.status_events())
+                        await _send_status_diffs(client, target_board.status_events())
                     except Exception:
                         pass
+
+                elif mtype == "watchFiles":
+                    raw_paths = data.get("paths")
+                    if not isinstance(raw_paths, list):
+                        continue
+                    ws_dir = target_board._workspace_dir()
+                    new_watched: Dict[str, Tuple[bool, int, int, str]] = {}
+                    for rp in raw_paths[:256]:
+                        if not isinstance(rp, str):
+                            continue
+                        _res, disp, ecode, _emsg = rt_hub._resolve_hub_fs_path(
+                            ws_dir, rp, allow_root=True, for_write=False, allow_nonexistent=True
+                        )
+                        if ecode == 0:
+                            new_watched[disp] = _stat_watched_path(ws_dir, disp)
+                    client.watched_files = new_watched
+                    client.last_fs_seq = target_board.fs_change_seq()
 
                 elif mtype == "subscribe":
                     agent = str(data.get("agent") or "")
@@ -2734,7 +3110,6 @@ def _build_app(board: Board, preview_host: str, shutdown_ev: asyncio.Event, wake
                         mobile=mobile,
                         limit=limit,
                     )
-                    # Remember requested cursor even if initially hidden so liveTextShown(True) catches up cleanly.
                     cursor_in = data.get("cursor")
                     if isinstance(cursor_in, dict) and "epoch" in cursor_in and "seq" in cursor_in:
                         try:
@@ -2759,7 +3134,7 @@ def _build_app(board: Board, preview_host: str, shutdown_ev: asyncio.Event, wake
                     except (TypeError, ValueError):
                         continue
                     if viewer_id and viewer_id == sub.viewer_id and seq < sub.viewer_seq:
-                        continue  # Drop stale out-of-order visibility toggle.
+                        continue
                     was_shown = sub.shown
                     sub.viewer_id = viewer_id or sub.viewer_id
                     sub.viewer_seq = seq
@@ -2783,8 +3158,8 @@ def _build_app(board: Board, preview_host: str, shutdown_ev: asyncio.Event, wake
                         limit = max(1, min(int(data.get("limit") or BEFORE_MAX_ITEMS), BEFORE_MAX_ITEMS))
                     except (KeyError, TypeError, ValueError):
                         continue
-                    st = board.dashboard_state()
-                    epoch, events = board.stream_events(sub.agent)
+                    st = target_board.dashboard_state()
+                    epoch, events = target_board.stream_events(sub.agent)
                     if req_epoch != epoch:
                         older: List[Dict[str, Any]] = []
                     else:
@@ -2800,7 +3175,7 @@ def _build_app(board: Board, preview_host: str, shutdown_ev: asyncio.Event, wake
                             "kind": "before",
                             "fence": sub.fence,
                             "cursor": frame_cursor,
-                            "working": board.agent_working(sub.agent, st),
+                            "working": target_board.agent_working(sub.agent, st),
                             "hasOlder": has_older,
                             "events": page,
                         })
@@ -2822,13 +3197,20 @@ def _build_app(board: Board, preview_host: str, shutdown_ev: asyncio.Event, wake
         denied = _guard(request)
         if denied is not None:
             return denied
+        slot, err_resp = _resolve_project(request)
+        if err_resp is not None or slot is None:
+            return err_resp or _json_response({"ok": False, "error": "Unknown project"}, 404)
+        if slot.mode == "proxy":
+            return await _proxy_ws(request, slot)
+        target_board: Board = slot.board
+
         raw_sid = (request.query.get("session") or "").strip()
         if raw_sid and not _SESSION_ID_RE.fullmatch(raw_sid):
             return _json_response({"ok": False, "error": "invalid session id"}, 400)
 
-        ws_dir = board._workspace_dir()
-        cwd = ws_dir if (ws_dir is not None and ws_dir.is_dir()) else board.run_dir
-        pty_host = board.get_pty_host()
+        ws_dir = target_board._workspace_dir()
+        cwd = ws_dir if (ws_dir is not None and ws_dir.is_dir()) else target_board.run_dir
+        pty_host = target_board.get_pty_host()
         try:
             pty_sess = pty_host.open_session(session_id=raw_sid or None, cwd=cwd)
         except PtyError as exc:
@@ -2941,11 +3323,8 @@ def _build_app(board: Board, preview_host: str, shutdown_ev: asyncio.Event, wake
         return ws
 
     # -- SSE: /api/events (legacy compatibility)
-    async def handle_events(request: web.Request) -> web.StreamResponse:
-        denied = _guard(request)
-        if denied is not None:
-            return denied
-        if not board.streams.acquire(blocking=False):
+    async def handle_events(request: web.Request, target_board: Board) -> web.StreamResponse:
+        if not target_board.streams.acquire(blocking=False):
             return _json_response({"error": "too many streams"}, 503)
         try:
             resp = _RawStreamResponse(
@@ -2964,13 +3343,13 @@ def _build_app(board: Board, preview_host: str, shutdown_ev: asyncio.Event, wake
             while time.monotonic() - started < SSE_MAX_AGE and not shutdown_ev.is_set():
                 out = b""
                 try:
-                    now_rev = board.dashboard_state()["rev"]
+                    now_rev = target_board.dashboard_state()["rev"]
                 except Exception:
                     now_rev = rev
                 if now_rev != rev:
                     rev = now_rev
                     out = b"event: state\ndata: " + json.dumps({"rev": rev}).encode() + b"\n\n"
-                out += _sse_live_lines(board.run_dir, offsets)
+                out += _sse_live_lines(target_board.run_dir, offsets)
                 if not out and time.monotonic() - ping > 15:
                     out = b": ping\n\n"
                 if out:
@@ -2988,7 +3367,7 @@ def _build_app(board: Board, preview_host: str, shutdown_ev: asyncio.Event, wake
         except (BrokenPipeError, ConnectionResetError, ConnectionError, asyncio.CancelledError, OSError):
             return web.Response(status=200)
         finally:
-            board.streams.release()
+            target_board.streams.release()
 
     # -- GET /api/*
     async def handle_api_get(request: web.Request) -> web.StreamResponse:
@@ -2996,6 +3375,18 @@ def _build_app(board: Board, preview_host: str, shutdown_ev: asyncio.Event, wake
         if denied is not None:
             return denied
         path = request.path
+
+        if path == "/api/hub/workspaces":
+            payload = await asyncio.to_thread(hub.list_workspaces)
+            return _json_response(payload, 200)
+
+        slot, err_resp = _resolve_project(request)
+        if err_resp is not None or slot is None:
+            return err_resp or _json_response({"ok": False, "error": "Unknown project"}, 404)
+        if slot.mode == "proxy":
+            return await _proxy_http(request, slot)
+        target_board: Board = slot.board
+
         q = parse_qs(request.query_string)
 
         def one(k: str) -> str:
@@ -3003,10 +3394,10 @@ def _build_app(board: Board, preview_host: str, shutdown_ev: asyncio.Event, wake
 
         try:
             if path == "/api/events":
-                return await handle_events(request)
+                return await handle_events(request, target_board)
             if path.startswith("/api/blob/"):
                 sha = path[len("/api/blob/"):]
-                data = board.blob(sha)
+                data = target_board.blob(sha)
                 if data is None:
                     return _json_response({"error": "not found"}, 404)
                 return web.Response(
@@ -3018,64 +3409,78 @@ def _build_app(board: Board, preview_host: str, shutdown_ev: asyncio.Event, wake
                     },
                 )
             api = path[5:]
+            if api == "hub/fs":
+                status, payload = await asyncio.to_thread(target_board.hub_fs_get, q)
+                return _json_response(payload, status)
+            if api == "hub/git":
+                status, payload = await asyncio.to_thread(target_board.hub_git_get, q)
+                return _json_response(payload, status)
+            if api == "hub/accounts":
+                payload = await asyncio.to_thread(target_board.hub_accounts_get)
+                return _json_response(payload, 200)
             if api == "state":
                 view = one("view")
                 if view == "board":
-                    return _json_response(board.dashboard_state())
+                    return _json_response(target_board.dashboard_state())
                 if view == "full":
-                    return _json_response(board.state())
-                dash = board.dashboard_state()
-                return _json_response(dash if dash.get("file_backed") else board.state())
+                    return _json_response(target_board.state())
+                dash = target_board.dashboard_state()
+                return _json_response(dash if dash.get("file_backed") else target_board.state())
             if api == "models":
-                return _json_response(board.models_catalog(one("agent")))
+                inc_raw = one("include_discovered").strip().lower()
+                include_discovered = inc_raw not in ("0", "false", "no")
+                payload = await asyncio.to_thread(
+                    target_board.models_catalog, one("agent"), include_discovered=include_discovered
+                )
+                return _json_response(payload)
             if api == "skills":
-                return _json_response(board.list_skills())
+                return _json_response(target_board.list_skills())
             if api == "files":
-                return _json_response(board.list_files(one("q")))
+                return _json_response(target_board.list_files(one("q")))
             if api == "file":
-                status, payload = board.read_file(one("path"))
+                status, payload = target_board.read_file(one("path"))
                 return _json_response(payload, status)
             if api == "file-raw":
-                status, data, ctype, hdrs = board.read_file_raw(one("path"))
+                status, data, ctype, hdrs = target_board.read_file_raw(one("path"))
                 headers = {"Content-Type": ctype, **hdrs}
                 return web.Response(status=status, body=data, headers=headers)
             if api == "team-status":
-                p = board.run_dir / "status.md"
+                p = target_board.run_dir / "status.md"
                 text = _read(p) if not p.is_symlink() else ""
                 return _json_response({"text": text} if text else {"error": "not found"}, 200 if text else 404)
             if api == "side-chat":
-                status, data = board.side_chat(one("agent"), one("limit"), one("opening"))
+                status, data = target_board.side_chat(one("agent"), one("limit"), one("opening"))
                 return _json_response(data, status)
             if api == "messages":
-                return _json_response(board.messages(q))
+                return _json_response(target_board.messages(q))
             if api == "message":
-                m = board.message(one("id"))
+                m = target_board.message(one("id"))
                 return _json_response({"message": m}, 200 if m else 404)
             if api == "turn":
-                t = board.turn(one("id"), one("run"))
+                t = target_board.turn(one("id"), one("run"))
                 return _json_response(t, 404 if "error" in t else 200)
             if api == "live":
                 before = one("before")
-                return _json_response(board.live(
+                return _json_response(target_board.live(
                     one("agent"),
                     max(0, int(one("from") or 0)),
                     max(0, int(one("tail") or 0)),
                     max(0, int(before)) if before else None,
                 ))
             if api == "golden":
-                return _json_response(board.golden())
+                return _json_response(target_board.golden())
             if api == "checklist":
-                c = board.checklist(one("milestone"))
+                c = target_board.checklist(one("milestone"))
                 return _json_response(c, 404 if c.get("error") == "not found" else 200)
             if api == "audit_notes":
-                return _json_response(board.audit_notes())
+                return _json_response(target_board.audit_notes())
             if api == "audit":
-                audit = board.audit(one("id"), one("history") == "1")
+                audit = target_board.audit(one("id"), one("history") == "1")
                 return _json_response(audit, 404 if "error" in audit else 200)
             if api == "runs":
-                return _json_response(board.runs())
+                return _json_response(target_board.runs())
             if api == "run":
-                r = board.run(one("id"), min(500, max(0, int(one("limit") or 0))), int(one("before") or 0))
+                r = target_board.run(one("id"), min(500, max(0, int(one("limit") or 0))), int(one("before") or 0))
                 return _json_response(r, 404 if "error" in r else 200)
             return _json_response({"error": "not found"}, 404)
         except ValueError:
@@ -3089,35 +3494,65 @@ def _build_app(board: Board, preview_host: str, shutdown_ev: asyncio.Event, wake
         if denied is not None:
             return denied
         path = request.path
+
+        if path == "/api/hub/workspaces":
+            body, err = await _read_json_body(request, max_bytes=MAX_BODY)
+            if err is not None:
+                return err
+            status, payload = await asyncio.to_thread(hub.handle_workspaces_post, body)
+            if status == 200 and register_board_wake is not None:
+                for _pid, b in hub.all_local_boards():
+                    register_board_wake(b)
+            return _json_response(payload, status)
+
+        slot, err_resp = _resolve_project(request)
+        if err_resp is not None or slot is None:
+            return err_resp or _json_response({"ok": False, "error": "Unknown project"}, 404)
+        if slot.mode == "proxy":
+            return await _proxy_http(request, slot)
+        target_board: Board = slot.board
+
+        if path == "/api/hub/fs":
+            body, err = await _read_json_body(request, max_bytes=MAX_FILE + 65536)
+            if err is not None:
+                return err
+            status, payload = await asyncio.to_thread(target_board.hub_fs_post, body)
+            return _json_response(payload, status)
+        if path == "/api/hub/accounts":
+            body, err = await _read_json_body(request, max_bytes=MAX_BODY)
+            if err is not None:
+                return err
+            status, payload = await asyncio.to_thread(target_board.hub_accounts_post, body)
+            return _json_response(payload, status)
         if path == "/api/command":
             body, err = await _read_json_body(request, max_bytes=MAX_BODY)
             if err is not None:
                 return err
-            status, payload = board.command(body)
+            status, payload = target_board.command(body)
             return _json_response(payload, status)
         if path == "/api/skills":
             body, err = await _read_json_body(request, max_bytes=MAX_BODY)
             if err is not None:
                 return err
-            status, payload = board.save_skill(body)
+            status, payload = target_board.save_skill(body)
             return _json_response(payload, status)
         if path == "/api/assignments":
             body, err = await _read_json_body(request, max_bytes=MAX_BODY)
             if err is not None:
                 return err
-            status, payload = board.handle_assignments(body)
+            status, payload = target_board.handle_assignments(body)
             return _json_response(payload, status)
         if path == "/api/rubrics":
             body, err = await _read_json_body(request, max_bytes=MAX_BODY)
             if err is not None:
                 return err
-            status, payload = board.handle_rubrics(body)
+            status, payload = target_board.handle_rubrics(body)
             return _json_response(payload, status)
         if path == "/api/file-save":
             body, err = await _read_json_body(request, max_bytes=MAX_FILE + 65536)
             if err is not None:
                 return err
-            status, payload = board.save_file(body)
+            status, payload = target_board.save_file(body)
             return _json_response(payload, status)
         return _json_response({"error": "not found"}, 404)
 
@@ -3126,10 +3561,17 @@ def _build_app(board: Board, preview_host: str, shutdown_ev: asyncio.Event, wake
         denied = _guard(request)
         if denied is not None:
             return denied
+        slot, err_resp = _resolve_project(request)
+        if err_resp is not None or slot is None:
+            return err_resp or _json_response({"ok": False, "error": "Unknown project"}, 404)
+        if slot.mode == "proxy":
+            return await _proxy_http(request, slot)
+        target_board: Board = slot.board
+
         if request.path == "/api/skills":
             scope = (request.query.get("scope") or "").strip()
             name = (request.query.get("name") or "").strip()
-            status, payload = board.delete_skill(scope, name)
+            status, payload = target_board.delete_skill(scope, name)
             return _json_response(payload, status)
         return _json_response({"error": "not found"}, 404)
 
@@ -3201,8 +3643,9 @@ def _build_app(board: Board, preview_host: str, shutdown_ev: asyncio.Event, wake
 class _AioServer:
     """Thread-hosted `aiohttp.web` server exposing the same lifecycle interface as `ThreadingHTTPServer`."""
 
-    def __init__(self, board: Board, host: str, port: int, preview_host: str):
-        self._board = board
+    def __init__(self, hub: rt_hub.ProjectHub, host: str, port: int, preview_host: str):
+        self.hub = hub
+        self._board: Board = hub.primary_board
         self._host = host
         self._port = port
         self._preview_host = preview_host
@@ -3217,6 +3660,7 @@ class _AioServer:
         self._close_lock = threading.Lock()
         self.server_address: Tuple[str, int] = (host, port)
         self._wake_cb: Optional[Callable[[], None]] = None
+        self._wake_boards: Set[Board] = set()
         self._thread = threading.Thread(target=self._run, name="orch-board-aio", daemon=True)
         self._thread.start()
         self._ready.wait(timeout=15.0)
@@ -3249,6 +3693,13 @@ class _AioServer:
             except Exception:
                 pass
 
+    def _register_board_wake(self, board: Board) -> None:
+        cb = self._wake_cb
+        if cb is None or board in self._wake_boards:
+            return
+        self._wake_boards.add(board)
+        board.register_wake(cb)
+
     async def _start(self) -> None:
         self._shutdown_ev = asyncio.Event()
         self._wake_ev = asyncio.Event()
@@ -3263,8 +3714,9 @@ class _AioServer:
                     pass
 
         self._wake_cb = wake
-        self._board.register_wake(wake)
-        app = _build_app(self._board, self._preview_host, self._shutdown_ev, self._wake_ev)
+        for _pid, b in self.hub.all_local_boards():
+            self._register_board_wake(b)
+        app = _build_app(self.hub, self._preview_host, self._shutdown_ev, self._wake_ev, self._register_board_wake)
         runner = web.AppRunner(app, access_log=None, shutdown_timeout=2.0)
         await runner.setup()
 
@@ -3288,6 +3740,7 @@ class _AioServer:
         if sockets:
             sockname = sockets[0].getsockname()
             self.server_address = (str(sockname[0]), int(sockname[1]))
+            self.hub.set_self_port(self.server_address[1])
 
     async def _cleanup(self) -> None:
         if self._shutdown_ev is not None:
@@ -3313,7 +3766,9 @@ class _AioServer:
                 return
             self._closed = True
         if self._wake_cb is not None:
-            self._board.unregister_wake(self._wake_cb)
+            for b in list(self._wake_boards):
+                b.unregister_wake(self._wake_cb)
+            self._wake_boards.clear()
         if not self._loop.is_closed():
             def _stop() -> None:
                 if self._shutdown_ev is not None:
@@ -3327,6 +3782,7 @@ class _AioServer:
                 pass
         if self._thread.is_alive() and threading.current_thread() is not self._thread:
             self._thread.join(timeout=5.0)
+        self.hub.close()
         self._board.close()
 
     def server_close(self) -> None:
@@ -3338,15 +3794,33 @@ class _AioServer:
                 pass
 
 
-def serve(board: Board, host: str = "127.0.0.1", port: int = 8765) -> Tuple[_AioServer, str]:
-    """Start the dashboard in a background thread; returns `(server_handle, url)`.
+def serve(
+    board: Union[Board, rt_hub.ProjectHub],
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    *,
+    hub_registry_path: Optional[Path] = None,
+    sibling_ports: Optional[Sequence[int]] = None,
+    enable_sibling_probe: Optional[bool] = None,
+) -> Tuple[_AioServer, str]:
+    """Start the dashboard / multi-project Hub in a background thread; returns `(server_handle, url)`.
     Port 0: any free port; else the next free one (up to 20 tries). `server.shutdown()` stops it."""
+    if isinstance(board, rt_hub.ProjectHub):
+        project_hub = board
+    else:
+        project_hub = rt_hub.ProjectHub(
+            board,
+            hub_registry_path=hub_registry_path,
+            home_dir=board.home_dir,
+            sibling_ports=rt_hub.DEFAULT_SIBLING_PORTS if sibling_ports is None else sibling_ports,
+            enable_sibling_probe=True if enable_sibling_probe is None else enable_sibling_probe,
+        )
     preview_host = ""
     if host in _LOOPBACK:
         preview = urlparse(os.environ.get("VSCODE_PROXY_URI", ""))
         if preview.scheme in ("http", "https") and preview.hostname and preview.username is None:
             preview_host = preview.netloc.lower()
-    srv = _AioServer(board, host, port, preview_host)
+    srv = _AioServer(project_hub, host, port, preview_host)
     shown = host if host not in ("0.0.0.0", "::", "") else _lan_ip()
     return srv, f"http://{shown}:{srv.server_address[1]}/"
 

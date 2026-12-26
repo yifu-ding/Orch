@@ -1,0 +1,1 @@
+var e=new Map;function t(t,n){if(t===null)return n();let r=(e.get(t)??Promise.resolve()).then(n),i=r.then(()=>void 0,()=>void 0);return e.set(t,i),i.then(()=>{e.get(t)===i&&e.delete(t)}),r}export{t};

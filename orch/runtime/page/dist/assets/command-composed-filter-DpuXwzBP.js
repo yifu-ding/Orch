@@ -1,0 +1,1 @@
+import{f as e}from"./command-BhR1tVqY.js";import{f as t,r as n}from"./quick-open-path-search-SzM47cus.js";var r=e=>n(e.toLowerCase());function i(n,i,a){let o=e(n,i,a);if(o>0)return o;let{composed:s}=t(i);return s===null?0:e(r(n),s,a?.map(r))}export{i as t};

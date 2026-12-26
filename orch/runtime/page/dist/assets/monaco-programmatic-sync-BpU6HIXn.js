@@ -1,0 +1,1 @@
+var e=new Map;function t(t){e.set(t,(e.get(t)??0)+1)}function n(t){let n=e.get(t)??0;n<=1?e.delete(t):e.set(t,n-1)}function r(e,r,i){t(e),r.current=!0;try{i()}finally{r.current=!1,n(e)}}function i(t){return(e.get(t)??0)>0}function a(e){let{modelKey:t,isApplyingProgrammaticContent:n}=e;return n||i(t)}export{r as a,a as i,n,i as r,t};

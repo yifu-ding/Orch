@@ -1,0 +1,1 @@
+const e=new URL(`pierre-highlights-emitter-BDxy2dRX.wasm`,import.meta.url).href,t=await fetch(e).then(e=>{if(!e.ok)throw Error(`Failed to load Pierre Highlights emitter WASM (${e.status})`);return e.arrayBuffer()}).then(e=>new Uint8Array(e));export{t as default};

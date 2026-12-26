@@ -1,0 +1,1 @@
+var e=`integrations-linear`,t=`integrations-jira`;export{e as n,t};

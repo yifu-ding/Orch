@@ -1,0 +1,1 @@
+function e(e){return e?e.runtimeOwnerEnvironmentId||e.hostId&&e.hostId!==`local`?e.path:e.taskFolderRoot??e.path:null}export{e as t};

@@ -1,0 +1,1 @@
+import{ETt as e,ITt as t,Lwt as n,ZVt as r,pHt as i,tHt as a}from"./index-CkzuWeqp.js";var o=[];function s(s,c,l){if(!l?.parentPath)return o;let u=l.parentPath,d=n(c,l.id),f=i(l.executionHostId)||r(l.connectionId);return s.filter(n=>e(n)&&a(n)===f&&(typeof n.projectGroupId==`string`&&d.has(n.projectGroupId)||t(u,n.path)))}export{s as t};

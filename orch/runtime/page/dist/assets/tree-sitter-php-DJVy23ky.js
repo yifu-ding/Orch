@@ -1,0 +1,1 @@
+var e=new URL(`tree-sitter-php-mL1QzIxs.wasm`,import.meta.url).href;export{e as default};

@@ -1,0 +1,1 @@
+var e=`orca:workspace-cleanup-run-finished`;function t(t){window.dispatchEvent(new CustomEvent(e,{detail:t}))}function n(t){let n=e=>{var n;e instanceof CustomEvent&&typeof(n=e.detail)==`object`&&n&&`run`in n&&`environmentId`in n&&t(e.detail)};return window.addEventListener(e,n),()=>window.removeEventListener(e,n)}export{n,t};

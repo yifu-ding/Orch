@@ -1,0 +1,1 @@
+var e=new URL(`tree-sitter-typescript-BQpamM5l.wasm`,import.meta.url).href;export{e as default};

@@ -1,0 +1,1 @@
+function e(e){return e.split(`.`).at(-1).split(/[-_]+/).map(e=>e.toLowerCase()===`orca`?`Orca`:`${e[0]?.toUpperCase()??``}${e.slice(1)}`).join(` `)}export{e as t};

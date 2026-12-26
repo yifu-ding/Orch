@@ -1,0 +1,692 @@
+import type { PreloadApi } from '../../../preload/api-types'
+import { LOCAL_EXECUTION_HOST_ID } from '../../../shared/execution-host/execution-host'
+import { getDefaultSettings } from '../../../shared/orca-profiles/constants'
+import {
+  completePluginAppThemeTokens,
+  type PluginThemeRegistration
+} from '../../../shared/plugins/artifacts/plugin-theme-artifact'
+import type { GlobalSettings } from '../../../shared/settings/global-settings-types'
+import { MAIN_WINDOW_KEY } from '../../../shared/window-ownership/window-claims'
+import { createEmptyRateLimitState } from '../../../shared/agent-usage/rate-limits/rate-limit-state-factory'
+import { createWebAgentStatusApi } from './preload-api/agents/web-agent-status-api'
+import { createWebAiVaultApi } from './preload-api/agents/web-ai-vault-api'
+import { createWebNativeChatApi } from './preload-api/agents/web-native-chat-api'
+import { createWebSpeechApi } from './preload-api/agents/web-speech-api'
+import { createWebE2EApi } from './preload-api/app/web-e2e-api'
+import { createNotificationsApi } from './preload-api/app/web-notifications-api'
+import { createWebOnboardingApi } from './preload-api/app/web-onboarding-api'
+import { createUpdaterApi } from './preload-api/app/web-updater-api'
+import { createBrowserApi, createEmulatorApi } from './preload-api/browser/web-browser-api'
+import { createWebLinkPreviewApi } from './preload-api/browser/web-link-preview-api'
+import { createShellApi } from './preload-api/browser/web-shell-api'
+import { createWebDiagnosticsApi } from './preload-api/diagnostics/web-diagnostics-api'
+import { createWebGithubCacheApi } from './preload-api/github/web-github-cache-api'
+import { createCliApi } from './preload-api/host-capabilities/web-cli-api'
+import {
+  createComputerUsePermissionsApi,
+  createDeveloperPermissionsApi
+} from './preload-api/host-capabilities/web-host-capability-api'
+import { createMacosTccPromptsApi } from './preload-api/host-capabilities/web-macos-tcc-api'
+import { createWebMobileApi } from './preload-api/host-capabilities/web-mobile-api'
+import { createWebPlatformApi } from './preload-api/host-capabilities/web-platform-api'
+import { createWebPluginsApi } from './preload-api/host-capabilities/web-plugins-api'
+import { createWebWorkspacePortsApi } from './preload-api/host-capabilities/web-workspace-ports-api'
+import { createWebKeybindingsApi } from './preload-api/keybindings/web-keybindings-api'
+import { createWebUiApi } from './preload-api/preferences/web-ui-api'
+import { withFallback } from './preload-api/web-fallback-api'
+import { createHooksApi } from './preload-api/web-review-api'
+import {
+  noopUnsubscribe,
+  readJson,
+  SETTINGS_STORAGE_KEY,
+  writeJson
+} from './preload-api/web-storage'
+import { createWorkspaceCleanupApi } from './preload-api/workspaces/web-workspace-cleanup-api'
+import { createWebWorkspaceSessionApi } from './preload-api/workspaces/web-workspace-session-api'
+import { createWebWorkspaceSpaceApi } from './preload-api/workspaces/web-workspace-space-api'
+import { createOrchRuntimeApi } from './orch-bridge/orch-chat-runtime'
+import { createOrchFileApi, createOrchGitApi } from './orch-bridge/orch-fs-git-api'
+import {
+  addOrchHubProject,
+  getOrchHubSnapshot,
+  onOrchReposChanged,
+  onOrchWorktreesChanged,
+  refreshOrchHubWorkspaces,
+  removeOrchHubProject,
+  toOrcaRepo,
+  toOrcaWorktree
+} from './orch-bridge/orch-hub-store'
+import { getSharedOrchPtyApi } from './orch-bridge/orch-pty-api'
+import {
+  createOrchSkillsPreloadApi,
+  fetchOrchAccounts,
+  switchOrchCliAccount
+} from './orch-bridge/orch-skills-accounts-api'
+import { ORCH_USER_COMMANDS } from './orch-bridge/orch-url'
+
+const ZOOM_STORAGE_KEY = 'orch.orca.zoomLevel'
+
+function buildDefaultOrchSettings(): GlobalSettings {
+  const base = getDefaultSettings('/root')
+  return {
+    ...base,
+    agentDefaultSurface: 'chat',
+    nativeChatProviders: {
+      ...base.nativeChatProviders,
+      claude: true,
+      codex: true,
+      opencode: true,
+      antigravity: true
+    },
+    skillsPageAvailable: true,
+    showSkillsButton: true,
+    showAutomationsButton: false,
+    showMobileButton: false,
+    showArtifactsButton: false,
+    agentsSidebarIntroShown: true
+  }
+}
+
+function readStoredOrchSettings(): GlobalSettings {
+  const defaults = buildDefaultOrchSettings()
+  const saved = readJson<Partial<GlobalSettings>>(SETTINGS_STORAGE_KEY, {})
+  return {
+    ...defaults,
+    ...saved,
+    // Keep excluded §2.C entry points hidden even if stale defaults exist
+    showAutomationsButton: false,
+    showMobileButton: false,
+    showArtifactsButton: false,
+    skillsPageAvailable: true
+  }
+}
+
+export function createOrchPreloadApi(): Partial<PreloadApi> {
+  const settingsListeners = new Set<(updates: Partial<GlobalSettings>) => void>()
+  let zoomLevel = readJson<number>(ZOOM_STORAGE_KEY, 0)
+
+  const runtimeApi = createOrchRuntimeApi()
+  const ptyApi = getSharedOrchPtyApi()
+  const fsApi = createOrchFileApi()
+  const gitApi = createOrchGitApi()
+  const skillsApi = createOrchSkillsPreloadApi()
+  const baseUiApi = createWebUiApi()
+  const emptyRateLimits = createEmptyRateLimitState()
+
+  return {
+    ...createWebPlatformApi(),
+    ...createWebWorkspacePortsApi(),
+    linkPreview: createWebLinkPreviewApi(),
+    ...createWebE2EApi(),
+    ...createWebDiagnosticsApi(),
+    ...createWebWorkspaceSessionApi(),
+    ...createWebGithubCacheApi(),
+    ...createWebAgentStatusApi(),
+    ...createWebMobileApi(),
+    nativeChat: createWebNativeChatApi(),
+    speech: createWebSpeechApi() as unknown as PreloadApi['speech'],
+    workspaceCleanup: createWorkspaceCleanupApi(),
+    workspaceSpace: createWebWorkspaceSpaceApi(),
+    browser: createBrowserApi(),
+    emulator: createEmulatorApi(),
+    hooks: createHooksApi(),
+    aiVault: createWebAiVaultApi(),
+    notifications: createNotificationsApi(),
+    cli: createCliApi(),
+    macosTccPrompts: createMacosTccPromptsApi(),
+    developerPermissions: createDeveloperPermissionsApi(),
+    computerUsePermissions: createComputerUsePermissionsApi(),
+    updater: createUpdaterApi(),
+    shell: createShellApi(),
+
+    rateLimits: {
+      get: async () => emptyRateLimits,
+      refresh: async () => emptyRateLimits,
+      refreshOnOwnerReturn: async () => {},
+      refreshCodexForTarget: async () => emptyRateLimits,
+      consumeCodexResetCredit: async () => ({ outcome: 'noCredit', state: emptyRateLimits }),
+      useClaudeResetGrant: async () => ({ outcome: 'ineligible', state: emptyRateLimits }),
+      refreshClaudeForTarget: async () => emptyRateLimits,
+      claudeTargetRefreshIncludesInactive: true,
+      fetchInactiveClaudeAccounts: async () => {},
+      fetchInactiveCodexAccounts: async () => {},
+      fetchInactiveAntigravityAccounts: async () => {},
+      refreshGrok: async () => emptyRateLimits,
+      refreshKimi: async () => emptyRateLimits,
+      refreshCursor: async () => emptyRateLimits,
+      refreshCopilot: async () => emptyRateLimits,
+      refreshOpenCodeGo: async () => emptyRateLimits,
+      refreshZcode: async () => emptyRateLimits,
+      refreshDeepSeek: async () => emptyRateLimits,
+      refreshAntigravity: async () => emptyRateLimits,
+      readUsageForRuntimeTarget: async () => null,
+      readAntigravityUsageForTarget: async () => null,
+      onUpdate: () => noopUnsubscribe
+    } as unknown as PreloadApi['rateLimits'],
+
+    app: {
+      getVersion: () => Promise.resolve('2.1.0-orch'),
+      getPlatform: () => 'linux',
+      isE2E: () => false,
+      quit: () => Promise.resolve(),
+      relaunch: () => Promise.resolve(),
+      awaitGitEnvironmentStartupBarrier: () => Promise.resolve(),
+      prepareTerminalStartupRestoration: () => Promise.resolve(),
+      recoverLegacyWorkerTerminalsForRendererStartup: () => Promise.resolve(),
+      holdsStructuredAgentSessions: () => Promise.resolve(true),
+      onStructuredAgentSessionsHeldChanged: () => noopUnsubscribe,
+      onProfileStateSaveDelayChanged: () => noopUnsubscribe
+    } as unknown as PreloadApi['app'],
+
+    orcaProfiles: {
+      initialManagedDevice: false,
+      getAuthStatus: () =>
+        Promise.resolve({
+          signedIn: false,
+          managedDevice: false,
+          user: null,
+          teamPolicy: null
+        }),
+      onAuthStatusChanged: () => noopUnsubscribe
+    } as unknown as PreloadApi['orcaProfiles'],
+
+    ...createWebOnboardingApi(),
+
+    starNag: {
+      getState: () => Promise.resolve({ dismissed: true, eligible: false }),
+      dismiss: () => Promise.resolve(),
+      recordStarClick: () => Promise.resolve()
+    } as unknown as PreloadApi['starNag'],
+
+    settings: {
+      get: async () => readStoredOrchSettings(),
+      getSync: () => readStoredOrchSettings(),
+      set: async (updates: Partial<GlobalSettings>) => {
+        const current = readStoredOrchSettings()
+        const next: GlobalSettings = {
+          ...current,
+          ...updates,
+          showAutomationsButton: false,
+          showMobileButton: false,
+          showArtifactsButton: false,
+          skillsPageAvailable: true
+        }
+        writeJson(SETTINGS_STORAGE_KEY, next)
+        for (const listener of settingsListeners) {
+          listener(updates)
+        }
+        return next
+      },
+      setPerfNoticeOff: async () => {},
+      setActiveRuntimeEnvironmentPreference: async () => readStoredOrchSettings(),
+      updatePRBotAuthorOverride: async () => readStoredOrchSettings(),
+      listFonts: async () => [
+        'Geist',
+        'Inter',
+        'SF Mono',
+        'JetBrains Mono',
+        'Fira Code',
+        'Menlo',
+        'Consolas'
+      ],
+      onChanged: (listener: (updates: Partial<GlobalSettings>) => void) => {
+        settingsListeners.add(listener)
+        return () => settingsListeners.delete(listener)
+      }
+    } as unknown as PreloadApi['settings'],
+
+    agentAwake: {
+      getStatus: async () => ({ mode: 'off', active: false }),
+      needsScreenOn: async () => false,
+      onChanged: () => noopUnsubscribe
+    } as unknown as PreloadApi['agentAwake'],
+
+    keybindings: createWebKeybindingsApi(),
+
+    ui: {
+      ...baseUiApi,
+      getZoomLevel: () => zoomLevel,
+      setZoomLevel: (level: number) => {
+        zoomLevel = level
+        writeJson(ZOOM_STORAGE_KEY, level)
+      }
+    } as unknown as PreloadApi['ui'],
+
+    ownership: {
+      windowKey: MAIN_WINDOW_KEY,
+      windowKind: 'main',
+      get: () => Promise.resolve({ claims: [], ownerByWorkspace: {} }),
+      onChanged: () => noopUnsubscribe,
+      onMoved: () => noopUnsubscribe,
+      onMoveFailed: () => noopUnsubscribe,
+      onCreatedElsewhere: () => noopUnsubscribe,
+      select: () => Promise.resolve({ ok: false }),
+      launchAgent: () => Promise.resolve({ ok: false, code: 'owner_unavailable' }),
+      onLaunchAgent: () => noopUnsubscribe,
+      replyLaunchAgentResult: () => {},
+      onRelease: () => noopUnsubscribe,
+      onReleaseAborted: () => noopUnsubscribe,
+      replyReleased: () => {}
+    } as unknown as PreloadApi['ownership'],
+
+    repos: {
+      list: async () => {
+        const snap = getOrchHubSnapshot().loaded
+          ? getOrchHubSnapshot()
+          : await refreshOrchHubWorkspaces()
+        return snap.projects.map(toOrcaRepo)
+      },
+      listWslMoved: async () => [],
+      listHostCatalogSnapshots: async () => ({}),
+      add: async ({ path, displayName }: { path: string; displayName?: string }) => {
+        try {
+          const added = await addOrchHubProject(path, displayName)
+          return { repo: toOrcaRepo(added) }
+        } catch (err) {
+          return { error: err instanceof Error ? err.message : String(err) }
+        }
+      },
+      remove: async (repoId: string | { repoId?: string }) => {
+        const id = typeof repoId === 'string' ? repoId : (repoId?.repoId ?? '')
+        if (id) await removeOrchHubProject(id)
+      },
+      reorder: async () => {},
+      update: async ({ repoId }: { repoId: string }) => {
+        const snap = getOrchHubSnapshot()
+        const found = snap.projects.find((p) => p.id === repoId) ?? snap.activeProject
+        if (!found) throw new Error(`Unknown project ${repoId}`)
+        return toOrcaRepo(found)
+      },
+      pickFolder: async () => null,
+      pickFolders: async () => [],
+      pickDirectory: async () => null,
+      isGitAvailable: async () => true,
+      getDefaultCreateProjectParent: async () => '/root/nas_work',
+      onCloneProgress: () => noopUnsubscribe,
+      getBaseRefDefault: async () => ({ baseRef: 'main', source: 'default' }),
+      searchBaseRefs: async () => ['main'],
+      searchBaseRefDetails: async () => [{ refName: 'refs/heads/main', localBranchName: 'main' }],
+      onChanged: onOrchReposChanged
+    } as unknown as PreloadApi['repos'],
+
+    projects: {
+      list: async () => [],
+      onChanged: () => noopUnsubscribe
+    } as unknown as PreloadApi['projects'],
+
+    projectGroups: {
+      list: async () => [],
+      onChanged: () => noopUnsubscribe
+    } as unknown as PreloadApi['projectGroups'],
+
+    folderWorkspaces: {
+      list: async () => [],
+      onChanged: () => noopUnsubscribe
+    } as unknown as PreloadApi['folderWorkspaces'],
+
+    worktrees: {
+      listDetected: async (args: {
+        repoId: string
+        providerRequestId?: string
+        executionHostId?: string
+      }) => {
+        const snap = getOrchHubSnapshot().loaded
+          ? getOrchHubSnapshot()
+          : await refreshOrchHubWorkspaces()
+        const found = snap.projects.find((p) => p.id === args.repoId)
+        const worktrees = found
+          ? [
+              {
+                ...toOrcaWorktree(found),
+                ownership: 'orca-managed' as const,
+                selectedCheckout: true,
+                visible: true
+              }
+            ]
+          : []
+        const result = {
+          repoId: args.repoId,
+          repoKind: (found?.is_git === false ? 'folder' : 'git') as 'git' | 'folder',
+          authoritative: true,
+          source: 'git' as const,
+          worktrees
+        }
+        if (args.providerRequestId) {
+          return {
+            status: 'complete' as const,
+            providerRequestId: args.providerRequestId,
+            repoId: args.repoId,
+            authority: { kind: 'local' as const, executionHostId: LOCAL_EXECUTION_HOST_ID },
+            result
+          }
+        }
+        return result
+      },
+      listRetiredNames: async () => ({ version: 1, byRepoId: {} }),
+      listLineage: async () => ({ lineage: {}, workspaceLineage: {} }),
+      persistSortOrder: async () => {},
+      onChanged: onOrchWorktreesChanged,
+      onGitStatusMetadataChanged: () => noopUnsubscribe,
+      onHeadIdentitiesChanged: () => noopUnsubscribe,
+      onMetadataSet: () => noopUnsubscribe,
+      onUnreadChanged: () => noopUnsubscribe,
+      onBaseStatus: () => noopUnsubscribe,
+      onRemoteBranchConflict: () => noopUnsubscribe,
+      onCreateProgress: () => noopUnsubscribe
+    } as unknown as PreloadApi['worktrees'],
+
+    runtime: runtimeApi as PreloadApi['runtime'],
+    runtimeEnvironments: {
+      list: async () => [],
+      getStatusSnapshots: async () => [],
+      onStatusChanged: () => noopUnsubscribe,
+      onSharedControlDiagnostics: () => noopUnsubscribe,
+      onChanged: () => noopUnsubscribe,
+      managedOrcad: undefined,
+      portForwards: undefined,
+      wslHosts: undefined
+    } as unknown as PreloadApi['runtimeEnvironments'],
+
+    pty: ptyApi as PreloadApi['pty'],
+    fs: fsApi as PreloadApi['fs'],
+    git: gitApi as PreloadApi['git'],
+    skills: skillsApi as PreloadApi['skills'],
+
+    claudeAccounts: {
+      list: async () => {
+        const acc = await fetchOrchAccounts()
+        const claude = acc.providers.find((p) => p.backend === 'claude')
+        const now = Date.now()
+        return {
+          activeAccountId: claude?.active_account_id ?? null,
+          accounts: (claude?.accounts ?? []).map((a) => ({
+            id: a.id,
+            email: a.email || a.label || a.id,
+            displayName: a.label || a.id,
+            authMethod: 'subscription-oauth' as const,
+            createdAt: now,
+            updatedAt: now,
+            lastAuthenticatedAt: now
+          }))
+        }
+      },
+      select: async ({ accountId }: { accountId: string | null }) => {
+        if (accountId) await switchOrchCliAccount('claude', accountId)
+        const acc = await fetchOrchAccounts()
+        const claude = acc.providers.find((p) => p.backend === 'claude')
+        const now = Date.now()
+        return {
+          activeAccountId: claude?.active_account_id ?? accountId,
+          accounts: (claude?.accounts ?? []).map((a) => ({
+            id: a.id,
+            email: a.email || a.label || a.id,
+            displayName: a.label || a.id,
+            authMethod: 'subscription-oauth' as const,
+            createdAt: now,
+            updatedAt: now,
+            lastAuthenticatedAt: now
+          }))
+        }
+      },
+      onSelectedElsewhere: () => noopUnsubscribe
+    } as unknown as PreloadApi['claudeAccounts'],
+
+    codexAccounts: {
+      list: async () => {
+        const acc = await fetchOrchAccounts()
+        const codex = acc.providers.find((p) => p.backend === 'codex')
+        const now = Date.now()
+        return {
+          activeAccountId: codex?.active_account_id ?? null,
+          accounts: (codex?.accounts ?? []).map((a) => ({
+            id: a.id,
+            email: a.email || a.label || a.id,
+            displayName: a.label || a.id,
+            createdAt: now,
+            updatedAt: now,
+            lastAuthenticatedAt: now
+          }))
+        }
+      },
+      select: async ({ accountId }: { accountId: string | null }) => {
+        if (accountId) await switchOrchCliAccount('codex', accountId)
+        const acc = await fetchOrchAccounts()
+        const codex = acc.providers.find((p) => p.backend === 'codex')
+        const now = Date.now()
+        return {
+          activeAccountId: codex?.active_account_id ?? accountId,
+          accounts: (codex?.accounts ?? []).map((a) => ({
+            id: a.id,
+            email: a.email || a.label || a.id,
+            displayName: a.label || a.id,
+            createdAt: now,
+            updatedAt: now,
+            lastAuthenticatedAt: now
+          }))
+        }
+      },
+      listStalePanes: async () => [],
+      listRecordedPaneLanes: async () => ({}),
+      forgetStalePanes: async () => {},
+      onPendingLoginUrlChanged: () => noopUnsubscribe
+    } as unknown as PreloadApi['codexAccounts'],
+
+    preflight: {
+      check: async () => ({
+        git: { installed: true },
+        gh: { installed: false, authenticated: false },
+        glab: { installed: false, authenticated: false },
+        bitbucket: { configured: false, authenticated: false },
+        azureDevOps: { configured: false, authenticated: false, baseUrl: null, tokenConfigured: false },
+        gitea: { configured: false, authenticated: false, baseUrl: null, tokenConfigured: false }
+      }),
+      onWslDistroRunning: () => noopUnsubscribe,
+      detectAgents: async () => {
+        const acc = await fetchOrchAccounts()
+        return acc.providers.map((p) => ({
+          agent: p.backend === 'agy' ? 'antigravity' : p.backend,
+          installed: p.installed,
+          version: p.version,
+          binaryPath: p.binary_path,
+          authenticated: p.logged_in
+        }))
+      }
+    } as unknown as PreloadApi['preflight'],
+
+    // Built-in Orch Sage light & dark themes exposed through Orca's native theme slot registry
+    plugins: {
+      ...createWebPluginsApi(),
+      list: async () => [],
+      listLanguagePacks: async () => [],
+      listThemes: async (): Promise<PluginThemeRegistration[]> => [
+        {
+          id: 'plugin:orch:sage-light',
+          revision: 'orch-sage-1',
+          pluginKey: 'orch',
+          pluginName: 'Orch',
+          label: 'Orch Sage',
+          base: 'light',
+          tokens: completePluginAppThemeTokens({
+            '--background': '#f4f7f4',
+            '--editor-surface': '#f8faf8',
+            '--foreground': '#18221c',
+            '--card': '#f9fbf9',
+            '--card-foreground': '#18221c',
+            '--popover': '#ffffff',
+            '--popover-foreground': '#18221c',
+            '--primary': '#0f7a55',
+            '--primary-foreground': '#ffffff',
+            '--secondary': '#e6ede8',
+            '--secondary-foreground': '#1f2d25',
+            '--muted': '#eaf0ec',
+            '--muted-foreground': '#526358',
+            '--accent': '#e2ece5',
+            '--accent-foreground': '#142019',
+            '--border': '#d5dfd8',
+            '--worktree-sidebar': '#ebf1ed',
+            '--worktree-sidebar-foreground': '#1c2821',
+            '--worktree-sidebar-border': '#d3ded6',
+            '--worktree-sidebar-active': '#dce8e0',
+            '--worktree-sidebar-active-border': '#b8cebf'
+          })
+        },
+        {
+          id: 'plugin:orch:sage-dark',
+          revision: 'orch-sage-1',
+          pluginKey: 'orch',
+          pluginName: 'Orch',
+          label: 'Orch Sage',
+          base: 'dark',
+          tokens: completePluginAppThemeTokens({
+            '--background': '#111714',
+            '--editor-surface': '#131a17',
+            '--foreground': '#e4ece7',
+            '--card': '#151d19',
+            '--card-foreground': '#e4ece7',
+            '--popover': '#18211c',
+            '--popover-foreground': '#e4ece7',
+            '--primary': '#7fdcb4',
+            '--primary-foreground': '#0b1912',
+            '--secondary': '#1c2621',
+            '--secondary-foreground': '#dce6e0',
+            '--muted': '#19221d',
+            '--muted-foreground': '#8fa196',
+            '--accent': '#1f2b25',
+            '--accent-foreground': '#eaf2ed',
+            '--border': '#26332c',
+            '--worktree-sidebar': '#0e1311',
+            '--worktree-sidebar-foreground': '#dce6e0',
+            '--worktree-sidebar-border': '#212d27',
+            '--worktree-sidebar-active': '#1a2620',
+            '--worktree-sidebar-active-border': '#2d4438'
+          })
+        }
+      ],
+      listTerminalThemes: async () => [],
+      listIconThemes: async () => [],
+      listUiContributions: async () => ({
+        panels: [],
+        statusBarItems: [],
+        themes: [],
+        iconThemes: [],
+        commands: []
+      }),
+      onChanged: () => noopUnsubscribe,
+      onThemesChanged: () => noopUnsubscribe,
+      onTerminalThemesChanged: () => noopUnsubscribe,
+      onIconThemesChanged: () => noopUnsubscribe,
+      onUiContributionsChanged: () => noopUnsubscribe
+    } as unknown as PreloadApi['plugins'],
+
+    automations: {
+      list: async () => [],
+      onChanged: () => noopUnsubscribe
+    } as unknown as PreloadApi['automations'],
+
+    hostedReview: {
+      forBranch: async () => null,
+      getCreationEligibility: async () => ({ eligible: false, reason: 'no_remote' }),
+      create: async () => ({ ok: false, error: 'disabled' }),
+      createStacked: async () => ({ ok: false, error: 'disabled' })
+    } as unknown as PreloadApi['hostedReview'],
+
+    gh: {
+      status: async () => ({ connected: false, authenticated: false, username: null }),
+      getAuthStatus: async () => ({ authenticated: false, username: null }),
+      reportVisiblePRRefreshCandidates: async () => {},
+      listPRs: async () => [],
+      listIssues: async () => []
+    } as unknown as PreloadApi['gh'],
+
+    gl: {
+      status: async () => ({ connected: false, authenticated: false, username: null }),
+      getAuthStatus: async () => ({ authenticated: false, username: null })
+    } as unknown as PreloadApi['gl'],
+
+    jira: {
+      status: async () => ({ connected: false, sites: [] }),
+      getStatus: async () => ({ connected: false, sites: [] })
+    } as unknown as PreloadApi['jira'],
+
+    linear: {
+      status: async () => ({ connected: false }),
+      getStatus: async () => ({ connected: false })
+    } as unknown as PreloadApi['linear'],
+
+    wslMove: {
+      listPendingRendererRewrites: async () => [],
+      recordStoreRewritten: async () => ({ recorded: false, reason: 'gated-off' }),
+      preview: async () => ({ outcome: 'refused', code: 'wsl_move_unavailable' }),
+      start: async () => ({ outcome: 'refused', code: 'wsl_move_unavailable' }),
+      cancel: async () => false,
+      listUnfinished: async () => [],
+      distroRegistrations: async () => null,
+      isRunning: async () => false,
+      repairWindowsGitWorktrees: async () => ({ outcome: 'failed', detail: 'unavailable' }),
+      onProgress: () => noopUnsubscribe,
+      listOrchestrator: async () => [],
+      orchestratorUserAction: async () => null,
+      orchestratorProjectOpened: async () => {},
+      onOrchestratorStatus: () => noopUnsubscribe,
+      onOrchestratorSleptPanesRequest: () => noopUnsubscribe,
+      answerOrchestratorSleptPanes: async () => {}
+    } as unknown as PreloadApi['wslMove'],
+
+    wslDriveUnc: {
+      convert: async () => ({ outcome: 'refused', blockers: [] }),
+      listPendingRendererRewrites: async () => [],
+      recordStoreRewritten: async () => ({ recorded: false, reason: 'gated-off' })
+    } as unknown as PreloadApi['wslDriveUnc'],
+
+    wsl: {
+      isAvailable: async () => false,
+      listDistros: async () => [],
+      confirmUnregisteredDistro: async () => false,
+      resolveMappedDrivePath: async () => null
+    } as unknown as PreloadApi['wsl'],
+
+    ssh: {
+      listTargets: async () => [],
+      listRemovedTargetLabels: async () => ({}),
+      listPortForwards: async () => [],
+      listUnrestoredPortForwards: async () => [],
+      listDetectedPorts: async () => [],
+      onStateChanged: () => noopUnsubscribe,
+      onTargetRemoved: () => noopUnsubscribe,
+      onPortForwardsChanged: () => noopUnsubscribe,
+      onDetectedPortsChanged: () => noopUnsubscribe,
+      onCredentialRequest: () => noopUnsubscribe,
+      onCredentialResolved: () => noopUnsubscribe
+    } as unknown as PreloadApi['ssh'],
+
+    pet: {
+      getState: async () => null,
+      onStateChanged: () => noopUnsubscribe
+    } as unknown as PreloadApi['pet'],
+
+    memory: {
+      getSnapshot: () => Promise.resolve(null),
+      readPerfNoticeSignals: () => Promise.resolve(null),
+      countHiddenBrowserPages: () => Promise.resolve(0),
+      resourceWindowVisible: () => Promise.resolve(true),
+      onResourceWindowVisibility: () => noopUnsubscribe
+    } as unknown as PreloadApi['memory'],
+
+    telemetryGetConsentState: () =>
+      Promise.resolve({ effective: 'disabled' as const, reason: 'orca_disabled' as const }),
+    telemetryTrack: async () => false,
+    telemetrySetOptIn: async () => {}
+  }
+}
+
+export function installOrchPreloadApi(): void {
+  const webWindow = window as unknown as {
+    __ORCA_WEB_CLIENT__?: boolean
+    __ORCH_WEB_SHELL__?: boolean
+    __ORCH_USER_COMMANDS__?: readonly string[]
+  }
+  webWindow.__ORCA_WEB_CLIENT__ = true
+  webWindow.__ORCH_WEB_SHELL__ = true
+  webWindow.__ORCH_USER_COMMANDS__ = ORCH_USER_COMMANDS
+  window.api = withFallback(createOrchPreloadApi(), []) as PreloadApi
+}

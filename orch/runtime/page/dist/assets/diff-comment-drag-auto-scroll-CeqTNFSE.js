@@ -1,0 +1,1 @@
+var e=1e3/60,t=50;function n({editorTop:n,editorBottom:r,clientY:i,frameDeltaMs:a}){let o=n+24,s=r-24,c=i<o?i-o:i>s?i-s:0;if(c===0)return 0;let l=Math.min(32,4+Math.abs(c)*.6);return Math.sign(c)*l*(Math.min(t,a)/e)}export{n,e as t};

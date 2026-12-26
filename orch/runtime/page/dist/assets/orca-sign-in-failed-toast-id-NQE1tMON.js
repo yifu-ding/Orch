@@ -1,0 +1,1 @@
+var e=`orca-sign-in-failed`;export{e as t};

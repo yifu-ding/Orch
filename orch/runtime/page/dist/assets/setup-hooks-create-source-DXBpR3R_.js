@@ -1,0 +1,1 @@
+function e(e){if(!e.ephemeralVmRecipe)return e.branchIntent===`open-existing-v2`&&e.branchNameOverride?{kind:`branch`,ref:e.branchNameOverride,baseBranch:e.baseBranch}:{kind:`base`,baseBranch:e.baseBranch}}export{e as t};

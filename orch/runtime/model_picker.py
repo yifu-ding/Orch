@@ -280,6 +280,9 @@ def build_picker_catalog(
         mid = str(raw_id).strip()
         if not mid:
             continue
+        raw_tags = _split_str_seq(entry.get("tags"))
+        if "channel_placeholder" in raw_tags:
+            continue
         backend = str(entry.get("backend") or "claude").strip().lower()
         opts = entry.get("backend_options")
         raw_opts = opts if isinstance(opts, Mapping) else {}
@@ -397,6 +400,48 @@ def build_picker_catalog(
                 )
 
     return out
+
+
+def build_unified_picker_catalog(
+    settings: Optional[Mapping[str, Any]],
+    listed: Optional[Mapping[str, Sequence[ModelInfo]]] = None,
+    *,
+    home_dir: Optional[Path] = None,
+    which_fn: Callable[[str], Optional[str]] = shutil.which,
+    run_fn: Optional[Callable[[Sequence[str], float], Tuple[int, str]]] = None,
+    probe_cli: bool = True,
+) -> List[PickerModel]:
+    """Build a unified cross-harness catalog combining configured YAML / custom channel overlays
+    with auto-discovered models & efforts from locally installed CLIs (`Task 16`)."""
+    from . import accounts as rt_accounts
+
+    merged_listed: Dict[str, List[ModelInfo]] = {}
+    for backend, infos in (listed or {}).items():
+        b_low = str(backend or "").strip().lower()
+        if b_low:
+            merged_listed[b_low] = list(infos)
+
+    discovered = rt_accounts.discover_cli_models(
+        home_dir=home_dir,
+        which_fn=which_fn,
+        run_fn=run_fn,
+        probe_cli=probe_cli,
+    )
+    for backend, infos in discovered.items():
+        bucket = merged_listed.setdefault(backend, [])
+        existing = {(m.provider.lower(), (m.model or m.id).lower()) for m in bucket}
+        for info in infos:
+            key = (info.provider.lower(), (info.model or info.id).lower())
+            if key not in existing:
+                existing.add(key)
+                bucket.append(info)
+
+    return build_picker_catalog(
+        settings,
+        merged_listed,
+        include_discovered=True,
+        which_fn=which_fn,
+    )
 
 
 # --------------------------------------------------------------------------- Tokenized search

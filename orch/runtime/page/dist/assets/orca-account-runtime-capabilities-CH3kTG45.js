@@ -1,0 +1,1 @@
+var e=`orca-account.server-sign-in.approve-in-browser.v1`;export{e as t};

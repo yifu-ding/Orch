@@ -1,0 +1,1 @@
+function e(e){return{...e.approvedSetupHash===void 0?{}:{approvedSetupHash:e.approvedSetupHash},...e.approvedSetupHashes?.length?{approvedSetupHashes:e.approvedSetupHashes}:{}}}export{e as t};

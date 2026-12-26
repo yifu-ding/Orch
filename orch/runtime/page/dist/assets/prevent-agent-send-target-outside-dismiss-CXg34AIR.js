@@ -1,0 +1,1 @@
+function e(e){let t=e.detail.originalEvent.target;t instanceof Element&&t.closest(`[data-agent-send-target="eligible"], [data-agent-send-target="disabled"], [data-agent-send-target="sending"]`)&&e.preventDefault()}export{e as t};

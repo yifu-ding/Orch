@@ -1,0 +1,1 @@
+import{Ci as e}from"./index-CkzuWeqp.js";function t(){return{jiraIssueKeyCasing:e.getState().settings?.jiraIssueKeyCasing}}export{t};

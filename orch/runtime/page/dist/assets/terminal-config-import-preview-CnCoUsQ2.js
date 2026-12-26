@@ -1,0 +1,1 @@
+import{_X as e}from"./index-CkzuWeqp.js";function t(t,n,r){return n.terminalThemes?n.diff:e(t,n.diff,r)}export{t};

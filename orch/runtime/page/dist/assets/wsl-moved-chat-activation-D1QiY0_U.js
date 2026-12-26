@@ -1,0 +1,1 @@
+import{Bet as e,Ci as t}from"./index-CkzuWeqp.js";import{n}from"./structured-agent-session-tab-activation-BcutOH9h.js";function r(r,i){let a=t.getState();return e(a,r)?(a.activeView!==`terminal`&&a.setActiveView(`terminal`),a.activeWorktreeId!==r&&a.setActiveWorktree(r),i&&n({worktreeId:r,tabId:i}),!0):!1}export{r as t};

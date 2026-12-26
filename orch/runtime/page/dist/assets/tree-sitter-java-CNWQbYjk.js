@@ -1,0 +1,1 @@
+var e=new URL(`tree-sitter-java-DY4xdUi9.wasm`,import.meta.url).href;export{e as default};

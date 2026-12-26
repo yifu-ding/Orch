@@ -1,0 +1,1 @@
+var e=new URL(`tree-sitter-python-BlcJAWGl.wasm`,import.meta.url).href;export{e as default};

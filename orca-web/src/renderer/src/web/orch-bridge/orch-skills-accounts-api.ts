@@ -1,0 +1,367 @@
+import type { PreloadApi } from '../../../../preload/api-types'
+import type {
+  DiscoveredSkill,
+  SkillDiscoveryResult,
+  SkillDiscoverySource
+} from '../../../../shared/skills/discovery/skills'
+import { noopUnsubscribe } from '../preload-api/web-storage'
+import { getOrchHubSnapshot, projectForWorktreePathOrId } from './orch-hub-store'
+import { orchFetchJson, sendOrchCommand } from './orch-url'
+
+export type OrchSkillEntry = {
+  name: string
+  scope: 'project' | 'global' | 'native' | string
+  source?: string
+  description?: string
+  content?: string
+  path?: string
+  editable?: boolean
+}
+
+export type OrchCliAccountProfile = {
+  id: string
+  label: string
+  email?: string
+  auth_kind?: string
+  active?: boolean
+}
+
+export type OrchProviderAccountInfo = {
+  backend: string
+  label: string
+  installed: boolean
+  binary_path: string
+  version: string
+  logged_in: boolean
+  active_account_id: string
+  accounts: OrchCliAccountProfile[]
+}
+
+export type OrchCustomChannel = {
+  id: string
+  label: string
+  backend: string
+  provider?: string
+  base_url: string
+  has_api_key: boolean
+  api_key_masked: string
+  models: string[]
+}
+
+export type OrchAccountsResponse = {
+  ok: boolean
+  providers: OrchProviderAccountInfo[]
+  channels: OrchCustomChannel[]
+}
+
+export type OrchModelEntry = {
+  id: string
+  label?: string
+  backend: string
+  model: string
+  efforts?: string[]
+  default_effort?: string
+  tier?: string
+  available?: boolean
+  aliases?: string[]
+  channel_id?: string
+}
+
+export type OrchModelsResponse = {
+  models: OrchModelEntry[]
+  backup_preview?: Record<string, string[]>
+}
+
+export async function fetchOrchSkills(projectId?: string): Promise<OrchSkillEntry[]> {
+  const pid = projectId ?? getOrchHubSnapshot().activeProjectId
+  try {
+    const res = await orchFetchJson<{
+      skills?: OrchSkillEntry[]
+      global?: OrchSkillEntry[]
+      project?: OrchSkillEntry[]
+      native?: OrchSkillEntry[]
+    }>('skills', { project: pid })
+    if (Array.isArray(res.skills)) return res.skills
+    return [
+      ...(res.project ?? []).map((s) => ({ ...s, scope: 'project', editable: true })),
+      ...(res.global ?? []).map((s) => ({ ...s, scope: 'global', editable: true })),
+      ...(res.native ?? []).map((s) => ({ ...s, scope: 'native', editable: false }))
+    ]
+  } catch {
+    return []
+  }
+}
+
+export async function saveOrchManagedSkill(args: {
+  name: string
+  scope: 'global' | 'project'
+  content: string
+  description?: string
+  projectId?: string
+}): Promise<void> {
+  await orchFetchJson('skills', {
+    method: 'POST',
+    project: args.projectId ?? getOrchHubSnapshot().activeProjectId,
+    body: {
+      name: args.name.trim(),
+      scope: args.scope,
+      content: args.content,
+      ...(args.description ? { description: args.description } : {})
+    }
+  })
+}
+
+export async function deleteOrchManagedSkill(args: {
+  name: string
+  scope: 'global' | 'project'
+  projectId?: string
+}): Promise<void> {
+  await orchFetchJson('skills', {
+    method: 'DELETE',
+    project: args.projectId ?? getOrchHubSnapshot().activeProjectId,
+    query: { name: args.name, scope: args.scope },
+    body: { name: args.name, scope: args.scope }
+  })
+}
+
+export async function fetchOrchAccounts(projectId?: string): Promise<OrchAccountsResponse> {
+  const pid = projectId ?? getOrchHubSnapshot().activeProjectId
+  try {
+    return await orchFetchJson<OrchAccountsResponse>('hub/accounts', { project: pid })
+  } catch {
+    return {
+      ok: true,
+      providers: [
+        {
+          backend: 'claude',
+          label: 'Claude Code',
+          installed: true,
+          binary_path: 'claude',
+          version: '',
+          logged_in: true,
+          active_account_id: 'default',
+          accounts: [{ id: 'default', label: 'Local CLI session', active: true }]
+        },
+        {
+          backend: 'codex',
+          label: 'Codex CLI',
+          installed: true,
+          binary_path: 'codex',
+          version: '',
+          logged_in: true,
+          active_account_id: 'default',
+          accounts: [{ id: 'default', label: 'Local CLI session', active: true }]
+        },
+        {
+          backend: 'agy',
+          label: 'Antigravity CLI',
+          installed: true,
+          binary_path: 'agy',
+          version: '',
+          logged_in: true,
+          active_account_id: 'default',
+          accounts: [{ id: 'default', label: 'Local CLI session', active: true }]
+        }
+      ],
+      channels: []
+    }
+  }
+}
+
+export async function switchOrchCliAccount(
+  backend: string,
+  accountId: string,
+  projectId?: string
+): Promise<void> {
+  await orchFetchJson('hub/accounts', {
+    method: 'POST',
+    project: projectId ?? getOrchHubSnapshot().activeProjectId,
+    body: { action: 'switch_cli_account', backend, account_id: accountId }
+  })
+}
+
+export async function upsertOrchCustomChannel(
+  channel: {
+    id?: string
+    label: string
+    backend: string
+    provider?: string
+    base_url?: string
+    api_key?: string
+    models?: string[]
+  },
+  projectId?: string
+): Promise<void> {
+  await orchFetchJson('hub/accounts', {
+    method: 'POST',
+    project: projectId ?? getOrchHubSnapshot().activeProjectId,
+    body: { action: 'upsert_channel', ...channel }
+  })
+}
+
+export async function deleteOrchCustomChannel(id: string, projectId?: string): Promise<void> {
+  await orchFetchJson('hub/accounts', {
+    method: 'POST',
+    project: projectId ?? getOrchHubSnapshot().activeProjectId,
+    body: { action: 'delete_channel', id }
+  })
+}
+
+export async function fetchOrchModels(
+  projectId?: string,
+  query?: { agent?: string; q?: string }
+): Promise<OrchModelsResponse> {
+  const pid = projectId ?? getOrchHubSnapshot().activeProjectId
+  try {
+    const res = await orchFetchJson<OrchModelsResponse>('models', {
+      project: pid,
+      query: {
+        ...(query?.agent ? { agent: query.agent } : {}),
+        ...(query?.q ? { q: query.q } : {})
+      }
+    })
+    return {
+      models: Array.isArray(res.models) ? res.models : [],
+      backup_preview: res.backup_preview
+    }
+  } catch {
+    return { models: [] }
+  }
+}
+
+export async function switchOrchAgentModelAndBackup(args: {
+  agentId: string
+  model: string
+  effort?: string
+  backup?: string[]
+  projectId?: string
+}): Promise<void> {
+  await sendOrchCommand(
+    'SwitchModel',
+    {
+      agent: args.agentId,
+      model: args.model,
+      ...(args.effort !== undefined ? { effort: args.effort } : {}),
+      ...(args.backup !== undefined ? { backup: args.backup } : {})
+    },
+    args.projectId ?? getOrchHubSnapshot().activeProjectId
+  )
+}
+
+export function createOrchSkillsPreloadApi(): NonNullable<Partial<PreloadApi>['skills']> {
+  return {
+    discover: async (target) => {
+      const project =
+        projectForWorktreePathOrId(target?.worktreeId ?? target?.cwd) ??
+        getOrchHubSnapshot().activeProject
+      const rawSkills = await fetchOrchSkills(project?.id)
+      const workspacePath = project?.workspace ?? '/workspace'
+
+      const sources: SkillDiscoverySource[] = [
+        {
+          id: 'orch-project',
+          label: 'Project Skills (.orch/skills)',
+          path: `${workspacePath}/.orch/skills`,
+          sourceKind: 'repo',
+          providers: ['claude', 'codex', 'agent-skills'],
+          owner: null,
+          exists: true
+        },
+        {
+          id: 'orch-global',
+          label: 'Global Skills (~/.orch/skills)',
+          path: '~/.orch/skills',
+          sourceKind: 'home',
+          providers: ['claude', 'codex', 'agent-skills'],
+          owner: null,
+          exists: true
+        }
+      ]
+
+      const skills: DiscoveredSkill[] = rawSkills.map((s) => {
+        const isProj = s.scope === 'project'
+        const isGlobal = s.scope === 'global'
+        const rootPath = isProj
+          ? `${workspacePath}/.orch/skills`
+          : isGlobal
+            ? '~/.orch/skills'
+            : s.source || '~/.agents/skills'
+        const directoryPath = s.path
+          ? s.path.replace(/\/SKILL\.md$/i, '')
+          : `${rootPath}/${s.name}`
+        const skillFilePath = s.path || `${directoryPath}/SKILL.md`
+        return {
+          id: `${s.scope}:${s.name}`,
+          name: s.name,
+          description: s.description ?? null,
+          providers: ['claude', 'codex', 'agent-skills'],
+          sourceKind: isProj ? 'repo' : isGlobal ? 'home' : 'bundled',
+          sourceLabel: isProj
+            ? 'Project (.orch/skills)'
+            : isGlobal
+              ? 'Global (~/.orch/skills)'
+              : s.source || 'Harness Skill',
+          rootPath,
+          directoryPath,
+          skillFilePath,
+          installed: true,
+          updatedAt: Date.now()
+        }
+      })
+
+      return {
+        skills,
+        sources,
+        scannedAt: Date.now()
+      } satisfies SkillDiscoveryResult
+    },
+    bundledPlan: async (req) =>
+      ({
+        scope: (req as { scope?: string } | undefined)?.scope === 'project' ? 'project' : 'global',
+        homeDirectory: '/root',
+        planDigest: 'orch-clean',
+        skills: []
+      }) as never,
+    bundledExecute: async () => ({ skills: [] }) as never,
+    bundledAutoUpdate: async () => ({ skills: [] }) as never,
+    prepareShare: async () => {
+      throw new Error('Cloud skill sharing is disabled in local Orch mode')
+    },
+    publishShare: async () => ({ ok: false, error: 'disabled' }) as never,
+    cancelShare: async () => {},
+    releaseShare: async () => {},
+    resolveShare: async () => ({ ok: false, error: 'disabled' }) as never,
+    installShare: async () => ({ ok: false, error: 'disabled' }) as never,
+    installBundleShare: async () => ({ ok: false, error: 'disabled' }) as never,
+    installBundlePackageVersion: async () => ({ ok: false, error: 'disabled' }) as never,
+    installPackageVersion: async () => ({ ok: false, error: 'disabled' }) as never,
+    cancelInstall: async () => ({ cancelled: true }),
+    previewInstall: async () => ({ ok: false, error: 'disabled' }) as never,
+    previewBundleInstall: async () => ({ ok: false, error: 'disabled' }) as never,
+    removeInstall: async () => ({ ok: false, error: 'disabled' }) as never,
+    deleteSupported: async () => true,
+    previewDelete: async (req) =>
+      ({
+        ok: true,
+        canDelete: true,
+        targets: [{ path: (req as { directoryPath?: string }).directoryPath ?? '' }]
+      }) as never,
+    delete: async (req) => {
+      const rawDir = (req as { directoryPath?: string; skillId?: string }).directoryPath ?? ''
+      const name = rawDir.split('/').filter(Boolean).pop() ?? ''
+      const scope = rawDir.includes('/.orch/skills') && !rawDir.startsWith('~') ? 'project' : 'global'
+      if (name) {
+        await deleteOrchManagedSkill({ name, scope })
+      }
+      return { ok: true } as never
+    },
+    listManagedInstalls: async () => ({ ok: true, installs: [] }) as never,
+    getPackage: async () => ({ ok: false, error: 'disabled' }) as never,
+    listOwnedShares: async () => ({ ok: true, data: [] }) as never,
+    revokeShare: async () => ({ ok: true, data: undefined }) as never,
+    deletePackage: async () => ({ ok: true, data: undefined }) as never,
+    listWslDistros: async () => [],
+    onInstallProgress: () => noopUnsubscribe,
+    onShareProgress: () => noopUnsubscribe
+  }
+}

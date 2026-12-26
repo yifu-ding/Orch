@@ -1,0 +1,1 @@
+function e(e){return e.working?e.hostStopping===!0||e.stopPressed===!0?`stopping`:`working`:`not-working`}export{e as t};

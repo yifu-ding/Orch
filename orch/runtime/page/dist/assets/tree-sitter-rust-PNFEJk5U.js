@@ -1,0 +1,1 @@
+var e=new URL(`tree-sitter-rust-C9VXFfxx.wasm`,import.meta.url).href;export{e as default};
