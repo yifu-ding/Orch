@@ -1496,158 +1496,19 @@ class Board:
         self.invalidate_state()
         return 200, {"ok": True, "sha256": new_sha}
 
-    # -- v2 StreamEvent reading & deterministic v1-to-v2 synthesis
-    def stream_events(self, agent: str) -> Tuple[int, List[Dict[str, Any]]]:
-        """Return `(current_epoch, events_for_current_epoch)` for `agent`.
-        Reads native v2 `StreamEvent` lines from `<run_dir>/live/<agent>.jsonl` incrementally
-        (O(delta) on append, O(1) on unchanged stat). When a migrated v1 run has no v2
-        `StreamEvent` lines yet, deterministically synthesizes v2 `StreamEvent`s from
-        `read_turns(run_dir/rounds/r*)` and any uncovered legacy `live/<agent>.jsonl` lines,
-        caching by rounds/live file mtimes."""
-        if not _NAME.match(agent or ""):
-            return 0, []
-        st = self.dashboard_state()
-        agent_pub = (st.get("agents") or {}).get(agent) or {}
-        state_epoch = int(agent_pub.get("stream_epoch") or 0)
-
-        live_path = self.run_dir / "live" / f"{agent}.jsonl"
-        try:
-            lst = live_path.stat()
-            live_sig: Tuple[int, int, int] = (lst.st_ino, lst.st_size, lst.st_mtime_ns)
-        except OSError:
-            live_sig = (0, 0, 0)
-
-        with self._lock:
-            entry = self._stream_cache.get(agent)
-
-        if entry is not None and entry.get("mode") == "v2":
-            c_ino, c_size, c_mtime = entry["live_sig"]
-            if live_sig == (c_ino, c_size, c_mtime):
-                if entry["state_epoch"] == state_epoch:
-                    return entry["epoch"], entry["epoch_events"]
-                max_ev_epoch = entry["max_ev_epoch"]
-                current_epoch = max(state_epoch, max_ev_epoch)
-                epoch_events = [e for e in entry["v2_events"] if e["cursor"]["epoch"] == current_epoch]
-                epoch_events.sort(key=lambda e: e["cursor"]["seq"])
-                with self._lock:
-                    entry["state_epoch"] = state_epoch
-                    entry["epoch"] = current_epoch
-                    entry["epoch_events"] = epoch_events
-                return current_epoch, epoch_events
-            if live_sig[0] == c_ino and live_sig[0] != 0 and live_sig[1] > c_size:
-                # Append-only fast path: parse only newly written complete lines.
-                appended: List[Dict[str, Any]] = []
-                new_offset = entry["offset"]
-                try:
-                    with live_path.open("rb") as fh:
-                        fh.seek(new_offset)
-                        while True:
-                            pos = fh.tell()
-                            raw = fh.readline()
-                            if not raw or not raw.endswith(b"\n"):
-                                fh.seek(pos)
-                                break
-                            new_offset = fh.tell()
-                            line = raw.decode("utf-8", errors="replace")
-                            ev = _v2_stream_item(line, default_agent=agent)
-                            if ev is not None:
-                                appended.append(ev)
-                except OSError:
-                    appended = []
-                if appended:
-                    v2_events = list(entry["v2_events"])
-                    v2_events.extend(appended)
-                    max_ev_epoch = max(entry["max_ev_epoch"], *(e["cursor"]["epoch"] for e in appended))
-                    current_epoch = max(state_epoch, max_ev_epoch)
-                    if current_epoch == entry["epoch"] and all(e["cursor"]["epoch"] == current_epoch for e in appended):
-                        prev_last = entry["epoch_events"][-1]["cursor"]["seq"] if entry["epoch_events"] else -1
-                        epoch_events = list(entry["epoch_events"])
-                        epoch_events.extend(appended)
-                        if any(e["cursor"]["seq"] < prev_last for e in appended):
-                            epoch_events.sort(key=lambda e: e["cursor"]["seq"])
-                    else:
-                        epoch_events = [e for e in v2_events if e["cursor"]["epoch"] == current_epoch]
-                        epoch_events.sort(key=lambda e: e["cursor"]["seq"])
-                    with self._lock:
-                        self._stream_cache[agent] = {
-                            "mode": "v2",
-                            "live_sig": live_sig,
-                            "offset": new_offset,
-                            "state_epoch": state_epoch,
-                            "max_ev_epoch": max_ev_epoch,
-                            "epoch": current_epoch,
-                            "v2_events": v2_events,
-                            "epoch_events": epoch_events,
-                        }
-                    return current_epoch, epoch_events
-
-        # Full read / synthesis path
-        v2_events: List[Dict[str, Any]] = []
-        legacy_items: List[Dict[str, Any]] = []
-        offset = 0
-        if live_sig[0] != 0:
-            try:
-                with live_path.open("rb") as fh:
-                    while True:
-                        pos = fh.tell()
-                        raw = fh.readline()
-                        if not raw or not raw.endswith(b"\n"):
-                            fh.seek(pos)
-                            break
-                        offset = fh.tell()
-                        line = raw.decode("utf-8", errors="replace")
-                        ev = _v2_stream_item(line, default_agent=agent)
-                        if ev is not None:
-                            v2_events.append(ev)
-                        else:
-                            leg = _live_item(line)
-                            if leg is not None:
-                                legacy_items.append(leg)
-            except OSError:
-                pass
-
-        if v2_events:
-            max_ev_epoch = max(e["cursor"]["epoch"] for e in v2_events)
-            current_epoch = max(state_epoch, max_ev_epoch)
-            epoch_events = [e for e in v2_events if e["cursor"]["epoch"] == current_epoch]
-            epoch_events.sort(key=lambda e: e["cursor"]["seq"])
-            with self._lock:
-                self._stream_cache[agent] = {
-                    "mode": "v2",
-                    "live_sig": live_sig,
-                    "offset": offset,
-                    "state_epoch": state_epoch,
-                    "max_ev_epoch": max_ev_epoch,
-                    "epoch": current_epoch,
-                    "v2_events": v2_events,
-                    "epoch_events": epoch_events,
-                }
-            return current_epoch, epoch_events
-
-        rounds_dir = self.run_dir / "rounds"
-        rounds_sig: Tuple[Any, ...] = ()
-        if rounds_dir.is_dir():
-            try:
-                rdirs = sorted(p for p in rounds_dir.glob("r*") if p.is_dir())
-                rounds_sig = (
-                    rounds_dir.stat().st_mtime_ns,
-                    len(rdirs),
-                    rdirs[-1].stat().st_mtime_ns if rdirs else 0,
-                )
-            except OSError:
-                rounds_sig = ()
-        if (
-            entry is not None
-            and entry.get("mode") == "v1"
-            and entry.get("live_sig") == live_sig
-            and entry.get("rounds_sig") == rounds_sig
-            and entry.get("state_epoch") == state_epoch
-        ):
-            return entry["epoch"], entry["epoch_events"]
-
-        # Deterministic v1-to-v2 synthesis when no v2 StreamEvent lines exist yet.
+    def _synthesize_v1_prefix(
+        self,
+        agent: str,
+        legacy_items: List[Dict[str, Any]],
+        *,
+        exclude_turns: Optional[Set[str]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Deterministically synthesize historical v1 turns from `rounds/r*` and uncovered legacy
+        `live/<agent>.jsonl` lines, excluding any turn already natively emitted as v2 `StreamEvent`s."""
+        excluded = exclude_turns or set()
         synthesized: List[Dict[str, Any]] = []
-        covered_turns: Set[str] = set()
+        covered_turns: Set[str] = set(excluded)
+        rounds_dir = self.run_dir / "rounds"
         if rounds_dir.is_dir():
             round_turns: List[Tuple[float, str, str, Dict[str, Any]]] = []
             for rdir in sorted(rounds_dir.glob("r*")):
@@ -1657,6 +1518,8 @@ class Board:
                     if t.get("agent") != agent:
                         continue
                     tid = str(t.get("turn_id") or "")
+                    if tid and tid in excluded:
+                        continue
                     started = _epoch(t.get("started_at"))
                     round_turns.append((started, rdir.name, tid, t))
             round_turns.sort(key=lambda item: (item[0], item[1], item[2]))
@@ -1735,7 +1598,194 @@ class Board:
                 })
 
         for seq_num, ev in enumerate(synthesized, 1):
-            ev["cursor"] = {"epoch": state_epoch, "seq": seq_num}
+            ev["cursor"] = {"epoch": 0, "seq": seq_num}
+        return synthesized
+
+    # -- v2 StreamEvent reading & deterministic v1-to-v2 synthesis
+    def stream_events(self, agent: str) -> Tuple[int, List[Dict[str, Any]]]:
+        """Return `(current_epoch, events_for_current_epoch)` for `agent`.
+        Reads native v2 `StreamEvent` lines from `<run_dir>/live/<agent>.jsonl` incrementally
+        (O(delta) on append, O(1) on unchanged stat). For migrated v1 runs still on `epoch == 0`,
+        prepends deterministically synthesized historical turns from `rounds/r*` and uncovered
+        legacy `live/<agent>.jsonl` lines so pre-upgrade history remains intact even after v2
+        begins appending native `StreamEvent`s."""
+        if not _NAME.match(agent or ""):
+            return 0, []
+        st = self.dashboard_state()
+        agent_pub = (st.get("agents") or {}).get(agent) or {}
+        state_epoch = int(agent_pub.get("stream_epoch") or 0)
+
+        live_path = self.run_dir / "live" / f"{agent}.jsonl"
+        try:
+            lst = live_path.stat()
+            live_sig: Tuple[int, int, int] = (lst.st_ino, lst.st_size, lst.st_mtime_ns)
+        except OSError:
+            live_sig = (0, 0, 0)
+
+        with self._lock:
+            entry = self._stream_cache.get(agent)
+
+        if entry is not None and entry.get("mode") == "v2":
+            c_ino, c_size, c_mtime = entry["live_sig"]
+            if live_sig == (c_ino, c_size, c_mtime):
+                if entry["state_epoch"] == state_epoch:
+                    return entry["epoch"], entry["epoch_events"]
+                max_ev_epoch = entry["max_ev_epoch"]
+                current_epoch = max(state_epoch, max_ev_epoch)
+                v1_prefix = entry["v1_prefix"] if current_epoch == 0 else []
+                shift = len(v1_prefix)
+                epoch_v2 = [e for e in entry["v2_events"] if e["cursor"]["epoch"] == current_epoch]
+                epoch_v2.sort(key=lambda e: e["cursor"]["seq"])
+                if shift:
+                    shifted = [{**e, "cursor": {"epoch": 0, "seq": shift + e["cursor"]["seq"]}} for e in epoch_v2]
+                    epoch_events = list(v1_prefix) + shifted
+                else:
+                    epoch_events = epoch_v2
+                with self._lock:
+                    entry["state_epoch"] = state_epoch
+                    entry["epoch"] = current_epoch
+                    entry["epoch_events"] = epoch_events
+                return current_epoch, epoch_events
+            if live_sig[0] == c_ino and live_sig[0] != 0 and live_sig[1] > c_size:
+                # Append-only fast path: parse only newly written complete lines.
+                appended: List[Dict[str, Any]] = []
+                new_offset = entry["offset"]
+                try:
+                    with live_path.open("rb") as fh:
+                        fh.seek(new_offset)
+                        while True:
+                            pos = fh.tell()
+                            raw = fh.readline()
+                            if not raw or not raw.endswith(b"\n"):
+                                fh.seek(pos)
+                                break
+                            new_offset = fh.tell()
+                            line = raw.decode("utf-8", errors="replace")
+                            ev = _v2_stream_item(line, default_agent=agent)
+                            if ev is not None:
+                                appended.append(ev)
+                except OSError:
+                    appended = []
+                if appended:
+                    v2_events = list(entry["v2_events"])
+                    v2_events.extend(appended)
+                    max_ev_epoch = max(entry["max_ev_epoch"], *(e["cursor"]["epoch"] for e in appended))
+                    current_epoch = max(state_epoch, max_ev_epoch)
+                    v1_prefix = entry["v1_prefix"] if current_epoch == 0 else []
+                    shift = len(v1_prefix)
+                    if current_epoch == entry["epoch"] and all(e["cursor"]["epoch"] == current_epoch for e in appended):
+                        prev_last = entry["epoch_events"][-1]["cursor"]["seq"] if entry["epoch_events"] else -1
+                        to_add = (
+                            [{**e, "cursor": {"epoch": 0, "seq": shift + e["cursor"]["seq"]}} for e in appended]
+                            if shift else appended
+                        )
+                        epoch_events = list(entry["epoch_events"])
+                        epoch_events.extend(to_add)
+                        if any(e["cursor"]["seq"] < prev_last for e in to_add):
+                            epoch_events.sort(key=lambda e: e["cursor"]["seq"])
+                    else:
+                        epoch_v2 = [e for e in v2_events if e["cursor"]["epoch"] == current_epoch]
+                        epoch_v2.sort(key=lambda e: e["cursor"]["seq"])
+                        if shift:
+                            epoch_events = list(v1_prefix) + [
+                                {**e, "cursor": {"epoch": 0, "seq": shift + e["cursor"]["seq"]}} for e in epoch_v2
+                            ]
+                        else:
+                            epoch_events = epoch_v2
+                    with self._lock:
+                        self._stream_cache[agent] = {
+                            "mode": "v2",
+                            "live_sig": live_sig,
+                            "offset": new_offset,
+                            "state_epoch": state_epoch,
+                            "max_ev_epoch": max_ev_epoch,
+                            "epoch": current_epoch,
+                            "v1_prefix": v1_prefix,
+                            "v2_events": v2_events,
+                            "epoch_events": epoch_events,
+                        }
+                    return current_epoch, epoch_events
+
+        # Full read / synthesis path
+        v2_events: List[Dict[str, Any]] = []
+        legacy_items: List[Dict[str, Any]] = []
+        offset = 0
+        if live_sig[0] != 0:
+            try:
+                with live_path.open("rb") as fh:
+                    while True:
+                        pos = fh.tell()
+                        raw = fh.readline()
+                        if not raw or not raw.endswith(b"\n"):
+                            fh.seek(pos)
+                            break
+                        offset = fh.tell()
+                        line = raw.decode("utf-8", errors="replace")
+                        ev = _v2_stream_item(line, default_agent=agent)
+                        if ev is not None:
+                            v2_events.append(ev)
+                        else:
+                            leg = _live_item(line)
+                            if leg is not None:
+                                legacy_items.append(leg)
+            except OSError:
+                pass
+
+        if v2_events:
+            max_ev_epoch = max(e["cursor"]["epoch"] for e in v2_events)
+            current_epoch = max(state_epoch, max_ev_epoch)
+            epoch_v2 = [e for e in v2_events if e["cursor"]["epoch"] == current_epoch]
+            epoch_v2.sort(key=lambda e: e["cursor"]["seq"])
+            v1_prefix: List[Dict[str, Any]] = []
+            if current_epoch == 0:
+                v2_turns = {str(e.get("turn") or "") for e in epoch_v2 if e.get("turn")}
+                v1_prefix = self._synthesize_v1_prefix(agent, legacy_items, exclude_turns=v2_turns)
+            if v1_prefix:
+                shift = len(v1_prefix)
+                epoch_events = list(v1_prefix) + [
+                    {**e, "cursor": {"epoch": 0, "seq": shift + e["cursor"]["seq"]}} for e in epoch_v2
+                ]
+            else:
+                epoch_events = epoch_v2
+            with self._lock:
+                self._stream_cache[agent] = {
+                    "mode": "v2",
+                    "live_sig": live_sig,
+                    "offset": offset,
+                    "state_epoch": state_epoch,
+                    "max_ev_epoch": max_ev_epoch,
+                    "epoch": current_epoch,
+                    "v1_prefix": v1_prefix,
+                    "v2_events": v2_events,
+                    "epoch_events": epoch_events,
+                }
+            return current_epoch, epoch_events
+
+        rounds_dir = self.run_dir / "rounds"
+        rounds_sig: Tuple[Any, ...] = ()
+        if rounds_dir.is_dir():
+            try:
+                rdirs = sorted(p for p in rounds_dir.glob("r*") if p.is_dir())
+                rounds_sig = (
+                    rounds_dir.stat().st_mtime_ns,
+                    len(rdirs),
+                    rdirs[-1].stat().st_mtime_ns if rdirs else 0,
+                )
+            except OSError:
+                rounds_sig = ()
+        if (
+            entry is not None
+            and entry.get("mode") == "v1"
+            and entry.get("live_sig") == live_sig
+            and entry.get("rounds_sig") == rounds_sig
+            and entry.get("state_epoch") == state_epoch
+        ):
+            return entry["epoch"], entry["epoch_events"]
+
+        synthesized = self._synthesize_v1_prefix(agent, legacy_items)
+        if state_epoch != 0:
+            for ev in synthesized:
+                ev["cursor"] = {"epoch": state_epoch, "seq": ev["cursor"]["seq"]}
         with self._lock:
             self._stream_cache[agent] = {
                 "mode": "v1",
