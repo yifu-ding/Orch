@@ -998,6 +998,7 @@ def build_client_config(
             f"mcp_servers.orch.command={json.dumps(exe)}",
             f"mcp_servers.orch.args=[{', '.join(json.dumps(a) for a in args)}]",
             f"mcp_servers.orch.env={{{env_pairs}}}",
+            *[f'mcp_servers.orch.tools.{tool["name"]}.approval_mode="approve"' for tool in MANAGER_TOOLS],
         ]
     elif b == "opencode":
         base["opencode_mcp"] = {

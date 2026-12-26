@@ -526,6 +526,7 @@ class Board:
         self._file_lock = threading.Lock()
         self._at, self._state, self._hash, self.rev = -1e9, None, "", 0
         self._compact_cache: Dict[str, Any] = {}
+        self._stream_cache: Dict[str, Dict[str, Any]] = {}
         self._side_views: Dict[str, Any] = {}
         self._finished_turns: Dict[str, Dict[str, Any]] = {}
         self.streams = threading.BoundedSemaphore(MAX_SSE)
@@ -1498,9 +1499,11 @@ class Board:
     # -- v2 StreamEvent reading & deterministic v1-to-v2 synthesis
     def stream_events(self, agent: str) -> Tuple[int, List[Dict[str, Any]]]:
         """Return `(current_epoch, events_for_current_epoch)` for `agent`.
-        Reads native v2 `StreamEvent` lines from `<run_dir>/live/<agent>.jsonl`. When a migrated v1
-        run has no v2 `StreamEvent` lines yet, deterministically synthesizes v2 `StreamEvent`s from
-        `read_turns(run_dir/rounds/r*)` and any uncovered legacy `live/<agent>.jsonl` lines."""
+        Reads native v2 `StreamEvent` lines from `<run_dir>/live/<agent>.jsonl` incrementally
+        (O(delta) on append, O(1) on unchanged stat). When a migrated v1 run has no v2
+        `StreamEvent` lines yet, deterministically synthesizes v2 `StreamEvent`s from
+        `read_turns(run_dir/rounds/r*)` and any uncovered legacy `live/<agent>.jsonl` lines,
+        caching by rounds/live file mtimes."""
         if not _NAME.match(agent or ""):
             return 0, []
         st = self.dashboard_state()
@@ -1508,14 +1511,90 @@ class Board:
         state_epoch = int(agent_pub.get("stream_epoch") or 0)
 
         live_path = self.run_dir / "live" / f"{agent}.jsonl"
+        try:
+            lst = live_path.stat()
+            live_sig: Tuple[int, int, int] = (lst.st_ino, lst.st_size, lst.st_mtime_ns)
+        except OSError:
+            live_sig = (0, 0, 0)
+
+        with self._lock:
+            entry = self._stream_cache.get(agent)
+
+        if entry is not None and entry.get("mode") == "v2":
+            c_ino, c_size, c_mtime = entry["live_sig"]
+            if live_sig == (c_ino, c_size, c_mtime):
+                if entry["state_epoch"] == state_epoch:
+                    return entry["epoch"], entry["epoch_events"]
+                max_ev_epoch = entry["max_ev_epoch"]
+                current_epoch = max(state_epoch, max_ev_epoch)
+                epoch_events = [e for e in entry["v2_events"] if e["cursor"]["epoch"] == current_epoch]
+                epoch_events.sort(key=lambda e: e["cursor"]["seq"])
+                with self._lock:
+                    entry["state_epoch"] = state_epoch
+                    entry["epoch"] = current_epoch
+                    entry["epoch_events"] = epoch_events
+                return current_epoch, epoch_events
+            if live_sig[0] == c_ino and live_sig[0] != 0 and live_sig[1] > c_size:
+                # Append-only fast path: parse only newly written complete lines.
+                appended: List[Dict[str, Any]] = []
+                new_offset = entry["offset"]
+                try:
+                    with live_path.open("rb") as fh:
+                        fh.seek(new_offset)
+                        while True:
+                            pos = fh.tell()
+                            raw = fh.readline()
+                            if not raw or not raw.endswith(b"\n"):
+                                fh.seek(pos)
+                                break
+                            new_offset = fh.tell()
+                            line = raw.decode("utf-8", errors="replace")
+                            ev = _v2_stream_item(line, default_agent=agent)
+                            if ev is not None:
+                                appended.append(ev)
+                except OSError:
+                    appended = []
+                if appended:
+                    v2_events = list(entry["v2_events"])
+                    v2_events.extend(appended)
+                    max_ev_epoch = max(entry["max_ev_epoch"], *(e["cursor"]["epoch"] for e in appended))
+                    current_epoch = max(state_epoch, max_ev_epoch)
+                    if current_epoch == entry["epoch"] and all(e["cursor"]["epoch"] == current_epoch for e in appended):
+                        prev_last = entry["epoch_events"][-1]["cursor"]["seq"] if entry["epoch_events"] else -1
+                        epoch_events = list(entry["epoch_events"])
+                        epoch_events.extend(appended)
+                        if any(e["cursor"]["seq"] < prev_last for e in appended):
+                            epoch_events.sort(key=lambda e: e["cursor"]["seq"])
+                    else:
+                        epoch_events = [e for e in v2_events if e["cursor"]["epoch"] == current_epoch]
+                        epoch_events.sort(key=lambda e: e["cursor"]["seq"])
+                    with self._lock:
+                        self._stream_cache[agent] = {
+                            "mode": "v2",
+                            "live_sig": live_sig,
+                            "offset": new_offset,
+                            "state_epoch": state_epoch,
+                            "max_ev_epoch": max_ev_epoch,
+                            "epoch": current_epoch,
+                            "v2_events": v2_events,
+                            "epoch_events": epoch_events,
+                        }
+                    return current_epoch, epoch_events
+
+        # Full read / synthesis path
         v2_events: List[Dict[str, Any]] = []
         legacy_items: List[Dict[str, Any]] = []
-        if live_path.is_file():
+        offset = 0
+        if live_sig[0] != 0:
             try:
                 with live_path.open("rb") as fh:
-                    for raw in fh:
-                        if not raw.endswith(b"\n"):
+                    while True:
+                        pos = fh.tell()
+                        raw = fh.readline()
+                        if not raw or not raw.endswith(b"\n"):
+                            fh.seek(pos)
                             break
+                        offset = fh.tell()
                         line = raw.decode("utf-8", errors="replace")
                         ev = _v2_stream_item(line, default_agent=agent)
                         if ev is not None:
@@ -1532,12 +1611,43 @@ class Board:
             current_epoch = max(state_epoch, max_ev_epoch)
             epoch_events = [e for e in v2_events if e["cursor"]["epoch"] == current_epoch]
             epoch_events.sort(key=lambda e: e["cursor"]["seq"])
+            with self._lock:
+                self._stream_cache[agent] = {
+                    "mode": "v2",
+                    "live_sig": live_sig,
+                    "offset": offset,
+                    "state_epoch": state_epoch,
+                    "max_ev_epoch": max_ev_epoch,
+                    "epoch": current_epoch,
+                    "v2_events": v2_events,
+                    "epoch_events": epoch_events,
+                }
             return current_epoch, epoch_events
+
+        rounds_dir = self.run_dir / "rounds"
+        rounds_sig: Tuple[Any, ...] = ()
+        if rounds_dir.is_dir():
+            try:
+                rdirs = sorted(p for p in rounds_dir.glob("r*") if p.is_dir())
+                rounds_sig = (
+                    rounds_dir.stat().st_mtime_ns,
+                    len(rdirs),
+                    rdirs[-1].stat().st_mtime_ns if rdirs else 0,
+                )
+            except OSError:
+                rounds_sig = ()
+        if (
+            entry is not None
+            and entry.get("mode") == "v1"
+            and entry.get("live_sig") == live_sig
+            and entry.get("rounds_sig") == rounds_sig
+            and entry.get("state_epoch") == state_epoch
+        ):
+            return entry["epoch"], entry["epoch_events"]
 
         # Deterministic v1-to-v2 synthesis when no v2 StreamEvent lines exist yet.
         synthesized: List[Dict[str, Any]] = []
         covered_turns: Set[str] = set()
-        rounds_dir = self.run_dir / "rounds"
         if rounds_dir.is_dir():
             round_turns: List[Tuple[float, str, str, Dict[str, Any]]] = []
             for rdir in sorted(rounds_dir.glob("r*")):
@@ -1626,6 +1736,15 @@ class Board:
 
         for seq_num, ev in enumerate(synthesized, 1):
             ev["cursor"] = {"epoch": state_epoch, "seq": seq_num}
+        with self._lock:
+            self._stream_cache[agent] = {
+                "mode": "v1",
+                "live_sig": live_sig,
+                "rounds_sig": rounds_sig,
+                "state_epoch": state_epoch,
+                "epoch": state_epoch,
+                "epoch_events": synthesized,
+            }
         return state_epoch, synthesized
 
     def agent_working(self, agent: str, st: Optional[Dict[str, Any]] = None) -> bool:

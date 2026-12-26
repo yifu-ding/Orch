@@ -49,7 +49,7 @@ from ..contracts import (AgentEvent, AgentSpec, Caps, Choice, ErrorClass, Job, J
 from ..mcp_server import build_client_config, extract_spec_mcp
 from .base import AdapterError, BaseAdapter, classify_error, describe_delivery_target, job_id, running_process_start
 
-OURS = re.compile(r"^x[0-9a-f]{12}$")
+OURS = re.compile(r"^(?:[0-9a-f]{12})?(x[0-9a-f]{12})$")
 # JOB-1: only simple forms are caught (probe 9); a deny rule never widens what the user's own config allows
 DENY = [{"action": "shell", "resource": r, "effect": "deny"} for r in ("*nohup*", "*setsid*", "*&")]
 SESSION_GONE = re.compile(r"session not found|SessionNotFound", re.I)
@@ -191,6 +191,8 @@ class OpenCodeAdapter(BaseAdapter):
         self._stopping: Optional[Tuple[float, List[int]]] = None  # (SIGKILL deadline, job pids)
         self._queue: List[AgentEvent] = []
         self._send_next_queue: List[Tuple[str, str]] = []
+        self._wire_ids: Dict[str, str] = {}
+        self._wire_seq: int = 0
         self._reload_on_next_send = False
         self._compacting_now = False
         self._reset_reading("")
@@ -634,6 +636,27 @@ class OpenCodeAdapter(BaseAdapter):
             except AdapterError:
                 self._send_next_queue.insert(0, (next_mid, next_text))
 
+    def _wire_message_id(self, message_id: str) -> str:
+        """Return OpenCode-compatible ascending messageID for release `/session` API (or `msg_<id>` on `/api`)."""
+        if not self.legacy:
+            return "msg_" + message_id
+        cached = self._wire_ids.get(message_id)
+        if cached:
+            return cached
+        self._wire_seq = (self._wire_seq + 1) & 0xFFF
+        ms = max(0, int(self.clock.now() * 1000))
+        prefix = f"{((ms * 4096 + self._wire_seq) & ((1 << 48) - 1)):012x}"
+        wire_id = f"msg_{prefix}{message_id}"
+        self._wire_ids[message_id] = wire_id
+        return wire_id
+
+    @staticmethod
+    def _extract_ours(rid: str) -> str:
+        if not rid.startswith("msg_"):
+            return ""
+        m = OURS.match(rid[4:])
+        return m.group(1) if m else ""
+
     def _dispatch_prompt(self, message_id: str, text: str, *, emit_received: bool = True) -> None:
         if self._reload_on_next_send and not self._open and self.spec is not None:
             opts = self.spec.choice.options or {}
@@ -652,7 +675,7 @@ class OpenCodeAdapter(BaseAdapter):
                 text = f"<system_instructions>\n{system}\n</system_instructions>\n\n{text}"
         if self.legacy:
             model = self._read_info().get("model") or {}
-            body = {"messageID": "msg_" + message_id, "parts": [{"type": "text", "text": text}],
+            body = {"messageID": self._wire_message_id(message_id), "parts": [{"type": "text", "text": text}],
                     "tools": {"question": False}}
             if model.get("id"):
                 body["model"] = {"providerID": model["providerID"], "modelID": model["id"]}
@@ -689,7 +712,8 @@ class OpenCodeAdapter(BaseAdapter):
             return None
         try:
             prefix = "" if self.legacy else "/api"
-            status, data = self._call("GET", f"{prefix}/session/{self.sid}/message/msg_{message_id}")
+            wire_id = self._wire_ids.get(message_id, "msg_" + message_id) if self.legacy else "msg_" + message_id
+            status, data = self._call("GET", f"{prefix}/session/{self.sid}/message/{wire_id}")
             if status == 200:
                 return isinstance(data, dict) or None
             if self.legacy:
@@ -921,7 +945,7 @@ class OpenCodeAdapter(BaseAdapter):
                 return []
             self._seen.add(rid)
         if kind == "user":
-            mine = rid[4:] if rid.startswith("msg_") and OURS.match(rid[4:]) else ""
+            mine = self._extract_ours(rid)
             if not self._open:
                 return self._begin(rid, (mine,) if mine else ())
             return [(Received, f"took:{rid}", {"message_id": mine, "taken": True})] if mine else []

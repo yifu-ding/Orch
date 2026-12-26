@@ -301,6 +301,10 @@ class CodexAdapter(BaseAdapter):
                     f"mcp_servers.orch.command={json.dumps(mcp['command'])}",
                     f"mcp_servers.orch.args=[{', '.join(json.dumps(a) for a in (mcp.get('args') or ()))}]",
                     f"mcp_servers.orch.env={{{env_pairs}}}",
+                    'mcp_servers.orch.tools.send_message.approval_mode="approve"',
+                    'mcp_servers.orch.tools.ask.approval_mode="approve"',
+                    'mcp_servers.orch.tools.upsert_assignment.approval_mode="approve"',
+                    'mcp_servers.orch.tools.propose_rubric.approval_mode="approve"',
                 ]
         c_args: List[str] = []
         for ov in overrides:

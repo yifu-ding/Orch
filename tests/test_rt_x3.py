@@ -328,12 +328,17 @@ class TestMessages(Base):
         message_id = "x0123456789ab"
         a._call = Mock(return_value=(204, None))
         a.send(message_id, "Reply OK.")
-        a._call.assert_called_once_with("POST", "/session/ses_1/prompt_async", {
-            "messageID": "msg_" + message_id, "model": {"providerID": "p", "modelID": "m1"},
+        a._call.assert_called_once()
+        method, path, body = a._call.call_args[0]
+        self.assertEqual((method, path), ("POST", "/session/ses_1/prompt_async"))
+        sent_id = body["messageID"]
+        self.assertRegex(sent_id, r"^msg_[0-9a-f]{12}" + message_id + r"$")
+        self.assertEqual({k: v for k, v in body.items() if k != "messageID"}, {
+            "model": {"providerID": "p", "modelID": "m1"},
             "parts": [{"type": "text", "text": "Reply OK."}], "tools": {"question": False},
         })
         a._call.return_value = (200, [
-            {"info": {"id": "msg_" + message_id, "role": "user", "time": {"created": 1000}}, "parts": []},
+            {"info": {"id": sent_id, "role": "user", "time": {"created": 1000}}, "parts": []},
             {"info": {"id": "msg_assistant", "role": "assistant", "time": {"created": 1010, "completed": 1020},
                       "modelID": "m1", "providerID": "p", "finish": "stop"},
              "parts": [{"type": "text", "text": "OK"}]},
