@@ -1023,6 +1023,9 @@ class TestV2RestEndpoints(unittest.TestCase):
         (self.ws / ".orch" / "golden.md").write_text("# Golden\n\n- Rule 1\n", encoding="utf-8")
         (self.ws / ".orch" / "settings.yaml").write_text("models:\n  secret: sk-123456\n", encoding="utf-8")
         (self.ws / ".env").write_text("API_KEY=supersecret\n", encoding="utf-8")
+        (self.ws / ".hidden-note.md").write_text("# Hidden\n", encoding="utf-8")
+        (self.ws / ".orch-backup-20261205").mkdir(parents=True, exist_ok=True)
+        (self.ws / ".orch-backup-20261205" / "audit.md").write_text("# Backup audit\n", encoding="utf-8")
         (self.ws / "docs").mkdir()
         (self.ws / "docs" / "note.md").write_text("# Hello\n", encoding="utf-8")
         (self.ws / "docs" / "chart.html").write_text("<html><body><script>1</script></body></html>", encoding="utf-8")
@@ -1031,7 +1034,7 @@ class TestV2RestEndpoints(unittest.TestCase):
         outside.write_text("DO NOT READ", encoding="utf-8")
         os.symlink(outside, self.ws / "escape.txt")
 
-        # GET /api/files lists special + safe workspace files, excludes .env, settings.yaml, escape symlink
+        # GET /api/files lists special + safe workspace files, excludes hidden dot-dirs/dotfiles, .env, settings.yaml, escape symlink
         cl, rl, _ = http_call(self.port, "GET", "/api/files")
         self.assertEqual(cl, 200)
         paths = [f["path"] for f in rl["files"]]
@@ -1042,6 +1045,22 @@ class TestV2RestEndpoints(unittest.TestCase):
         self.assertNotIn(".env", paths)
         self.assertNotIn(".orch/settings.yaml", paths)
         self.assertNotIn("escape.txt", paths)
+        self.assertNotIn(".hidden-note.md", paths)
+        self.assertNotIn(".orch-backup-20261205/audit.md", paths)
+
+        # Explicit dot-prefixed query or direct /api/file lookup still finds non-secret hidden files while blocking secrets
+        cl_b, rl_b, _ = http_call(self.port, "GET", "/api/files?q=.orch-backup")
+        self.assertEqual(cl_b, 200)
+        self.assertIn(".orch-backup-20261205/audit.md", [f["path"] for f in rl_b["files"]])
+        cl_h, rl_h, _ = http_call(self.port, "GET", "/api/files?q=.hidden")
+        self.assertEqual(cl_h, 200)
+        self.assertIn(".hidden-note.md", [f["path"] for f in rl_h["files"]])
+        cl_env, rl_env, _ = http_call(self.port, "GET", "/api/files?q=.env")
+        self.assertEqual(cl_env, 200)
+        self.assertNotIn(".env", [f["path"] for f in rl_env["files"]])
+        cb_read, rb_read, _ = http_call(self.port, "GET", "/api/file?path=.orch-backup-20261205/audit.md")
+        self.assertEqual(cb_read, 200)
+        self.assertIn("Backup audit", rb_read["content"])
 
         # Security blocks on /api/file, /api/file-raw, /api/file-save
         for bad in ("../outside-secret.txt", "escape.txt", ".env", ".orch/settings.yaml"):
@@ -1104,6 +1123,125 @@ class TestV2RestEndpoints(unittest.TestCase):
         self.assertGreater(self.rt.sync_boards_calls, before_sync)
         _, st_after, _ = http_call(self.port, "GET", "/api/state")
         self.assertEqual([m["id"] for m in st_after["milestones"]], ["m1", "m2"])
+
+    def test_mirror_worktree_file_preview_diff_and_command_error_propagation(self) -> None:
+        import subprocess
+        git_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        git_env.update(
+            GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.com",
+            GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.com",
+            GIT_TERMINAL_PROMPT="0", LC_ALL="C",
+        )
+        def _g(cwd: Path, *args: str) -> str:
+            r = subprocess.run(["git", "-C", str(cwd), *args], env=git_env, capture_output=True, text=True, check=True)
+            return r.stdout.strip()
+
+        # Use a dedicated workspace with standard `<ws>/.orch/runs/proj/r1` run_dir so both
+        # `worktree_rel` (`.orch/runs/.../mirrors/...`) and `mirrors/...` are exercised live.
+        ws = self.root / "mirror_ws"
+        run_dir = ws / ".orch" / "runs" / "proj" / "r1"
+        ws.mkdir(parents=True, exist_ok=True)
+        run_dir.mkdir(parents=True, exist_ok=True)
+        _g(ws, "init")
+        (ws / "app.py").write_text("x = 1\n", encoding="utf-8")
+        _g(ws, "add", "app.py")
+        _g(ws, "commit", "-m", "base")
+        base_sha = _g(ws, "rev-parse", "HEAD")
+
+        wt = run_dir / "mirrors" / "mirror-1" / "worker-1"
+        wt.parent.mkdir(parents=True, exist_ok=True)
+        _g(ws, "worktree", "add", "-b", "orch/mirror/mirror-1/worker-1", str(wt), base_sha)
+        (wt / "app.py").write_text("x = 42\n", encoding="utf-8")
+        _g(wt, "add", "app.py")
+        _g(wt, "commit", "-m", "candidate change")
+        head_sha = _g(wt, "rev-parse", "HEAD")
+        (wt / "new_note.md").write_text("# Candidate Note\n", encoding="utf-8")
+        (wt / ".env").write_text("SECRET=1\n", encoding="utf-8")
+        (wt / ".orch").mkdir(exist_ok=True)
+        (wt / ".orch" / "secret.txt").write_text("nope\n", encoding="utf-8")
+
+        m_rt = StoreBackedRuntime(run_dir, ws, {})
+        wt_rel = os.path.relpath(wt, ws).replace(os.sep, "/")
+        with m_rt.store._mutex, m_rt.store._change() as c:
+            cand = C.MirrorCandidate(
+                worker_id="worker-1",
+                model="codex.gpt5",
+                branch="orch/mirror/mirror-1/worker-1",
+                worktree=str(wt),
+                worktree_rel=wt_rel,
+                base_commit=base_sha,
+                head_commit=head_sha,
+                changed_files=["app.py", "new_note.md"],
+                status="completed",
+            )
+            c.s.mirror_groups["mirror-1"] = C.MirrorGroup(
+                id="mirror-1",
+                base_worker="worker-1",
+                worker_ids=["worker-1"],
+                status="awaiting_selection",
+                rounds_remaining=0,
+                candidates={"worker-1": cand},
+            )
+        m_board = B.Board(m_rt, run_dir, home_dir=self.home_dir)
+        m_srv, _ = B.serve(m_board, host="127.0.0.1", port=0)
+        m_port = m_srv.server_address[1]
+        self.addCleanup(m_srv.shutdown)
+
+        # Preview via worktree_rel AND run_dir-relative `mirrors/...` -> 200 with content & base_commit diff
+        for path_arg in (f"{wt_rel}/app.py", "mirrors/mirror-1/worker-1/app.py"):
+            code, doc, _ = http_call(m_port, "GET", f"/api/file?path={quote(path_arg, safe='')}")
+            self.assertEqual(code, 200, path_arg)
+            self.assertIn("x = 42", doc["content"])
+            self.assertIn("-x = 1", doc.get("diff", ""))
+            self.assertIn("+x = 42", doc.get("diff", ""))
+
+        # Untracked file in candidate worktree also previews with diff
+        code_new, doc_new, _ = http_call(m_port, "GET", f"/api/file?path={quote(f'{wt_rel}/new_note.md', safe='')}")
+        self.assertEqual(code_new, 200)
+        self.assertIn("# Candidate Note", doc_new["content"])
+        self.assertIn("+# Candidate Note", doc_new.get("diff", ""))
+
+        # Save inside mirror worktree succeeds with expected_sha256
+        cs, saved, _ = http_call(m_port, "POST", "/api/file-save", {
+            "path": f"{wt_rel}/new_note.md",
+            "content": "# Candidate Note Edited\n",
+            "expected_sha256": doc_new["sha256"],
+        })
+        self.assertEqual(cs, 200)
+        self.assertTrue(saved["ok"])
+
+        # Security: .orch/runs/.../state.json and .git / .orch / .env inside worktree remain 403 forbidden
+        run_state_rel = os.path.relpath(run_dir / "state.json", ws).replace(os.sep, "/")
+        for forbidden in (
+            run_state_rel,
+            f"{wt_rel}/.env",
+            f"{wt_rel}/.orch/secret.txt",
+            f"{wt_rel}/.git/HEAD",
+            "mirrors/mirror-1/worker-1/.env",
+        ):
+            enc = quote(forbidden, safe="")
+            self.assertEqual(http_call(m_port, "GET", f"/api/file?path={enc}")[0], 403, forbidden)
+            self.assertEqual(http_call(m_port, "GET", f"/api/file-raw?path={enc}")[0], 403, forbidden)
+
+        # Board.command populates "error" from reply["data"]["why"] or reply["shown"] when reply["ok"] is False
+        orig_submit = m_rt.submit_dashboard
+        try:
+            m_rt.submit_dashboard = lambda cmd: {"ok": False, "shown": "", "data": {"why": "Worker is busy"}}
+            code_err, body_err, _ = http_call(m_port, "POST", "/api/command", {
+                "type": "MirrorCancel", "id": "mc-err-1", "mirror_id": "mirror-1",
+            })
+            self.assertEqual(code_err, 200)
+            self.assertFalse(body_err["ok"])
+            self.assertEqual(body_err["error"], "Worker is busy")
+
+            m_rt.submit_dashboard = lambda cmd: {"ok": False, "shown": "Cannot cancel active round", "data": {}}
+            code_err2, body_err2, _ = http_call(m_port, "POST", "/api/command", {
+                "type": "MirrorCancel", "id": "mc-err-2", "mirror_id": "mirror-1",
+            })
+            self.assertEqual(code_err2, 200)
+            self.assertEqual(body_err2["error"], "Cannot cancel active round")
+        finally:
+            m_rt.submit_dashboard = orig_submit
 
 
 if __name__ == "__main__":

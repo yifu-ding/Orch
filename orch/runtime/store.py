@@ -70,7 +70,7 @@ ENGINE_ACTIONS = (InterruptTurn, Send, Release, Resend, ReleaseAgent, RecordDeci
 # what whoever creates a message fixes; the store raises if a known id comes with another content
 FIXED = ("sender", "recipient", "body", "text", "needs_answer", "trigger", "turn", "gates", "continues", "when_idle", "via_cli",
          "question_id", "target_session_key", "target_session_id", "review", "critic_instructions",
-         "skills", "urgent", "review_id", "combined")
+         "skills", "urgent", "review_id", "combined", "mirror_id")
 
 T = TypeVar("T")
 
@@ -747,6 +747,12 @@ class _Change:
             review = C.PendingReview(m.id, m.recipient, pair.id, m.critic_instructions)
             self._do_ReviewProgress(C.ReviewProgress(review))
         self._store_new(new)
+
+    def _do_MirrorProgress(self, action: C.MirrorProgress) -> None:
+        self.s.mirror_groups = {**self.s.mirror_groups, action.group.id: action.group}
+        for agent in action.agents:
+            self.s.agents[agent.id] = agent
+            self.owned.add((id(self.s.agents), agent.id))
 
     def _do_ReviewProgress(self, action: C.ReviewProgress) -> None:
         review = action.review

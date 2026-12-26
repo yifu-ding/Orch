@@ -682,6 +682,9 @@ class Board:
             return 500, {"ok": False, "error": "the command failed"}
         if reply.get("text") and not reply.get("shown"):
             reply["shown"] = self._say(reply["text"])
+        if reply.get("ok") is False and not reply.get("error"):
+            err_data = reply.get("data") if isinstance(reply.get("data"), dict) else {}
+            reply["error"] = str(err_data.get("why") or reply.get("shown") or reply.get("text") or "command failed").strip()
         if isinstance(cmd, Chat) and reply.get("ok"):
             data = dict(reply.get("data") or {})
             mid = data.get("message_id")
@@ -1161,6 +1164,33 @@ class Board:
         out["milestones"] = ("milestones.md", self.run_dir / "milestones.md")
         return out
 
+    def _mirror_worktree_parts(self, resolved: Path) -> Optional[Tuple[str, str, Path, Path]]:
+        """If `resolved` points to a safe file inside `<run_dir>/mirrors/<mirror_id>/<worker_id>/<inner_path>`,
+        return `(mirror_id, worker_id, worktree_root, inner_rel)`. Rejects `.orch`, `.git`, secret files,
+        and symlink escapes outside the candidate worktree."""
+        mirrors_root = (self.run_dir / "mirrors").resolve()
+        if not _is_inside(resolved, mirrors_root):
+            return None
+        try:
+            mrel = resolved.relative_to(mirrors_root)
+        except ValueError:
+            return None
+        if len(mrel.parts) < 3:
+            return None
+        mirror_id, worker_id = mrel.parts[0], mrel.parts[1]
+        if not (_NAME.fullmatch(mirror_id) and _NAME.fullmatch(worker_id)):
+            return None
+        inner_parts = mrel.parts[2:]
+        if any(p.lower() in (".orch", ".git") for p in inner_parts) or _is_secret_path(inner_parts):
+            return None
+        try:
+            worktree_root = (mirrors_root / mirror_id / worker_id).resolve()
+        except OSError:
+            return None
+        if not _is_inside(resolved, worktree_root):
+            return None
+        return mirror_id, worker_id, worktree_root, Path(*inner_parts)
+
     def _resolve_safe_file(
         self,
         raw_path: str,
@@ -1217,6 +1247,33 @@ class Board:
                     if not _is_secret_path(rel_parts) and res.name == rt_skills.SKILL_FILENAME:
                         return res, str(res), None, 0, ""
 
+        # 2b. Candidate Mirror worktree files (`<run_dir>/mirrors/<mirror_id>/<worker_id>/<inner_path>`),
+        # accepted via `worktree_rel` (workspace-relative), `run_dir`-relative (`mirrors/...`), or absolute path.
+        mirror_candidates: List[Path] = []
+        if os.path.isabs(raw):
+            mirror_candidates.append(Path(raw))
+        else:
+            if raw_parts and raw_parts[0] == "mirrors":
+                mirror_candidates.append(rd / raw)
+            if ws is not None:
+                mirror_candidates.append(ws / raw)
+        mirrors_root = (rd / "mirrors").resolve()
+        for mcand in mirror_candidates:
+            try:
+                mres = mcand.resolve()
+            except OSError:
+                continue
+            if not _is_inside(mres, mirrors_root):
+                continue
+            parts = self._mirror_worktree_parts(mres)
+            if parts is None:
+                return None, "", None, 403, "forbidden"
+            _mid, _wid, wt_root, _inner = parts
+            if for_write and mcand.is_symlink() and not _is_inside(mres, wt_root):
+                return None, "", None, 403, "forbidden"
+            disp = mres.relative_to(ws).as_posix() if (ws is not None and _is_inside(mres, ws)) else mres.relative_to(rd).as_posix()
+            return mres, disp, None, 0, ""
+
         # 3. Workspace files
         if ws is None:
             return None, "", None, 403, "forbidden"
@@ -1271,14 +1328,20 @@ class Board:
 
         ws = self._workspace_dir()
         if ws is not None and ws.is_dir():
+            include_hidden = q.startswith(".")
             walked = 0
             ws_entries: List[Dict[str, Any]] = []
             for dirpath, dirnames, filenames in os.walk(ws, followlinks=False):
                 dirnames[:] = sorted(
                     d for d in dirnames
-                    if d not in _SKIP_WALK_DIRS and d not in _BLOCKED_DIRS and not d.startswith(".git")
+                    if d not in _SKIP_WALK_DIRS
+                    and d not in _BLOCKED_DIRS
+                    and not d.startswith(".git")
+                    and (include_hidden or not d.startswith("."))
                 )
                 for fname in sorted(filenames):
+                    if not include_hidden and fname.startswith("."):
+                        continue
                     walked += 1
                     if walked > FILES_WALK_LIMIT:
                         break
@@ -1378,6 +1441,69 @@ class Board:
         return 200, out
 
     def _git_diff_for(self, resolved: Path) -> str:
+        m_info = self._mirror_worktree_parts(resolved)
+        if m_info is not None:
+            mirror_id, worker_id, wt_root, inner_rel = m_info
+            rel_s = inner_rel.as_posix()
+            base_commit = ""
+            try:
+                groups = self.dashboard_state().get("mirror_groups") or {}
+                cand = ((groups.get(mirror_id) or {}).get("candidates") or {}).get(worker_id) or {}
+                raw_base = str(cand.get("base_commit") or "").strip()
+                if re.fullmatch(r"[0-9a-fA-F]{7,64}", raw_base):
+                    base_commit = raw_base
+            except Exception:
+                base_commit = ""
+            git_env = {k: v for k, v in os.environ.items() if k not in (
+                "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX"
+            )}
+            git_env.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", LC_ALL="C")
+            refs = [base_commit, "HEAD"] if base_commit else ["HEAD"]
+            for ref in refs:
+                try:
+                    proc = subprocess.run(
+                        ["git", "-c", "core.hooksPath=/dev/null", "diff", "--no-ext-diff", "--no-textconv",
+                         "--no-renames", ref, "--", rel_s],
+                        cwd=str(wt_root),
+                        env=git_env,
+                        capture_output=True,
+                        text=True,
+                        timeout=1.5,
+                        check=False,
+                    )
+                    if proc.returncode == 0:
+                        if proc.stdout:
+                            return proc.stdout
+                        break
+                except Exception:
+                    return ""
+            # Fallback for brand-new untracked candidate files inside the Mirror worktree.
+            try:
+                chk = subprocess.run(
+                    ["git", "-c", "core.hooksPath=/dev/null", "ls-files", "--others", "--exclude-standard", "--", rel_s],
+                    cwd=str(wt_root),
+                    env=git_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=1.5,
+                    check=False,
+                )
+                if chk.returncode == 0 and chk.stdout.strip():
+                    no_idx = subprocess.run(
+                        ["git", "-c", "core.hooksPath=/dev/null", "diff", "--no-index", "--", "/dev/null", rel_s],
+                        cwd=str(wt_root),
+                        env=git_env,
+                        capture_output=True,
+                        text=True,
+                        timeout=1.5,
+                        check=False,
+                    )
+                    if no_idx.returncode in (0, 1) and no_idx.stdout:
+                        return no_idx.stdout
+            except Exception:
+                pass
+            return ""
+
         ws = self._workspace_dir()
         if ws is None or not (ws / ".git").exists() or not _is_inside(resolved, ws):
             return ""

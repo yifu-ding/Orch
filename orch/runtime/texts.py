@@ -620,7 +620,16 @@ def render(snap: Snapshot, message: Message) -> Rendered:
         if (agent.role == Role.MANAGER and message.trigger in (Trigger.WORKER, Trigger.CRITIC)
                 and not message.combined and not message.text):
             text = f"From {snap.public_name(message.sender)}\n\n{text}"
-        lines, shown = reminders.native_lines(snap, message, random.Random(message.id))
+        lines, shown = reminders.native_lines(snap, message, random.Random(message.mirror_id or message.id))
+        if agent.role == Role.MANAGER:
+            for group in snap.mirror_groups.values():
+                if group.status == "armed" and group.candidates:
+                    task = f" for {group.assignment_id}" if group.assignment_id else ""
+                    lines.append(f"I armed {group.id}{task}. Send one request to {snap.public_name(group.base_worker)} "
+                                 "using project-relative paths. The same request goes to each isolated worktree.")
+        if message.mirror_id:
+            lines.append("Use only the current working tree. Resolve project paths here. "
+                         "Keep all outputs here and do not inspect other working trees.")
         given.update(shown)
         if lines:
             text += "\n\n<system-reminder>\n" + "\n".join(lines) + "\n</system-reminder>"

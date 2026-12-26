@@ -24,14 +24,14 @@ from typing import Any, Callable, Dict, Iterable, Optional, Sequence, Union
 import yaml
 
 from ..config import ConfigError
-from . import contracts as C, discussion, model_picker, skills, summarizer
+from . import contracts as C, discussion, mirror, model_picker, skills, summarizer
 from . import recovery, routing, golden, labels, milestones, models, reminders, texts
 from .adapters.base import AdapterError, ProcessNotRunning, SteerRejected
 from .adapters.agy import AgyAdapter
 from .adapters.claude import surviving_shell_jobs
 from .adapters.codex import CodexAdapter, codex_env
 from .adapters.opencode import OpenCodeAdapter
-from .mcp_server import McpCallContext, OrchMcpHost
+from .mcp_server import McpCallContext, OrchMcpHost, validate_tool_call
 from .store import Store, StoreError, append_reply, read_reply
 
 LOG = logging.getLogger(__name__)
@@ -404,11 +404,23 @@ class Engine:
 
     # Event and command handling
 
+    def _sync_mirror_selection(self):
+        if not self._host:
+            return
+        snap = self.store.state.snap
+        enabled = any(g.status == "awaiting_selection" for g in snap.mirror_groups.values())
+        if enabled != getattr(self._host, "mirror_selection_enabled", False):
+            self._host.mirror_selection_enabled = enabled
+            # Some harnesses discover tools only at startup. Refresh at a safe turn boundary.
+            if snap.manager and snap.manager.proc and snap.manager.session:
+                self._refresh_mcp.add(snap.manager.id)
+
     def _connection(self, agent, backend, session):
         if self._host is None:
             host = (self._host_factory or OrchMcpHost)(self._mcp_call)
             host.start()
             self._host = host
+            self._sync_mirror_selection()
         self._host.revoke_agent(agent.id)
         token = self._host.issue_token(agent.id, agent.role, session.session_id if session else "")
         return self._host.client_config_for(backend, token, str(self.run_dir), agent.id)
@@ -451,6 +463,14 @@ class Engine:
                 return {"ok": True, "status": "queued", "message": "Question saved. End this turn without waiting."}
             if a.role != C.Role.MANAGER:
                 raise ValueError("Tool unavailable")
+            if name == "select_mirror_winner":
+                ready = any(g.status == "awaiting_selection" for g in snap.mirror_groups.values())
+                args = validate_tool_call(a.role, name, args, mirror_selection_enabled=ready)
+                actions = mirror.select(snap, agent, **args)
+                self._perform(self.store.act(uid, actions))
+                self._sync_mirror_selection()
+                self._sync_team_status()
+                return {"ok": True, "mirror_id": args["mirror_id"], "winner_id": args["winner"]}
             if name == "send_message":
                 to = args.get("to", "")
                 block = discussion.dispatch_block(snap, agent, to)
@@ -466,8 +486,16 @@ class Engine:
                                        args.get("review", False), args.get("critic_instructions", ""))
                 # Answer the oldest outstanding question for this recipient, without exposing gate IDs.
                 gate = next((g for g in snap.open_gates() if g.answerer == agent and g.agent == msg.recipient), None)
-                if gate and not msg.review:
+                target = snap.agents[msg.recipient]
+                group = snap.mirror_groups.get(target.mirror_group)
+                if gate and (group or not msg.review):
                     msg = self.store.answer_question(gate.id, agent, msg.body, skills=msg.skills)
+                elif group and group.status == "armed":
+                    for wid in group.worker_ids:
+                        routing.checked_skills(snap, snap.agents[wid], msg.skills)
+                    self._perform(self.store.act(uid, mirror.dispatch(snap, msg)))
+                elif group and (msg.review or group.status != "running"):
+                    raise ValueError("Finish the current comparison and select a winner first")
                 else:
                     self.store.send_message(msg)
                 return {"ok": True, "status": "queued", "message_id": msg.id}
@@ -558,6 +586,15 @@ class Engine:
 
     def _native_command(self, ev, snap):
         ok = C.CommandReply(ev.id)
+        if isinstance(ev, (C.MirrorActivate, C.MirrorDeleteCandidate)):
+            if Path(snap.run.run_dir).resolve() != self.run_dir.resolve():
+                raise ValueError("Mirror requires the current run directory")
+        if isinstance(ev, C.MirrorActivate):
+            return mirror.activate(snap, ev, self.settings)
+        if isinstance(ev, C.MirrorCancel):
+            return mirror.cancel(snap, ev)
+        if isinstance(ev, C.MirrorDeleteCandidate):
+            return mirror.delete(snap, ev)
         if isinstance(ev, C.ConfigureRun):
             patch = {k: getattr(ev, k) for k in ("delegated_review", "idle_compact_after",
                      "auto_compact_threshold_pct", "batch_window_s") if getattr(ev, k) is not None}
@@ -643,9 +680,26 @@ class Engine:
         if ev is None:
             return False
         snap = self.store.snapshot()
-        prior = []
+        # Mirror results replace routine reports and retries. End failures in the
+        # comparison instead of silently trying the same lane on a backup model.
+        result = mirror.result(snap, ev) if snap.mirror_groups else None
+        prior = result or []
+        subject = snap.agents.get(ev.agent)
+        locked = (subject and subject.mirror_group and isinstance(ev, (
+            C.WorkerClose, C.WorkerDelete, C.WorkerReopen, C.WorkerRestore, C.CriticAdd,
+            C.ChooseModel, C.SwitchModel, C.SetWorkerTier, C.ResetSession)))
+        if locked:
+            prior.append(C.CommandReply(ev.id, False, data={"why": "This agent belongs to a Mirror comparison"}))
         for module in self.modules:
+            if locked or (result is not None and module.name in ("routing", "recovery")):
+                continue
             for action in module.decide(snap, ev, tuple(prior)):
+                if isinstance(action, C.RestartSession) and isinstance(ev, C.OrchStarted):
+                    agent = snap.agents[action.agent]
+                    if agent.mirror_group:
+                        # Failed turns in a comparison are final. Pending sends
+                        # open their own CLI and job continuations use the usual wake route.
+                        continue
                 if C.may_emit(module.name, action):
                     prior.append(action)
                 else:
@@ -653,9 +707,12 @@ class Engine:
                     if self.strict:
                         raise AssertionError(reason)
                     LOG.error("%s", reason)
-        if isinstance(ev, C.UserCommand) and ev.handler == "engine":
+        if not locked and isinstance(ev, C.UserCommand) and ev.handler == "engine":
             prior.extend(self._engine_command(ev, snap))
         self._perform(self.store.apply(ev, prior))
+        if any(isinstance(action, C.MirrorProgress) for action in prior):
+            self._sync_mirror_selection()
+            self._sync_team_status()
         if snap.file_backed:
             if self._host and isinstance(ev, (C.TurnStarted, C.TurnEnded, C.SessionChanged)):
                 turn = snap.turns.get(ev.agent)
@@ -929,6 +986,21 @@ class Engine:
         return side
 
     def _command(self, command: C.UserCommand, confirm: Optional[Future] = None) -> Dict[str, Any]:
+        # Stopping an idle CLI can itself emit events. Drain them before beginning
+        # the durable command, then revalidate the resulting snapshot in activate().
+        if isinstance(command, (C.MirrorActivate, C.MirrorCancel)) and not self.store.handled(command.key):
+            try:
+                if isinstance(command, C.MirrorActivate):
+                    base, pair, _ = mirror.validate(self.store.snapshot(), command, self.settings)
+                    members = [base, pair]
+                else:
+                    members = mirror.cancel_members(self.store.snapshot(), command)
+            except (ValueError, ConfigError):
+                pass  # Normal command handling records the refusal.
+            else:
+                for member in members:
+                    if member and member.proc:
+                        self._stop(member.id)
         if type(command) is C.Chat and self.store.state.snap.file_backed:
             command = self._slash(command)
         if isinstance(command, C.SideChat):
@@ -1007,7 +1079,8 @@ class Engine:
 
     def _engine_command(self, ev: C.UserCommand, snap: C.Snapshot):
         if isinstance(ev, (C.StopJobCommand, C.ResetSession, C.SwitchModel, C.SetWorkerTier,
-                           C.ConfigureRun, C.PauseRun, C.ResumeRun)):
+                           C.ConfigureRun, C.PauseRun, C.ResumeRun, C.MirrorActivate, C.MirrorCancel,
+                           C.MirrorDeleteCandidate)):
             try:
                 return self._native_command(ev, snap)
             except (ValueError, ConfigError, OSError, skills.SkillError) as exc:
@@ -1407,7 +1480,12 @@ class Engine:
             self.store.set_agent(agent.id, route_digest=digest)
 
     def _resolved_choice(self, name: str, choice: C.Choice) -> C.Choice:
+        agent = self.store.state.snap.agents[name]
+        # Clones share launch configuration without copying agent files or
+        # persisting credentials. A later explicit configuration takes precedence.
         path = self._agent_yaml(name)
+        if agent.config_like and (agent.mirror_group or not path.is_file()):
+            path = self._agent_yaml(agent.config_like)
         data = yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else {}
         if data is not None and not isinstance(data, dict):
             raise ConfigError("Expected an agent configuration mapping")
@@ -1431,7 +1509,8 @@ class Engine:
                 agent.role in (C.Role.MANAGER, C.Role.WORKER, C.Role.CRITIC)):
             connection = self._connection(agent, resolved.backend, session)
             resolved = replace(resolved, options={**resolved.options, "orch_mcp": connection})
-        parent = snap.run.fork_from if not session and not agent.sessions and not agent.archived_sessions else ""
+        parent = (snap.run.fork_from if not session and not agent.sessions and not agent.archived_sessions
+                  and not agent.mirror_group else "")
         return C.AgentSpec(name, agent.role, resolved, (session.cwd if session else "") or agent.cwd,
                            texts.system_prompt(snap, name, resolved.backend), str(run_dir), parent,
                            mcp=connection, skills=list(agent.skills))

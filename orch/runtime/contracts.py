@@ -775,11 +775,49 @@ class Summary:
 
 
 @dataclass
+class MirrorCandidate:
+    worker_id: str = ""
+    critic_id: str = ""
+    model: str = ""
+    effort: str = ""
+    branch: str = ""
+    worktree: str = ""
+    worktree_rel: str = ""
+    base_commit: str = ""
+    head_commit: str = ""
+    changed_files: List[str] = field(default_factory=list)
+    diff_stat: str = ""
+    status: str = "armed"
+    worker_output: str = ""
+    critic_output: str = ""
+    started_at: float = 0.0
+    completed_at: float = 0.0
+    deleted_at: float = 0.0
+
+
+@dataclass
 class MirrorGroup:
     id: str = ""
     worker_ids: List[str] = field(default_factory=list)
     critic_ids: List[str] = field(default_factory=list)
     task_ref: str = ""
+    base_worker: str = ""
+    assignment_id: str = ""
+    review_enabled: bool = False
+    status: str = "armed"
+    rounds_remaining: int = 1
+    instruction: str = ""
+    critic_instructions: str = ""
+    candidates: Dict[str, MirrorCandidate] = field(default_factory=dict)
+    winner_id: str = ""
+    selection_reason: str = ""
+    selected_by: str = ""
+    created_at: float = 0.0
+    started_at: float = 0.0
+    completed_at: float = 0.0
+    selected_at: float = 0.0
+    # Freeze the same approved criteria for all reviewers at dispatch time.
+    review_prompt: str = ""
 
 
 @dataclass
@@ -934,6 +972,7 @@ class Message:
     urgent: bool = False
     review_id: str = ""  # originating dispatch for a paired check
     combined: bool = False
+    mirror_id: str = ""
 
     @property
     def key(self) -> Optional[TextKey]:
@@ -941,8 +980,9 @@ class Message:
 
     @property
     def removable(self) -> bool:
-        return (self.status == MessageStatus.WAITING and not self.insert_turn and self.drop is None and not self.attempts
-                and not self.sent_at and not self.delivered_at and not self.taken_at)
+        return (self.status == MessageStatus.WAITING and not self.mirror_id and not self.insert_turn
+                and self.drop is None and not self.attempts and not self.sent_at and not self.delivered_at
+                and not self.taken_at)
 
     @property
     def sendable(self) -> bool:
@@ -1065,6 +1105,7 @@ class Agent:
     detached: bool = False  # critic moved to Trash separately from its worker
     tier: WorkerTier = WorkerTier.DEEP
     mirror_group: str = ""
+    config_like: str = ""  # read the original agent's launch options for a worktree clone
     compact_pending: bool = False
     context_usage_pct: Optional[float] = None
     skills: List[str] = field(default_factory=list)
@@ -1880,6 +1921,25 @@ class Chat(UserCommand):
 
 
 @dataclass(frozen=True)
+class MirrorActivate(UserCommand):
+    base_worker: str = ""
+    assignment_id: str = ""
+    review_enabled: bool = False
+    candidates: Tuple[dict, ...] = ()
+
+
+@dataclass(frozen=True)
+class MirrorCancel(UserCommand):
+    mirror_id: str = ""
+
+
+@dataclass(frozen=True)
+class MirrorDeleteCandidate(UserCommand):
+    mirror_id: str = ""
+    worker_id: str = ""
+
+
+@dataclass(frozen=True)
 class StopJobCommand(UserCommand):
     job_id: str = ""
 
@@ -2462,6 +2522,14 @@ class SetLifecycle(Action):
 
 
 @dataclass(frozen=True)
+class MirrorProgress(Action):
+    """Publish a round transition and any changed registry entries in one store write."""
+    emitters: ClassVar[Tuple[str, ...]] = ("engine", "routing")
+    group: MirrorGroup = field(default_factory=MirrorGroup)
+    agents: Tuple[Agent, ...] = ()
+
+
+@dataclass(frozen=True)
 class ReviewProgress(Action):
     emitters: ClassVar[Tuple[str, ...]] = ("routing",)
     review: PendingReview = field(default_factory=PendingReview)
@@ -2925,6 +2993,7 @@ def public_state(snap: Snapshot, *, dashboard: bool = False) -> Dict[str, Any]:
         p["choice"], p["choices"] = a.choice.public(), [c.public() for c in a.choices]
         p["sessions"], p["proc"] = len(a.sessions), a.proc is not None
         p.pop("archived_sessions")
+        p.pop("config_like")
         p.pop("pending_backups")
         if a.assignment:
             p["assignment"]["text"] = a.assignment.line
@@ -2953,6 +3022,8 @@ def public_state(snap: Snapshot, *, dashboard: bool = False) -> Dict[str, Any]:
     for m in d["messages"].values():
         m.pop("rendered")
     d.pop("reviews", None)
+    for group in d["mirror_groups"].values():
+        group.pop("review_prompt", None)
     d["settings"]["night"] = snap.night
     stop = next((g for g in snap.open_gates() if g.kind in (GateKind.PAUSE, GateKind.OPERATIONAL)), None)
     d["stop"] = {"reason": str(stop.cause or stop.kind), "detail": stop.text} if stop else None

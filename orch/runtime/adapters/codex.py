@@ -305,6 +305,7 @@ class CodexAdapter(BaseAdapter):
                     'mcp_servers.orch.tools.ask.approval_mode="approve"',
                     'mcp_servers.orch.tools.upsert_assignment.approval_mode="approve"',
                     'mcp_servers.orch.tools.propose_rubric.approval_mode="approve"',
+                    'mcp_servers.orch.tools.select_mirror_winner.approval_mode="approve"',
                 ]
         c_args: List[str] = []
         for ov in overrides:

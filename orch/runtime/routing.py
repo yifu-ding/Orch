@@ -67,7 +67,7 @@ def resolve(snap: Snapshot, sender: str, to: str) -> Tuple[Optional[str], Option
     if found is None:
         internal_numbered = re.fullmatch(r"(?:worker|critic|critic-worker)-\d+", want)
         found = next((a for a in active if want in (_norm(a.id), _norm(a.display))
-                      and (not internal_numbered or a.role not in (Role.WORKER, Role.CRITIC))), None)
+                      and (a.mirror_group or not internal_numbered or a.role not in (Role.WORKER, Role.CRITIC))), None)
     critics = [c for c in snap.by_role(Role.CRITIC) if c.is_open]
     if found is None and want == "manager":
         found = snap.manager
@@ -330,7 +330,11 @@ def dispatch(snap, sender, message_id, to, body, skills=(), review=False, critic
         raise ValueError("Provide a nonempty body")
     if type(review) is not bool or not isinstance(critic_instructions, str):
         raise ValueError("review must be boolean and critic_instructions must be text")
-    if review:
+    group = snap.mirror_groups.get(a.mirror_group)
+    if review and group and group.status == "armed" and group.base_worker == target:
+        if not critic_instructions.strip():
+            raise ValueError("Provide self-contained critic_instructions")
+    elif review:
         if not snap.settings.delegated_review:
             raise ValueError("Enable Delegated Review first")
         critic = snap.critic_of(target)

@@ -11,6 +11,7 @@ Implements Task 9 (D2, FQ-2, FQ-6.3, OQ-5, NQ-1):
       2. `ask(question, options?)`
       3. `upsert_assignment(...)` (partial JSON fields, zero `review` field)
       4. `propose_rubric(assignment_id, markdown, reason?, base_version?)`
+      5. `select_mirror_winner(mirror_id, winner, reason?)` only while a comparison is ready
   * `Role.WORKER` and `Role.CRITIC` see ONLY:
       1. `ask(question, options?)` (role-blind description)
 """
@@ -256,6 +257,19 @@ PROPOSE_RUBRIC_TOOL_SCHEMA: Dict[str, Any] = {
     },
 }
 
+SELECT_MIRROR_WINNER_TOOL_SCHEMA = {
+    "name": "select_mirror_winner",
+    "description": "Choose a completed comparison candidate by worker ID. Continue integration in its worktree.",
+    "inputSchema": {
+        "type": "object", "additionalProperties": False, "required": ["mirror_id", "winner"],
+        "properties": {
+            "mirror_id": {"type": "string", "minLength": 1},
+            "winner": {"type": "string", "minLength": 1},
+            "reason": {"type": "string"},
+        },
+    },
+}
+
 MANAGER_TOOLS: Tuple[Dict[str, Any], ...] = (
     SEND_MESSAGE_TOOL_SCHEMA,
     ASK_TOOL_SCHEMA,
@@ -265,18 +279,21 @@ MANAGER_TOOLS: Tuple[Dict[str, Any], ...] = (
 DOWNSTREAM_TOOLS: Tuple[Dict[str, Any], ...] = (ASK_TOOL_SCHEMA,)
 
 
-def tools_for_role(role: Role) -> List[Dict[str, Any]]:
+def tools_for_role(role: Role, *, mirror_selection_enabled: bool = False) -> List[Dict[str, Any]]:
     """Return deep-copied MCP tool descriptors visible to `role`."""
     norm_role = role if isinstance(role, Role) else Role(str(role))
     if norm_role == Role.MANAGER:
-        return copy.deepcopy(list(MANAGER_TOOLS))
+        tools = list(MANAGER_TOOLS)
+        if mirror_selection_enabled:
+            tools.append(SELECT_MIRROR_WINNER_TOOL_SCHEMA)
+        return copy.deepcopy(tools)
     if norm_role in (Role.WORKER, Role.CRITIC):
         return copy.deepcopy(list(DOWNSTREAM_TOOLS))
     return []
 
 
-def allowed_tool_names(role: Role) -> Set[str]:
-    return {t["name"] for t in tools_for_role(role)}
+def allowed_tool_names(role: Role, *, mirror_selection_enabled: bool = False) -> Set[str]:
+    return {t["name"] for t in tools_for_role(role, mirror_selection_enabled=mirror_selection_enabled)}
 
 
 # --------------------------------------------------------------------------- Validation
@@ -327,10 +344,11 @@ def _validate_distinct_nonempty_str_list(value: Any, field_name: str, *, dedupli
     return out
 
 
-def validate_tool_call(role: Role, tool_name: str, raw_arguments: Any) -> Dict[str, Any]:
+def validate_tool_call(role: Role, tool_name: str, raw_arguments: Any, *,
+                       mirror_selection_enabled: bool = False) -> Dict[str, Any]:
     """Validate role visibility and input schema for `tool_name`, returning normalized arguments."""
     norm_role = role if isinstance(role, Role) else Role(str(role))
-    permitted = allowed_tool_names(norm_role)
+    permitted = allowed_tool_names(norm_role, mirror_selection_enabled=mirror_selection_enabled)
     if tool_name not in permitted:
         if permitted:
             allowed_list = ", ".join(sorted(permitted))
@@ -340,6 +358,15 @@ def validate_tool_call(role: Role, tool_name: str, raw_arguments: Any) -> Dict[s
         raise McpValidationError(f"Tool {tool_name!r} is not available for this session.")
 
     args = _require_dict_args(raw_arguments, tool_name)
+
+    if tool_name == "select_mirror_winner":
+        _check_unknown_keys(args, {"mirror_id", "winner", "reason"}, tool_name)
+        for key in ("mirror_id", "winner"):
+            if not isinstance(args.get(key), str) or not args[key].strip():
+                raise McpValidationError(f"Provide a non-empty {key}")
+        if "reason" in args and not isinstance(args["reason"], str):
+            raise McpValidationError("reason must be text")
+        return {key: value.strip() for key, value in args.items()}
 
     if tool_name == "ask":
         _check_unknown_keys(args, {"question", "options"}, "ask")
@@ -566,6 +593,7 @@ class OrchMcpHost:
         port: int = 0,
     ):
         self._handler = handler
+        self.mirror_selection_enabled = False
         self._host = host
         self._requested_port = port
         self._lock = threading.RLock()
@@ -808,7 +836,8 @@ class OrchMcpHost:
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
-                "result": {"tools": tools_for_role(ctx.role)},
+                "result": {"tools": tools_for_role(
+                    ctx.role, mirror_selection_enabled=self.mirror_selection_enabled)},
             }
 
         if method == "resources/list":
@@ -830,7 +859,8 @@ class OrchMcpHost:
                 }
             raw_args = p.get("arguments")
             try:
-                clean_args = validate_tool_call(ctx.role, tool_name.strip(), raw_args)
+                clean_args = validate_tool_call(ctx.role, tool_name.strip(), raw_args,
+                                                mirror_selection_enabled=self.mirror_selection_enabled)
                 handler_out = self._handler(ctx, tool_name.strip(), clean_args)
             except (McpValidationError, ValueError) as exc:
                 err_payload = {"ok": False, "error": str(exc)}
@@ -998,7 +1028,8 @@ def build_client_config(
             f"mcp_servers.orch.command={json.dumps(exe)}",
             f"mcp_servers.orch.args=[{', '.join(json.dumps(a) for a in args)}]",
             f"mcp_servers.orch.env={{{env_pairs}}}",
-            *[f'mcp_servers.orch.tools.{tool["name"]}.approval_mode="approve"' for tool in MANAGER_TOOLS],
+            *[f'mcp_servers.orch.tools.{tool["name"]}.approval_mode="approve"'
+              for tool in (*MANAGER_TOOLS, SELECT_MIRROR_WINNER_TOOL_SCHEMA)],
         ]
     elif b == "opencode":
         base["opencode_mcp"] = {
