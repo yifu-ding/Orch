@@ -245,9 +245,71 @@ export async function deleteOrchCustomChannel(id: string, projectId?: string): P
   })
 }
 
+const ORCH_MODELS_CACHE_TTL_MS = 60_000
+const cachedModelsByQuery = new Map<string, { ts: number; data: OrchModelsResponse }>()
+
+function buildOrchModelsCacheKey(
+  projectId: string | undefined,
+  query?: { agent?: string; q?: string; includeDiscovered?: boolean }
+): string {
+  return [
+    projectId ?? '',
+    query?.agent ?? '',
+    query?.includeDiscovered ? '1' : '0',
+    query?.q ?? ''
+  ].join('::')
+}
+
+export function clearOrchModelsCacheForTests(): void {
+  cachedModelsByQuery.clear()
+}
+
+export function setCachedOrchModels(
+  projectId: string | undefined,
+  query: { agent?: string; q?: string; includeDiscovered?: boolean } | undefined,
+  data: OrchModelsResponse
+): void {
+  if (!projectId || !Array.isArray(data.models)) return
+  cachedModelsByQuery.set(buildOrchModelsCacheKey(projectId, query), {
+    ts: Date.now(),
+    data
+  })
+}
+
+export function getCachedOrchModels(
+  projectId: string | undefined,
+  query?: { agent?: string; q?: string; includeDiscovered?: boolean }
+): { data: OrchModelsResponse; fresh: boolean; exact: boolean } | null {
+  if (!projectId) return null
+  const now = Date.now()
+  const exactKey = buildOrchModelsCacheKey(projectId, query)
+  const exact = cachedModelsByQuery.get(exactKey)
+  if (exact) {
+    return {
+      data: exact.data,
+      fresh: now - exact.ts < ORCH_MODELS_CACHE_TTL_MS,
+      exact: true
+    }
+  }
+  // When `includeDiscovered: true` (or agent-specific query) is cold/in-flight, fall back
+  // immediately to any cached base project model list (`stale-while-revalidate`).
+  const baseKey = buildOrchModelsCacheKey(projectId, { includeDiscovered: false })
+  const base = cachedModelsByQuery.get(baseKey)
+  if (base && base.data.models.length > 0) {
+    return { data: base.data, fresh: false, exact: false }
+  }
+  const prefix = `${projectId}::`
+  for (const [key, entry] of cachedModelsByQuery.entries()) {
+    if (key.startsWith(prefix) && entry.data.models.length > 0) {
+      return { data: entry.data, fresh: false, exact: false }
+    }
+  }
+  return null
+}
+
 export async function fetchOrchModels(
   projectId?: string,
-  query?: { agent?: string; q?: string }
+  query?: { agent?: string; q?: string; includeDiscovered?: boolean }
 ): Promise<OrchModelsResponse> {
   const pid = projectId ?? getOrchHubSnapshot().activeProjectId
   try {
@@ -255,15 +317,20 @@ export async function fetchOrchModels(
       project: pid,
       query: {
         ...(query?.agent ? { agent: query.agent } : {}),
-        ...(query?.q ? { q: query.q } : {})
+        ...(query?.q ? { q: query.q } : {}),
+        ...(query?.includeDiscovered !== undefined
+          ? { include_discovered: query.includeDiscovered ? 1 : 0 }
+          : {})
       }
     })
-    return {
+    const normalized: OrchModelsResponse = {
       models: Array.isArray(res.models) ? res.models : [],
       backup_preview: res.backup_preview
     }
+    setCachedOrchModels(pid, query, normalized)
+    return normalized
   } catch {
-    return { models: [] }
+    return getCachedOrchModels(pid, query)?.data ?? { models: [] }
   }
 }
 

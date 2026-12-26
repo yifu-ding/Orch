@@ -488,10 +488,22 @@ class Pass2ChecksMixin:
         )
 
         # 1.4 Bottom-left StatusBarUsageArea
+        _, acc_payload = self.api.get_json("api/hub/accounts")
+        acc_usage = (acc_payload.get("usage") or {}) if isinstance(acc_payload, dict) else {}
+        host_has_daily_tokens = any(
+            isinstance(u, dict) and int(((u.get("api_spend") or {}).get("tokens") or 0)) > 0
+            for u in acc_usage.values()
+        )
         usage_area = page.locator("[data-usage-area]")
         usage_trigger = page.locator("[data-usage-trigger]")
-        usage_text_before = usage_area.first.inner_text(timeout=1500).strip() if usage_area.count() > 0 else ""
+        usage_text_before = ""
+        for _ in range(8):
+            usage_text_before = usage_area.first.inner_text(timeout=1500).strip() if usage_area.count() > 0 else ""
+            if (not host_has_daily_tokens) or re.search(r"\d+(?:\.\d+)?\s*[km]?\s*tok\s+today", usage_text_before, re.I):
+                break
+            page.wait_for_timeout(350)
         svg_count = usage_area.locator("svg").count() if usage_area.count() > 0 else 0
+        has_tok_today_chips = bool(re.search(r"\d+(?:\.\d+)?\s*[km]?\s*tok\s+today", usage_text_before, re.I))
         has_bar_metrics = bool(
             re.search(
                 r"\d+(?:\.\d+)?\s*(?:%|k\b|m\b|tok|usd)|\$\d+(?:\.\d+)?|--|usage|quota|limit|remaining",
@@ -520,11 +532,20 @@ class Pass2ChecksMixin:
                 re.I,
             )
         )
+        has_popover_real_tokens = bool(
+            re.search(r"\d+(?:\.\d+)?\s*[km]?\s*tok|\b\d+(?:\.\d+)?\s*%", popover_text, re.I)
+        )
         all_no_data = bool(popover_text) and ("No usage data" in popover_text) and not bool(
             re.search(r"\d+(?:\.\d+)?\s*(?:%|k\b|m\b|tok)|\$\d+(?:\.\d+)?|today", popover_text, re.I)
         )
-        # Pass only when bar renders truthful metrics/spend or '--' AND popover shows informative usage (not bare empty icons + all 'No usage data')
-        usage_ok = len(usage_text_before) > 0 and has_bar_metrics and has_popover_metrics_or_info and (not all_no_data)
+        # When host CLI session logs contain daily tokens > 0, require real `tok today` chips in the bar & popover!
+        usage_ok = (
+            len(usage_text_before) > 0
+            and has_bar_metrics
+            and has_popover_metrics_or_info
+            and (not all_no_data)
+            and ((not host_has_daily_tokens) or (has_tok_today_chips and has_popover_real_tokens))
+        )
         self._p2_record(
             area,
             "statusbar_usage_area_truthful_or_informative",
@@ -532,6 +553,9 @@ class Pass2ChecksMixin:
             detail=json.dumps({
                 "usage_area_count": usage_area.count(),
                 "svg_count": svg_count,
+                "host_has_daily_tokens": host_has_daily_tokens,
+                "has_tok_today_chips": has_tok_today_chips,
+                "has_popover_real_tokens": has_popover_real_tokens,
                 "bar_text": usage_text_before[:160],
                 "has_bar_metrics": has_bar_metrics,
                 "popover_text": popover_text[:280],
@@ -1172,6 +1196,9 @@ class Pass2ChecksMixin:
                     found_harnesses = [h for h in known_harnesses if re.search(rf"\b{re.escape(h)}\b", sec_txt, re.I)]
                     has_naming_row = bool(re.search(r"Auxiliary Naming Model|辅助命名模型", sec_txt, re.I))
                     naming_opened = False
+                    naming_option_count = 0
+                    naming_no_available_err = True
+                    naming_save_enabled = False
                     if has_naming_row:
                         # Click the Change / Configure / Edit button associated with Auxiliary Naming Model
                         change_btn = page.locator(
@@ -1183,7 +1210,7 @@ class Pass2ChecksMixin:
                                 cbox = cand_c.bounding_box()
                                 if cbox and cbox["x"] > 360:
                                     cand_c.click(timeout=1500)
-                                    page.wait_for_timeout(450)
+                                    page.wait_for_timeout(350)
                                     dlg = page.locator('[role="dialog"]')
                                     if dlg.count() > 0 and re.search(
                                         r"Auxiliary Naming Model|辅助命名模型",
@@ -1191,6 +1218,24 @@ class Pass2ChecksMixin:
                                         re.I,
                                     ):
                                         naming_opened = True
+                                        # Wait briefly if catalog is finishing initial load, then assert >=1 option & no 'No available models'
+                                        for _ in range(10):
+                                            dlg_txt = dlg.first.inner_text(timeout=1500)
+                                            naming_option_count = dlg.locator('[role="option"], [cmdk-item]').count()
+                                            naming_no_available_err = (
+                                                ("No available models" in dlg_txt)
+                                                or ("无可用模型" in dlg_txt)
+                                            )
+                                            save_btn = dlg.get_by_role(
+                                                "button",
+                                                name=re.compile(r"save naming model|保存命名模型|保存", re.I),
+                                            )
+                                            naming_save_enabled = (
+                                                save_btn.count() > 0 and (not save_btn.first.is_disabled())
+                                            )
+                                            if naming_option_count >= 1 and (not naming_no_available_err) and naming_save_enabled:
+                                                break
+                                            page.wait_for_timeout(350)
                                         self.shot(page, f"p2-06{letter}-settings-ai-accounts-naming-dialog.png")
                                         page.keyboard.press("Escape")
                                         page.wait_for_timeout(250)
@@ -1204,6 +1249,9 @@ class Pass2ChecksMixin:
                         "installed_harnesses_found": found_harnesses,
                         "has_naming_row": has_naming_row,
                         "naming_change_opened_dialog": naming_opened,
+                        "naming_option_count": naming_option_count,
+                        "naming_no_available_err": naming_no_available_err,
+                        "naming_save_enabled": naming_save_enabled,
                     })
 
                 entry = {
@@ -1240,6 +1288,9 @@ class Pass2ChecksMixin:
             and len(ai_accounts_audit.get("installed_harnesses_found") or []) >= 2
             and bool(ai_accounts_audit.get("has_naming_row"))
             and bool(ai_accounts_audit.get("naming_change_opened_dialog"))
+            and int(ai_accounts_audit.get("naming_option_count") or 0) >= 1
+            and (not bool(ai_accounts_audit.get("naming_no_available_err", True)))
+            and bool(ai_accounts_audit.get("naming_save_enabled"))
         )
         self._p2_record(
             area,

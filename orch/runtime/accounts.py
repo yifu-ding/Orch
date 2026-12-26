@@ -135,16 +135,23 @@ _PROBE_CACHE_LOCK = threading.Lock()
 _VERSION_CACHE: Dict[Tuple[str, str], Tuple[float, str]] = {}
 _CLI_MODELS_CACHE: Dict[Tuple[str, str, str], Tuple[float, List[ModelInfo]]] = {}
 _CACHE_TTL_S = 300.0
+_DAILY_CACHE_TTL_S = 300.0
+_DAILY_COLD_WAIT_S = 1.0
 _DAILY_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="orch-usage")
+_WARM_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="orch-warm")
 _DAILY_CACHE: Dict[Tuple[str, str, str], Tuple[float, Future]] = {}
+_DAILY_LAST: Dict[Tuple[str, str, str], Dict[str, Dict[str, Any]]] = {}
+_WARM_MODEL_HOMES: Dict[str, float] = {}
 
 
 def clear_discovery_caches() -> None:
-    """Clear in-memory CLI version and model discovery caches (useful in tests)."""
+    """Clear in-memory CLI version, model discovery, and daily usage caches (useful in tests)."""
     with _PROBE_CACHE_LOCK:
         _VERSION_CACHE.clear()
         _CLI_MODELS_CACHE.clear()
         _DAILY_CACHE.clear()
+        _DAILY_LAST.clear()
+        _WARM_MODEL_HOMES.clear()
 
 
 def mask_api_key(value: str) -> str:
@@ -1240,25 +1247,117 @@ def _scan_daily(home: Path, workspace: Optional[Path], day: str) -> Dict[str, An
     return rows
 
 
+def _normalize_daily_key(home: Path, workspace: Optional[Path], day: str) -> Tuple[Path, Optional[Path], Tuple[str, str, str]]:
+    home_norm = Path(home).expanduser().resolve()
+    ws_norm = Path(workspace).expanduser().resolve() if workspace is not None else None
+    return home_norm, ws_norm, (str(home_norm), str(ws_norm), day)
+
+
+def _record_daily_future(key: Tuple[str, str, str], fut: Future) -> None:
+    try:
+        res = fut.result()
+    except BaseException:
+        return
+    if isinstance(res, Mapping):
+        with _PROBE_CACHE_LOCK:
+            _DAILY_LAST[key] = {str(b): dict(r) for b, r in res.items() if isinstance(r, Mapping)}
+
+
+def _submit_daily_scan_locked(
+    key: Tuple[str, str, str],
+    home_norm: Path,
+    ws_norm: Optional[Path],
+    day: str,
+    now: float,
+) -> Future:
+    job = _DAILY_POOL.submit(_scan_daily, home_norm, ws_norm, day)
+    _DAILY_CACHE[key] = (now + _DAILY_CACHE_TTL_S, job)
+    job.add_done_callback(lambda f, k=key: _record_daily_future(k, f))
+    return job
+
+
 def _collect_daily_token_usage(home: Path, workspace: Optional[Path]) -> Dict[str, Any]:
-    """Share a cold scan per workspace. Slow disks must never hold up the accounts response."""
+    """Share a daily token scan per `(home, workspace, day)` with 300s fresh TTL and stale-while-revalidate.
+
+    - Cold first call (no prior completed scan): waits up to `_DAILY_COLD_WAIT_S` (1.0s) so call 1
+      returns real daily token counts on normal disks without blocking indefinitely on hung storage.
+    - Fresh cache hit (`now < expiry`): returns `_DAILY_LAST[key]` immediately in 0ms.
+    - Expired cache hit (`now >= expiry`, prior completed scan exists): triggers background `_scan_daily`
+      revalidation and immediately returns the prior completed result in 0ms (never regressing to 0).
+    """
     now = time.monotonic()
     day = datetime.now().date().isoformat()
-    key = (str(home), str(workspace), day)
+    home_norm, ws_norm, key = _normalize_daily_key(home, workspace, day)
     with _PROBE_CACHE_LOCK:
-        for old, (expiry, job) in list(_DAILY_CACHE.items()):
-            if expiry <= now and job.done():
-                del _DAILY_CACHE[old]
-        if key not in _DAILY_CACHE:
-            job = _DAILY_POOL.submit(_scan_daily, Path(home), Path(workspace) if workspace else None, day)
-            _DAILY_CACHE[key] = (now + 30, job)
-        future = _DAILY_CACHE[key][1]
+        for old_k in [k for k in _DAILY_LAST if k[2] != day]:
+            del _DAILY_LAST[old_k]
+        for old_k, (expiry, job) in list(_DAILY_CACHE.items()):
+            if job.done():
+                try:
+                    done_res = job.result()
+                    if isinstance(done_res, Mapping) and old_k[2] == day:
+                        _DAILY_LAST[old_k] = {
+                            str(b): dict(r) for b, r in done_res.items() if isinstance(r, Mapping)
+                        }
+                except BaseException:
+                    pass
+                if expiry <= now or job.exception() is not None:
+                    del _DAILY_CACHE[old_k]
+
+        prior = _DAILY_LAST.get(key)
+        entry = _DAILY_CACHE.get(key)
+        if entry is not None:
+            expiry, future = entry
+            if future.done() and now < expiry and prior is not None:
+                return {backend: dict(row) for backend, row in prior.items()}
+            if future.done() and now >= expiry:
+                future = _submit_daily_scan_locked(key, home_norm, ws_norm, day, now)
+        else:
+            future = _submit_daily_scan_locked(key, home_norm, ws_norm, day, now)
+
+        if prior is not None:
+            return {backend: dict(row) for backend, row in prior.items()}
+
     try:
-        result = future.result(timeout=max(0, now + 0.032 - time.monotonic()))
-    except FutureTimeout:
-        # The ongoing scan fills the cache for the next poll.
+        result = future.result(timeout=max(0.0, now + _DAILY_COLD_WAIT_S - time.monotonic()))
+    except (FutureTimeout, Exception):
         return _empty_spend(day)
+    with _PROBE_CACHE_LOCK:
+        _DAILY_LAST[key] = {backend: dict(row) for backend, row in result.items()}
     return {backend: dict(row) for backend, row in result.items()}
+
+
+def warm_discovery_caches(
+    workspace: Optional[Path] = None,
+    *,
+    home_dir: Optional[Path] = None,
+    probe_cli: bool = True,
+) -> None:
+    """Non-blocking background pre-warm for daily CLI token usage and CLI model/version discovery."""
+    now = time.monotonic()
+    day = datetime.now().date().isoformat()
+    home = Path(home_dir).expanduser() if home_dir else Path.home()
+    home_norm, ws_norm, key = _normalize_daily_key(home, workspace, day)
+    should_warm_models = False
+    with _PROBE_CACHE_LOCK:
+        existing = _DAILY_CACHE.get(key)
+        if existing is None or (existing[1].done() and now >= existing[0]):
+            _submit_daily_scan_locked(key, home_norm, ws_norm, day, now)
+        home_key = f"{home_norm}::probe={int(bool(probe_cli))}"
+        last_warm = _WARM_MODEL_HOMES.get(home_key)
+        if last_warm is None or (now - last_warm) >= _CACHE_TTL_S:
+            _WARM_MODEL_HOMES[home_key] = now
+            should_warm_models = True
+
+    if should_warm_models:
+        def _warm_cli() -> None:
+            try:
+                discover_providers(home_dir=home_norm)
+                discover_cli_models(home_dir=home_norm, probe_cli=probe_cli)
+            except Exception:
+                pass
+
+        _WARM_POOL.submit(_warm_cli)
 
 
 def _cached_usage(home: Path, providers: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:

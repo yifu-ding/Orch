@@ -8,7 +8,13 @@ import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { i18n } from '@/i18n/i18n'
 import { TranslationScopeProvider } from '@/i18n/translation-scope-provider'
 import { useAppStore } from '@/store'
-import { mapOrchRateLimits } from '@/web/orch-bridge/orch-rate-limits-api'
+import {
+  mapOrchRateLimits,
+  readOrchUsage,
+  resetOrchUsageStateForTests,
+  subscribeOrchUsage,
+  type OrchUsageState
+} from '@/web/orch-bridge/orch-rate-limits-api'
 import { createOrchSkillsPreloadApi } from '@/web/orch-bridge/orch-skills-accounts-api'
 import {
   buildRosterFromStateSnapshot,
@@ -54,6 +60,7 @@ describe('Pass 2 Pkg 3 — Usage, Team Status, Roster/Backup, Single Mobile Menu
   beforeEach(async () => {
     setOrchWebFlags(true)
     resetOrchActivityInboxStateForTests()
+    resetOrchUsageStateForTests()
     await setUiLang('en')
     window.history.replaceState({}, '', '/proxy/8766/')
   })
@@ -62,6 +69,8 @@ describe('Pass 2 Pkg 3 — Usage, Team Status, Roster/Backup, Single Mobile Menu
     cleanup()
     globalThis.fetch = originalFetch
     resetOrchActivityInboxStateForTests()
+    resetOrchUsageStateForTests()
+    vi.useRealTimers()
     vi.restoreAllMocks()
     await setUiLang('en')
     useAppStore.setState(prevAppState)
@@ -619,5 +628,69 @@ describe('Pass 2 Pkg 3 — Usage, Team Status, Roster/Backup, Single Mobile Menu
     await setUiLang('zh')
     expect(screen.getByRole('heading', { name: '制品' })).toBeTruthy()
     expect(screen.getByRole('button', { name: '完成' })).toBeTruthy()
+  })
+
+  it('schedules a single 1500ms self-healing follow-up readOrchUsage retry when initial cold load has zero usage metrics', async () => {
+    vi.useFakeTimers()
+    let accountsCalls = 0
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('api/hub/accounts')) {
+        accountsCalls += 1
+        const tokens = accountsCalls === 1 ? 0 : 750_000
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            providers: [
+              {
+                backend: 'claude',
+                label: 'Claude',
+                installed: true,
+                binary_path: '/bin/claude',
+                version: '1.0',
+                logged_in: true,
+                active_account_id: 'c1',
+                accounts: [{ id: 'c1', label: 'Local CLI session', active: true }]
+              }
+            ],
+            usage: {
+              claude: {
+                logged_in: true,
+                api_spend: { day: '2026-12-26', tokens, cost_usd: null, prices_known: false }
+              }
+            }
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    }) as typeof fetch
+
+    const received: OrchUsageState[] = []
+    const unsub = subscribeOrchUsage((st) => received.push(st))
+    try {
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(accountsCalls).toBe(1)
+      expect(received[received.length - 1]?.claude?.status).toBe('unavailable')
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1600)
+      })
+      expect(accountsCalls).toBe(2)
+      expect(received[received.length - 1]?.claude?.status).toBe('ok')
+      expect(received[received.length - 1]?.claude?.apiSpend?.tokens).toBe(750_000)
+
+      // Once hydrated (or retried), does not spam extra 1.5s retries
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000)
+      })
+      expect(accountsCalls).toBe(2)
+      await readOrchUsage()
+    } finally {
+      unsub()
+    }
   })
 })

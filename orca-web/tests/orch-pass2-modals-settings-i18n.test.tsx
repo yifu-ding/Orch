@@ -13,8 +13,9 @@ import { i18n } from '@/i18n/i18n'
 import en from '@/i18n/locales/en.json'
 import zh from '@/i18n/locales/zh.json'
 import hant from '@/i18n/locales/zh-Hant.json'
-import { OrchAgentControls, OrchTeamActions } from '@/web/orch-ui/OrchAgentControls'
+import { OrchAgentControls, OrchNamingCard, OrchTeamActions } from '@/web/orch-ui/OrchAgentControls'
 import { OrchProviderAccountsSection } from '@/web/orch-ui/OrchProviderAccountsSection'
+import { clearOrchModelsCacheForTests } from '@/web/orch-bridge/orch-skills-accounts-api'
 import { OrchInspectorPanel } from '@/web/orch-ui/phase2/OrchInspectorPanel'
 import { OrchMessageLogTab } from '@/web/orch-ui/phase2/OrchMessageLogTab'
 import { OrchMirrorTab } from '@/web/orch-ui/phase2/OrchMirrorTab'
@@ -57,6 +58,7 @@ async function language(locale: string) {
 }
 beforeEach(() => {
   vi.stubGlobal('__ORCH_WEB_SHELL__', true)
+  clearOrchModelsCacheForTests()
   i18n.addResourceBundle('zh','translation',{orch:zh.orch})
   post.mockResolvedValue({})
   request.mockImplementation(async (route, options) => {
@@ -68,6 +70,7 @@ beforeEach(() => {
 })
 afterEach(async () => {
   cleanup()
+  clearOrchModelsCacheForTests()
   await language('en')
   vi.unstubAllGlobals()
   vi.clearAllMocks()
@@ -206,4 +209,51 @@ it('renames open automatic tabs in both directions and leaves user labels alone'
   } finally {
     useAppStore.setState({unifiedTabsByWorktree:previous,setTabCustomLabel:state.setTabCustomLabel})
   }
+})
+
+it('shows Loading instead of No available models on cold NamingPicker open and renders initialModels immediately', async () => {
+  let resolveDiscovered: ((v: unknown) => void) | undefined
+  request.mockImplementation((route, options) => {
+    if (route === 'models') {
+      if (options?.query?.include_discovered === 1) {
+        return new Promise((resolve) => {
+          resolveDiscovered = resolve
+        })
+      }
+      return Promise.resolve({ models, backup_preview: { [primary]: [backup] } })
+    }
+    return Promise.resolve({
+      ok: true,
+      providers: {},
+      naming_model: { backend: 'claude', model: 'claude-haiku-5-5', effort: 'high' }
+    })
+  })
+
+  // 1. Cold NamingCard with no initialModels & no cache shows "Loading…" (never "No available models")
+  clearOrchModelsCacheForTests()
+  mount(<OrchNamingCard settings projectId="cold-proj" />)
+  const changeBtn = await screen.findByRole('button', { name: 'Change' })
+  await waitFor(() => expect(changeBtn.hasAttribute('disabled')).toBe(false))
+  fireEvent.click(changeBtn)
+  const dlg = await screen.findByRole('dialog')
+  expect(dlg.textContent).toContain('Loading…')
+  expect(dlg.textContent).not.toContain('No available models')
+
+  await act(async () => {
+    resolveDiscovered?.({ models })
+  })
+  expect(await within(dlg).findByRole('option', { name: /claude-haiku-5-5/ })).toBeTruthy()
+  expect(within(dlg).getByRole('button', { name: 'Save naming model' }).hasAttribute('disabled')).toBe(false)
+
+  // 2. With initialModels passed (as from OrchProviderAccountsSection), options render on frame 0 even while include_discovered=1 is pending
+  cleanup()
+  clearOrchModelsCacheForTests()
+  mount(<OrchNamingCard settings projectId="seeded-proj" initialModels={models} />)
+  const seededBtn = await screen.findByRole('button', { name: 'Change' })
+  await waitFor(() => expect(seededBtn.hasAttribute('disabled')).toBe(false))
+  fireEvent.click(seededBtn)
+  const seededDlg = await screen.findByRole('dialog')
+  expect(seededDlg.textContent).not.toContain('No available models')
+  expect(within(seededDlg).getByRole('option', { name: /claude-haiku-5-5/ })).toBeTruthy()
+  expect(within(seededDlg).getByRole('button', { name: 'Save naming model' }).hasAttribute('disabled')).toBe(false)
 })

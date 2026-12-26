@@ -18,7 +18,12 @@ import type { SessionOptionDescriptor } from '#shared/native-chat/input/native-c
 import { refreshOrchProjectState, useOrchHubStore } from '../orch-bridge/orch-hub-store'
 import { agentIsBusy, cleanOrchModelName, mapOrchBackendToOrcaAgent, openJobIds, type OrchRosterMember } from '../orch-bridge/orch-roster'
 import { orchFetchJson, sendOrchCommand, type OrchUserCommandType } from '../orch-bridge/orch-url'
-import type { OrchModelEntry, OrchModelsResponse } from '../orch-bridge/orch-skills-accounts-api'
+import {
+  getCachedOrchModels,
+  setCachedOrchModels,
+  type OrchModelEntry,
+  type OrchModelsResponse
+} from '../orch-bridge/orch-skills-accounts-api'
 
 type AgentProps = { projectId: string; member: OrchRosterMember }
 type Naming = { backend: string; model: string; effort: string }
@@ -68,24 +73,56 @@ async function command(projectId: string, type: OrchUserCommandType, args: Recor
 }
 
 export function useOrchCatalog(project: string, options: {
-  agent?: string; request?: number; includeDiscovered?: boolean
+  agent?: string; request?: number; includeDiscovered?: boolean; initialModels?: OrchModelEntry[]
 } = {}) {
-  const { agent, request = 1, includeDiscovered = false } = options
-  const [data, setData] = useState<OrchModelsResponse>()
+  const { agent, request = 1, includeDiscovered = false, initialModels } = options
+  const seedFromCacheOrInitial = (): OrchModelsResponse | undefined => {
+    if (!request) return undefined
+    const hit = getCachedOrchModels(project, { agent, includeDiscovered })
+    if (hit && (hit.exact || hit.data.models.length > 0)) return hit.data
+    if (initialModels && initialModels.length > 0) return { models: initialModels }
+    return undefined
+  }
+  const [data, setData] = useState<OrchModelsResponse | undefined>(seedFromCacheOrInitial)
   const [error, setError] = useState('')
   useEffect(() => {
     if (!request) return
+    const hit = getCachedOrchModels(project, { agent, includeDiscovered })
+    if (hit && (hit.exact || hit.data.models.length > 0)) {
+      setData(prev => prev ?? hit.data)
+    } else if (initialModels && initialModels.length > 0) {
+      setData(prev => prev ?? { models: initialModels })
+    }
+    if (hit?.exact && hit.fresh) {
+      setError('')
+      setData(hit.data)
+      return
+    }
     setError('')
     const controller = new AbortController()
     void orchFetchJson<OrchModelsResponse>('models', {
       // WorkerAdd and SwitchModel resolve configured ids. Naming takes a literal CLI model.
       project, query: { agent, include_discovered: includeDiscovered ? 1 : 0 }, signal: controller.signal
-    }).then(result => { if (!controller.signal.aborted) setData(result) }).catch((err) => {
+    }).then(result => {
+      if (!controller.signal.aborted) {
+        const normalized: OrchModelsResponse = {
+          models: Array.isArray(result?.models) ? result.models : [],
+          backup_preview: result?.backup_preview
+        }
+        setCachedOrchModels(project, { agent, includeDiscovered }, normalized)
+        setData(normalized)
+      }
+    }).catch((err) => {
       if (!controller.signal.aborted) setError(failure(err))
     })
     return () => controller.abort()
   }, [project, agent, request, includeDiscovered])
-  return { data, error }
+  useEffect(() => {
+    if (!data && initialModels && initialModels.length > 0) {
+      setData({ models: initialModels })
+    }
+  }, [data, initialModels])
+  return { data, error, loading: !data && !error }
 }
 
 export function orchModelLabel(entry: OrchModelEntry): string {
@@ -131,8 +168,8 @@ function PendingModels({ member, models }: {member: OrchRosterMember; models?: O
   </>
 }
 
-function HarnessModels({ selectPane, models, model, onPick }: {
-  selectPane?: boolean; models: OrchModelEntry[]; model: string; onPick: (entry: OrchModelEntry) => void
+function HarnessModels({ selectPane, loading, models, model, onPick }: {
+  selectPane?: boolean; loading?: boolean; models: OrchModelEntry[]; model: string; onPick: (entry: OrchModelEntry) => void
 }) {
   const tr = useTranslate()
   const [pane, setPane] = useState('')
@@ -141,7 +178,15 @@ function HarnessModels({ selectPane, models, model, onPick }: {
   const current = available.find(m => m.id === model)
   const backend = harnesses.includes(pane) ? pane : current?.backend ?? harnesses[0]
   const choices = available.filter(m => m.backend === backend)
-  if (!choices.length) return <p className="text-xs text-muted-foreground">{tr('orch.agentControls.noAvailableModels', "No available models")}</p>
+  if (!choices.length) {
+    return (
+      <p className="text-xs text-muted-foreground">
+        {loading
+          ? tr('orch.agentControls.loading', "Loading…")
+          : tr('orch.agentControls.noAvailableModels', "No available models")}
+      </p>
+    )
+  }
   return (
     <div className="min-w-0 space-y-2">
       <ToggleGroup type="single" aria-label={tr('orch.agentControls.harness', "Harness")} variant="outline" size="sm"
@@ -174,8 +219,8 @@ function HarnessModels({ selectPane, models, model, onPick }: {
   )
 }
 
-function ModelFields({ models, model, effort, onPick, onEffort, template, useDefault, selectPane }: {
-  models: OrchModelEntry[]; model: string; effort: string; template?: OrchRosterMember; useDefault?: boolean; selectPane?: boolean
+function ModelFields({ models, model, effort, onPick, onEffort, template, useDefault, selectPane, loading }: {
+  models: OrchModelEntry[]; model: string; effort: string; template?: OrchRosterMember; useDefault?: boolean; selectPane?: boolean; loading?: boolean
   onPick: (id: string, effort: string) => void; onEffort: (effort: string) => void
 }) {
   const tr = useTranslate()
@@ -187,7 +232,7 @@ function ModelFields({ models, model, effort, onPick, onEffort, template, useDef
         {model ? <OrchModelRow id={model} effort={effort} models={models} /> : template ? <MemberModel member={template} models={models} /> : null}
         {useDefault ? <Button variant="outline" size="xs" disabled={!model} onClick={() => onPick('', '')}>{tr('orch.agentControls.useDefaultModel', "Use default model")}</Button> : null}
       </div>
-      <HarnessModels selectPane={selectPane} models={models} model={model} onPick={m => onPick(m.id, m.default_effort ?? '')} />
+      <HarnessModels loading={loading} selectPane={selectPane} models={models} model={model} onPick={m => onPick(m.id, m.default_effort ?? '')} />
       {model && (
         <div className="flex items-center gap-2 text-xs">
           {tr('orch.agentControls.effort', "Effort")}
@@ -242,7 +287,7 @@ export function OrchSwitchModelDialog({ member, projectId, isWorking, onClose }:
   isWorking?: boolean; onClose: () => void
 }) {
   const tr = useTranslate()
-  const { data, error } = useOrchCatalog(projectId, { agent: member.id })
+  const { data, error, loading } = useOrchCatalog(projectId, { agent: member.id })
   const [model, setModel] = useState(member.model)
   const [effort, setEffort] = useState(member.effort)
   const [edited, setEdited] = useState<string[]>()
@@ -259,7 +304,7 @@ export function OrchSwitchModelDialog({ member, projectId, isWorking, onClose }:
         <PendingModels member={member} models={data?.models} />
       </div>
       {error && <div role="alert"><OrchRequestFeedback detail={error} /></div>}
-      <ModelFields models={data?.models ?? []} model={model} effort={effort}
+      <ModelFields loading={loading} models={data?.models ?? []} model={model} effort={effort}
         onPick={(id, next) => { setModel(id); setEffort(next); setEdited(undefined) }} onEffort={setEffort} />
       <BackupList model={model} models={data?.models ?? []} backups={backups} onChange={setEdited} />
       {save.error}
@@ -439,7 +484,7 @@ function AddAgent({ projectId, onClose }: ProjectPanelProps) {
   const [solo, setSolo] = useState(false)
   const [backups, setBackups] = useState<string[]>()
   const [created, setCreated] = useState('')
-  const { data, error } = useOrchCatalog(projectId)
+  const { data, error, loading } = useOrchCatalog(projectId)
   const save = useSubmission(onClose)
   const defaults = data?.backup_preview?.[model]
   const order = backups ?? defaults ?? groupedRoster.workerPairs.find(pair => pair.worker)?.worker?.backups ?? []
@@ -485,7 +530,7 @@ function AddAgent({ projectId, onClose }: ProjectPanelProps) {
             <ToggleGroupItem value="deep">{tr('orch.terms.deep','Deep')}</ToggleGroupItem><ToggleGroupItem value="fast">{tr('orch.terms.fast','Fast')}</ToggleGroupItem>
           </ToggleGroup>
           {error && <div role="alert"><OrchRequestFeedback detail={error} /></div>}
-          {!created && <ModelFields useDefault template={template ?? undefined} models={data?.models ?? []} model={model} effort={effort}
+          {!created && <ModelFields loading={loading} useDefault template={template ?? undefined} models={data?.models ?? []} model={model} effort={effort}
             onPick={(id, next) => { setModel(id); setEffort(next); setBackups(undefined) }} onEffort={setEffort} />}
           {model && <BackupList models={data?.models ?? []} model={model}
             backups={failover} onChange={setBackups} />}
@@ -517,15 +562,15 @@ export function OrchTeamActions({ projectId }: { projectId: string }) {
   )
 }
 
-function NamingPicker({ projectId, current, onSave, onClose }: ProjectPanelProps & {
-  current: Naming; onSave: (value: Naming) => void
+function NamingPicker({ projectId, current, initialModels, onSave, onClose }: ProjectPanelProps & {
+  current: Naming; initialModels?: OrchModelEntry[]; onSave: (value: Naming) => void
 }) {
   const tr = useTranslate()
-  const { data, error } = useOrchCatalog(projectId, { includeDiscovered: true })
+  const { data, error, loading } = useOrchCatalog(projectId, { includeDiscovered: true, initialModels })
   const [selected, setSelected] = useState<string>()
   const [chosenEffort, setEffort] = useState<string>()
   const save = useSubmission(onClose)
-  const models = (data?.models ?? []).filter(m => m.available !== false && m.model)
+  const models = (data?.models ?? initialModels ?? []).filter(m => m.available !== false && m.model)
   const initial = models.find((m) => m.backend === current.backend && m.model === current.model)
   const model = selected ?? initial?.id ?? models[0]?.id ?? ''
   const entry = models.find(m => m.id === model)
@@ -533,7 +578,7 @@ function NamingPicker({ projectId, current, onSave, onClose }: ProjectPanelProps
   return (
     <Panel pending={save.pending} title={tr('orch.agentControls.auxiliaryNamingModel', "Auxiliary Naming Model")} description={tr('orch.agentControls.usedToNameAssignmentsAndTasks', "Used to name assignments and tasks in this project.")} onClose={onClose}>
       {error && <div role="alert"><OrchRequestFeedback detail={error} /></div>}
-      <ModelFields selectPane models={models} model={model} effort={effort}
+      <ModelFields loading={loading} selectPane models={models} model={model} effort={effort}
         onPick={(id, next) => { setSelected(id); setEffort(next) }} onEffort={setEffort} />
       {save.error}
       <DialogFooter><Button disabled={save.pending || !entry} onClick={() => entry && save.run(async () => {
@@ -547,11 +592,11 @@ function NamingPicker({ projectId, current, onSave, onClose }: ProjectPanelProps
   )
 }
 
-export function OrchNamingCard(props: { projectId: string; settings?: boolean }) {
+export function OrchNamingCard(props: { projectId: string; settings?: boolean; initialModels?: OrchModelEntry[] }) {
   return <NamingCard key={props.projectId} {...props} />
 }
 
-function NamingCard({projectId, settings}: {projectId: string; settings?: boolean}) {
+function NamingCard({projectId, settings, initialModels}: {projectId: string; settings?: boolean; initialModels?: OrchModelEntry[]}) {
   const tr = useTranslate()
   const [reload, retry] = useState(0)
   const [current, setCurrent] = useState<Naming>()
@@ -586,7 +631,7 @@ function NamingCard({projectId, settings}: {projectId: string; settings?: boolea
         {current ? <OrchModelRow {...current} id={current.model} /> : error || tr('orch.agentControls.loading', "Loading…")}
       </button>}
       {error && <Button variant="outline" onClick={() => { setError(''); retry(x => x+1) }}>{tr('orch.agentControls.retry', "Retry")}</Button>}
-      {open && current && <NamingPicker current={current} projectId={projectId} onSave={value =>
+      {open && current && <NamingPicker current={current} initialModels={initialModels} projectId={projectId} onSave={value =>
         window.dispatchEvent(new CustomEvent('orch:naming', {detail: {projectId, value}}))} onClose={() => setOpen(false)} />}
     </>
   )

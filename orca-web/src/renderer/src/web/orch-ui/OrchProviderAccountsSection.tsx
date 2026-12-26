@@ -346,7 +346,7 @@ function Accounts() {
         </div>
       </SettingsGroup>
 
-      {activeProject && <div id="orch-naming"><OrchNamingCard settings projectId={activeProject.id} /></div>}
+      {activeProject && <div id="orch-naming"><OrchNamingCard settings projectId={activeProject.id} initialModels={models} /></div>}
       {/* 3. Auto-Discovered Model Catalog & Orch Backup Failover Chains */}
       <SettingsGroup title={tr('orch.accounts.autoDiscoveredModelCatalogBackupFailover', "Auto-Discovered Model Catalog & Backup Failover")}>
         <div id="orch-backups" className="space-y-3 py-3">

@@ -152,7 +152,23 @@ const listeners = new Set<(state: OrchUsageState) => void>()
 let last: { project: string | null; state: OrchUsageState } | undefined
 let pending: { project: string | null; promise: Promise<OrchUsageState> } | undefined
 let poll: ReturnType<typeof setInterval> | undefined
+let coldRetryTimer: ReturnType<typeof setTimeout> | undefined
+const retriedColdProjects = new Set<string>()
 let unsubscribe: (() => void) | undefined
+
+function hasAnyOrchUsageMetrics(state: OrchUsageState): boolean {
+  return state.orchProviders.some((p) =>
+    Boolean(p.apiSpend || p.session || p.weekly || p.monthly)
+  )
+}
+
+export function resetOrchUsageStateForTests(): void {
+  last = undefined
+  pending = undefined
+  retriedColdProjects.clear()
+  clearTimeout(coldRetryTimer)
+  coldRetryTimer = undefined
+}
 
 export function readOrchUsage(): Promise<OrchUsageState> {
   const project = getActiveOrchProjectId()
@@ -167,6 +183,20 @@ export function readOrchUsage(): Promise<OrchUsageState> {
       if (pending?.promise === promise && project === getActiveOrchProjectId()) {
         last = { project, state }
         for (const listener of listeners) listener(state)
+        const projectKey = project ?? '__default__'
+        if (!state.stale && state.orchProviders.length > 0 && !hasAnyOrchUsageMetrics(state)) {
+          if (!retriedColdProjects.has(projectKey)) {
+            retriedColdProjects.add(projectKey)
+            clearTimeout(coldRetryTimer)
+            coldRetryTimer = setTimeout(() => {
+              if (project === getActiveOrchProjectId()) {
+                void readOrchUsage()
+              }
+            }, 1500)
+          }
+        } else if (hasAnyOrchUsageMetrics(state)) {
+          retriedColdProjects.delete(projectKey)
+        }
       }
       return state
     })
@@ -180,6 +210,7 @@ export function subscribeOrchUsage(callback: (state: OrchUsageState) => void) {
   if (listeners.size === 1) {
     unsubscribe = subscribeActiveOrchProjectId(() => {
       last = undefined
+      clearTimeout(coldRetryTimer)
       for (const listener of listeners) listener(mapOrchRateLimits({ providers: [] }))
       void readOrchUsage()
     })
@@ -193,6 +224,7 @@ export function subscribeOrchUsage(callback: (state: OrchUsageState) => void) {
     listeners.delete(callback)
     if (!listeners.size) {
       clearInterval(poll)
+      clearTimeout(coldRetryTimer)
       unsubscribe?.()
     }
   }

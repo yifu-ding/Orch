@@ -606,6 +606,26 @@ class Board:
         ws = str((st.get("run") or {}).get("workspace") or "").strip()
         return Path(ws).expanduser().resolve() if ws else None
 
+    def _peek_workspace_dir(self) -> Optional[Path]:
+        """Resolve workspace path without populating or mutating `dashboard_state()` cache."""
+        ws = ""
+        store = self._store()
+        if store is not None and hasattr(store, "snapshot"):
+            try:
+                ws = str(getattr(getattr(store.snapshot(), "run", None), "workspace", "") or "").strip()
+            except Exception:
+                ws = ""
+        if not ws:
+            snap = getattr(self.runtime, "snap", None)
+            ws = str(getattr(getattr(snap, "run", None), "workspace", "") or "").strip()
+        if not ws and self.run_dir is not None:
+            parts = self.run_dir.parts
+            if ".orch" in parts:
+                idx = parts.index(".orch")
+                if idx > 0:
+                    ws = str(Path(*parts[:idx]))
+        return Path(ws).expanduser().resolve() if ws else None
+
     def _settings_dict(self) -> Dict[str, Any]:
         s = getattr(self.runtime, "settings", None)
         base: Dict[str, Any] = dict(s) if isinstance(s, dict) else {}
@@ -4086,6 +4106,14 @@ class _AioServer:
         self._wake_cb = wake
         for _pid, b in self.hub.all_local_boards():
             self._register_board_wake(b)
+            try:
+                rt_accounts.warm_discovery_caches(
+                    b._peek_workspace_dir(),
+                    home_dir=b.home_dir,
+                    probe_cli=(b.home_dir is None),
+                )
+            except Exception:
+                pass
         app = _build_app(self.hub, self._preview_host, self._shutdown_ev, self._wake_ev, self._register_board_wake)
         runner = web.AppRunner(app, access_log=None, shutdown_timeout=2.0)
         await runner.setup()
