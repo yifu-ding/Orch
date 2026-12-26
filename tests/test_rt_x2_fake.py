@@ -98,7 +98,7 @@ def add_item(thread, turn, item, done=True):
 
 
 def complete_item(thread, turn, item):
-    THREADS[thread]["times"][item["id"]] = now_ms()
+    THREADS[thread]["times"][item["id"]] = max(time.time() * 1000, (turn["completedAt"] * 1000 + 1) if turn.get("completedAt") else 0)
     notify(thread, "item/completed", turnId=turn["id"], item=item)
 
 

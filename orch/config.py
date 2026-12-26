@@ -29,7 +29,7 @@ MODES = ("pipeline", "llm", "managed")
 # (prompts, memory, role, working folder, name) is read at start; a change there is reported, not applied.
 HOT_AGENT_FIELDS = ("backend", "backend_options", "env", "timeout", "retries", "fallback", "fallback_cooldown",
                     "safety_timeout", "check_every", "check_session", "compact_between_steps", "model_id",
-                    "retry_waits")
+                    "retry_waits", "skills", "tier")
 # prompt_vars the run sets itself (not the config): kept when the config is re-read, so they never count as a change
 RUN_PROMPT_VARS = ("golden_board", "checklist_files")
 
@@ -38,8 +38,11 @@ RUN_PROMPT_VARS = ("golden_board", "checklist_files")
 RETRY_WAITS = [60.0, 120.0, 240.0]
 # B8: the project's model list: `.orch/settings.yaml` (a project folder) or `models:` at the top of a config file
 SETTINGS_FILES = ("settings.yaml", "settings.yml", "settings.json")
-SETTINGS_KEYS = ("models", "retry_waits", "fallback_cooldown", "runtime", "agy_dangerously_skip_permissions")
-MODEL_KEYS = ("backend", "backend_options", "env", "retries")  # a model is shown by its id
+SETTINGS_KEYS = ("models", "retry_waits", "fallback_cooldown", "runtime", "agy_dangerously_skip_permissions",
+                 "summarizer", "skill_roots", "delegated_review", "idle_compact_after",
+                 "auto_compact_threshold_pct", "batch_window_s", "milestone_mode")
+MODEL_KEYS = ("backend", "backend_options", "env", "retries", "label", "description", "aliases", "tier",
+              "tags", "legacy", "default_backup", "context_window", "efforts")  # a model is shown by its id
 
 # B5: a turn that progress checks watch (a worker's, in managed mode) may run long; only this high limit stops it
 CHECK_EVERY = 20.0  # minutes between quick checks of a worker's turn or job
@@ -116,6 +119,8 @@ class AgentConfig:
     # waits before each retry of the same model
     model_id: str = ""
     retry_waits: List[float] = field(default_factory=lambda: list(RETRY_WAITS))
+    skills: List[str] = field(default_factory=list)
+    tier: str = ""
 
     @property
     def fresh_mode(self) -> str:
@@ -272,7 +277,13 @@ def parse_models(raw: Any, where: str = "models") -> Dict[str, Dict[str, Any]]:
         env = entry.get("env") or {}
         if not isinstance(opts, dict) or not isinstance(env, dict):
             raise ConfigError(f"{w}: backend_options and env must be mappings")
-        m: Dict[str, Any] = {"backend": str(entry.get("backend") or "claude"), "backend_options": dict(opts),
+        opts_copy = dict(opts)
+        if entry.get("context_window") is not None and "context_window" not in opts_copy:
+            try:
+                opts_copy["context_window"] = int(entry["context_window"])
+            except (TypeError, ValueError) as exc:
+                raise ConfigError(f"{w}: context_window must be an integer") from exc
+        m: Dict[str, Any] = {"backend": str(entry.get("backend") or "claude"), "backend_options": opts_copy,
                              "env": {str(k): os.path.expandvars(str(v)) for k, v in env.items() if v is not None}}
         if entry.get("retries") is not None:
             m["retries"] = int(entry["retries"])
@@ -570,7 +581,7 @@ def _build_agent(raw: Dict[str, Any], defaults: Dict[str, Any], base: Path, mon_
              "working_dir", "timeout", "retries", "env", "reviews", "feedback_to", "display_name",
              "memory_files", "memory_heading", "fresh_session", "state_file", "fallback", "fallback_cooldown",
              "safety_timeout", "check_every", "check_session", "compact_between_steps", "model_id",
-             "retry_waits"}
+             "retry_waits", "skills", "tier"}
     unknown = set(merged) - known
     if unknown:
         raise ConfigError(f"{where} ({name}): unknown keys: {', '.join(sorted(unknown))}")
@@ -628,6 +639,8 @@ def _build_agent(raw: Dict[str, Any], defaults: Dict[str, Any], base: Path, mon_
         check_every=every,
         check_session=session,
         compact_between_steps=_as_bool(merged.get("compact_between_steps", False)),
+        skills=[s.strip() for s in _as_list(merged.get("skills")) if s.strip()],
+        tier=str(merged.get("tier", "") or "").strip().lower(),
     )
 
 

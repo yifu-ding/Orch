@@ -6,7 +6,7 @@ import re
 import subprocess
 import sys
 import time
-from typing import Iterator, List, Optional
+from typing import Dict, Iterator, List, Optional
 
 from ..contracts import (AgentEvent, AgentSpec, Caps, Clock, ErrorClass, Job, ModelInfo, ProcRef, Said, SessionRef)
 
@@ -94,6 +94,49 @@ def classify_error(text: str) -> ErrorClass:
     return ErrorClass.TRANSIENT if _TRANSIENT.search(text or "") else ErrorClass.OTHER
 
 
+def describe_delivery_target(
+    backend: str,
+    caps: Caps,
+    requested: str = "",
+    *,
+    turn_running: bool = False,
+) -> Dict[str, str]:
+    """Classify `Steer` vs `Send next` delivery target and human-readable status badge (`FQ-5 — A`)."""
+    req = (requested or "").strip().lower()
+    if req not in ("", "steer", "send_next"):
+        raise AdapterError(f"unsupported delivery mode: {requested!r}", ErrorClass.OTHER)
+    if not turn_running:
+        return {
+            "delivery_target": "send_next" if req == "send_next" else "direct",
+            "receipt": "sent",
+            "label": "Sent to idle session",
+        }
+    if req == "send_next":
+        return {
+            "delivery_target": "send_next",
+            "receipt": "queued_next_turn",
+            "label": "Waiting for next user turn",
+        }
+    b = (backend or "").strip().lower()
+    if b in ("claude", "codex", "opencode") and caps.sends_while_writing and not caps.queues_next_turn:
+        return {
+            "delivery_target": "steer",
+            "receipt": "queued_mid_turn",
+            "label": "Steered into current turn",
+        }
+    if caps.inserts_while_writing:
+        return {
+            "delivery_target": "steer",
+            "receipt": "waiting_tool_step",
+            "label": "Waiting for next tool step (current turn)",
+        }
+    return {
+        "delivery_target": "send_next",
+        "receipt": "fallback_next_turn" if req == "steer" else "queued_next_turn",
+        "label": "Waiting for next user turn",
+    }
+
+
 class BaseAdapter:
     """Base of the adapters; a subclass overrides what its CLI can do and sets `caps` to match."""
 
@@ -105,6 +148,9 @@ class BaseAdapter:
         self.clock = clock
         self.spec: Optional[AgentSpec] = None
         self.proc: Optional[ProcRef] = None
+        self.context_usage_pct: Optional[float] = None
+        self._compact_queued: bool = False
+        self._delivery: Dict[str, Dict[str, str]] = {}
 
     def start(self, spec: AgentSpec, session: Optional[SessionRef]) -> ProcRef:
         raise NotImplementedError
@@ -115,7 +161,7 @@ class BaseAdapter:
     def interrupt_turn(self, turn_id: str) -> bool:
         return False
 
-    def send(self, message_id: str, text: str) -> None:
+    def send(self, message_id: str, text: str, *, delivery: str = "") -> None:
         raise NotImplementedError
 
     def arrived(self, message_id: str) -> Optional[bool]:
@@ -138,6 +184,36 @@ class BaseAdapter:
 
     def compact(self) -> bool:
         return False
+
+    def schedule_compact(self) -> str:
+        """Compact immediately if idle, or reserve the non-interrupting turn-end head slot if busy."""
+        if not self.caps.compacts:
+            return ""
+        if self.compact():
+            self._compact_queued = False
+            return "started"
+        self._compact_queued = True
+        return "scheduled"
+
+    def reset_session(self) -> bool:
+        """Clean `/reset` (`/clear`): close active CLI process without summary injection, preserving archives."""
+        self._compact_queued = False
+        self.context_usage_pct = None
+        try:
+            self.stop()
+        except NotImplementedError:
+            return False
+        return True
+
+    def reload_system_prompt(self, system_prompt: str) -> bool:
+        """Stage updated system prompt (e.g. active skills) for next activation without waking an idle agent."""
+        if self.spec is not None:
+            self.spec.system_prompt = system_prompt
+        return True
+
+    def delivery_info(self, message_id: str) -> Optional[Dict[str, str]]:
+        info = self._delivery.get(message_id)
+        return dict(info) if info is not None else None
 
     def terminal_command(self, spec: AgentSpec, session: SessionRef) -> List[str]:
         raise AdapterError("no terminal for this CLI", ErrorClass.OTHER)

@@ -1,0 +1,762 @@
+"""Standalone, stateless async Flash service outside `Monitor` (`D10`, `D6`, `OQ-7`, `W2`).
+
+Implements Task 7 (`orch/runtime/summarizer.py`):
+- Completely decoupled from `Monitor` and explicitly excluded from `status.md` / Team Status
+  (`INCLUDE_IN_TEAM_STATUS = False`).
+- Stateless, tool-free async Flash summarization producing validated
+  `{phrase (<= 32 chars), sentence (<= 160 chars)}` summaries without blocking message dispatch,
+  coalescing rapid updates per key, and falling back deterministically on timeout, error, or
+  malformed/1-char outputs (`D10`).
+- Two-step `OQ-7` open-job launch-only acknowledgement check:
+    * Step 1 (deterministic Controller gate): ONLY turns that actually started a background job in
+      that turn (`turn_started_job=True`) and contain zero urgent question/blocker/failure cues are
+      candidates (`nature` seq 173 with an older open job is never a candidate and forwards immediately).
+    * Step 2 (stateless Flash classification): `<= 3.0s` strict timeout, suppressing Manager
+      delivery ONLY on a high-confidence `launch_only_ack` verdict while keeping the original
+      message in Talk and Message Log, and fail-safe forwarding the full message promptly on
+      mixed content, uncertainty, timeout, or any error.
+"""
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import inspect
+import json
+import os
+import re
+import threading
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Dict, Mapping, Optional, Sequence, Tuple, Union
+
+SERVICE_NAME = "flash_summarizer"
+INCLUDE_IN_TEAM_STATUS = False  # D10: standalone internal service, never listed in Team Status
+
+MAX_PHRASE_CHARS = 32
+MAX_SENTENCE_CHARS = 160
+DEFAULT_SUMMARY_TIMEOUT_S = 8.0
+MAX_LAUNCH_ACK_TIMEOUT_S = 3.0  # OQ-7 / checklist-1.md: strict <= 3s fail-safe forward bound
+
+_REMINDER_RE = re.compile(r"\s*<system-reminder>.*?</system-reminder>\s*", re.DOTALL)
+_CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE | re.MULTILINE)
+_XML_TAG_RE = re.compile(r"</?[A-Za-z_][A-Za-z0-9_.-]*(?:\s[^<>]*)?>")
+_MD_PREFIX_RE = re.compile(r"^(?:#+\s*|[-*+]\s+|\d+[.)]\s+|>\s+)+")
+_JSON_OBJECT_RE = re.compile(r"\{[\s\S]*\}")
+
+# Step-1 deterministic urgent blocker / question / failure cues (`OQ-7`, verified on `nature` seq 173).
+_URGENT_STEP1_RE = re.compile(
+    r"(\?|？|"
+    r"\b(?:block(?:ed|er|ing)?|need(?:s)?\s+your(?:\s+\w+)?\s*(?:decision|input|approval|answer|help)?|"
+    r"awaiting\s+your\s+(?:decision|approval|input)|"
+    r"cannot\s+proceed|can't\s+proceed|unable\s+to\s+(?:proceed|continue|run|start)|"
+    r"permission\s+(?:denied|required)|access\s+denied|"
+    r"fatal\s+error|failed\s+to\s+(?:start|launch|run)|missing\s+(?:weights|checkpoint|credentials|token|key|file)|"
+    r"stuck\s+on)\b|"
+    r"(?:阻塞|卡住|无法继续|无法运行|权限被拒|权限不足|需要您的?决定|需要你决定|缺少权重|启动失败))",
+    re.IGNORECASE,
+)
+
+SUMMARY_SYSTEM_PROMPT = (
+    "You are a stateless background summarizer. Do not call tools. "
+    "Summarize the task or message in the same language as the input and reply with ONLY a JSON object:\n"
+    '{"phrase": "<short verb+object card label, at most 32 characters>", '
+    '"sentence": "<one concise full-sentence summary, at most 160 characters>"}'
+)
+
+LAUNCH_ACK_SYSTEM_PROMPT = (
+    "You are a stateless classifier checking a worker reply from a turn that just started a background job. "
+    "Determine whether the reply ONLY acknowledges launching the background job and waiting for it to finish, "
+    "or whether it ALSO includes any question, blocker, error, warning, caveat, interim finding, or other substantive update.\n"
+    "Reply with ONLY a JSON object:\n"
+    '{"classification": "launch_only_ack" | "mixed" | "blocker_or_question" | "substantive", '
+    '"confidence": "high" | "low", "reason": "<short reason>"}\n'
+    "If there is any doubt, caveat, partial result, or mixed topic, do NOT output launch_only_ack."
+)
+
+FlashCompletionFn = Callable[[str, str, float], Union[str, Awaitable[str]]]
+
+
+@dataclass(frozen=True)
+class SummaryResult:
+    """Validated `{phrase (<=32 chars), sentence (<=160 chars)}` summary (`D10`, `contracts §3.7`)."""
+
+    phrase: str
+    sentence: str
+    source: str = "flash"  # "flash" | "fallback"
+    at: float = 0.0
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "phrase": self.phrase,
+            "sentence": self.sentence,
+            "source": self.source,
+            "at": self.at,
+        }
+
+
+@dataclass(frozen=True)
+class LaunchAckDecision:
+    """Outcome of the `OQ-7` 2-step open-job launch-only acknowledgement check."""
+
+    suppress_manager_delivery: bool
+    urgent: bool = False
+    classification: str = "forward"  # "launch_only_ack" | "mixed" | "blocker_or_question" | "substantive" | "not_candidate" | "fallback_forward"
+    step: int = 1  # 1 (deterministic gate) or 2 (stateless Flash check)
+    reason: str = ""
+    keep_in_talk_and_log: bool = True  # OQ-7 invariant: Talk and Message Log ALWAYS keep original messages
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "suppress_manager_delivery": self.suppress_manager_delivery,
+            "urgent": self.urgent,
+            "classification": self.classification,
+            "step": self.step,
+            "reason": self.reason,
+            "keep_in_talk_and_log": self.keep_in_talk_and_log,
+        }
+
+
+# --------------------------------------------------------------------------- Text normalization & fallback
+
+
+def _clean_input_lines(text: str) -> List[str]:
+    without_rem = _REMINDER_RE.sub("\n", text or "")
+    lines: List[str] = []
+    in_fence = False
+    for raw_line in without_rem.splitlines():
+        s = raw_line.strip()
+        if s.startswith(("```", "~~~")):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        s = _XML_TAG_RE.sub(" ", s)
+        s = _MD_PREFIX_RE.sub("", s)
+        s = re.sub(r"`([^`]+)`", r"\1", s)
+        s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
+        s = " ".join(s.split())
+        if s:
+            lines.append(s)
+    return lines
+
+
+def clamp_chars(text: str, limit: int) -> str:
+    """Normalize whitespace to a single line and clamp cleanly to `<= limit` visible characters."""
+    if limit <= 0:
+        return ""
+    single = " ".join((text or "").split()).strip()
+    if len(single) <= limit:
+        return single
+    if limit <= 1:
+        return single[:limit]
+    window = single[: limit - 1]
+    if " " in window:
+        word_cut = window.rsplit(" ", 1)[0].rstrip(" ,;:-—·.")
+        if len(word_cut) >= max(4, limit // 2):
+            return word_cut + "…"
+    return window.rstrip(" ,;:-—·.") + "…"
+
+
+def _meaningful_text(value: str) -> bool:
+    """Reject empty, 1-char, or punctuation-only LLM glitches (e.g. '只', '3') found in v1 monitor runs."""
+    s = " ".join((value or "").split()).strip()
+    if len(s) < 2:
+        return False
+    alnum_count = sum(1 for ch in s if ch.isalnum())
+    return alnum_count >= 2
+
+
+def deterministic_summary(
+    text: str,
+    *,
+    fallback_title: str = "",
+    now: Optional[float] = None,
+) -> SummaryResult:
+    """Deterministic zero-LLM `{phrase <= 32, sentence <= 160}` fallback (`D10`)."""
+    ts = float(time.time() if now is None else now)
+    title_clean = " ".join(_XML_TAG_RE.sub(" ", fallback_title or "").split()).strip()
+    lines = _clean_input_lines(text)
+
+    first_line = title_clean or (lines[0] if lines else "Task update")
+    # Split first clause for phrase if long
+    clause = re.split(r"(?:[.!?;。！？；]|\s+—\s+|\s+-\s+)", first_line, maxsplit=1)[0].strip() or first_line
+    phrase = clamp_chars(clause, MAX_PHRASE_CHARS)
+    if not phrase:
+        phrase = "Task update"
+
+    if lines:
+        joined = " ".join(lines[:3])
+        if title_clean and not joined.lower().startswith(title_clean.lower()):
+            joined = f"{title_clean}: {joined}"
+        sentence = clamp_chars(joined, MAX_SENTENCE_CHARS)
+    elif title_clean:
+        sentence = clamp_chars(title_clean, MAX_SENTENCE_CHARS)
+    else:
+        sentence = phrase
+
+    return SummaryResult(
+        phrase=phrase,
+        sentence=sentence or phrase,
+        source="fallback",
+        at=ts,
+    )
+
+
+def _extract_json_dict(raw: str) -> Optional[Dict[str, Any]]:
+    cleaned = _CODE_FENCE_RE.sub("", (raw or "").strip()).strip()
+    if not cleaned:
+        return None
+    for candidate in (cleaned,):
+        try:
+            obj = json.loads(candidate)
+            if isinstance(obj, dict):
+                return obj
+        except ValueError:
+            pass
+    m = _JSON_OBJECT_RE.search(cleaned)
+    if m:
+        try:
+            obj = json.loads(m.group(0))
+            if isinstance(obj, dict):
+                return obj
+        except ValueError:
+            return None
+    return None
+
+
+def parse_summary_response(
+    raw_response: str,
+    *,
+    original_text: str = "",
+    fallback_title: str = "",
+    now: Optional[float] = None,
+) -> SummaryResult:
+    """Validate and clamp Flash summarizer JSON; falls back deterministically on malformed output."""
+    ts = float(time.time() if now is None else now)
+    fallback = deterministic_summary(original_text, fallback_title=fallback_title, now=ts)
+    parsed = _extract_json_dict(raw_response)
+    if not parsed:
+        return fallback
+
+    raw_phrase = str(parsed.get("phrase") or "").strip()
+    raw_sentence = str(parsed.get("sentence") or "").strip()
+
+    phrase = clamp_chars(raw_phrase, MAX_PHRASE_CHARS) if _meaningful_text(raw_phrase) else ""
+    sentence = clamp_chars(raw_sentence, MAX_SENTENCE_CHARS) if _meaningful_text(raw_sentence) else ""
+
+    if not phrase and not sentence:
+        return fallback
+    return SummaryResult(
+        phrase=phrase or fallback.phrase,
+        sentence=sentence or fallback.sentence,
+        source="flash",
+        at=ts,
+    )
+
+
+# --------------------------------------------------------------------------- Stateless HTTP Flash transport
+
+
+def build_http_flash_client(
+    *,
+    base_url: str,
+    api_key: str,
+    model: str,
+    protocol: str = "openai",  # "openai" | "anthropic"
+    extra_headers: Optional[Mapping[str, str]] = None,
+) -> FlashCompletionFn:
+    """Build a zero-dependency, tool-free stateless HTTP Flash completion callable."""
+    clean_base = base_url.rstrip("/")
+    proto = (protocol or "openai").strip().lower()
+    headers_extra = dict(extra_headers or {})
+
+    def _call(system_prompt: str, user_prompt: str, timeout_s: float) -> str:
+        eff_timeout = max(0.1, float(timeout_s))
+        if proto == "anthropic":
+            url = clean_base if clean_base.endswith("/messages") else (
+                f"{clean_base}/messages" if clean_base.endswith("/v1") else f"{clean_base}/v1/messages"
+            )
+            payload = {
+                "model": model,
+                "max_tokens": 256,
+                "temperature": 0,
+                "system": system_prompt,
+                "messages": [{"role": "user", "content": user_prompt}],
+            }
+            headers = {
+                "Content-Type": "application/json",
+                "anthropic-version": "2023-06-01",
+                "x-api-key": api_key,
+                "Authorization": f"Bearer {api_key}",
+                **headers_extra,
+            }
+        else:
+            url = clean_base if clean_base.endswith("/chat/completions") else (
+                f"{clean_base}/chat/completions" if clean_base.endswith("/v1") else f"{clean_base}/v1/chat/completions"
+            )
+            payload = {
+                "model": model,
+                "max_tokens": 256,
+                "temperature": 0,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+            }
+            headers = {
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {api_key}",
+                **headers_extra,
+            }
+
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
+            body = json.loads(resp.read().decode("utf-8", errors="replace"))
+
+        if proto == "anthropic":
+            blocks = body.get("content") or []
+            if isinstance(blocks, list):
+                return "".join(
+                    str(b.get("text") or "")
+                    for b in blocks
+                    if isinstance(b, dict) and b.get("type") == "text"
+                ).strip()
+            return ""
+
+        choices = body.get("choices") or []
+        if isinstance(choices, list) and choices:
+            msg = choices[0].get("message") if isinstance(choices[0], dict) else None
+            if isinstance(msg, dict):
+                return str(msg.get("content") or "").strip()
+        return ""
+
+    return _call
+
+
+def resolve_flash_client_from_settings(
+    settings: Optional[Mapping[str, Any]] = None,
+) -> Optional[FlashCompletionFn]:
+    """Resolve a stateless HTTP Flash endpoint from `settings['summarizer']` or `ORCH_FLASH_*` env vars."""
+    cfg = (settings or {}).get("summarizer")
+    cfg_map = cfg if isinstance(cfg, Mapping) else {}
+
+    base_url = str(cfg_map.get("base_url") or os.environ.get("ORCH_FLASH_BASE_URL") or "").strip()
+    api_key = os.path.expandvars(str(cfg_map.get("api_key") or os.environ.get("ORCH_FLASH_API_KEY") or "")).strip()
+    model = str(cfg_map.get("model") or os.environ.get("ORCH_FLASH_MODEL") or "qwen3.8-flash").strip()
+    protocol = str(cfg_map.get("protocol") or os.environ.get("ORCH_FLASH_PROTOCOL") or "openai").strip()
+
+    if base_url and api_key and not api_key.startswith("$"):
+        return build_http_flash_client(
+            base_url=base_url,
+            api_key=api_key,
+            model=model,
+            protocol=protocol,
+        )
+    return None
+
+
+# --------------------------------------------------------------------------- OQ-7 Two-Step Launch-Ack Logic
+
+
+def is_step1_launch_ack_candidate(
+    reply_text: str,
+    *,
+    turn_started_job: bool,
+    called_ask: bool = False,
+    turn_failed: bool = False,
+    is_direct_user_talk: bool = False,
+) -> Tuple[bool, LaunchAckDecision]:
+    """Execute `OQ-7` Step 1 deterministic Controller eligibility check.
+
+    Returns `(is_candidate_for_step2, immediate_decision_if_not_candidate)`.
+    Key invariant (`OQ-7`, `nature` seq 173):
+      - ONLY turns where `turn_started_job is True` are ever eligible for suppression.
+      - An open job from an earlier turn, a short reply, or missing keywords NEVER makes a turn
+        a candidate for suppression.
+      - Clear questions (`ask()` or `?`/`？`), blockers, and failures forward immediately (`urgent=True`).
+    """
+    if is_direct_user_talk:
+        return False, LaunchAckDecision(
+            suppress_manager_delivery=False,
+            urgent=True,
+            classification="not_candidate",
+            step=1,
+            reason="Direct user Talk exchange stays on OQ-4 Talk route.",
+        )
+
+    if turn_failed:
+        return False, LaunchAckDecision(
+            suppress_manager_delivery=False,
+            urgent=True,
+            classification="blocker_or_question",
+            step=1,
+            reason="Turn reported failure; forward immediately.",
+        )
+
+    if called_ask:
+        return False, LaunchAckDecision(
+            suppress_manager_delivery=False,
+            urgent=True,
+            classification="blocker_or_question",
+            step=1,
+            reason="Turn invoked ask(); forward question immediately.",
+        )
+
+    cleaned = _REMINDER_RE.sub("\n", reply_text or "").strip()
+    urgent_match = bool(_URGENT_STEP1_RE.search(cleaned))
+
+    if not turn_started_job:
+        return False, LaunchAckDecision(
+            suppress_manager_delivery=False,
+            urgent=urgent_match,
+            classification="blocker_or_question" if urgent_match else "not_candidate",
+            step=1,
+            reason="Turn did not emit JobStarted; open jobs alone never justify suppression (OQ-7).",
+        )
+
+    if not cleaned:
+        # Empty text after starting a background job carries nothing to suppress/forward; fail-safe check:
+        return True, LaunchAckDecision(
+            suppress_manager_delivery=False,
+            urgent=False,
+            classification="not_candidate",
+            step=1,
+            reason="Candidate empty launch turn.",
+        )
+
+    if urgent_match:
+        return False, LaunchAckDecision(
+            suppress_manager_delivery=False,
+            urgent=True,
+            classification="blocker_or_question",
+            step=1,
+            reason="Candidate turn contains an explicit question, blocker, or failure cue; forward immediately.",
+        )
+
+    return True, LaunchAckDecision(
+        suppress_manager_delivery=False,
+        urgent=False,
+        classification="candidate",
+        step=1,
+        reason="Turn started a background job with no deterministic urgent signal; eligible for Step-2 Flash check.",
+    )
+
+
+def parse_launch_ack_response(raw_response: str) -> LaunchAckDecision:
+    """Parse Step-2 Flash classification JSON; any ambiguity or malformed output fails safe to forward."""
+    parsed = _extract_json_dict(raw_response)
+    if not parsed:
+        return LaunchAckDecision(
+            suppress_manager_delivery=False,
+            urgent=False,
+            classification="fallback_forward",
+            step=2,
+            reason="Invalid or non-JSON Flash classifier output; fail-safe forwarding original reply.",
+        )
+
+    cls = str(parsed.get("classification") or "").strip().lower()
+    conf = str(parsed.get("confidence") or "").strip().lower()
+    why = " ".join(str(parsed.get("reason") or "").split())[:200]
+
+    if cls == "launch_only_ack" and conf in ("high", "certain", "confirmed"):
+        return LaunchAckDecision(
+            suppress_manager_delivery=True,
+            urgent=False,
+            classification="launch_only_ack",
+            step=2,
+            reason=why or "Confirmed launch-and-wait-only acknowledgement.",
+        )
+
+    if cls == "blocker_or_question":
+        return LaunchAckDecision(
+            suppress_manager_delivery=False,
+            urgent=True,
+            classification="blocker_or_question",
+            step=2,
+            reason=why or "Flash detected blocker or question; forwarding immediately.",
+        )
+
+    if cls in ("mixed", "substantive"):
+        return LaunchAckDecision(
+            suppress_manager_delivery=False,
+            urgent=False,
+            classification=cls,
+            step=2,
+            reason=why or f"Flash classified reply as {cls}; forwarding full message.",
+        )
+
+    return LaunchAckDecision(
+        suppress_manager_delivery=False,
+        urgent=False,
+        classification="fallback_forward",
+        step=2,
+        reason=why or f"Uncertain Flash verdict ({cls!r}, confidence={conf!r}); fail-safe forwarding.",
+    )
+
+
+# --------------------------------------------------------------------------- Standalone Async Flash Service
+
+
+class FlashSummarizerService:
+    """Stateless async background Flash service for `{phrase, sentence}` summaries & `OQ-7` checks (`D10`).
+
+    - Never creates an `Agent`, never uses `Monitor`, and sets `include_in_team_status = False`.
+    - Coalesces rapid `summarize` requests sharing the same `key` (e.g. `agent_id`) via generation
+      fences so out-of-order network completions never overwrite newer summaries.
+    - Enforces `<= 3.0s` strict timeout on `OQ-7` Step-2 launch-ack classification with guaranteed
+      fail-safe forward on timeout, exception, mixed content, or uncertainty.
+    """
+
+    include_in_team_status: bool = INCLUDE_IN_TEAM_STATUS
+
+    def __init__(
+        self,
+        completion_fn: Optional[FlashCompletionFn] = None,
+        *,
+        settings: Optional[Mapping[str, Any]] = None,
+        max_workers: int = 4,
+        summary_timeout_s: float = DEFAULT_SUMMARY_TIMEOUT_S,
+        launch_ack_timeout_s: float = MAX_LAUNCH_ACK_TIMEOUT_S,
+    ) -> None:
+        self._completion_fn = completion_fn or resolve_flash_client_from_settings(settings)
+        self.summary_timeout_s = max(0.1, float(summary_timeout_s))
+        self.launch_ack_timeout_s = min(MAX_LAUNCH_ACK_TIMEOUT_S, max(0.05, float(launch_ack_timeout_s)))
+        self._executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=max(1, int(max_workers)),
+            thread_name_prefix="orch-flash",
+        )
+        self._gen_lock = threading.Lock()
+        self._generations: Dict[str, int] = {}
+        self._latest_summaries: Dict[str, SummaryResult] = {}
+        self._closed = False
+
+    def next_generation(self, key: str) -> int:
+        if not key:
+            return 0
+        with self._gen_lock:
+            gen = self._generations.get(key, 0) + 1
+            self._generations[key] = gen
+            return gen
+
+    def is_current_generation(self, key: str, generation: int) -> bool:
+        if not key:
+            return True
+        with self._gen_lock:
+            return self._generations.get(key, 0) == generation
+
+    def latest_summary(self, key: str) -> Optional[SummaryResult]:
+        with self._gen_lock:
+            return self._latest_summaries.get(key)
+
+    async def _invoke_flash(self, system_prompt: str, user_prompt: str, timeout_s: float) -> str:
+        if self._closed or self._completion_fn is None:
+            raise RuntimeError("Flash completion provider is not configured or service is closed.")
+        fn = self._completion_fn
+        loop = asyncio.get_running_loop()
+
+        if inspect.iscoroutinefunction(fn):
+            return await asyncio.wait_for(fn(system_prompt, user_prompt, timeout_s), timeout=timeout_s)
+
+        def _run_sync() -> Any:
+            return fn(system_prompt, user_prompt, timeout_s)
+
+        result = await asyncio.wait_for(loop.run_in_executor(self._executor, _run_sync), timeout=timeout_s)
+        if inspect.isawaitable(result):
+            return await asyncio.wait_for(result, timeout=timeout_s)
+        return str(result or "")
+
+    async def summarize(
+        self,
+        text: str,
+        *,
+        key: str = "",
+        fallback_title: str = "",
+        timeout_s: Optional[float] = None,
+        on_result: Optional[Callable[[SummaryResult], None]] = None,
+    ) -> SummaryResult:
+        """Asynchronously generate `{phrase <= 32, sentence <= 160}` with deterministic fallback (`D10`)."""
+        gen = self.next_generation(key)
+        immediate_fallback = deterministic_summary(text, fallback_title=fallback_title)
+        if key:
+            with self._gen_lock:
+                if key not in self._latest_summaries:
+                    self._latest_summaries[key] = immediate_fallback
+
+        eff_timeout = max(0.05, float(self.summary_timeout_s if timeout_s is None else timeout_s))
+        cleaned_prompt = _REMINDER_RE.sub("\n", text or "").strip()[:6000]
+
+        if not cleaned_prompt or self._completion_fn is None or self._closed:
+            result = immediate_fallback
+        else:
+            try:
+                raw = await self._invoke_flash(SUMMARY_SYSTEM_PROMPT, cleaned_prompt, eff_timeout)
+                result = parse_summary_response(
+                    raw,
+                    original_text=text,
+                    fallback_title=fallback_title,
+                )
+            except Exception:  # noqa: BLE001
+                result = deterministic_summary(text, fallback_title=fallback_title)
+
+        if self.is_current_generation(key, gen):
+            if key:
+                with self._gen_lock:
+                    self._latest_summaries[key] = result
+            if on_result is not None:
+                try:
+                    on_result(result)
+                except Exception:  # noqa: BLE001
+                    pass
+        elif key:
+            existing = self.latest_summary(key)
+            if existing is not None:
+                return existing
+        return result
+
+    def summarize_in_background(
+        self,
+        text: str,
+        *,
+        key: str = "",
+        fallback_title: str = "",
+        timeout_s: Optional[float] = None,
+        on_result: Optional[Callable[[SummaryResult], None]] = None,
+    ) -> Tuple[SummaryResult, concurrent.futures.Future[SummaryResult]]:
+        """Non-blocking fire-and-forget dispatch returning `(immediate_t0_fallback, future)` (`D10`)."""
+        gen = self.next_generation(key)
+        immediate = deterministic_summary(text, fallback_title=fallback_title)
+        if key:
+            with self._gen_lock:
+                self._latest_summaries[key] = immediate
+
+        eff_timeout = max(0.05, float(self.summary_timeout_s if timeout_s is None else timeout_s))
+        cleaned_prompt = _REMINDER_RE.sub("\n", text or "").strip()[:6000]
+
+        def _worker() -> SummaryResult:
+            if not cleaned_prompt or self._completion_fn is None or self._closed:
+                res = immediate
+            else:
+                try:
+                    out = self._completion_fn(SUMMARY_SYSTEM_PROMPT, cleaned_prompt, eff_timeout)
+                    if inspect.isawaitable(out):
+                        out = asyncio.run(asyncio.wait_for(out, timeout=eff_timeout))  # type: ignore[arg-type]
+                    res = parse_summary_response(
+                        str(out or ""),
+                        original_text=text,
+                        fallback_title=fallback_title,
+                    )
+                except Exception:  # noqa: BLE001
+                    res = deterministic_summary(text, fallback_title=fallback_title)
+
+            if self.is_current_generation(key, gen):
+                if key:
+                    with self._gen_lock:
+                        self._latest_summaries[key] = res
+                if on_result is not None:
+                    try:
+                        on_result(res)
+                    except Exception:  # noqa: BLE001
+                        pass
+            return res
+
+        fut = self._executor.submit(_worker)
+        return immediate, fut
+
+    async def classify_launch_ack(
+        self,
+        reply_text: str,
+        *,
+        turn_started_job: bool,
+        job_descriptions: Sequence[str] = (),
+        called_ask: bool = False,
+        turn_failed: bool = False,
+        is_direct_user_talk: bool = False,
+        timeout_s: Optional[float] = None,
+    ) -> LaunchAckDecision:
+        """Run the complete `OQ-7` 2-step open-job launch-only acknowledgement check (`<= 3s` fail-safe)."""
+        is_candidate, step1_decision = is_step1_launch_ack_candidate(
+            reply_text,
+            turn_started_job=turn_started_job,
+            called_ask=called_ask,
+            turn_failed=turn_failed,
+            is_direct_user_talk=is_direct_user_talk,
+        )
+        if not is_candidate:
+            return step1_decision
+
+        # Step 2: stateless Flash classifier with strict <= 3.0s timeout (`OQ-7`).
+        req_timeout = self.launch_ack_timeout_s if timeout_s is None else float(timeout_s)
+        eff_timeout = min(MAX_LAUNCH_ACK_TIMEOUT_S, max(0.05, req_timeout))
+
+        if self._completion_fn is None or self._closed:
+            return LaunchAckDecision(
+                suppress_manager_delivery=False,
+                urgent=False,
+                classification="fallback_forward",
+                step=2,
+                reason="Flash classifier unconfigured; fail-safe forwarding original reply.",
+            )
+
+        cleaned_reply = _REMINDER_RE.sub("\n", reply_text or "").strip()[:4000]
+        jobs_header = (
+            "Jobs started in this turn:\n" + "\n".join(f"- {j}" for j in job_descriptions[:8]) + "\n\n"
+            if job_descriptions
+            else ""
+        )
+        user_payload = f"{jobs_header}Worker reply:\n{cleaned_reply}"
+
+        try:
+            raw = await self._invoke_flash(LAUNCH_ACK_SYSTEM_PROMPT, user_payload, eff_timeout)
+            return parse_launch_ack_response(raw)
+        except asyncio.TimeoutError:
+            return LaunchAckDecision(
+                suppress_manager_delivery=False,
+                urgent=False,
+                classification="fallback_forward",
+                step=2,
+                reason=f"Flash launch-ack check timed out after {eff_timeout:.2f}s (<= 3s cap); fail-safe forwarding.",
+            )
+        except Exception as exc:  # noqa: BLE001
+            return LaunchAckDecision(
+                suppress_manager_delivery=False,
+                urgent=False,
+                classification="fallback_forward",
+                step=2,
+                reason=f"Flash launch-ack check error ({type(exc).__name__}); fail-safe forwarding.",
+            )
+
+    def classify_launch_ack_sync(
+        self,
+        reply_text: str,
+        *,
+        turn_started_job: bool,
+        job_descriptions: Sequence[str] = (),
+        called_ask: bool = False,
+        turn_failed: bool = False,
+        is_direct_user_talk: bool = False,
+        timeout_s: Optional[float] = None,
+    ) -> LaunchAckDecision:
+        """Synchronous wrapper for `classify_launch_ack` enforcing the same `<= 3.0s` fail-safe timeout."""
+        return asyncio.run(
+            self.classify_launch_ack(
+                reply_text,
+                turn_started_job=turn_started_job,
+                job_descriptions=job_descriptions,
+                called_ask=called_ask,
+                turn_failed=turn_failed,
+                is_direct_user_talk=is_direct_user_talk,
+                timeout_s=timeout_s,
+            )
+        )
+
+    def close(self) -> None:
+        self._closed = True
+        self._executor.shutdown(wait=False)

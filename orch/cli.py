@@ -628,6 +628,55 @@ def cmd_tell(a: argparse.Namespace) -> int:
               "use dashboard Talk to write an agent.")
     return 1
 
+def _is_controller_running(run_dir: Path) -> bool:
+    """Return True if an active Orch controller holds `<run_dir>/locks/run.lock`."""
+    info = read_json(Path(run_dir) / "locks" / "run.lock", {}) or {}
+    try:
+        pid = int(info.get("pid") or 0)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _await_terminal_open_reply(
+    run_dir: Path,
+    command_id: str,
+    cmd_path: Path,
+    *,
+    timeout: float = 20.0,
+) -> Optional[Dict[str, Any]]:
+    """Wait for the running controller's `CommandReply` to `TerminalOpen` before launching an interactive CLI."""
+    from .runtime.store import read_reply
+
+    immediate = read_reply(run_dir, command_id)
+    if immediate is not None:
+        return immediate
+    if not _is_controller_running(run_dir):
+        return None
+    deadline = time.monotonic() + max(0.2, float(timeout))
+    while time.monotonic() < deadline:
+        reply = read_reply(run_dir, command_id)
+        if reply is not None:
+            return reply
+        if not _is_controller_running(run_dir):
+            return read_reply(run_dir, command_id)
+        time.sleep(0.05)
+    # Timed out while controller lock is alive: remove unconsumed command file if still queued.
+    cmd_path.unlink(missing_ok=True)
+    return {
+        "ok": False,
+        "shown": "Timed out waiting for the running Orch controller to release the session for terminal use.",
+    }
+
+
 def _terminal_new_run(a: argparse.Namespace, run: Path) -> int:
     from .runtime import adapters as rt_adapters
     from .runtime import models as rt_models
@@ -686,7 +735,21 @@ def _terminal_new_run(a: argparse.Namespace, run: Path) -> int:
         id=_new_command_id(),
         stop_job=bool(getattr(a, "stop_job", False)),
     )
-    write_command(run, open_cmd)
+    cmd_path = write_command(run, open_cmd)
+    wait_timeout = float(getattr(a, "wait_timeout", 20.0) or 20.0)
+    reply = _await_terminal_open_reply(run, open_cmd.id, cmd_path, timeout=wait_timeout)
+    if reply is not None and not reply.get("ok", False):
+        msg = str(reply.get("shown") or reply.get("error") or (reply.get("data") or {}).get("why") or "terminal open refused")
+        choices = reply.get("choices") or ()
+        if any(isinstance(c, dict) and (c.get("set") or {}).get("stop_job") is True for c in choices):
+            msg = f"{msg} (re-run with --stop-job to stop running work and take over the session)"
+        print(msg, file=sys.stderr)
+        return 1
+    reply_data = (reply.get("data") or {}) if isinstance(reply, dict) else {}
+    if isinstance(reply_data.get("command"), list) and reply_data["command"]:
+        cmd = [str(x) for x in reply_data["command"]]
+    if isinstance(reply_data.get("cwd"), str) and reply_data["cwd"]:
+        cwd = reply_data["cwd"]
     try:
         print(" ".join(shlex.quote(str(x)) for x in cmd))
         runner = getattr(a, "runner", None)
@@ -814,6 +877,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("target", nargs="?", default=".")
     p.add_argument("agent", nargs="?", default=None, help="agent name (default: the manager)")
     p.add_argument("--monitor", action="append")
+    p.add_argument("--stop-job", action="store_true",
+                   help="stop running jobs or an active turn when opening a non-shared CLI terminal")
     p.set_defaults(func=cmd_terminal)
 
     p = sub.add_parser("report", help="regenerate HTML reports")

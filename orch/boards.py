@@ -21,11 +21,15 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
+from collections import defaultdict, deque
+from dataclasses import replace
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from .report import CHECKBOX
+from .runtime import contracts as C
 
 GOLDEN_LIMIT = 8000  # characters; above it the board warns and the manager is asked once to prune
 CHECKLIST_CAP = 25  # items in the current step's list (standing rules included); above it the critic is asked once to merge
@@ -221,3 +225,301 @@ def merge_blocks(old: Optional[Dict[str, Any]], plan: str, checklist: str) -> Di
             cur = current_index(ck) if not plan.strip() else len(ck["steps"]) - 1
         ck["steps"][cur]["items"] = items
     return ck
+
+
+# Assignment order is a presentation order. Edges alone control readiness.
+def flow_dependencies(items):
+    """Project implicit v1 lanes as in zihao-jing/Orch#7. A parallel card joins its predecessor."""
+    result, previous, active = {}, [], []
+    for item in items:
+        if item.status == C.MilestoneStatus.DROPPED:
+            continue
+        if item.kind == C.AssignmentKind.PARALLEL and result:
+            peer = next(reversed(result))
+            if not active:
+                active = [peer]
+            inherited = result[peer]
+            active.append(item.id)
+        elif item.status == C.MilestoneStatus.CURRENT:
+            inherited = previous
+            active.append(item.id)
+        else:
+            inherited = active or previous
+            previous, active = [item.id], []
+        result[item.id] = list(inherited if item.flow_after is None else item.flow_after)
+    return result
+
+
+def ready_assignments(board: C.WorkBoard) -> List[str]:
+    """Stages and approval gates have no bearing on dependency readiness."""
+    edges = flow_dependencies(board.items.values())
+    done = {k for k, v in board.items.items() if v.status == C.MilestoneStatus.DONE}
+    return [k for k, parents in edges.items()
+            if board.items[k].status == C.MilestoneStatus.PENDING and done.issuperset(parents)]
+
+
+def flow_revision(items):
+    body = [(m.id, m.status, m.flow_after) for m in items]
+    return hashlib.sha256(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+def stages(ids, after):
+    """Topological columns with stable row order inside each column."""
+    if not isinstance(after, dict) or len(set(ids)) != len(ids) or set(ids) != set(after):
+        raise ValueError("Include every live assignment exactly once")
+    children = defaultdict(list)
+    counts = {}
+    for key, parents in after.items():
+        if (not isinstance(parents, list) or any(not isinstance(p, str) or p not in after for p in parents)
+                or key in parents or len(set(parents)) != len(parents)):
+            raise ValueError(f"{key}: choose distinct existing predecessors other than itself")
+        counts[key] = len(parents)
+        for p in parents:
+            children[p].append(key)
+    ready = deque(k for k in ids if not counts[k])
+    level = {}
+    while ready:
+        key = ready.popleft()
+        level[key] = 1 + max((level[p] for p in after[key]), default=-1)
+        for child in children[key]:
+            counts[child] -= 1
+            if counts[child] == 0:
+                ready.append(child)
+    if len(level) != len(ids):
+        raise ValueError("Assignments form a cycle. Remove a dependency")
+    columns = [[] for _ in range(max(level.values(), default=-1) + 1)]
+    for key in ids:
+        columns[level[key]].append(key)
+    return columns
+
+
+def valid_flow(ids, dependencies):
+    try:
+        stages(ids, dependencies)
+        return True
+    except (ValueError, TypeError):
+        return False
+
+
+def _bypass(edges, source):
+    for key, parents in edges.items():
+        if source in parents:
+            rest = [p for p in parents if p != source]
+            edges[key] = rest + [p for p in edges[source] if not any(r == p or p in edges[r] for r in rest)]
+
+
+def move_stage(ids, after, source, target, mode):
+    """Splice only incident edges. Rebuilding whole columns would connect independent branches."""
+    if mode not in ("before", "after", "parallel", "parallel-above", "number-above", "number-below"):
+        raise ValueError("Unknown drag mode")
+    live = [i for i in ids if i in after]
+    columns = stages(live, after)
+    if source not in after or target not in after:
+        raise ValueError("Choose two live assignments")
+    edges = copy.deepcopy(after)
+    if source == target:
+        return list(ids), edges
+    peers = next(group for group in columns if target in group)
+    parallel = mode.startswith("parallel")
+    below = mode in ("after", "parallel", "number-below")
+    slots = live
+    if parallel and source in peers:
+        slots = peers
+    elif not mode.startswith("number-"):
+        _bypass(edges, source)
+        if mode == "before":
+            edges[source], edges[target] = edges[target][:], [source]
+        else:
+            edges[source] = edges[target][:] if parallel else [target]
+            for key, parents in edges.items():
+                if key != source and target in parents:
+                    i = parents.index(target)
+                    if parallel:
+                        parents.insert(i + int(below), source)
+                    else:
+                        parents[i] = source
+    rows = [k for k in slots if k != source]
+    rows.insert(rows.index(target) + int(below), source)
+    it, selected = iter(rows), set(slots)
+    order = [next(it) if k in selected else k for k in ids]
+    stages(live, edges)
+    return order, edges
+
+
+def update_flow(board, ids, dependencies, base):
+    if base != board.flow_revision:
+        raise ValueError("Stale flow_revision. Reload the assignment board")
+    if len(ids) != len(board.items) or set(ids) != set(board.items):
+        raise ValueError("Include every assignment ID exactly once")
+    stages([k for k in ids if board.items[k].status != C.MilestoneStatus.DROPPED], dependencies)
+    items = {k: replace(board.items[k], order=i, flow_after=list(dependencies.get(k, [])))
+             for i, k in enumerate(ids)}
+    return replace(board, items=items, flow_revision=flow_revision(items.values()))
+
+
+def upsert_assignment(board, assignment_id="", *, now=0.0, base=None, **patch):
+    """Create or patch one named card. Omitted keys survive, including user-edited dependencies."""
+    if base is not None and base != board.flow_revision:
+        raise ValueError("Stale flow_revision. Reload the assignment board")
+    if assignment_id == "":
+        n = len(board.items) + 1
+        while f"a{n}" in board.items:
+            n += 1
+        assignment_id = f"a{n}"
+    if not isinstance(assignment_id, str) or not re.fullmatch(r"[\w.-]+", assignment_id):
+        raise ValueError("Use letters, digits, underscores, dots or hyphens in assignment_id")
+    extra = patch.keys() - {"title", "kind", "status", "parent", "order", "description", "milestone_id",
+                            "assignees", "flow_after", "artifacts"}
+    if extra:
+        raise ValueError(f"Unsupported assignment fields: {sorted(extra)}. Review belongs on send_message")
+    old = board.items.get(assignment_id)
+    card = replace(old or C.WorkItem(assignment_id, created=now, order=len(board.items)),
+                   updated=now, **copy.deepcopy(patch))
+    for field in ("title", "parent", "description", "milestone_id"):
+        if not isinstance(getattr(card, field), str):
+            raise ValueError(f"{field} must be text")
+    if not card.title.strip():
+        raise ValueError("Provide a nonempty title for a new assignment")
+    for field in ("assignees", "artifacts", "flow_after"):
+        values = getattr(card, field)
+        if field == "flow_after" and values is None:
+            continue
+        if (not isinstance(values, list) or any(not isinstance(v, str) or not v.strip() for v in values)
+                or len(set(values)) != len(values)):
+            raise ValueError(f"{field} must be a list of distinct nonempty strings")
+    if old and "kind" in patch and "flow_after" not in patch and card.kind != old.kind:
+        card.flow_after = None
+    if type(card.order) is not int or card.order < 0:
+        raise ValueError("order must be a nonnegative integer")
+    card.kind, card.status = C.AssignmentKind(card.kind), C.MilestoneStatus(card.status)
+    parent, seen = card.parent, {card.id}
+    while parent:
+        if parent in seen or parent not in board.items:
+            raise ValueError("parent must name an existing assignment without creating a cycle")
+        seen.add(parent)
+        parent = board.items[parent].parent
+    items = dict(board.items)
+    items[card.id] = card
+    if "order" in patch:
+        keys = [k for k in items if k != card.id]
+        keys.insert(card.order, card.id)
+        items = {k: replace(items[k], order=i) for i, k in enumerate(keys)}
+    if old and old.status != card.status and card.status == C.MilestoneStatus.DROPPED:
+        edges = flow_dependencies(board.items.values())
+        _bypass(edges, card.id)
+        for key, parents in edges.items():
+            if key != card.id:
+                items[key] = replace(items[key], flow_after=parents)
+    edges = flow_dependencies(items.values())
+    stages(list(edges), edges)
+    # Freeze defaults so later status changes cannot silently alter the graph.
+    items = {k: replace(v, flow_after=edges.get(k, [])) for k, v in items.items()}
+    return replace(board, items=items, flow_revision=flow_revision(items.values()))
+
+
+# Rubrics are flat maps keyed by stable IDs. Even very deep trees serialize without recursion.
+_LIST_ITEM = re.compile(r"^( *)(?:[-*+]|\d+[.)])\s+(.*)$")
+_NODE_ID = re.compile(r"\s*<!--\s*id:\s*([\w.-]+)\s*-->\s*$")
+
+
+def parse_rubric(markdown, previous=None, *, used_ids=()):
+    """Match explicit editor IDs, then unchanged labels, then edits at the same parent/position."""
+    if not isinstance(markdown, str):
+        raise ValueError("Provide a nested Markdown list, or empty text for zero criteria")
+    previous = previous or {}
+    rows, stack, counts, reserved = [], [], defaultdict(int), set()
+    for line_no, line in enumerate(markdown.splitlines(), 1):
+        if not line.strip():
+            continue
+        match = _LIST_ITEM.match(line.expandtabs(4))
+        if not match:
+            raise ValueError(f"Line {line_no}: expected a Markdown list item")
+        indent, text = len(match[1]), match[2].strip()
+        while stack and stack[-1][0] > indent:
+            stack.pop()
+        if stack and stack[-1][0] == indent:
+            stack.pop()
+        elif rows and indent <= rows[-1][0]:
+            raise ValueError(f"Line {line_no}: align with a previous list level")
+        parent = stack[-1][1] if stack else None
+        marker = _NODE_ID.search(text)
+        key = marker[1] if marker else ""
+        if marker:
+            if key not in previous or key in reserved:
+                raise ValueError(f"Line {line_no}: unknown or duplicate rubric node ID")
+            reserved.add(key)
+            text = text[:marker.start()].strip()
+        if not text:
+            raise ValueError(f"Line {line_no}: empty criterion")
+        stack.append((indent, len(rows)))
+        rows.append((indent, parent, counts[parent], text, key))
+        counts[parent] += 1
+    by_text, by_position = defaultdict(deque), {}
+    for node in previous.values():
+        if node.id not in reserved:
+            by_text[node.text].append(node.id)
+        by_position[node.parent, node.order] = node.id
+    keys = []
+    for _, _, _, text, key in rows:
+        key = key or (by_text[text].popleft() if by_text[text] else "")
+        keys.append(key)
+        if key:
+            reserved.add(key)
+    taken = set(used_ids) | set(previous)
+    nodes, n = {}, 0
+    for i, (_, p, order, text, _) in enumerate(rows):
+        parent = keys[p] if p is not None else ""
+        key = keys[i] or by_position.get((parent, order))
+        if not keys[i] and (not key or key in reserved):
+            n += 1
+            while f"n{n}" in taken:
+                n += 1
+            key = f"n{n}"
+        keys[i] = key
+        nodes[key] = C.RubricNode(key, text, parent, order)
+    return nodes
+
+
+def rubric_diff(old, new):
+    diff = C.RubricDiff(added=[i for i in new if i not in old], removed=[i for i in old if i not in new])
+    for key, node in new.items():
+        prior = old.get(key)
+        if prior:
+            if node.text != prior.text:
+                diff.edited.append(key)
+            if (node.parent, node.order) != (prior.parent, prior.order):
+                diff.moved.append(key)
+    return diff
+
+
+def propose_rubric(rubric, markdown, reason="", *, author="manager", night=False, now=0.0, base=None):
+    """Append a version. Day proposals are compared to the last active tree even after several edits."""
+    if base is not None and base != len(rubric.versions):
+        raise ValueError("Rubric changed. Reload the latest version")
+    if not isinstance(reason, str) or (night and not reason.strip()):
+        raise ValueError("Provide a reason for a Night Mode proposal")
+    latest = rubric.versions[-1].nodes if rubric.versions else {}
+    nodes = parse_rubric(markdown, latest, used_ids=(k for v in rubric.versions for k in v.nodes))
+    number = len(rubric.versions) + 1
+    version = C.RubricVersion(number, nodes, rubric.active_version, rubric_diff(rubric.nodes, nodes),
+                              author, reason, night, now, author if night else "", now if night else 0.0)
+    return replace(rubric, versions=rubric.versions + [version], pending_version=0 if night else number,
+                   active_version=number if night else rubric.active_version, updated=now,
+                   edited_by=list(dict.fromkeys(rubric.edited_by + [author])))
+
+
+def approve_rubric(rubric, version, now):
+    if type(version) is not int or not rubric.pending_version or version != rubric.pending_version:
+        raise ValueError("Approve only the current pending rubric version")
+    approved = replace(rubric.versions[-1], approved_by=C.USER, approved_at=now)
+    return replace(rubric, versions=rubric.versions[:-1] + [approved], updated=now,
+                   active_version=version, pending_version=0)
+
+
+def rubric_for(rubric, role, *, assigned=False):
+    """The review caller must establish the specific assignment. Never infer it from a dispatch."""
+    if role in (C.USER, C.Role.FIXER, C.Role.MANAGER):
+        return copy.deepcopy(rubric.versions)
+    if role == C.Role.CRITIC and assigned and rubric.active_version:
+        return [copy.deepcopy(rubric.versions[rubric.active_version - 1])]
+    return []

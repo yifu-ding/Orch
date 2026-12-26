@@ -12,10 +12,12 @@ for each turn. Qwen does not wake itself after a job and writes no job event: it
 from __future__ import annotations
 
 import glob
+import hashlib
 import json
 import os
 import re
 import select
+import shlex
 import signal
 import subprocess
 import sys
@@ -24,13 +26,15 @@ import uuid as uuidlib
 from dataclasses import replace
 from datetime import datetime
 from functools import lru_cache
+from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
 from ..contracts import (AgentEvent, AgentSpec, Caps, Discarded, ErrorClass, Job, JobEnded, JobNoticed, JobStarted,
                          JobState, ModelInfo, ModelReported, ProcRef, ProcessExited, Received, Said, SessionChange,
                          SessionChanged, SessionRef, Text, ToolEnd, ToolStart, TurnEnded, TurnStarted, TurnStatus,
                          USER)
-from .base import AdapterError, BaseAdapter, ProcessNotRunning, classify_error, job_id
+from ..mcp_server import build_client_config, extract_spec_mcp
+from .base import AdapterError, BaseAdapter, ProcessNotRunning, classify_error, describe_delivery_target, job_id
 
 BASH_LIMIT_MS = "86400000"  # Claude ends a background job at 30 minutes (2 hours at most) unless both are raised
 NO_BACKGROUND = ("Bash(nohup *)", "Bash(setsid *)", "Bash(*&)", "Bash(* & *)")  # jobs must use the CLI's own option
@@ -214,6 +218,11 @@ class ClaudeAdapter(BaseAdapter):
         self._asked = False  # stop() was called: the end is not a failure
         self._dead_reported = False
         self._quiet = False
+        self._insert_dir = ""
+        self._receipt_off = 0
+        self._claimed_emitted: Set[str] = set()
+        self._send_next_queue: List[Tuple[str, str]] = []
+        self._reload_on_next_send = False
         self._reset()
 
     def _reset(self) -> None:
@@ -230,6 +239,7 @@ class ClaudeAdapter(BaseAdapter):
         self._asked_sid = ""
         self._sid = ""
         self._model = ""
+        self._last_msg_tokens = 0
         self._bg: Set[str] = set()
         self._fg: Set[str] = set()
         self._tasks: Dict[str, Job] = {}
@@ -241,8 +251,95 @@ class ClaudeAdapter(BaseAdapter):
 
     # ------------------------------------------------------------------------------------------------- opening
 
+    @staticmethod
+    def _write_private_json(path: str, payload: Dict[str, Any]) -> None:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = f"{path}.tmp.{os.getpid()}"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        os.replace(tmp, path)
+
+    def _agent_dir_for(self, spec: AgentSpec) -> str:
+        if self._dir:
+            return self._dir
+        if spec.run_dir and spec.agent:
+            return os.path.join(spec.run_dir, "cli", spec.agent)
+        return ""
+
+    def _mcp_config_path(self, spec: AgentSpec) -> str:
+        mcp = extract_spec_mcp(spec)
+        if not mcp:
+            return ""
+        agent_dir = self._agent_dir_for(spec)
+        if not agent_dir:
+            return ""
+        mcp_json = mcp.get("mcp_json")
+        if not isinstance(mcp_json, dict):
+            if mcp.get("url") and mcp.get("token"):
+                built = build_client_config(
+                    backend=self.backend,
+                    url=str(mcp["url"]),
+                    token=str(mcp["token"]),
+                    run_dir=spec.run_dir,
+                    agent=spec.agent,
+                )
+                mcp_json = built["mcp_json"]
+            else:
+                entry: Dict[str, Any] = {
+                    "command": mcp["command"],
+                    "args": list(mcp.get("args") or ()),
+                    "env": dict(mcp.get("env") or {}),
+                }
+                if self.backend == "claude":
+                    entry["type"] = "stdio"
+                elif self.backend == "qwen":
+                    entry["trust"] = True
+                mcp_json = {"mcpServers": {"orch": entry}}
+        path = os.path.join(agent_dir, "orch-mcp.json")
+        self._write_private_json(path, mcp_json)
+        return path
+
+    def _steer_hook_command(self, target_dir: str) -> str:
+        hook_script = str(Path(__file__).with_name("steer_hook.py").resolve())
+        return shlex.join([os.path.abspath(sys.executable), hook_script, target_dir, self.backend])
+
+    def _steer_hooks_payload(self, target_dir: str) -> Dict[str, Any]:
+        cmd = self._steer_hook_command(target_dir)
+        matcher_entry = [{"hooks": [{"type": "command", "command": cmd, "timeout": 5}]}]
+        return {
+            "PostToolUse": matcher_entry,
+            "PostToolUseFailure": copy.deepcopy(matcher_entry) if "copy" in globals() else [
+                {"hooks": [{"type": "command", "command": cmd, "timeout": 5}]}
+            ],
+        }
+
+    @staticmethod
+    def _spec_digest(spec: AgentSpec) -> str:
+        mcp = extract_spec_mcp(spec)
+        blob = json.dumps(
+            {
+                "system_prompt": spec.system_prompt or "",
+                "model": spec.choice.model or "",
+                "effort": spec.choice.effort or "",
+                "mcp_url": mcp.get("url", ""),
+                "mcp_token": mcp.get("token", ""),
+                "mcp_cmd": mcp.get("command", ""),
+            },
+            sort_keys=True,
+        )
+        return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
     def _args(self, spec: AgentSpec, sid: str, resume: bool, terminal: bool) -> List[str]:
         o = spec.choice.options
+        mcp_path = self._mcp_config_path(spec)
         cmd = [str(o.get("executable") or self.exe)]
         if not terminal:
             cmd += ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
@@ -260,13 +357,20 @@ class ClaudeAdapter(BaseAdapter):
                     spec.system_prompt]
         if o.get("permission_mode"):  # only what the agent's own configuration asks for
             cmd += ["--permission-mode", str(o["permission_mode"])]
-        if o.get("allowed_tools"):
-            cmd += ["--allowedTools", self._csv(o["allowed_tools"])]
-        cmd += ["--disallowedTools", self._csv(list(NO_BACKGROUND) + self._list(o.get("disallowed_tools")))]
+        allowed = self._list(o.get("allowed_tools"))
+        if mcp_path and "mcp__orch__*" not in allowed:
+            if allowed or o.get("permission_mode") != "bypassPermissions":
+                allowed = [*allowed, "mcp__orch__*"]
+        if allowed:
+            cmd += ["--allowedTools", self._csv(allowed)]
+        disallowed = list(NO_BACKGROUND) + ([] if terminal else ["AskUserQuestion"]) + self._list(o.get("disallowed_tools"))
+        cmd += ["--disallowedTools", self._csv(disallowed)]
         for d in self._list(o.get("add_dirs")):
             cmd += ["--add-dir", os.path.expanduser(d)]
         if o.get("mcp_config"):
             cmd += ["--mcp-config", os.path.expanduser(str(o["mcp_config"]))]
+        if mcp_path:
+            cmd += [f"--mcp-config={mcp_path}"]
         return cmd + self._list(o.get("extra_args"))
 
     @staticmethod
@@ -290,15 +394,26 @@ class ClaudeAdapter(BaseAdapter):
         self._drain()
         resume = session.session_id if session and session.session_id else ""
         self._load_journal()
+        digest = self._spec_digest(spec)
         leftover = self._read_json(os.path.join(self._dir, "pid.json"))
         if leftover.get("pid") and _running(int(leftover["pid"]), float(leftover.get("started") or 0)):
-            if resume and leftover.get("session") == resume:  # an earlier start of this Orch, same session: join it
+            same_digest = not leftover.get("spec_digest") or leftover.get("spec_digest") == digest
+            if resume and leftover.get("session") == resume and same_digest:
                 return self._join(leftover)
             self._kill_tree(int(leftover["pid"]))
         sid = resume or str(uuidlib.uuid4())
         n = self._next_stream_num()
         out, err, fifo = (os.path.join(self._dir, f"{k}-{n:04d}.{x}") for k, x in (("out", "jsonl"), ("err", "txt"),
                                                                                     ("in", "fifo")))
+        if self.backend in ("qoder", "qwen"):
+            self._insert_dir = out + ".insert"
+            os.makedirs(self._insert_dir, exist_ok=True)
+            self._receipt_off = 0
+            self._claimed_emitted = set()
+            self.caps = replace(type(self).caps, inserts_while_writing=True)
+        else:
+            self._insert_dir = ""
+        self._reload_on_next_send = False
         if os.path.exists(fifo):
             os.unlink(fifo)
         os.mkfifo(fifo)
@@ -325,7 +440,7 @@ class ClaudeAdapter(BaseAdapter):
             self._write(json.dumps({"type": "control_request", "request_id": "orch-init",
                                     "request": {"subtype": "initialize"}}))
         self._write_json(os.path.join(self._dir, "pid.json"), {"pid": proc.pid, "started": started, "session": sid,
-                                                              "out": out, "fifo": fifo})
+                                                              "out": out, "fifo": fifo, "spec_digest": digest})
         self._started_event(SessionChange.RESUMED if resume else SessionChange.NEW, sid)
         return self.proc  # type: ignore[return-value]
 
@@ -344,6 +459,10 @@ class ClaudeAdapter(BaseAdapter):
         return highest + 1
 
     def _join(self, meta: Dict[str, Any]) -> ProcRef:
+        if self.backend in ("qoder", "qwen"):
+            ins = str(meta.get("out") or "") + ".insert"
+            self._insert_dir = ins if os.path.isdir(ins) else ""
+            self.caps = replace(type(self).caps, inserts_while_writing=bool(self._insert_dir))
         self._attach(meta["out"], meta["fifo"], int(meta["pid"]), float(meta["started"]), 0, str(meta.get("session", "")))
         self._started_event(SessionChange.RESUMED, self._asked_sid)
         return self.proc  # type: ignore[return-value]
@@ -373,6 +492,12 @@ class ClaudeAdapter(BaseAdapter):
         self._dir = os.path.dirname(proc.output_file)
         self._agent = os.path.basename(self._dir)
         self._queue = []
+        if self.backend in ("qoder", "qwen"):
+            ins = proc.output_file + ".insert"
+            self._insert_dir = ins if os.path.isdir(ins) else ""
+            self._receipt_off = 0
+            self._claimed_emitted = set()
+            self.caps = replace(type(self).caps, inserts_while_writing=bool(self._insert_dir))
         meta = self._read_json(os.path.join(self._dir, "pid.json"))
         self._load_journal()
         sid = str(meta.get("session", "")) if meta.get("pid") == proc.pid else ""
@@ -481,29 +606,213 @@ class ClaudeAdapter(BaseAdapter):
             os.close(fd)
 
     def interrupt_turn(self, turn_id: str) -> bool:
-        # No turn selector on this pipe. The controller excludes unconsumed input,
-        # terminal traffic and jobs, and serializes writes until the result.
+        # No turn selector on this pipe. Cancel only the active turn without killing background jobs.
         self._read()
         if not (self._control_ready and self._open and turn_id and self._turn_token == turn_id):
             return False
-        if self._compacting or any(isinstance(e, (TurnEnded, TurnStarted, JobStarted)) for e in self._queue):
+        if self._compacting or any(isinstance(e, (TurnEnded, TurnStarted)) for e in self._queue):
             return False
         self._write(json.dumps({"type": "control_request", "request_id": "orch-interrupt-" + str(uuidlib.uuid4()),
                                 "request": {"subtype": "interrupt"}}))
         return True
 
-    def send(self, message_id: str, text: str) -> None:
+    def _enqueue_steer_file(self, message_id: str, text: str) -> None:
+        if not self._insert_dir:
+            raise AdapterError("steer hook directory is not initialized", ErrorClass.OTHER)
+        q_path = os.path.join(self._insert_dir, "steer-queue.json")
+        current = self._read_json(q_path)
+        items = list(current.get("items") or []) if isinstance(current.get("items"), list) else []
+        if not any(isinstance(r, dict) and r.get("id") == message_id for r in items):
+            items.append({"id": message_id, "text": text, "pid": self._pid, "at": self.clock.now()})
+        self._write_private_json(q_path, {"items": items})
+
+    def _poll_steer_receipts(self) -> None:
+        if not self._insert_dir:
+            return
+        r_path = os.path.join(self._insert_dir, "steer-receipts.jsonl")
+        try:
+            with open(r_path, "rb") as f:
+                f.seek(self._receipt_off)
+                data = f.read()
+        except OSError:
+            return
+        nl = data.rfind(b"\n")
+        if nl < 0:
+            return
+        data = data[: nl + 1]
+        self._receipt_off += len(data)
+        for raw in data.splitlines():
+            try:
+                rec = json.loads(raw.decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            mid = str(rec.get("id") or "").strip()
+            if not mid or mid in self._claimed_emitted:
+                continue
+            self._claimed_emitted.add(mid)
+            self._note(mid, "taken")
+            self._delivery[mid] = {
+                "delivery_target": "steer",
+                "receipt": "claimed_mid_turn",
+                "label": "Steered into current turn",
+            }
+            if not self._quiet:
+                self._queue.append(
+                    self._ev(Received, uid=f"steer-claim:{mid}", message_id=mid, taken=True)
+                )
+
+    def _flush_unclaimed_steers_and_next(self) -> None:
+        """At turn end: atomically reserve unclaimed `steer-queue.json` items as turn-end FIFO fallbacks,
+        run any scheduled head-slot `/compact` first, or dispatch the next queued user turn."""
+        if self._insert_dir:
+            q_path = os.path.join(self._insert_dir, "steer-queue.json")
+            current = self._read_json(q_path)
+            items = list(current.get("items") or []) if isinstance(current.get("items"), list) else []
+            if items:
+                self._write_private_json(q_path, {"items": []})
+                fallback_items: List[Tuple[str, str]] = []
+                for row in items:
+                    if not isinstance(row, dict):
+                        continue
+                    mid = str(row.get("id") or "").strip()
+                    text = str(row.get("text") or "")
+                    if not mid or not text or mid in self._claimed_emitted:
+                        continue
+                    claim_path = os.path.join(self._insert_dir, f"claim-{mid}")
+                    claimed_for_fallback = False
+                    try:
+                        fd = os.open(claim_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                        try:
+                            os.write(fd, b"fallback")
+                        finally:
+                            os.close(fd)
+                        claimed_for_fallback = True
+                    except FileExistsError:
+                        # Claimed concurrently by the last tool step hook: pick up its receipt.
+                        self._poll_steer_receipts()
+                    except OSError:
+                        claimed_for_fallback = True
+                    if claimed_for_fallback:
+                        self._delivery[mid] = {
+                            "delivery_target": "send_next",
+                            "receipt": "fallback_next_turn",
+                            "label": "Waiting for next user turn",
+                        }
+                        fallback_items.append((mid, text))
+                if fallback_items:
+                    self._send_next_queue = fallback_items + self._send_next_queue
+
+        if not self._joined or not self._alive():
+            return
+
+        if self._compact_queued and not self._compacting:
+            self._compact_queued = False
+            if self.compact():
+                return
+
+        if not self._compacting and not self._open and self._send_next_queue:
+            next_mid, next_text = self._send_next_queue.pop(0)
+            self._note(next_mid, "try", next_text)
+            self._write(self._line(next_mid, next_text))
+            self._note(next_mid, "done")
+            self._delivery[next_mid] = {
+                "delivery_target": "send_next",
+                "receipt": "sent",
+                "label": "Delivered on next user turn",
+            }
+
+    def reload_system_prompt(self, system_prompt: str) -> bool:
+        """Stage updated active-skill system prompt for next activation without waking an idle CLI (`SC-8`)."""
+        if self.spec is not None:
+            if self.spec.system_prompt == system_prompt:
+                return True
+            self.spec.system_prompt = system_prompt
+        self._reload_on_next_send = True
+        return True
+
+    def reset_session(self) -> bool:
+        """Clean `/reset` (`/clear`): close active CLI process without summary injection, preserving archives."""
+        self._compact_queued = False
+        self._send_next_queue.clear()
+        self._reload_on_next_send = False
+        self.context_usage_pct = None
+        if self._insert_dir:
+            q_path = os.path.join(self._insert_dir, "steer-queue.json")
+            if os.path.isfile(q_path):
+                self._write_private_json(q_path, {"items": []})
+        self.stop()
+        return True
+
+    def _maybe_reload_before_send(self) -> None:
+        if not self._reload_on_next_send or self.spec is None:
+            return
+        if self._open or self._compacting:
+            return
+        if any(j.state == JobState.RUNNING for j in self.jobs()):
+            return
+        sid = self._sid or self._asked_sid
+        if not sid:
+            self._reload_on_next_send = False
+            return
+        self._reload_on_next_send = False
+        self.start(self.spec, SessionRef(session_id=sid, cwd=self.spec.cwd))
+
+    def send(self, message_id: str, text: str, *, delivery: str = "") -> None:
+        req = (delivery or "").strip().lower()
+        if req not in ("", "steer", "send_next"):
+            raise AdapterError(f"unsupported delivery mode: {delivery!r}", ErrorClass.OTHER)
+        self._read()
+        self._maybe_reload_before_send()
+
+        info = describe_delivery_target(self.backend, self.caps, req, turn_running=self._open)
+        self._delivery[message_id] = info
+
+        if self._open and req == "send_next":
+            self._note(message_id, "queued", text)
+            self._send_next_queue.append((message_id, text))
+            self._queue.append(self._ev(Received, uid=f"queued:{message_id}", message_id=message_id))
+            return
+
+        if self._open and req == "steer" and self.backend in ("qoder", "qwen") and self._insert_dir:
+            self._note(message_id, "queued", text)
+            self._enqueue_steer_file(message_id, text)
+            self._queue.append(self._ev(Received, uid=f"steer-wait:{message_id}", message_id=message_id))
+            return
+
+        if self._open and not self.caps.sends_while_writing:
+            # Fallback to turn-end FIFO queue rather than writing mid-turn to an unsteerable stdin pipe.
+            self._delivery[message_id] = {
+                "delivery_target": "send_next",
+                "receipt": "fallback_next_turn" if req == "steer" else "queued_next_turn",
+                "label": "Waiting for next user turn",
+            }
+            self._note(message_id, "queued", text)
+            self._send_next_queue.append((message_id, text))
+            self._queue.append(self._ev(Received, uid=f"queued:{message_id}", message_id=message_id))
+            return
+
         self._note(message_id, "try", text)
         self._write(self._line(message_id, text))
         self._note(message_id, "done")
 
     def compact(self) -> bool:
-        if not self._joined or not self._alive():
+        if not self._joined or not self._alive() or self._open or self._compacting:
             return False
         self._write(self._line(COMPACT_ID, self.compact_text))
         self._compacting = True
         self._compact_done = False
         return True
+
+    def schedule_compact(self) -> str:
+        self._read()
+        if not self._joined or not self._alive():
+            return ""
+        if not self._open and not self._compacting:
+            return "started" if self.compact() else ""
+        self._compact_queued = True
+        return "scheduled"
 
     # ---------------------------------------------------------------------------------------------- journal
 
@@ -577,6 +886,7 @@ class ClaudeAdapter(BaseAdapter):
 
     def _read(self, limit: Optional[int] = None) -> None:
         """Read the complete new lines of the output file (to `limit` bytes at most) and turn them into events."""
+        self._poll_steer_receipts()
         try:
             with open(self._out, "rb") as f:
                 f.seek(self._off)
@@ -598,6 +908,7 @@ class ClaudeAdapter(BaseAdapter):
                 last = i == len(evs) - 1
                 self._queue.append(replace(ev, stream=self._stream, pos=str(end if last else start),
                                            uid="" if len(evs) == 1 else f"{start}:{i}"))
+        self._poll_steer_receipts()
 
     def _died(self) -> None:
         """The process is gone: end the open turn, report a lost session if the CLI said so, report the exit."""
@@ -635,6 +946,27 @@ class ClaudeAdapter(BaseAdapter):
         kind, sub = e.get("type"), e.get("subtype")
         if kind == "system":
             return self._system(e, sub)
+        if kind == "control_request":
+            req_id = e.get("request_id")
+            req = e.get("request") if isinstance(e.get("request"), dict) else {}
+            if (req_id and req.get("subtype") == "can_use_tool"
+                    and req.get("tool_name") in ("AskUserQuestion", "ask_user_question")
+                    and not self._quiet and self._joined and self._alive()):
+                try:
+                    self._write(json.dumps({
+                        "type": "control_response",
+                        "response": {
+                            "subtype": "success",
+                            "request_id": req_id,
+                            "response": {
+                                "behavior": "deny",
+                                "message": "Use the Orch 'ask' MCP tool and end your turn instead of AskUserQuestion.",
+                            },
+                        },
+                    }))
+                except AdapterError:
+                    pass
+            return []
         if kind == "control_response" and self.backend == "qwen":
             response = e.get("response") or {}
             if response.get("request_id") == "orch-init" and response.get("subtype") == "success":
@@ -679,6 +1011,7 @@ class ClaudeAdapter(BaseAdapter):
             if self.backend == "qwen" and not self._open and not self._compacting:
                 out += self._start_turn()
         elif sub == "compact_boundary":
+            self._context_compacted()
             out.append(self._ev(SessionChanged, session_id=self._sid, change=SessionChange.COMPACTED))
             self._compact_done = True
         elif sub == "api_retry":
@@ -755,7 +1088,7 @@ class ClaudeAdapter(BaseAdapter):
         return ""
 
     def _start_turn(self, ids: Tuple[str, ...] = ()) -> List[AgentEvent]:
-        self._open, self._parts, self._synth = True, [], None
+        self._open, self._parts, self._synth, self._last_msg_tokens = True, [], None, 0
         # Use the durable stream offset so reconnect can reconstruct the same token.
         self._turn_token = f"{self._stream}:{self._off}" if self._control_ready else ""
         return [self._ev(TurnStarted, message_ids=ids, cli_turn_id=self._turn_token)]
@@ -802,6 +1135,14 @@ class ClaudeAdapter(BaseAdapter):
             self._synth = str(e.get("error") or ("api_error" if e.get("is_api_error_message") else ""))
         else:
             out += self._report_model(m.get("model"))
+            msg_usage = m.get("usage") if isinstance(m.get("usage"), dict) else {}
+            step_toks = sum(
+                int(msg_usage.get(k) or 0)
+                for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
+                if isinstance(msg_usage.get(k), (int, float))
+            )
+            if step_toks > 0:
+                self._last_msg_tokens = step_toks
         stamp = _epoch(e.get("timestamp"))
         for b in _blocks(m.get("content")):
             if not isinstance(b, dict):
@@ -827,13 +1168,84 @@ class ClaudeAdapter(BaseAdapter):
 
     # --------------------------------------------------------------------------------------------- result
 
+    def _context_compacted(self) -> None:
+        self.context_usage_pct = None
+        self._last_msg_tokens = 0
+
+    def _default_context_window(self, model_name: str) -> int:
+        if self.spec and isinstance(self.spec.choice.options, dict):
+            cfg_win = self.spec.choice.options.get("context_window")
+            if isinstance(cfg_win, (int, float)) and cfg_win > 0:
+                return int(cfg_win)
+        m_low = (model_name or (self.spec.choice.model if self.spec else "") or "").lower()
+        if "[1m]" in m_low or "-1m" in m_low:
+            return 1_000_000
+        if self.backend == "claude" and any(x in m_low for x in ("claude", "opus", "sonnet", "haiku")):
+            return 200_000
+        return 0
+
+    def _extract_context_usage_pct(self, r: Dict[str, Any]) -> Optional[float]:
+        usage = r.get("usage") if isinstance(r.get("usage"), dict) else {}
+        if isinstance(r.get("context_usage_pct"), (int, float)):
+            val = float(r["context_usage_pct"])
+            if 0.0 <= val <= 100.0:
+                return round(val, 2)
+        ratio = usage.get("context_usage_ratio")
+        if isinstance(ratio, (int, float)) and not isinstance(ratio, bool):
+            pct = float(ratio) * 100.0 if float(ratio) <= 1.0 else float(ratio)
+            return round(max(0.0, min(100.0, pct)), 2)
+
+        ctx_win = 0
+        model_usage = r.get("modelUsage") if isinstance(r.get("modelUsage"), dict) else {}
+        for m_name, m_stats in model_usage.items():
+            if isinstance(m_stats, dict) and isinstance(m_stats.get("contextWindow"), (int, float)):
+                if not self._model or m_name == self._model or ctx_win == 0:
+                    ctx_win = int(m_stats["contextWindow"])
+        if ctx_win <= 0:
+            ctx_win = self._default_context_window(self._model)
+        if ctx_win <= 0:
+            return None
+
+        used = self._last_msg_tokens
+        if used <= 0 and usage:
+            used = sum(
+                int(usage.get(k) or 0)
+                for k in ("input_tokens", "prompt_tokens", "cache_read_input_tokens",
+                          "cache_creation_input_tokens", "output_tokens", "completion_tokens")
+                if isinstance(usage.get(k), (int, float)) and not isinstance(usage.get(k), bool)
+            )
+        if used <= 0 and isinstance(r.get("stats"), dict):
+            models_stats = (r["stats"].get("models") or {}) if isinstance(r["stats"].get("models"), dict) else {}
+            for m_stats in models_stats.values():
+                toks = m_stats.get("tokens") if isinstance(m_stats, dict) else None
+                if isinstance(toks, dict):
+                    used = max(
+                        used,
+                        sum(
+                            int(toks.get(k) or 0)
+                            for k in ("prompt", "input", "candidates", "output", "total")
+                            if k != "total" and isinstance(toks.get(k), (int, float))
+                        )
+                        or int(toks.get("total") or 0),
+                    )
+        if used <= 0:
+            return None
+        return round(max(0.0, min(100.0, (used / ctx_win) * 100.0)), 2)
+
     def _result(self, r: Dict[str, Any]) -> List[AgentEvent]:
+        self._poll_steer_receipts()
         text = str(r.get("result") or "")
-        if self._compacting:  # our own /compact: the boundary says it, a CLI that has none (Qwen) ends here
+        if self._compacting:  # our own /compact: the boundary says it, a CLI that has none (Qwen/Qoder) ends here
             self._compacting = False
             done, self._compact_done = self._compact_done, False
-            change = SessionChange.COMPACT_FAILED if self._failure(r, text) else SessionChange.COMPACTED
-            return [] if done else [self._ev(SessionChanged, session_id=self._sid, change=change)]
+            failed_compact = self._failure(r, text)
+            change = SessionChange.COMPACT_FAILED if failed_compact else SessionChange.COMPACTED
+            if not failed_compact:
+                self._context_compacted()
+            evs = [] if done else [self._ev(SessionChanged, session_id=self._sid, change=change)]
+            if not self._quiet:
+                self._flush_unclaimed_steers_and_next()
+            return evs
         failed = self._failure(r, text)
         out: List[AgentEvent] = []
         if not self._open:
@@ -852,10 +1264,17 @@ class ClaudeAdapter(BaseAdapter):
         elif failed:
             status, (error, detail) = TurnStatus.ERROR, failed
         reply = "" if status != TurnStatus.OK else text or "\n".join(self._parts).strip()
+        meta = self._meta(r)
+        pct = self._extract_context_usage_pct(r)
+        if pct is not None:
+            self.context_usage_pct = pct
+            meta["context_usage_pct"] = pct
         out.append(self._ev(TurnEnded, text=reply, status=status, error=error, detail=detail,
-                            session_id=str(r.get("session_id") or self._sid), meta=self._meta(r)))
-        self._open, self._parts, self._synth = False, [], None
+                            session_id=str(r.get("session_id") or self._sid), meta=meta))
+        self._open, self._parts, self._synth, self._last_msg_tokens = False, [], None, 0
         self._lead = ""
+        if not self._quiet:
+            self._flush_unclaimed_steers_and_next()
         return out
 
     def _failure(self, r: Dict[str, Any], text: str) -> Optional[Tuple[ErrorClass, str]]:
@@ -967,6 +1386,7 @@ class QoderAdapter(ClaudeAdapter):
 
     def _args(self, spec: AgentSpec, sid: str, resume: bool, terminal: bool) -> List[str]:
         o = spec.choice.options
+        mcp_path = self._mcp_config_path(spec)
         cmd = [str(o.get("executable") or self.exe)]
         if not terminal:
             cmd += ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--replay-user-messages"]
@@ -983,14 +1403,26 @@ class QoderAdapter(ClaudeAdapter):
         if o.get("permission_mode"):
             mode = str(o["permission_mode"])
             cmd += ["--permission-mode", self.PERMISSION_MODES.get(mode, mode)]
-        for flag, tools in (("--allowed-tools", self._list(o.get("allowed_tools"))),
-                            ("--disallowed-tools", list(self.NO_BACKGROUND) + self._list(o.get("disallowed_tools")))):
+        allowed = self._list(o.get("allowed_tools"))
+        if mcp_path and "mcp__orch__*" not in allowed:
+            allowed = [*allowed, "mcp__orch__*"]
+        disallowed = list(self.NO_BACKGROUND) + ([] if terminal else ["AskUserQuestion"]) + self._list(o.get("disallowed_tools"))
+        for flag, tools in (("--allowed-tools", allowed),
+                            ("--disallowed-tools", disallowed)):
             for t in tools:
                 cmd += [flag, t]
         for d in self._list(o.get("add_dirs")):
             cmd += ["--add-dir", os.path.expanduser(d)]
         if o.get("mcp_config"):
             cmd += ["--mcp-config", os.path.expanduser(str(o["mcp_config"]))]
+        if mcp_path:
+            cmd += [f"--mcp-config={mcp_path}"]
+        hook_target = self._insert_dir or (self._agent_dir_for(spec) if (not terminal and mcp_path) else "")
+        if not terminal and hook_target:
+            agent_dir = self._agent_dir_for(spec) or os.path.dirname(hook_target)
+            settings_path = os.path.join(agent_dir, "qoder-settings.json")
+            self._write_private_json(settings_path, {"hooks": self._steer_hooks_payload(hook_target)})
+            cmd += ["--settings", settings_path]
         return cmd + self._list(o.get("extra_args"))
 
     def _env(self, spec: AgentSpec) -> Dict[str, str]:
@@ -1067,6 +1499,7 @@ class QwenAdapter(ClaudeAdapter):
 
     def _args(self, spec: AgentSpec, sid: str, resume: bool, terminal: bool) -> List[str]:
         o = spec.choice.options
+        mcp_path = self._mcp_config_path(spec)
         cmd = [str(o.get("executable") or self.exe)]
         if not terminal:
             cmd += ["--input-format", "stream-json", "--output-format", "stream-json"]
@@ -1088,23 +1521,46 @@ class QwenAdapter(ClaudeAdapter):
             # control_requests that headless Orch does not answer, causing Control request timeout.
             approval = "yolo"
         cmd += ["--approval-mode", approval]
-        for flag, tools in (("--allowed-tools", self._list(o.get("allowed_tools"))),
-                            ("--exclude-tools", list(self.NO_BACKGROUND) + self._list(o.get("disallowed_tools")))):
+        allowed = self._list(o.get("allowed_tools"))
+        if mcp_path and allowed and "mcp__orch__*" not in allowed:
+            allowed = [*allowed, "mcp__orch__*"]
+        disallowed = list(self.NO_BACKGROUND) + ([] if terminal else ["ask_user_question"]) + self._list(o.get("disallowed_tools"))
+        for flag, tools in (("--allowed-tools", allowed),
+                            ("--exclude-tools", disallowed)):
             for t in tools:
                 cmd += [flag, t]  # one flag per tool: a list flag would swallow what follows
         for d in self._list(o.get("add_dirs")):
             cmd += ["--include-directories", os.path.expanduser(d)]
         if o.get("mcp_config"):
             cmd += ["--mcp-config", os.path.expanduser(str(o["mcp_config"]))]
+        if mcp_path:
+            cmd += [f"--mcp-config={mcp_path}"]
         return cmd + extra
 
     def _env(self, spec: AgentSpec) -> Dict[str, str]:
         env = {**os.environ, **spec.choice.env}
-        # Disable Qwen Code's post-turn auto-memory extractor and dreamer, which can block stdin for minutes.
-        if not env.get("QWEN_CODE_SYSTEM_SETTINGS_PATH"):
-            cfg = os.path.abspath(os.path.join(os.path.dirname(__file__), "qwen_system_settings.json"))
-            if os.path.isfile(cfg):
-                env["QWEN_CODE_SYSTEM_SETTINGS_PATH"] = cfg
+        # Disable Qwen Code's post-turn auto-memory extractor and dreamer, which can block stdin for minutes,
+        # and mount the per-process mid-turn Steer PostToolUse hook without mutating ~/.qwen or <workspace>.
+        base_cfg_path = env.get("QWEN_CODE_SYSTEM_SETTINGS_PATH") or os.path.abspath(
+            os.path.join(os.path.dirname(__file__), "qwen_system_settings.json")
+        )
+        base_settings = self._read_json(base_cfg_path) if os.path.isfile(base_cfg_path) else {
+            "memory": {"enableManagedAutoMemory": False, "enableManagedAutoDream": False},
+            "$version": 4,
+        }
+        hook_target = self._insert_dir or (self._agent_dir_for(spec) if extract_spec_mcp(spec) else "")
+        if hook_target:
+            agent_dir = self._agent_dir_for(spec) or os.path.dirname(hook_target)
+            merged = dict(base_settings)
+            existing_hooks = dict(merged.get("hooks") or {}) if isinstance(merged.get("hooks"), dict) else {}
+            for ev_name, entries in self._steer_hooks_payload(hook_target).items():
+                existing_hooks[ev_name] = list(existing_hooks.get(ev_name) or []) + entries
+            merged["hooks"] = existing_hooks
+            out_settings = os.path.join(agent_dir, "qwen-system-settings.json")
+            self._write_private_json(out_settings, merged)
+            env["QWEN_CODE_SYSTEM_SETTINGS_PATH"] = out_settings
+        elif not env.get("QWEN_CODE_SYSTEM_SETTINGS_PATH") and os.path.isfile(base_cfg_path):
+            env["QWEN_CODE_SYSTEM_SETTINGS_PATH"] = base_cfg_path
         return env
 
     def _line(self, message_id: str, text: str) -> str:

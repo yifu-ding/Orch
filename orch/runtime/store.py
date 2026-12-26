@@ -34,11 +34,14 @@ import os
 import re
 import threading
 import time
+import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple, TypeVar
 
+from .. import boards as B
+from . import contracts as C, discussion, gates, golden, milestones
 from ..recorder import Recorder
 from ..report import cost_basis, endpoint_host
 from .models import same_model
@@ -65,7 +68,9 @@ ENGINE_ACTIONS = (InterruptTurn, Send, Release, Resend, ReleaseAgent, RecordDeci
                   CompactWorkerSession, RefreshSession, SmokeTest, CheckSwitchSession, SaveChoice, FailAgent, AddWorker, SetLifecycle, StopJob,
                   OpenTerminal, CloseTerminal, CommandReply)
 # what whoever creates a message fixes; the store raises if a known id comes with another content
-FIXED = ("sender", "recipient", "body", "text", "needs_answer", "trigger", "turn", "gates", "continues", "when_idle", "via_cli")
+FIXED = ("sender", "recipient", "body", "text", "needs_answer", "trigger", "turn", "gates", "continues", "when_idle", "via_cli",
+         "question_id", "target_session_key", "target_session_id", "review", "critic_instructions",
+         "skills", "urgent", "review_id", "combined")
 
 T = TypeVar("T")
 
@@ -158,6 +163,7 @@ class State:
     session_costs: Dict[str, float] = field(default_factory=dict)  # running total a CLI reported, by session id
     cost_usd: float = 0.0
     cost_estimate_usd: float = 0.0
+    v2_migrated: bool = False
     slots_assigned: bool = False  # one-time migration of legacy raw-ID display names to stable slots
 
 
@@ -276,11 +282,17 @@ class _Change:
 
     def _taken(self, m: Message, a: Agent, at: float) -> None:
         self._delivered(m, a, at)
+        if m.delivery_target:
+            m.receipt = "acknowledged" if m.delivery_target == "steer" else "delivered"
         if not m.taken_at and m.drop is None:
             m.taken_at = at
             ref = self._session(a)
             if ref:
                 ref.given.update(m.given)
+                if m.given.get("tool_migration") == "2":
+                    ref.tool_migration_pending = False
+                if m.given.get("post_compact_memory"):
+                    ref.post_compact_memory_pending = False
             if a.discussion_end_notice and a.discussion_end_notice == m.given.get("discussion_end"):
                 a.discussion_end_notice = ""
 
@@ -319,6 +331,7 @@ class _Change:
             _add(getattr(t, name), *[i for i in getattr(old, name) if i not in t.started_by + t.joined])
         for name in ("jobs", "triggers", "keys"):
             _add(getattr(t, name), *getattr(old, name))
+        t.discussion_turn = t.discussion_turn or old.discussion_turn
         t.draft = t.draft or old.draft
         return True
 
@@ -411,7 +424,11 @@ class _Change:
                             if j.agent == a.id and j.state == JobState.ENDED and not j.woke])
         if not t.triggers:
             t.triggers.append(Trigger.USER_CHAT if a.id in self.s.terminals else Trigger.JOB)
-        t.draft = t.draft or a.id in self.s.discussions
+        if self.s.file_backed:
+            t.discussion_turn = t.discussion_turn or any(
+                self.s.messages[i].discussion_chat for i in t.started_by if i in self.s.messages)
+        else:
+            t.draft = t.draft or a.id in self.s.discussions
         self._draft(t)
         self.s.turns[a.id] = t
         self.owned.add((id(self.s.turns), a.id))
@@ -440,16 +457,35 @@ class _Change:
 
     def _on_ToolStart(self, ev: ToolStart, a: Agent, at: float) -> None:
         _add(a.tools, ev.tool_id)
+        if self.s.file_backed and a.role == Role.MANAGER:
+            call = f"{ev.label} {ev.call}"
+            if "task-board.md" in call and re.search(r"write|edit|patch|tee |sed -i|>+", call, re.I):
+                turn = self.open_turn(a.id)
+                if turn:
+                    _add(turn.task_board_writes, ev.tool_id)
         self._output(a, at)
 
     def _on_ToolEnd(self, ev: ToolEnd, a: Agent, at: float) -> None:
         a.tools = [i for i in a.tools if i != ev.tool_id]
+        if self.s.file_backed and a.role == Role.MANAGER:
+            turn = self.open_turn(a.id)
+            ref = self._session(a)
+            if (turn and ref and ev.tool_id in turn.task_board_writes
+                    and ev.status not in ("error", "failed", "cancelled")):
+                ref.given["task_board"] = self.store._sync_files(self.s).task_board.digest
+                turn.task_board_writes.remove(ev.tool_id)
         self._output(a, at, False)  # the model has not spoken yet
 
     def _on_TurnEnded(self, ev: TurnEnded, a: Agent, at: float) -> None:
         t = self.open_turn(a.id) or self._start_turn(a, (), at)
         # A last model step may finish before another invocation picks up the request.
         for m in self.s.messages.values():
+            if (m.delivery_target == "steer" and not m.taken_at and not m.insert_turn
+                    and m.recipient == a.id and m.open):
+                # A native CLI may have buffered the steer without taking it.
+                # Keep the original receipt and ID so a delivered input is never resent.
+                m = self.message(m.id)
+                m.delivery_target, m.receipt, m.when_idle = "send_next", "fallback_next_turn", True
             if m.insert_turn == t.id:
                 m = self.message(m.id)
                 # Reserve an unclaimed hook slot before allowing normal delivery.
@@ -476,6 +512,8 @@ class _Change:
                     m.error = "Insertion unconfirmed. Cannot check the CLI receipt."
                     continue
                 m.insert_turn = ""
+                if m.delivery_target == "steer":
+                    m.delivery_target, m.receipt, m.when_idle = "send_next", "fallback_next_turn", True
         if t.cancel_requested and ev.status == TurnStatus.STOPPED:
             t.cancelled = True
             a.retry, a.failed_why, a.frozen_restart = None, "", 0.0
@@ -483,9 +521,14 @@ class _Change:
                 m = self.message(mid)
                 if m and not m.drop and m.needs_answer and (m.open or m.reply_turn == t.id):
                     m.status, m.drop, m.answered_at = MessageStatus.FAILED, DropReason.CANCELLED, 0.0
+                if mid in self.s.reviews:
+                    self._do_ReviewProgress(C.ReviewProgress(self.s.reviews[mid], complete=True))
                 if a.assignment and a.assignment.message_id == mid:
                     a.assignment = None
         t.cancel_requested = False
+        usage = ev.meta.get("context_usage_pct")
+        if type(usage) in (int, float) and 0 <= usage <= 100:
+            a.context_usage_pct = usage
         ok = ev.status == TurnStatus.OK
         t.status, t.ended, t.text, t.error, t.detail = ev.status, at, ev.text, ev.error, ev.detail
         t.ending = Ending.INTERMEDIATE if self.s.open_jobs(a.id) else Ending.FINAL
@@ -521,6 +564,11 @@ class _Change:
             if ref:
                 ref.given = {}
                 ref.compacted_at = at
+                a.stream_epoch += 1
+                a.context_usage_pct = None
+                if self.s.file_backed and a.role == Role.MANAGER:
+                    ref.post_compact_memory_pending = True
+            a.compact_pending, a.compact_request = False, ""
             return
         if ev.change not in (SessionChange.NEW, SessionChange.RESUMED):
             return
@@ -582,6 +630,9 @@ class _Change:
     def _on_JobStarted(self, ev: JobStarted, a: Agent, at: float) -> None:
         if ev.job:
             self._add_job(ev.job, a.id, at)
+            turn = self.open_turn(a.id)
+            if turn:
+                _add(turn.started_jobs, ev.job.id)
 
     def _on_JobEnded(self, ev: JobEnded, a: Agent, at: float) -> None:
         j = self.job(ev.job_id)
@@ -665,14 +716,20 @@ class _Change:
         quiet = isinstance(a, Tell) or m.recipient == USER
         new = Message(m.id, holds=list(m.holds), bypass=list(a.bypass), created=self.now,
                       jobs=list(a.job_ids) if isinstance(a, WakeWorker) else [], **{n: getattr(m, n) for n in FIXED})
+        new.delivery_target, new.receipt = m.delivery_target, m.receipt
+        new.batch_until, new.classify_until = m.batch_until, m.classify_until
         if m.sender == USER and m.trigger == Trigger.USER_CHAT and m.key is None:
             d = self.s.discussions.get(m.recipient)
             new.discussion_chat = bool(d and d.phase == DiscussionPhase.OPEN)
+        if self.s.file_backed and m.id not in self.s.messages and discussion.serialized(self.s, m.recipient):
+            new.when_idle = True
         new.needs_answer = new.needs_answer and not quiet
         if not m.id:
             raise StoreError("a message without an id")
         if m.id in self.s.messages:
             old = self.message(m.id)
+            if self.s.file_backed and old.when_idle:
+                new.when_idle = True  # queue serialization at creation survives a replay
             changed = [n for n in FIXED if getattr(old, n) != getattr(new, n)]
             if changed:
                 raise StoreError(f"message {m.id} exists with another {', '.join(changed)}")
@@ -681,7 +738,28 @@ class _Change:
             return
         if m.id in self.store.old_messages:
             return
+        if self.s.file_backed and (m.urgent or m.question_id or m.sender == USER or m.trigger == Trigger.GATE_ANSWER):
+            self._do_FlushBatch(C.FlushBatch())
+        if m.review:
+            pair = self.s.critic_of(m.recipient)
+            if not pair or not pair.is_open or self.s.agents[m.recipient].worker_only:
+                raise ValueError("Choose a worker with an open paired critic")
+            review = C.PendingReview(m.id, m.recipient, pair.id, m.critic_instructions)
+            self._do_ReviewProgress(C.ReviewProgress(review))
         self._store_new(new)
+
+    def _do_ReviewProgress(self, action: C.ReviewProgress) -> None:
+        review = action.review
+        self.s.reviews = dict(self.s.reviews)
+        if action.complete:
+            self.s.reviews.pop(review.dispatch_id, None)
+        else:
+            self.s.reviews[review.dispatch_id] = review
+
+    def _do_FlushBatch(self, action: C.FlushBatch) -> None:
+        for msg in self.s.messages.values():
+            if msg.batch_until and msg.open:
+                self.message(msg.id).batch_until = 0.0
 
     def _store_new(self, m: Message) -> None:
         self.st.seq += 1
@@ -703,7 +781,7 @@ class _Change:
         for i in self.created:
             m = self.s.messages[i]
             frm, to = self.agent(m.sender), self.agent(m.recipient)
-            if m.drop is not None or not (frm and to):
+            if m.drop is not None or m.question_id or not (frm and to):
                 continue
             if frm.role == Role.MANAGER and to.role in (Role.WORKER, Role.CRITIC):  # docs/pairs.md
                 line = next((ln.strip() for ln in m.body.splitlines() if ln.strip()), "")
@@ -745,6 +823,8 @@ class _Change:
         m = self.message(a.message_id)
         if m and m.status != MessageStatus.ANSWERED and m.drop is None:
             m.status, m.drop = MessageStatus.FAILED, a.reason
+            if m.review and m.id in self.s.reviews:
+                self._do_ReviewProgress(C.ReviewProgress(self.s.reviews[m.id], complete=True))
 
     def _do_Resend(self, a: Resend) -> None:
         m = self.message(a.message_id)
@@ -770,6 +850,8 @@ class _Change:
         known = old is not None or g.id in self.store.old_gates
         if (old and old.is_open) or (known and not g.cause):
             return
+        if g.answerer:
+            self._do_FlushBatch(C.FlushBatch())
         self.s.gates.pop(g.id, None)  # opened again: it counts as a new one
         self.s.gates[g.id] = replace(g, opened=self.now, closed=0.0, answer=None, withdrawn=False, sent_in="")
         self.owned.add((id(self.s.gates), g.id))
@@ -780,9 +862,10 @@ class _Change:
         g = self.gate(a.gate_id)
         if g is None or not g.is_open:
             return
-        g.closed, g.withdrawn = self.now, a.withdrawn
+        g.closed, g.withdrawn = self.now or 1e-9, a.withdrawn
+        g.resolution = a.resolution
         g.answer = replace(a.answer, at=a.answer.at or self.now) if a.answer else None
-        if not self.s.open_gates():
+        if not g.answerer and not any(not x.answerer for x in self.s.open_gates()):
             self.s.paused = False
 
     def _do_HoldDecision(self, a: HoldDecision) -> None:
@@ -861,7 +944,9 @@ class _Change:
     def _do_SaveChoice(self, a: SaveChoice) -> None:
         g = self.agent(a.agent)
         if g:
-            g.choices = [a.choice] + g.choices[1:]
+            backups = g.pending_backups if g.pending_backups is not None else g.choices[1:]
+            g.choices = [a.choice] + [b for b in backups if not b.model_id or b.model_id != a.choice.model_id]
+            g.pending_backups = None
 
     def _do_MarkFailed(self, a: MarkFailed) -> None:
         g = self.agent(a.agent)
@@ -896,7 +981,7 @@ class _Change:
 
     def _do_StopJob(self, a: StopJob) -> None:
         j = self.job(a.job_id)
-        if j:
+        if j and not a.command_id:
             j.stopped_by_user = True
 
     def _do_MarkLost(self, a: MarkLost) -> None:
@@ -951,7 +1036,7 @@ class _Change:
             return
         self.s.discussions[a.agent] = a.discussion
         t = self.open_turn(a.agent)
-        if t:
+        if t and not self.s.file_backed:
             t.draft = True
             self._draft(t)
 
@@ -1014,7 +1099,7 @@ class _Change:
             "duration_s": round(t.ended - t.started, 2) if t.ended else None,
             "system_prompt": self.store.system_prompts.get(a.id, ""), "input": "\n\n".join(given), "output": t.text,
             "milestone": next((i for i, m in enumerate(s.milestones) if m is s.milestone), None),
-            "communication_protocol": PROTOCOL, "triggers": [str(x) for x in t.triggers],
+            "communication_protocol": "mcp" if s.file_backed else PROTOCOL, "triggers": [str(x) for x in t.triggers],
             "messages": t.started_by + t.joined, "jobs": t.jobs, "draft": t.draft, "cancelled": t.cancelled}
         if ev:
             rec.update(meta=ev.meta, stderr=t.detail, error=str(t.error) if t.error else None,
@@ -1056,6 +1141,7 @@ class _Change:
             if a.switch:
                 w = a.switch
                 used |= {w.handover_request, w.handover_message, w.first_message, *w.unfinished}
+        used |= {mid for r in s.reviews.values() for mid in (r.dispatch_id, r.critic_message)}
         used |= {d.apply_message for d in s.discussions.values()} | {w.asked for w in s.watch.values()}
         ids = {t.id for t in turns}
         closed = [m for m in s.messages.values() if m.id not in used and m.turn not in ids and not m.open
@@ -1065,7 +1151,8 @@ class _Change:
         for m in closed[:-KEEP_MESSAGES]:
             del s.messages[m.id]
             out.append(("ledger", to_dict(m)))
-        for g in self._oldest([g for g in s.gates.values() if not g.is_open and not (
+        for g in self._oldest([g for g in s.gates.values() if not g.is_open and not any(
+                g.id in d.question_ids for d in s.discussions.values()) and not (
                 g.is_answer_gate and g.answer and not g.sent_in and not g.withdrawn)], KEEP_GATES):
             del s.gates[g.id]
             out.append(("archive", {"gate": to_dict(g)}))
@@ -1098,7 +1185,7 @@ class Store:
                  read_board: Optional[Callable[..., GoldenBoard]] = None, readonly: bool = False):
         self.run_dir, self.clock, self.readonly = Path(run_dir), clock, readonly
         self.parse = parse or (lambda text, role: Reply(text=text, untagged=text))
-        self.read_checklist, self.read_board = read_checklist, read_board
+        self.read_checklist, self.read_board = read_checklist, read_board or golden.read_board
         self.system_prompts: Dict[str, str] = {}  # by agent, for the turn files; the engine fills it
         self.old_messages: Set[str] = set()  # ids in the ledger
         self.old_gates: Set[str] = set()
@@ -1117,6 +1204,12 @@ class Store:
         try:
             self.state = self._load()
             self._load_archives()
+            if self.state.snap.file_backed:
+                from .labels import parse_native
+                self.parse = parse_native
+            if self.state.snap.file_backed and not readonly:
+                self._init_boards()
+                self.state.snap = self._sync_files(self.state.snap)
         except BaseException:
             self._release()
             raise
@@ -1136,6 +1229,13 @@ class Store:
             raise StoreError(f"{run} has a record already")
         rounds = [int(m.group(1)) for m in (re.match(r"r(\d+)$", p.name) for p in (run / "rounds").glob("r*")) if m]
         st = State(snap=replace(_take(snap), checklist=Checklist()), round=max(rounds, default=0) + 1)
+        st.v2_migrated = True
+        # The legacy engine explicitly supplies its XML checklist reader. Native
+        # tool runs and migrated snapshots use the file-backed stage protocol.
+        if not snap.run.side_chat and not kw.get("read_checklist"):
+            st.snap.file_backed = True
+        if st.snap.file_backed:
+            st.snap.work_board.flow_revision = B.flow_revision(st.snap.work_board.items.values())
         st.seq = max((m.seq for m in st.snap.messages.values()), default=0)
         st.turn_counts = dict(old.get("turn_counts") or {})
         st.session_costs = dict(old.get("session_costs") or {})
@@ -1232,6 +1332,28 @@ class Store:
         a = s.agents.get(m.recipient)
         if a is None or not a.is_open or not m.sendable or set(a.holds) - set(m.bypass):
             return False
+        if s.file_backed:
+            if s.paused or a.compact_pending or m.batch_until > self.clock.now() or m.classify_until > self.clock.now():
+                return False
+            if m.review and any(r.worker == a.id and r.dispatch_id != m.id and not r.critic_message
+                                and s.messages[r.dispatch_id].seq < m.seq for r in s.reviews.values()):
+                return False
+            if m.review_id and a.role == Role.CRITIC and any(
+                    r.critic == a.id and r.critic_message and r.critic_message != m.id
+                    and s.messages[r.critic_message].seq < m.seq for r in s.reviews.values()):
+                return False
+        if m.target_session_key and m.target_session_key != a.session_key:
+            return False
+        if m.target_session_id and (not a.session or a.session.session_id != m.target_session_id):
+            return False
+        if s.file_backed and discussion.serialized(s, a.id):
+            turn = s.turns.get(a.id)
+            if turn and turn.status == TurnStatus.RUNNING:
+                return False
+            if any(x.id != m.id and x.recipient == a.id and not x.drop and
+                   ((x.open and (x.sent_at or x.delivered_at)) or (x.sendable and x.seq < m.seq))
+                   for x in s.messages.values()):
+                return False
         # Without echoed IDs, only one input may be waiting inside the CLI. The next
         # TurnStarted consumes exactly that input, even after a controller reconnect.
         if a.caps.single_pending and a.proc and any(
@@ -1276,13 +1398,188 @@ class Store:
 
     # -------------------------------------------------------------------------- what the engine writes
 
+    # Native controller tools. A board and its rubric history live in the same
+    # atomic .orch/runs/<project>/<run>/state.json as their notifications.
+    def upsert_assignment(self, assignment_id="", **patch) -> C.WorkItem:
+        with self._mutex, self._change() as c:
+            if patch.get("milestone_id"):
+                snap = self._sync_files(c.s)
+                if patch["milestone_id"] not in {m.id for m in snap.milestones}:
+                    raise ValueError("Choose an existing milestone_id or omit it")
+            c.s.assignment_updates += 1
+            old = c.s.work_board
+            c.s.work_board = B.upsert_assignment(old, assignment_id, now=c.now, **patch)
+            key = assignment_id or next(k for k in c.s.work_board.items if k not in old.items)
+            return copy.deepcopy(c.s.work_board.items[key])
+
+    def update_flow(self, ids, dependencies, base) -> C.WorkBoard:
+        with self._mutex, self._change() as c:
+            c.s.assignment_updates += 1
+            c.s.work_board = B.update_flow(c.s.work_board, ids, dependencies, base)
+            return copy.deepcopy(c.s.work_board)
+
+    def move_stage(self, source, target, mode, base) -> C.WorkBoard:
+        with self._mutex:
+            board = self.state.snap.work_board
+            edges = B.flow_dependencies(board.items.values())
+            ids, after = B.move_stage(list(board.items), edges, source, target, mode)
+            return self.update_flow(ids, after, base)
+
+    @staticmethod
+    def _rubric(c, assignment_id):
+        card = c.s.work_board.items.get(assignment_id)
+        if not card:
+            raise ValueError("Choose an existing assignment_id")
+        rid = card.rubric_id or f"rubric-{assignment_id}"
+        return c.s.rubrics.get(rid, C.MindMapRubric(rid, assignment_id))
+
+    @staticmethod
+    def _save_rubric(c, rubric, event):
+        card = c.s.work_board.items[rubric.assignment_id]
+        c.s.work_board = replace(c.s.work_board, items={**c.s.work_board.items,
+                                 card.id: replace(card, rubric_id=rubric.id, updated=c.now)})
+        c.s.rubrics = {**c.s.rubrics, rubric.id: rubric}
+        v = rubric.versions[-1]
+        recipient = USER if event in ("proposed", "night") else c.s.manager.id
+        label = {"proposed": "awaiting approval", "night": "activated in Night Mode",
+                 "approved": "approved by user", "edited": "edited by user"}[event]
+        body = f"{card.id} rubric v{v.rubric_version} {label}. {v.reason} {json.dumps(to_dict(v.diff))}"
+        if recipient != USER:
+            # The manager must see what was approved, including user changes
+            # to a pending proposal. Node IDs alone do not communicate edits.
+            body += "\n" + json.dumps({k: {"text": n.text, "parent": n.parent, "order": n.order}
+                                      for k, n in v.nodes.items()}, ensure_ascii=False)
+        mid = f"{rubric.id}-{v.rubric_version}-{event}"
+        c.actions([Send(Message(C.new_id("rubric", C.EngineEvent(uid=mid)), C.ORCH, recipient, body, urgent=True))])
+        return copy.deepcopy(v)
+
+    def propose_rubric(self, assignment_id, markdown, reason="", *, author=None, base=None) -> C.RubricVersion:
+        with self._mutex, self._change() as c:
+            rubric = self._rubric(c, assignment_id)
+            manager = c.s.manager
+            if not manager or author not in (None, manager.id, USER):
+                raise ValueError("Only the manager or user can edit a rubric")
+            night = c.s.night and author != USER
+            updated = B.propose_rubric(rubric, markdown, reason, author=author or manager.id,
+                                       night=night, now=c.now, base=base)
+            return self._save_rubric(c, updated, "edited" if author == USER else "night" if night else "proposed")
+
+    def approve_rubric(self, assignment_id, version, *, actor=USER) -> C.RubricVersion:
+        with self._mutex, self._change() as c:
+            if actor != USER or not c.s.manager:
+                raise ValueError("User approval required")
+            rubric = B.approve_rubric(self._rubric(c, assignment_id), version, c.now)
+            return self._save_rubric(c, rubric, "approved")
+
+    def record_verdict(self, assignment_id, rubric_version, node_id, verdict, critic, detail=""):
+        with self._mutex, self._change() as c:
+            rubric = self._rubric(c, assignment_id)
+            if critic not in c.s.agents or c.s.agents[critic].role != Role.CRITIC:
+                raise ValueError("Choose a critic")
+            if type(rubric_version) is not int or not 1 <= rubric_version <= len(rubric.versions):
+                raise ValueError("Specify the reviewed rubric_version")
+            v = rubric.versions[rubric_version - 1]
+            if not v.approved_by or node_id not in v.nodes or verdict not in ("PASS", "FAIL", "UNVERIFIED"):
+                raise ValueError("Give PASS, FAIL or UNVERIFIED for a node in an approved version")
+            result = C.RubricVerdict(rubric_version, node_id, verdict, critic, c.now, detail)
+            updated = replace(rubric, verdicts=rubric.verdicts + [result])
+            c.s.rubrics = {**c.s.rubrics, rubric.id: updated}
+
+    def ask(self, agent, question, options=None, *, gate_id=None) -> Gate:
+        """Pass the stable tool-call ID as gate_id to deduplicate retries."""
+        with self._mutex, self._change() as c:
+            gid = uuid.uuid4().hex if gate_id is None else gate_id
+            if not isinstance(gid, str):
+                raise ValueError("Question ID must be text")
+            existing = c.s.gates.get(gid)
+            if (existing and existing.agent == agent and existing.answerer and isinstance(question, str)
+                    and existing.text == question.strip() and (options is None or isinstance(options, (list, tuple)))
+                    and all(isinstance(o, str) for o in options or ())
+                    and existing.options == [o.strip() for o in options or ()]):
+                return copy.deepcopy(existing)
+            if gid in self.old_gates:
+                raise ValueError("Question already archived")
+            c.actions(gates.ask(replace(c.s, now=c.now), agent, question, options, gate_id=gid))
+            return copy.deepcopy(c.s.gates[gid])
+
+    def answer_question(self, gate_id, actor, text="", option=None, *, skills=()) -> Message:
+        with self._mutex, self._change() as c:
+            actions = gates.answer_question(replace(c.s, now=c.now), gate_id, actor, text, option)
+            for action in actions:
+                if isinstance(action, Send):
+                    action.message.skills = list(skills)
+            c.actions(actions)
+            return copy.deepcopy(c.s.messages[c.s.gates[gate_id].sent_in])
+
+    def discuss(self, gate_id):
+        with self._mutex, self._change() as c:
+            c.actions(gates.discuss(c.s, gate_id))
+
+    def send_message(self, message: Message) -> str:
+        """Check the originating turn before recording any dispatch, intent or draft."""
+        with self._mutex:
+            snap = self.state.snap
+            if not snap.manager or message.sender != snap.manager.id:
+                raise ValueError("Only the manager can dispatch")
+            block = discussion.dispatch_block(snap, message.sender, message.recipient)
+            if block:
+                return block
+            if message.recipient not in snap.agents or not snap.agents[message.recipient].is_open:
+                raise ValueError("Choose an open recipient")
+            if message.review and (not snap.settings.delegated_review or not message.critic_instructions.strip()):
+                raise ValueError("Enable delegated review and provide critic_instructions")
+            with self._change() as c:
+                c.actions([Send(_take(message))])
+            return "sent"
+
+    def resolve_ack(self, mid: str, suppress: bool) -> None:
+        """Settle a launch check once. A late classifier can never retract a report."""
+        with self._mutex, self._change() as c:
+            m = c.message(mid)
+            if not m or not m.classify_until or not m.sendable:
+                return
+            if suppress and c.now < m.classify_until:
+                c.actions([Drop(mid, DropReason.SILENT)])
+            else:
+                c.actions([C.FlushBatch()])
+            m.classify_until = 0.0
+
+    def confirm_job_stop(self, job_id: str) -> None:
+        with self._mutex, self._change() as c:
+            job = c.job(job_id)
+            if job:
+                job.stopped_by_user = True
+
+    def reset_session(self, name: str) -> None:
+        with self._mutex, self._change() as c:
+            a = c.known(name)
+            a.archived_sessions.extend(a.sessions.values())
+            a.sessions = {}
+            a.session_key = a.choice.session_key
+            a.stream_epoch += 1
+            a.resume_idle = True
+            a.context_usage_pct = None
+            a.compact_pending, a.compact_request = False, ""
+
+    def set_summary(self, agent: str, turn_id: str, summary: C.Summary) -> bool:
+        """A late asynchronous result must never replace a newer turn's card."""
+        with self._mutex:
+            t = self.state.snap.turns.get(agent)
+            if not t or t.id != turn_id or not t.reply:
+                return False
+            with self._change() as c:
+                reply = replace(t.reply, split_summary=C.Summary(summary.phrase[:32], summary.sentence[:160],
+                                                               summary.at or c.now))
+                c.s.turns[agent] = replace(t, reply=reply)
+            return True
+
     def configure(self, **kw: Any) -> None:
         """run, settings, catalog, night, orch_started; golden_path."""
         with self._mutex, self._change() as c:
             if "golden_path" in kw:
                 c.s.golden.path = kw.pop("golden_path")
             for k, v in kw.items():
-                if k not in ("run", "settings", "catalog", "night", "orch_started"):
+                if k not in ("run", "settings", "catalog", "night", "orch_started", "milestone_mode"):
                     raise StoreError(f"not the engine's: {k}")
                 setattr(c.s, k, [_take(x) for x in v] if isinstance(v, (list, tuple)) else
                         _take(v) if hasattr(v, "__dataclass_fields__") else v)
@@ -1304,6 +1601,8 @@ class Store:
             m = c.message(mid)
             if m and m.status == MessageStatus.WAITING:
                 m.sent_at, m.when_idle = 0.0, True
+                if m.delivery_target:
+                    m.delivery_target, m.receipt = "send_next", "fallback_next_turn"
 
     def interrupt_rejected(self, agent: str, turn_id: str) -> None:
         with self._mutex, self._change() as c:
@@ -1316,9 +1615,17 @@ class Store:
         with self._mutex, self._change() as c:
             a = c.known(agent)
             for k, v in kw.items():
-                if k not in ("caps", "choices", "display", "cwd", "fresh_session", "route_digest"):
+                if k == "tier":
+                    v = C.WorkerTier(v)
+                if k not in ("caps", "choices", "display", "cwd", "fresh_session", "route_digest",
+                             "tier", "compact_pending", "context_usage_pct", "compact_request",
+                             "skills", "unresolved_skills", "skills_dirty", "pending_backups"):
                     raise StoreError(f"not the engine's: {k}")
-                setattr(a, k, [_take(x) for x in v] if k == "choices" else _take(v) if k == "caps" else v)
+                if k == "skills" and list(v) != a.skills:
+                    a.skills_dirty = True
+                if k in ("choices", "pending_backups") and v is not None:
+                    v = [_take(x) for x in v]
+                setattr(a, k, _take(v) if k == "caps" else copy.deepcopy(v))
 
     def set_proc(self, agent: str, proc: Optional[ProcRef]) -> None:
         """The CLI Adapter.start() opened (or None). Another process than before: messages it had are in doubt. A
@@ -1340,12 +1647,46 @@ class Store:
         """The state now, with the checklist and the golden board as they are on disk. Never changes afterwards; the
         records are the store's own, so nobody may change them either."""
         s = self.state.snap
-        ms, checklist, golden = s.milestone, Checklist(), s.golden
-        if ms and ms.checklist_path and self.read_checklist:
+        s = self._sync_files(s)
+        ms, checklist = s.milestone, Checklist()
+        if not s.file_backed and ms and ms.checklist_path and self.read_checklist:
             checklist = self.read_checklist(ms.checklist_path, self._text(ms.checklist_path))
-        if golden.path and self.read_board:
-            golden = self.read_board(golden.path, self._text(golden.path), golden)
-        return replace(s, now=self.clock.now(), checklist=checklist, golden=golden)
+        return replace(s, now=self.clock.now(), checklist=checklist)
+
+    def _init_boards(self):
+        s = self.state.snap
+        initial = {"task-board.md": golden.initial_tasks(s.work_board.items.values()),
+                   "milestones.md": milestones.render_milestones(s.milestones)}
+        for name, body in initial.items():
+            try:
+                with (self.run_dir / name).open("x", encoding="utf-8") as out:
+                    out.write(body)
+            except FileExistsError:
+                pass  # never overwrite a manager or user edit, even on migration retry
+
+    def _sync_files(self, s):
+        if s.golden.path:
+            s = replace(s, golden=self.read_board(s.golden.path, self._text(s.golden.path), s.golden))
+        if not s.file_backed:
+            return s
+        path = self.run_dir / "task-board.md"
+        try:
+            s = replace(s, task_board=golden.read_task_board(str(path), path.read_bytes()))
+        except (OSError, UnicodeError):
+            s = replace(s, task_board=GoldenBoard(str(path)))
+        try:
+            raw = (self.run_dir / "milestones.md").read_bytes()
+        except FileNotFoundError:
+            return replace(s, milestones_error="Missing milestones.md") if s.milestones_digest else s
+        except OSError as exc:
+            return replace(s, milestones_error=str(exc))
+        return milestones.sync_milestones(s, raw, self.clock.now())
+
+    def sync_boards(self):
+        """Commit the current file projections, also available live via snapshot()."""
+        with self._mutex, self._change():
+            pass
+        return self.snapshot()
 
     def _text(self, path: str) -> Optional[str]:
         try:
@@ -1428,6 +1769,7 @@ class Store:
         c = _Change(self, self.clock.now())
         yield c
         c.status()
+        c.s.rev += 1
         if c.save:
             self._archive(c.leaving())
             for rec in c.files:
@@ -1439,7 +1781,11 @@ class Store:
         self.state = c.st
 
     def _write(self, st: State) -> None:
-        _write(self.run_dir, _dump(st, self._status, self.clock.now()))
+        synced = self._sync_files(st.snap)
+        if (synced.task_board.digest, synced.golden.digest) != (st.snap.task_board.digest, st.snap.golden.digest):
+            synced = replace(synced, assignment_updates=0)
+        _write(self.run_dir, _dump(replace(st, snap=synced), self._status, self.clock.now()))
+        st.snap = synced
         self._saved_at = self.clock.now()
 
     def _write_turn(self, rec: Dict[str, Any]) -> None:
@@ -1622,7 +1968,11 @@ def _read_json(path: Path) -> Optional[Dict[str, Any]]:
 
 def _read_state(path: Path) -> Optional[State]:
     """None: missing, torn, or not of this runtime."""
-    d = (_read_json(path) or {}).get("runtime")
+    record = _read_json(path) or {}
+    version = record.get("runtime_version", 1)
+    if type(version) is not int or version not in (1, CONTRACT_VERSION):
+        raise StoreError(f"Unsupported runtime_version {version!r} in {path}")
+    d = record.get("runtime")
     if not isinstance(d, dict) or "snap" not in d:
         return None
     try:
@@ -1638,9 +1988,12 @@ def _read_state(path: Path) -> Optional[State]:
             pending = None
         st = from_dict(State, {**d, "intents": {}, "pending": None})
         st.intents, st.pending = intents, pending
-        return st
     except (ValueError, TypeError, KeyError, AttributeError):
         return None
+    if version == 1 and not st.v2_migrated:
+        from .migrate import migrate_v1_to_v2
+        return migrate_v1_to_v2(st, path.parent)
+    return st
 
 
 def _read_lines(path: Path) -> Iterator[Dict[str, Any]]:

@@ -60,7 +60,9 @@ def _reachable(snap: Snapshot, name: str) -> Optional[Agent]:
 def _rounds(snap: Snapshot, ev: Event, prior: Sequence[Action]) -> List[Action]:
     """SIL-5: each worker reply routing sends to the manager is one round; every multiple of the limit opens a gate."""
     dropped = {a.message_id for a in prior if isinstance(a, Drop)}
-    ids = [a.message.id for a in prior if type(a) is Send and a.message.key in _WORKER_REPLIES
+    ids = [a.message.id for a in prior if type(a) is Send
+           and (a.message.key in _WORKER_REPLIES or (snap.file_backed and a.message.trigger == Trigger.WORKER
+                                                    and not a.message.classify_until))
            and snap.manager is not None and a.message.recipient == snap.manager.id and a.message.id not in dropped]
     if not ids:
         return []
@@ -282,6 +284,8 @@ class _Timers:
                 marks[w.id] = replace(watch, asked=m.id, checked_at=self.now)
                 break
         self.out.actions += [SetWatch(w) for w in marks.values()]
+        if s.file_backed:
+            return  # v2 Flash summaries run independently of the health check
         if (not mon or not _free(s, mon) or under_way or any(w.asked for w in marks.values())
                 or any(m.open and m.recipient == mon.id for m in s.messages.values())):
             return
@@ -325,7 +329,7 @@ class _Timers:
 
     def silence(self) -> None:
         s, sil = self.snap, self.snap.silence
-        if s.paused or s.finished:
+        if s.paused or s.finished or (s.file_backed and not s.run.goal.strip()):
             return
         mgr = s.manager
         if sil.tries and self.work_restarted():

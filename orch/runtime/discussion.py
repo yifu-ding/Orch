@@ -1,12 +1,5 @@
-"""Discussion with the manager or the critic (docs/redesign.md DISC-1 to 6). Pure: `decide(snapshot, event, prior)`.
-
-While a discussion is open the agent talks only to the user: whatever it writes to others is blocked at once and
-dropped (DISC-1). Incoming messages are not touched: they enter its conversation at once (DISC-2). Applying sends one message,
-when the agent has no reply under way; the reply to it follows the normal rules (DISC-3). Ending drops the drafts and
-never incoming messages (DISC-4). Questions, pauses and decisions of a draft are ignored by their owners through
-`Snapshot.drafting` (assumption 4). A chat with a worker is no discussion (DISC-6).
-
-Text is never written here: the apply message carries a text key and the user's own words.
+"""Discussion turns share a session with independent background turns.
+The old draft and XML transitions remain solely for legacy controllers.
 """
 from __future__ import annotations
 
@@ -86,6 +79,13 @@ class _Module:
             why = Refusal.TERMINAL_OPEN
         if why:
             return [_refusal(ev, why)]
+        if snap.file_backed:
+            actions = [C.SetDiscussion(a.id, None)]
+            if isinstance(ev, C.DiscussionApply):
+                prompt = TextRef(K.DISCUSSION_APPLY, {"request": ev.text.strip(), "milestone_change": False})
+                actions.append(C.Send(C.Message(C.new_id(NAME, ev), C.USER, a.id, text=prompt,
+                                                trigger=C.Trigger.USER_CHAT, when_idle=True)))
+            return actions + [C.CommandReply(ev.id)]
         drops = [C.Drop(m.id, DropReason.DRAFT_ENDED) for m in _drafts(snap, a.id)]  # the new message replaces them
         if isinstance(ev, C.DiscussionEnd):
             return drops + [C.SetDiscussion(a.id, None, end_notice=ev.id if a.role == Role.MANAGER else ""),
@@ -138,6 +138,8 @@ class _Module:
         if a is None or a.role not in ROLES or t is None:
             return []
         out: List[C.Action] = []
+        if snap.file_backed:
+            return []
         if snap.drafting(a.id):
             # DISC-1, 5: what it wrote to others during the discussion is dropped at once
             dropped = {x.message_id for x in prior if isinstance(x, C.Drop)}
@@ -155,3 +157,20 @@ class _Module:
 
 def module() -> _Module:
     return _Module()
+
+
+def dispatch_block(snap: Snapshot, sender: str, recipient: str) -> str:
+    """Check send_message at invocation time, even if the user just clicked End."""
+    turn = snap.turns.get(sender)
+    if turn and turn.status == C.TurnStatus.RUNNING and turn.discussion_turn:
+        return f"not sent to {recipient}: discussion turn"
+    return ""
+
+
+def serialized(snap: Snapshot, agent: str) -> bool:
+    """Keep the queue serialized through the last discussion turn and any queued Apply."""
+    turn = snap.turns.get(agent)
+    return bool(agent in snap.discussions or
+                (turn and turn.status == C.TurnStatus.RUNNING and turn.discussion_turn) or
+                any(m.recipient == agent and m.open and (m.discussion_chat or m.key == K.DISCUSSION_APPLY)
+                    for m in snap.messages.values()))

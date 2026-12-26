@@ -13,8 +13,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Union
 
-from . import reminders
-from .contracts import (USER, AgentStatus, ErrorClass, FailCause, Health, Message, MilestoneStatus, Problem,
+from . import reminders, skills
+from .contracts import (USER, Trigger, AgentStatus, ErrorClass, FailCause, Health, Message, MilestoneStatus, Problem,
                         Refusal, Rendered, Role, Snapshot, SwitchReason, TextKey, TextRef)
 from .reminders import PROMPTS, given_to, writing_rules
 
@@ -365,6 +365,9 @@ def _detail(t: _Text) -> str:
 
 
 def _discussion_apply(t: _Text) -> str:
+    if t.snap.file_backed:
+        return ("Apply our agreement now. Use send_message for any fresh instructions."
+                + (t.fill("\n\n{request}") if t.get("request") else ""))
     if t.role == Role.CRITIC:
         out = "I am applying our discussion now. Summarize what we agreed in one plain-text reply for the person who assigned the review."
     else:
@@ -603,7 +606,7 @@ def render(snap: Snapshot, message: Message) -> Rendered:
     """The exact text of a message, with its reminder."""
     agent = snap.agents.get(message.recipient)
     given: Dict[str, str] = {}
-    text = message.body.strip()
+    text = message.body if snap.file_backed else message.body.strip()
     if message.text is not None:
         t = _Text(snap, message.text, message.recipient, message.body, given_to(agent) if agent else {})
         text = _compose(t)
@@ -613,6 +616,15 @@ def render(snap: Snapshot, message: Message) -> Rendered:
         return Rendered(f"{text}\n\n<system-reminder>\n{CRITIC_FILE_RULE}\n</system-reminder>", {"critic_file_rule": "1"})
     if agent is None or snap.run.side_chat:
         return Rendered(text)
+    if snap.file_backed:
+        if (agent.role == Role.MANAGER and message.trigger in (Trigger.WORKER, Trigger.CRITIC)
+                and not message.combined and not message.text):
+            text = f"From {snap.public_name(message.sender)}\n\n{text}"
+        lines, shown = reminders.native_lines(snap, message, random.Random(message.id))
+        given.update(shown)
+        if lines:
+            text += "\n\n<system-reminder>\n" + "\n".join(lines) + "\n</system-reminder>"
+        return Rendered(text, given)
     refs, shown = reminders.lines(snap, message, random.Random(message.id))
     given.update(shown)
     block = reminder(snap, agent.id, refs)
@@ -643,6 +655,22 @@ def system_prompt(snap: Snapshot, agent: str, backend: Optional[str] = None) -> 
     a = snap.agents[agent]
     if a.role == Role.FIXER:
         return _prompt("fixer.md", {}) + f"\nThe active run is at {snap.run.run_dir}.\n"
+    if snap.file_backed and a.role in (Role.MANAGER, Role.WORKER, Role.CRITIC, Role.MONITOR):
+        harness = backend or a.choice.backend
+        parts = [_prompt(f"v2/{a.role}.md", {})]
+        if a.role == Role.MANAGER:
+            parts.extend([f"Golden Board at {snap.golden.path or '.orch/golden.md'}. Run documents in {snap.run.run_dir}.",
+                          reminders.team_status(snap),
+                          skills.format_manager_skill_catalog(workspace=snap.run.workspace)])
+        elif a.role in (Role.WORKER, Role.CRITIC):
+            parts.append(_prompt("v2/common.md", {}))
+            if a.role == Role.WORKER:
+                parts.append(JOB_LINES.get(harness, ""))
+        if a.role != Role.MONITOR:
+            parts.append(project_writing(snap))
+        resolved = skills.resolve_skills_for_harness(a.skills, target_harness=harness, workspace=snap.run.workspace)
+        parts.append(skills.format_active_skills_prompt(resolved))
+        return "\n\n".join(p for p in parts if p)
     values = {"critic": _Text(snap, TextRef(K.REM_MESSAGE_CRITIC), agent).critic,
               "golden_board": f"The golden board (`{_relative(snap, snap.golden.path)}`)" if snap.golden.path
               else "The golden board",

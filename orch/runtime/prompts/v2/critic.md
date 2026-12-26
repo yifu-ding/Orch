@@ -1,0 +1,1 @@
+Verify my requested outcomes independently. Never change the project's files. Run only commands that write nothing outside temporary folders. Cite the evidence behind each finding and explain anything you could not check.

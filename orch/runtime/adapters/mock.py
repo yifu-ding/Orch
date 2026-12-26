@@ -28,7 +28,8 @@ from ..contracts import (AgentEvent, AgentSpec, Caps, Clock, ErrorClass, Job, Jo
                          JobState, ModelInfo, ModelReported, ProcRef, ProcessExited, Received, Said, SessionChange,
                          SessionChanged, SessionRef, Text, ToolEnd, ToolStart, TurnEnded, TurnStarted, TurnStatus,
                          USER)
-from .base import AdapterError, BaseAdapter, job_id
+from ..mcp_server import extract_spec_mcp
+from .base import AdapterError, BaseAdapter, describe_delivery_target, job_id
 
 ALL_CAPS = Caps(sends_while_writing=True, reconnects=True, job_record=True, wakes_itself=True, receipts=True,
                 shares_terminal=True, compacts=True, stops_jobs=True)
@@ -62,6 +63,7 @@ class Reply:
     detail: str = ""
     exit: Optional[int] = None  # the process dies instead of ending the turn
     model: str = ""  # reports this model
+    context_usage_pct: Optional[float] = None
 
 
 class MockCLI:
@@ -92,6 +94,11 @@ class MockCLI:
         self._refuse: List[ErrorClass] = []
         self._again = 0
         self._due: Optional[float] = None  # while something scheduled happens: its time
+        self._turn_token = ""
+        self._compact_queued = False
+        self.allow_interrupt = False
+        self.mounted_mcp: Dict[str, Any] = {}
+        self.system_prompt = ""
 
     # -------------------------------------------------- scripting
 
@@ -192,10 +199,18 @@ class MockCLI:
             self.said.append(Said(self.agent, ev.text, at))
         stream = ev.stream or f"{self.agent}-{self.pid}"
         self.log.append(replace(ev, at=ev.at or at, stream=stream, pos=str(len(self.log) + 1)))
-        if isinstance(ev, TurnEnded) and self.queue:
-            due, self._due = self._due, at
-            self._turn(self._reply(), (self.queue.pop(0),))
-            self._due = due
+        if isinstance(ev, TurnEnded):
+            self._turn_token = ""
+            if self._compact_queued:
+                self._compact_queued = False
+                self._record(
+                    SessionChanged(agent=self.agent, session_id=self.session_id, change=SessionChange.COMPACTED),
+                    at,
+                )
+            if self.queue:
+                due, self._due = self._due, at
+                self._turn(self._reply(), (self.queue.pop(0),))
+                self._due = due
 
     def _reply(self) -> Reply:
         return self.replies.popleft() if self.replies else self.default
@@ -203,7 +218,9 @@ class MockCLI:
     def _turn(self, r: Reply, ids: Tuple[str, ...]) -> None:
         self._busy, self._current = True, r
         t = r.start_after
-        self.emit(TurnStarted, t, message_ids=ids, cli_turn_id=str(self._n + 1) if self.caps.interrupts_turn else "")
+        tok = str(self._n + 1) if self.caps.interrupts_turn else ""
+        self._turn_token = tok
+        self.emit(TurnStarted, t, message_ids=ids, cli_turn_id=tok)
         if r.model:
             self.emit(ModelReported, t, model=r.model)
         for i, tool in enumerate(r.tools):
@@ -218,8 +235,9 @@ class MockCLI:
         elif r.ends:
             for i, _tool in enumerate(r.tools):
                 self.emit(ToolEnd, t, tool_id=f"t{i}")
+            meta = {"context_usage_pct": r.context_usage_pct} if r.context_usage_pct is not None else {}
             self.emit(TurnEnded, t, text="" if r.error else r.text, error=r.error, detail=r.detail,
-                      status=TurnStatus.ERROR if r.error else TurnStatus.OK, session_id=self.session_id)
+                      status=TurnStatus.ERROR if r.error else TurnStatus.OK, session_id=self.session_id, meta=meta)
 
     def _die(self, code: int, detail: str, asked: bool) -> None:
         if not self.alive:
@@ -242,6 +260,11 @@ class MockCLI:
             raise AdapterError("a CLI is already open for this agent", ErrorClass.OTHER)  # REC-8
         self._die(0, "", True)  # left by an earlier start
         self.starts.append((spec, session))
+        self.mounted_mcp = extract_spec_mcp(spec)
+        if self.mounted_mcp and not self.caps.interrupts_turn:
+            self.caps = replace(self.caps, interrupts_turn=True)
+            self.allow_interrupt = True
+        self.system_prompt = spec.system_prompt
         self.alive, self._busy, self._pending = True, False, []
         self.pid += 1
         change = SessionChange.NEW if session is None else (self._next_change or SessionChange.RESUMED)
@@ -257,19 +280,35 @@ class MockCLI:
         self.emit(SessionChanged, session_id=self.session_id, change=change, uid=f"start:{self.pid}")
         return proc
 
-    def _send(self, message_id: str, text: str) -> None:
+    def _interrupt(self, turn_id: str) -> bool:
+        self.flush()
+        if not (self.allow_interrupt and self.alive and self._open and self.caps.interrupts_turn
+                and turn_id and turn_id == self._turn_token):
+            return False
+        self._pending = [
+            p for p in self._pending
+            if not (isinstance(p[2], (Text, ToolStart, ToolEnd, TurnEnded)))
+        ]
+        self._record(
+            TurnEnded(self.agent, status=TurnStatus.STOPPED, session_id=self.session_id, meta={"interrupted": True}),
+            self._now(),
+        )
+        return True
+
+    def _send(self, message_id: str, text: str, *, delivery: str = "") -> None:
         self.flush()
         if not self.alive:
             raise AdapterError("the CLI is not running")
         if self._refuse:
             raise AdapterError("refused", self._refuse.pop(0))
-        if self._busy and not self.caps.sends_while_writing:
+        req = (delivery or "").strip().lower()
+        if self._busy and req != "send_next" and not self.caps.sends_while_writing:
             raise AdapterError("busy", ErrorClass.OTHER)
         self.sent.append((message_id, text))
         self.said.append(Said(USER, text, self.clock.now()))
         if self._busy:
             self.emit(Received, message_id=message_id)
-            if self._current.takes:
+            if req != "send_next" and self._current.takes:
                 self.emit(Received, message_id=message_id, taken=True)
             else:
                 self.queue.append(message_id)
@@ -295,6 +334,7 @@ class MockAdapter(BaseAdapter):
 
     def start(self, spec: AgentSpec, session: Optional[SessionRef]) -> ProcRef:
         proc = self.cli._start(spec, session)
+        self.caps = self.cli.caps
         if self.pos is None:
             self.pos = int(proc.read_pos)
         self.spec, self.proc, self.joined, self.cli.owner = spec, proc, True, self
@@ -308,10 +348,16 @@ class MockAdapter(BaseAdapter):
         self.cli.owner = self
         return True
 
-    def send(self, message_id: str, text: str) -> None:
+    def interrupt_turn(self, turn_id: str) -> bool:
+        return self.cli._interrupt(turn_id)
+
+    def send(self, message_id: str, text: str, *, delivery: str = "") -> None:
         if not self.joined:
             raise AdapterError("not connected", ErrorClass.OTHER)
-        self.cli._send(message_id, text)
+        self._delivery[message_id] = describe_delivery_target(
+            self.backend, self.caps, delivery, turn_running=self.cli._busy
+        )
+        self.cli._send(message_id, text, delivery=delivery)
 
     def arrived(self, message_id: str) -> Optional[bool]:
         self.cli.flush()
@@ -326,7 +372,12 @@ class MockAdapter(BaseAdapter):
             yield ev
         while self.pos < len(self.cli.log):
             self.pos += 1
-            yield self.cli.log[self.pos - 1]
+            ev = self.cli.log[self.pos - 1]
+            if isinstance(ev, TurnEnded) and isinstance(ev.meta.get("context_usage_pct"), (int, float)):
+                self.context_usage_pct = float(ev.meta["context_usage_pct"])
+            elif isinstance(ev, SessionChanged) and ev.change == SessionChange.COMPACTED:
+                self.context_usage_pct = None
+            yield ev
 
     def jobs(self) -> List[Job]:
         self.cli.flush()
@@ -349,9 +400,25 @@ class MockAdapter(BaseAdapter):
         self.cli._die(0, "", True)
 
     def compact(self) -> bool:
-        if not self.caps.compacts or not self.cli.alive:
+        self.cli.flush()
+        if not self.caps.compacts or not self.cli.alive or self.cli._busy:
             return False
+        self.context_usage_pct = None
         self.cli.emit(SessionChanged, session_id=self.cli.session_id, change=SessionChange.COMPACTED)
+        return True
+
+    def schedule_compact(self) -> str:
+        self.cli.flush()
+        if not self.caps.compacts or not self.cli.alive:
+            return ""
+        if not self.cli._busy:
+            return "started" if self.compact() else ""
+        self.cli._compact_queued = True
+        return "scheduled"
+
+    def reload_system_prompt(self, system_prompt: str) -> bool:
+        super().reload_system_prompt(system_prompt)
+        self.cli.system_prompt = system_prompt
         return True
 
     def terminal_command(self, spec: AgentSpec, session: SessionRef) -> List[str]:

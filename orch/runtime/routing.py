@@ -1,16 +1,13 @@
-"""Routing (LAB-1..6, MSG-7..10, GATE-2 holds, JOB-3 marking, WRK-8): where a finished reply and a chat go. Pure.
-
-It reads the parsed `Turn.reply` (labels.parse); it never parses. Replies of the monitor and auditor, and those that
-answer HANDOVER_WRITE, are not routed. What a reply holds back (a question) is held here and dropped by gates.
-
-Pairs (docs/pairs.md): the manager writes to every worker and critic; a worker's and a critic's replies go to the
-manager only. A critic never writes to a worker. A worker's report is cut at REPORT_LIMIT characters: the manager gets the
-start and the path of the whole reply.
-"""
+"""Native tool runs route whole reports. The legacy router remains for v1 checklist runs."""
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from typing import Any, List, Optional, Sequence, Tuple
+
+from ..templates import combined_review
+from . import contracts as C, skills, summarizer
+from .adapters.base import describe_delivery_target
 
 from .contracts import (
     Action, Agent, BrokenLabel, Chat, CriticTell, CommandReply, Decision, Drop, DropReason, Ending, Event, HoldReason, Hold, Lifecycle,
@@ -19,7 +16,7 @@ from .contracts import (
 
 NAME = "routing"
 _USER_WORDS = ("user", "you")
-REPORT_LIMIT = 1500  # characters of a worker's report that reach the manager
+REPORT_LIMIT = 1500  # v1 checklist compatibility only
 REVIEW_LIMIT = 4000  # of a critic's review
 
 
@@ -111,7 +108,11 @@ class _Out:
 
 def decide(snap: Snapshot, event: Event, prior: Sequence[Action] = ()) -> List[Action]:
     if isinstance(event, TurnEnded):
-        return _reply(snap, event)
+        return native_reply(snap, event) if snap.file_backed else _reply(snap, event)
+    if snap.file_backed and isinstance(event, C.OrchStarted) and snap.run.goal.strip() and snap.manager:
+        # No v1 plan-request gate. Do not repeat a goal on resume.
+        if not (snap.paused or snap.finished or snap.messages or snap.turns or snap.manager.sessions):
+            return [Send(Message(new_id(NAME, event), USER, snap.manager.id, snap.run.goal, trigger=Trigger.USER_CHAT))]
     if isinstance(event, Chat):
         return _chat(snap, event)
     if isinstance(event, SendToCritic):
@@ -271,6 +272,22 @@ def _chat(snap: Snapshot, cmd: Chat) -> List[Action]:
         return _refuse(cmd, Refusal.WRONG_ROLE)
     else:
         m = out.add(Send, out.message(USER, a.id, cmd.text.strip(), trigger=Trigger.USER_CHAT))
+        if snap.file_backed:
+            if cmd.delivery not in ("", "steer", "send_next"):
+                return [CommandReply(cmd.id, False, data={"why": "Choose steer or send_next"})]
+            try:
+                m.skills = checked_skills(snap, a, cmd.skills)
+            except ValueError as exc:
+                return [CommandReply(cmd.id, False, data={"why": str(exc)})]
+            m.urgent = True
+            active = a.status == C.AgentStatus.WRITING
+            target = describe_delivery_target(a.choice.backend, a.caps, cmd.delivery, turn_running=active)
+            steer = active and cmd.delivery == "steer" and target["delivery_target"] == "steer"
+            if steer and (C.HoldReason.TURN in a.holds or a.compact_pending or a.id in snap.discussions):
+                steer = False
+            m.delivery_target = "steer" if steer else "send_next"
+            m.when_idle = not steer
+            m.receipt = "unsupported_next_turn" if active and cmd.delivery == "steer" and not steer else "pending"
     out.actions.append(CommandReply(cmd.id, data={} if isinstance(cmd, CriticTell) else {"message_id": m.id}))
     return out.actions
 
@@ -290,3 +307,119 @@ class _Module:
 
 def module() -> _Module:
     return _Module()
+
+
+def checked_skills(snap, agent, refs):
+    if not isinstance(refs, (list, tuple)) or any(not isinstance(r, str) or not r.strip() for r in refs):
+        raise ValueError("skills must be an array of skill names")
+    _, errors = skills.validate_skill_refs(refs, target_harness=agent.choice.backend, workspace=snap.run.workspace)
+    if errors:
+        raise ValueError("Unresolved skills. " + " ".join(errors))
+    return list(dict.fromkeys(refs))
+
+
+def dispatch(snap, sender, message_id, to, body, skills=(), review=False, critic_instructions=""):
+    """Validate the native tool at the controller boundary. No assignment-to-rubric lookup."""
+    if not snap.manager or sender != snap.manager.id:
+        raise ValueError("This tool is unavailable")
+    target, _ = resolve(snap, sender, to) if isinstance(to, str) else (None, None)
+    a = snap.agents.get(target)
+    if not a or a.role not in (Role.WORKER, Role.CRITIC) or not a.is_open:
+        raise ValueError("Choose an open recipient from Team Status")
+    if not isinstance(body, str) or not body.strip():
+        raise ValueError("Provide a nonempty body")
+    if type(review) is not bool or not isinstance(critic_instructions, str):
+        raise ValueError("review must be boolean and critic_instructions must be text")
+    if review:
+        if not snap.settings.delegated_review:
+            raise ValueError("Enable Delegated Review first")
+        critic = snap.critic_of(target)
+        if a.role != Role.WORKER or a.worker_only or not critic or not critic.is_open or critic.detached:
+            raise ValueError("Choose a worker with an available paired critic")
+        if not critic_instructions.strip():
+            raise ValueError("Provide self-contained critic_instructions")
+    elif critic_instructions:
+        raise ValueError("Use review=true with critic_instructions")
+    turn = snap.turns.get(sender)
+    return Message(message_id, sender, target, body, trigger=Trigger.MANAGER,
+                   turn=turn.id if turn else "", skills=checked_skills(snap, a, skills),
+                   review=review, critic_instructions=critic_instructions, when_idle=True)
+
+
+def _review_for(snap, agent, turn):
+    # A separate direct assignment must never inherit another dispatch's pipeline.
+    inputs = [snap.messages[i] for i in turn.started_by + turn.joined if i in snap.messages]
+    for m in inputs:
+        if m.trigger == Trigger.MANAGER:
+            return snap.reviews.get(m.review_id or m.id)
+    for review in snap.reviews.values():
+        mid = review.critic_message or review.dispatch_id
+        if agent.id == (review.critic if review.critic_message else review.worker):
+            original = snap.messages.get(mid)
+            if original and original.taken_at:
+                return review
+    return None
+
+
+_NEGATED_FAILURE = re.compile(
+    r"\b(?:0|zero|no)\s+(?:tests?\s+)?(?:failed|failures?|errors?|blockers?)\b|"
+    r"\b(?:errors?|failed|failures?|blockers?)\s*[:=]\s*0\b|\b(?:not|no longer) blocked\b", re.I)
+_FAILURE = re.compile(r"\b(?:blocked|failures?|failed|fail|fatal|errors?|cannot continue|unable to proceed)\b|失败|出错|受阻", re.I)
+
+
+def native_reply(snap: Snapshot, ev: TurnEnded) -> List[Action]:
+    a, turn = snap.agents.get(ev.agent), snap.turns.get(ev.agent)
+    if not a or not turn or turn.cancelled or turn.status == TurnStatus.STOPPED or TextKey.HANDOVER_WRITE in turn.keys:
+        return []
+    if a.role not in (Role.WORKER, Role.CRITIC, Role.MANAGER, Role.FIXER):
+        return []
+    body = turn.text or turn.detail
+    failed = turn.status != TurnStatus.OK
+    if failed and not body:
+        body = str(turn.error or "Turn failed")
+    if not body.strip():
+        return []
+    out = _Out(ev)
+    if (a.role in (Role.MANAGER, Role.FIXER) or _user_chat_only(turn) or snap.run.side_chat or not snap.manager):
+        out.add(ToUser, out.message(a.id, USER, body, turn=turn.id))
+        return out.actions
+
+    manager = snap.manager.id
+    msg = out.message(a.id, manager, body, trigger=Trigger(a.role.value), turn=turn.id)
+    asked = any(g.agent == a.id and g.source_turn == turn.id and g.answerer for g in snap.gates.values())
+    open_question = any(g.agent == a.id and g.kind == C.GateKind.QUESTION for g in snap.open_gates())
+    review = _review_for(snap, a, turn)
+    # A negative verdict is review evidence, not a failed execution.
+    cues = _NEGATED_FAILURE.sub("", body)
+    issue = failed or (a.role == Role.WORKER and bool(_FAILURE.search(cues)))
+    candidate, decision = summarizer.is_step1_launch_ack_candidate(
+        cues, turn_started_job=bool(turn.started_jobs), called_ask=asked, turn_failed=issue)
+    if not a.is_open:
+        return [Send(msg), Drop(msg.id, DropReason.WORKER_CLOSED)]
+    verdict = (a.role == Role.CRITIC and not failed and not asked
+               and re.search(r"\b(?:PASS|FAIL|UNVERIFIED)\b", body))
+    if open_question or (decision.urgent and not verdict):
+        msg.urgent = True
+    elif candidate and a.role == Role.WORKER and snap.open_jobs(a.id):
+        # A durable deadline fails open after timeout, crash or restart.
+        msg.classify_until = snap.now + summarizer.MAX_LAUNCH_ACK_TIMEOUT_S
+    elif review and not snap.open_jobs(a.id):
+        if a.role == Role.WORKER:
+            critic = snap.agents.get(review.critic)
+            if not critic or not critic.is_open or critic.detached:
+                msg.urgent = True
+                msg.body += "\n\nPaired review unavailable."
+            else:
+                request = out.message(manager, critic.id, review.instructions, trigger=Trigger.MANAGER)
+                request.when_idle, request.review_id = True, review.dispatch_id
+                progress = replace(review, worker_response=body, critic_message=request.id)
+                return [Send(msg), Drop(msg.id, DropReason.SILENT), C.ReviewProgress(progress), Send(request)]
+        elif review.critic_message:
+            msg.body = combined_review(review.worker, review.worker_response, a.id, body)
+            msg.combined = True
+            out.actions.append(C.ReviewProgress(review, complete=True))
+    if not msg.urgent and not msg.classify_until:
+        pending = [m.batch_until for m in snap.messages.values() if m.open and m.batch_until > snap.now]
+        msg.batch_until = min(pending, default=snap.now + snap.settings.batch_window_s)
+    out.add(Send, msg)
+    return out.actions

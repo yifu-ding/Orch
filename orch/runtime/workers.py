@@ -65,7 +65,7 @@ def critic_for(snap: Snapshot, worker: Agent, like: Optional[Agent] = None) -> O
     cid = f"critic-{worker.id}"
     cdisplay = _critic_display(worker.display or worker.id)
     return Agent(cid, Role.CRITIC, cdisplay, base.cwd, base.fresh_session, worker.lifecycle, choice=base.choice,
-                 choices=list(base.choices) or [base.choice])
+                 choices=list(base.choices) or [base.choice], skills=list(base.skills))
 
 
 def _pair_up(snap: Snapshot, prior: Sequence[Action]) -> List[Action]:
@@ -125,7 +125,7 @@ def _add(snap: Snapshot, cmd: WorkerAdd, models: Optional[Dict[str, Any]] = None
             return _refuse(cmd, Refusal.UNKNOWN)
         choices = [picked] + choices[1:]   # its own main model; the backups of `like` stay
     agent = Agent(wid, cmd.role, display, like.cwd, like.fresh_session if cmd.role == Role.WORKER else "never", Lifecycle.OPEN, choice=choices[0],
-                  choices=list(choices), worker_only=cmd.worker_only)
+                  choices=list(choices), worker_only=cmd.worker_only, tier=cmd.tier, skills=list(like.skills))
     acts: List[Action] = [AddWorker(agent, like.id)]
     if picked is not None:
         acts.append(SaveChoice(wid, picked))   # its agent.yaml names the chosen model

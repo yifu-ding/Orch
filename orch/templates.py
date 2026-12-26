@@ -63,3 +63,9 @@ DEFAULT_TEMPLATES: Dict[str, str] = {
     # the auditor: the digest of the last stretch of rounds; its system prompt says what to do with it
     "audit_request": "Audit of rounds {{lo}}–{{hi}} (run {{run}}). At most {{points}} points.\n\n{{digest}}",
 }
+
+
+def combined_review(worker: str, response: str, critic: str, review: str) -> str:
+    """Keep each report verbatim, including code fences and trailing caveats."""
+    return (f"=== Worker Response ({worker}) ===\n{response}\n\n"
+            f"=== Critic Review ({critic}) ===\n{review}")

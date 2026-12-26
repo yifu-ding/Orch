@@ -36,7 +36,8 @@ from ..contracts import (USER, AgentEvent, AgentSpec, Caps, Clock, ErrorClass, J
                          JobState, ModelInfo, ModelReported, ProcRef, ProcessExited, Received, Said, SessionChange,
                          SessionChanged, SessionRef, Text, ToolEnd, ToolStart, TurnEnded, TurnStarted, TurnStatus,
                          redact)
-from .base import AdapterError, ProcessNotRunning, BaseAdapter, classify_error, job_id, running_process_start
+from ..mcp_server import build_client_config, extract_spec_mcp
+from .base import AdapterError, ProcessNotRunning, BaseAdapter, classify_error, describe_delivery_target, job_id, running_process_start
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _TAIL = 2000  # bytes of stderr kept for a failure's detail
@@ -165,10 +166,60 @@ class AgyAdapter(BaseAdapter):
         self.tr_off = 0  # bytes of the transcript read so far
         self.tr_since = 0.0  # transcript steps from before this process are not its jobs
         self.exe = "agy"
+        self.hook_root: Optional[Path] = None
+        self._receipt_off = 0
+        self._claimed_emitted: Set[str] = set()
+        self._send_next_queue: List[Tuple[str, str]] = []
+
+    @staticmethod
+    def _write_private_json(path: Path, payload: Dict[str, Any]) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(f".tmp.{os.getpid()}")
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        os.replace(tmp, path)
+
+    def _mount_orch_plugin(self, hook_root: Path, spec: AgentSpec) -> None:
+        mcp = extract_spec_mcp(spec)
+        if not mcp:
+            return
+        plugin_dir = hook_root / ".agents" / "plugins" / "orch"
+        plugin_dir.mkdir(parents=True, exist_ok=True)
+        plugin_json = mcp.get("plugin_json")
+        if not isinstance(plugin_json, dict):
+            plugin_json = {"name": "orch", "description": "Orch runtime coordination tools"}
+        mcp_cfg = mcp.get("mcp_config_json")
+        if not isinstance(mcp_cfg, dict):
+            if mcp.get("url") and mcp.get("token"):
+                mcp_cfg = build_client_config(
+                    backend="agy",
+                    url=str(mcp["url"]),
+                    token=str(mcp["token"]),
+                    run_dir=spec.run_dir,
+                    agent=spec.agent,
+                )["mcp_config_json"]
+            else:
+                mcp_cfg = {
+                    "mcpServers": {
+                        "orch": {
+                            "command": mcp["command"],
+                            "args": list(mcp.get("args") or ()),
+                            "env": dict(mcp.get("env") or {}),
+                        }
+                    }
+                }
+        self._write_private_json(plugin_dir / "plugin.json", plugin_json)
+        self._write_private_json(plugin_dir / "mcp_config.json", mcp_cfg)
 
     # ------------------------------------------------------------------ process
 
     def start(self, spec: AgentSpec, session: Optional[SessionRef]) -> ProcRef:
+        self.spec = spec
         d = os.path.join(spec.run_dir, "cli", spec.agent)
         os.makedirs(d, exist_ok=True)
         pid, lstart = self._read_pid(d)
@@ -181,12 +232,16 @@ class AgyAdapter(BaseAdapter):
         out_path, err_path = os.path.join(d, name + ".jsonl"), os.path.join(d, name + ".err")
         choice = spec.choice
         self.exe = str(choice.options.get("executable") or "agy")
-        # Only this CLI loads the hook. The stream-specific directory also isolates resumed processes.
+        # Only this CLI loads the hook & Orch MCP plugin. The stream-specific directory also isolates resumed processes.
         hook_root = Path(out_path).resolve().with_suffix(".insert")
         hooks = hook_root / ".agents" / "hooks.json"
         hooks.parent.mkdir(parents=True)
-        command = shlex.join([sys.executable, str(Path(__file__).with_name("agy_insert.py").resolve()), str(hook_root)])
+        command = shlex.join([os.path.abspath(sys.executable), str(Path(__file__).with_name("agy_insert.py").resolve()), str(hook_root)])
         hooks.write_text(json.dumps({"orch-insert": {"PreInvocation": [{"type": "command", "command": command}]}}))
+        self._mount_orch_plugin(hook_root, spec)
+        self.hook_root = hook_root
+        self._receipt_off = 0
+        self._claimed_emitted = set()
         self.caps = replace(type(self).caps, inserts_while_writing=True)
         cmd = [self.exe] + self._args(choice, session) + ["--add-dir", str(hook_root)]
         env = {**os.environ, **(choice.env or {})}
@@ -221,7 +276,11 @@ class AgyAdapter(BaseAdapter):
         self.agent = os.path.basename(d)  # run_dir/cli/<agent>/in.fifo
         self.joined, self.popen, self.pid, self.lstart = True, None, proc.pid, lstart
         self.out_path, self.stream, self.err_path = proc.output_file, proc.stream, proc.output_file[:-6] + ".err"
-        hooks = Path(self.out_path).with_suffix(".insert") / ".agents" / "hooks.json"
+        hr = Path(self.out_path).with_suffix(".insert")
+        hooks = hr / ".agents" / "hooks.json"
+        self.hook_root = hr if hr.is_dir() else None
+        self._receipt_off = 0
+        self._claimed_emitted = set()
         self.caps = replace(type(self).caps, inserts_while_writing=hooks.is_file())
         self.off = int(proc.read_pos or 0)
         self.stopping, self.exited, self.turn_open, self.compacting, self.want = False, False, False, False, ""
@@ -300,18 +359,163 @@ class AgyAdapter(BaseAdapter):
             return False
         return sent == hashlib.sha256(self.system.encode()).hexdigest()
 
-    def send(self, message_id: str, text: str) -> None:
+    def reload_system_prompt(self, system_prompt: str) -> bool:
+        """Dynamically reload active-skill instructions on AGY via plugin `rules/AGENTS.md` without restart (`SC-8`)."""
+        self.system = system_prompt
+        if self.spec is not None:
+            self.spec.system_prompt = system_prompt
+        if self.need_system:
+            return True
+        hr = self.hook_root or (Path(self.out_path).with_suffix(".insert") if self.out_path else None)
+        if hr is not None and hr.is_dir():
+            plugin_dir = hr / ".agents" / "plugins" / "orch"
+            rules_dir = plugin_dir / "rules"
+            rules_dir.mkdir(parents=True, exist_ok=True)
+            if not (plugin_dir / "plugin.json").is_file():
+                self._write_private_json(plugin_dir / "plugin.json", {"name": "orch"})
+            (rules_dir / "AGENTS.md").write_text(system_prompt or "", encoding="utf-8")
+            (hr / "AGENTS.md").write_text(system_prompt or "", encoding="utf-8")
+        return True
+
+    def reset_session(self) -> bool:
+        self._compact_queued = False
+        self._send_next_queue.clear()
+        self.context_usage_pct = None
+        if self.hook_root and (self.hook_root / "steer-queue.json").is_file():
+            self._write_private_json(self.hook_root / "steer-queue.json", {"items": []})
+        self.stop()
+        return True
+
+    def _enqueue_steer_file(self, message_id: str, text: str) -> None:
+        hr = self.hook_root or (Path(self.out_path).with_suffix(".insert") if self.out_path else None)
+        if hr is None:
+            raise AdapterError("AGY insert hook directory is not initialized", ErrorClass.OTHER)
+        q_path = hr / "steer-queue.json"
+        try:
+            current = json.loads(q_path.read_text(encoding="utf-8")) if q_path.is_file() else {}
+        except (OSError, ValueError):
+            current = {}
+        items = list(current.get("items") or []) if isinstance(current.get("items"), list) else []
+        if not any(isinstance(r, dict) and r.get("id") == message_id for r in items):
+            items.append({"id": message_id, "text": text, "pid": self.pid, "at": self.clock.now()})
+        self._write_private_json(q_path, {"items": items})
+
+    def _poll_steer_receipts(self) -> List[AgentEvent]:
+        hr = self.hook_root or (Path(self.out_path).with_suffix(".insert") if self.out_path else None)
+        if hr is None:
+            return []
+        r_path = hr / "steer-receipts.jsonl"
+        try:
+            with open(r_path, "rb") as f:
+                f.seek(self._receipt_off)
+                data = f.read()
+        except OSError:
+            return []
+        nl = data.rfind(b"\n")
+        if nl < 0:
+            return []
+        data = data[: nl + 1]
+        self._receipt_off += len(data)
+        out: List[AgentEvent] = []
+        now = self.clock.now()
+        for raw in data.splitlines():
+            try:
+                rec = json.loads(raw.decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            mid = str((rec or {}).get("id") or "").strip() if isinstance(rec, dict) else ""
+            if not mid or mid in self._claimed_emitted:
+                continue
+            self._claimed_emitted.add(mid)
+            self.taken.add(mid)
+            self._delivery[mid] = {
+                "delivery_target": "steer",
+                "receipt": "claimed_mid_turn",
+                "label": "Steered into current turn",
+            }
+            out.append(Received(agent=self.agent, at=now, stream=self.stream, pos="",
+                                uid=f"steer-claim:{mid}", message_id=mid, taken=True))
+        return out
+
+    def _after_turn_or_compact(self) -> None:
+        hr = self.hook_root or (Path(self.out_path).with_suffix(".insert") if self.out_path else None)
+        if hr is not None and (hr / "steer-queue.json").is_file():
+            q_path = hr / "steer-queue.json"
+            try:
+                current = json.loads(q_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                current = {}
+            items = list(current.get("items") or []) if isinstance(current.get("items"), list) else []
+            if items:
+                self._write_private_json(q_path, {"items": []})
+                fallbacks: List[Tuple[str, str]] = []
+                for row in items:
+                    if not isinstance(row, dict):
+                        continue
+                    mid = str(row.get("id") or "").strip()
+                    text = str(row.get("text") or "")
+                    if not mid or not text or mid in self._claimed_emitted:
+                        continue
+                    claim = hr / f"claim-{mid}"
+                    try:
+                        with claim.open("x") as f:
+                            f.write("fallback")
+                        claimed_fallback = True
+                    except FileExistsError:
+                        claimed_fallback = False
+                    except OSError:
+                        claimed_fallback = True
+                    if claimed_fallback:
+                        self._delivery[mid] = {
+                            "delivery_target": "send_next",
+                            "receipt": "fallback_next_turn",
+                            "label": "Waiting for next user turn",
+                        }
+                        fallbacks.append((mid, text))
+                if fallbacks:
+                    self._send_next_queue = fallbacks + self._send_next_queue
+
+        if not self.joined or self.fifo_in is None or not self._alive_now():
+            return
+        if self._compact_queued and not self.compacting and not self.turn_open and not self.queue:
+            self._compact_queued = False
+            if self.compact():
+                return
+        if not self.compacting and not self.turn_open and not self.queue and self._send_next_queue:
+            next_mid, next_text = self._send_next_queue.pop(0)
+            self._dispatch_input(next_mid, next_text)
+            self._delivery[next_mid] = {
+                "delivery_target": "send_next",
+                "receipt": "sent",
+                "label": "Delivered on next user turn",
+            }
+
+    def _dispatch_input(self, message_id: str, text: str) -> None:
         if self.need_system:  # no system-prompt flag: it goes in front of the first message
             text = f"<system_instructions>\n{self.system}\n</system_instructions>\n\n{text}"
         self._write(text)
         if self.need_system:
             self.need_system = False
-            # The FIFO accepted the message. A missing or incomplete receipt only repeats instructions on reconnect.
             try:
                 Path(self.out_path).with_suffix(".system.sha256").write_text(hashlib.sha256(self.system.encode()).hexdigest())
             except OSError as exc:
                 logging.getLogger(__name__).warning("Could not record the AGY prompt for %s: %s", self.agent, exc)
         self.queue.append(message_id)
+
+    def send(self, message_id: str, text: str, *, delivery: str = "") -> None:
+        req = (delivery or "").strip().lower()
+        if req not in ("", "steer", "send_next"):
+            raise AdapterError(f"unsupported delivery mode: {delivery!r}", ErrorClass.OTHER)
+        self._delivery[message_id] = describe_delivery_target(
+            self.backend, self.caps, req, turn_running=self.turn_open
+        )
+        if self.turn_open and req == "steer" and (self.hook_root or self.out_path):
+            self._enqueue_steer_file(message_id, text)
+            return
+        if self.turn_open and req == "send_next":
+            self._send_next_queue.append((message_id, text))
+            return
+        self._dispatch_input(message_id, text)
 
     def _write(self, text: str) -> None:
         if not self.joined or self.fifo_in is None:
@@ -327,9 +531,9 @@ class AgyAdapter(BaseAdapter):
     def arrived(self, message_id: str) -> Optional[bool]:
         """Taken in, or waiting in the CLI's own queue while it runs: True. In the queue of a process that died: False.
         A message of an earlier process (after a reconnect): cannot tell."""
-        if message_id in self.taken:
+        if message_id in self.taken or message_id in self._claimed_emitted:
             return True
-        if message_id in self.queue:
+        if message_id in self.queue or any(m == message_id for m, _ in self._send_next_queue):
             return self._alive_now()
         return None
 
@@ -343,6 +547,14 @@ class AgyAdapter(BaseAdapter):
             return False
         self.queue.append(COMPACT)
         return True
+
+    def schedule_compact(self) -> str:
+        if self.need_system:
+            return ""
+        if not self.compacting and not self.turn_open and not self.queue:
+            return "started" if self.compact() else ""
+        self._compact_queued = True
+        return "scheduled"
 
     def stop(self) -> None:
         self.stopping = True
@@ -364,6 +576,7 @@ class AgyAdapter(BaseAdapter):
     def events(self) -> Iterator[AgentEvent]:
         if not self.joined or not self.out_path:
             return
+        yield from self._poll_steer_receipts()
         alive = self._alive_now()  # checked before reading: whatever it wrote is in the file
         try:
             with open(self.out_path, "rb") as f:
@@ -381,6 +594,7 @@ class AgyAdapter(BaseAdapter):
             except ValueError:
                 rec = None
             if isinstance(rec, dict) and self._needs_transcript(rec):
+                yield from self._poll_steer_receipts()
                 yield from self._transcript_events()  # a job's start and end before the step or result that follows
             self.off = pos
             parts = self._parse(rec) if isinstance(rec, dict) else []
@@ -388,6 +602,9 @@ class AgyAdapter(BaseAdapter):
                 last = i == len(parts) - 1
                 yield kind(agent=self.agent, at=self.clock.now(), stream=self.stream,
                            pos=str(pos if last else start), uid=f"{start}:{i}", **kw)
+            if isinstance(rec, dict) and rec.get("event") == "result":
+                self._after_turn_or_compact()
+        yield from self._poll_steer_receipts()
         yield from self._transcript_events()
         if not alive and not self.exited:
             self.exited = True
@@ -445,9 +662,15 @@ class AgyAdapter(BaseAdapter):
             if self.compacting:
                 self.compacting = False
                 change = SessionChange.COMPACTED if r.get("status") == "SUCCESS" else SessionChange.COMPACT_FAILED
+                if change == SessionChange.COMPACTED:
+                    self.context_usage_pct = None
                 return [(SessionChanged, {"session_id": conv, "change": change})]
             self.turn_open = False
             meta = {k: r[k] for k in ("usage", "num_turns", "duration_seconds") if k in r}
+            pct = self._extract_context_usage_pct(r)
+            if pct is not None:
+                self.context_usage_pct = pct
+                meta["context_usage_pct"] = pct
             text = str(r.get("response") or "")
             if r.get("status") == "SUCCESS":
                 if not text.strip() and r.get("denied_actions"):
@@ -468,6 +691,29 @@ class AgyAdapter(BaseAdapter):
                                  "error": ErrorClass.TRANSIENT if unknown_model else classify_error(err),
                                  "detail": redact(err), "session_id": conv, "meta": meta})]
         return []
+
+    def _extract_context_usage_pct(self, r: Dict[str, Any]) -> Optional[float]:
+        if isinstance(r.get("context_usage_pct"), (int, float)):
+            val = float(r["context_usage_pct"])
+            if 0.0 <= val <= 100.0:
+                return round(val, 2)
+        usage = r.get("usage") if isinstance(r.get("usage"), dict) else {}
+        ratio = usage.get("context_usage_ratio")
+        if isinstance(ratio, (int, float)) and not isinstance(ratio, bool):
+            pct = float(ratio) * 100.0 if float(ratio) <= 1.0 else float(ratio)
+            return round(max(0.0, min(100.0, pct)), 2)
+        opts = (self.spec.choice.options or {}) if self.spec else {}
+        win = opts.get("context_window")
+        if not isinstance(win, (int, float)) or win <= 0 or not usage:
+            return None
+        used = sum(
+            int(usage.get(k) or 0)
+            for k in ("input_tokens", "prompt_tokens", "cache_read_input_tokens", "output_tokens", "total_tokens")
+            if k != "total_tokens" and isinstance(usage.get(k), (int, float))
+        ) or int(usage.get("total_tokens") or 0)
+        if used <= 0:
+            return None
+        return round(max(0.0, min(100.0, (float(used) / float(win)) * 100.0)), 2)
 
     def _parse_step(self, s: Dict[str, Any], now: float) -> List[Tuple[type, Dict[str, Any]]]:
         kind, state, idx = s.get("step_type"), s.get("state"), str(s.get("step_index", ""))
@@ -564,7 +810,10 @@ class AgyAdapter(BaseAdapter):
             ended = _TASK_END.search(content) if step.get("type") == "SYSTEM_MESSAGE" else None
             if step.get("type") == "USER_INPUT" and step.get("source") == "SYSTEM_SDK":
                 match = re.match(r"<USER_REQUEST>\s*\[Orch message ([a-zA-Z0-9_-]+)\]\n", content)
-                if match and (Path(self.out_path).with_suffix(".insert") / ("claim-" + match[1])).is_file():
+                if match and match[1] not in self._claimed_emitted \
+                        and (Path(self.out_path).with_suffix(".insert") / ("claim-" + match[1])).is_file():
+                    self._claimed_emitted.add(match[1])
+                    self.taken.add(match[1])
                     parts.append((Received, {"message_id": match[1], "taken": True}))
             if started and job_id(self.agent, started.group(1)) not in self.job_map:
                 descr = _DESCR.search(content)

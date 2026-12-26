@@ -76,7 +76,7 @@ from dataclasses import MISSING, dataclass, field, fields, is_dataclass
 from enum import Enum
 from typing import Any, ClassVar, Dict, Iterable, Iterator, List, Optional, Protocol, Sequence, Tuple, Type, TypeVar, Union
 
-CONTRACT_VERSION = 1
+CONTRACT_VERSION = 2
 
 USER = "user"  # a message's sender or recipient that is no agent
 ORCH = "orch"
@@ -611,6 +611,8 @@ class SessionRef:
     # are to be shown, one entry per item ({"item:<id>": digest}). From Message.given when taken; emptied on COMPACTED
     given: Dict[str, str] = field(default_factory=dict)
     compacted_at: float = 0.0  # last confirmed compaction, cleared when work or another compaction starts
+    post_compact_memory_pending: bool = False
+    tool_migration_pending: bool = False
 
 
 @dataclass
@@ -665,6 +667,217 @@ class Job:
         return self.state == JobState.RUNNING or not (self.woke or self.stopped_by_user)
 
 
+class WorkerTier(_Str):
+    FAST = "fast"
+    DEEP = "deep"
+
+
+class AssignmentKind(_Str):
+    SEQUENTIAL = "sequential"
+    PARALLEL = "parallel"
+
+
+class MilestoneMode(_Str):
+    SINGLE = "single"
+    MULTIPLE = "multiple"
+
+
+@dataclass
+class WorkItem:
+    """A controller-owned card. Review instructions belong to an individual dispatch."""
+    id: str = ""
+    title: str = ""
+    kind: AssignmentKind = AssignmentKind.SEQUENTIAL
+    parent: str = ""
+    order: int = 0
+    milestone_id: str = ""
+    assignees: List[str] = field(default_factory=list)
+    status: MilestoneStatus = MilestoneStatus.PENDING
+    rubric_id: str = ""
+    created: float = 0.0
+    updated: float = 0.0
+    flow_after: Optional[List[str]] = None  # None inherits order, [] is an explicit root
+    description: str = ""
+    artifacts: List[str] = field(default_factory=list)
+
+
+@dataclass
+class WorkBoard:
+    items: Dict[str, WorkItem] = field(default_factory=dict)
+    flow_revision: str = ""
+    checklist_context: Dict[str, List[Tuple[bool, str]]] = field(default_factory=dict)
+
+
+@dataclass
+class RubricNode:
+    id: str = ""
+    text: str = ""
+    parent: str = ""
+    order: int = 0
+    weight: float = 1.0
+    score: Optional[float] = None
+    done: bool = False
+
+
+@dataclass
+class RubricDiff:
+    added: List[str] = field(default_factory=list)
+    removed: List[str] = field(default_factory=list)
+    edited: List[str] = field(default_factory=list)
+    moved: List[str] = field(default_factory=list)
+
+
+@dataclass
+class RubricVersion:
+    rubric_version: int = 0
+    nodes: Dict[str, RubricNode] = field(default_factory=dict)
+    base_version: int = 0
+    diff: RubricDiff = field(default_factory=RubricDiff)
+    author: str = ""
+    reason: str = ""
+    night: bool = False
+    created: float = 0.0
+    approved_by: str = ""
+    approved_at: float = 0.0
+
+
+@dataclass
+class RubricVerdict:
+    rubric_version: int = 0
+    node_id: str = ""
+    verdict: str = ""
+    critic: str = ""
+    at: float = 0.0
+    detail: str = ""
+
+
+@dataclass
+class MindMapRubric:
+    id: str = ""
+    assignment_id: str = ""
+    versions: List[RubricVersion] = field(default_factory=list)
+    active_version: int = 0
+    pending_version: int = 0
+    edited_by: List[str] = field(default_factory=list)
+    updated: float = 0.0
+    verdicts: List[RubricVerdict] = field(default_factory=list)
+
+    @property
+    def nodes(self) -> Dict[str, RubricNode]:
+        return self.versions[self.active_version - 1].nodes if self.active_version else {}
+
+
+@dataclass
+class Summary:
+    phrase: str = ""
+    sentence: str = ""
+    at: float = 0.0
+
+
+@dataclass
+class MirrorGroup:
+    id: str = ""
+    worker_ids: List[str] = field(default_factory=list)
+    critic_ids: List[str] = field(default_factory=list)
+    task_ref: str = ""
+
+
+@dataclass
+class Comment:
+    id: str = ""
+    target_type: str = ""
+    target_id: str = ""
+    anchor: str = ""
+    text: str = ""
+    author: str = ""
+    created: float = 0.0
+    resolved: bool = False
+    thread: str = ""
+
+
+@dataclass
+class CommentThread:
+    comments: Dict[str, Comment] = field(default_factory=dict)
+
+
+class StreamKind(_Str):
+    TURN_START = "turn_start"
+    INPUT = "input"
+    THINKING = "thinking"
+    TEXT = "text"
+    TOOL_START = "tool_start"
+    TOOL_END = "tool_end"
+    RETRY = "retry"
+    BOUNDARY = "boundary"
+    TURN_END = "turn_end"
+
+
+@dataclass(frozen=True)
+class Cursor:
+    epoch: int = 0
+    seq: int = 0
+
+
+@dataclass(frozen=True)
+class SubscriptionFence:
+    clientId: str = ""
+    subscriptionId: int = 0
+    agent: str = ""
+
+
+@dataclass(frozen=True)
+class LiveTextShown:
+    viewerId: str = ""
+    shown: bool = False
+    seq: int = 0
+
+
+@dataclass(frozen=True)
+class StreamEvent:
+    """Conversation log entry, independent of per-viewer subscription lifetime."""
+    kind: StreamKind = StreamKind.TEXT
+    cursor: Cursor = field(default_factory=Cursor)
+    agent: str = ""
+    turn: str = ""
+    at: float = 0.0
+    text: str = ""
+    reminders: Tuple[str, ...] = ()
+    message_id: str = ""
+    block_id: str = ""
+    tool_id: str = ""
+    label: str = ""
+    call: str = ""
+    output_head: str = ""
+    blob_sha256: str = ""
+    skills: Tuple[str, ...] = ()
+    duration_ms: Optional[int] = None
+    delivery_target: str = ""
+    receipt: str = ""
+    status: str = ""
+
+
+@dataclass(frozen=True)
+class StreamFrame:
+    fence: SubscriptionFence = field(default_factory=SubscriptionFence)
+    kind: str = "batch"  # snapshot, batch, reset, before
+    cursor: Cursor = field(default_factory=Cursor)
+    events: Tuple[StreamEvent, ...] = ()
+    working: bool = False
+    hasOlder: bool = False
+
+
+@dataclass(frozen=True)
+class AgentSessionStatusEvent:
+    agent: str = ""
+    status: AgentStatus = AgentStatus.IDLE
+    active_tool: str = ""
+    job_id: str = ""
+    elapsed: float = 0.0
+    unread: int = 0
+    pending_question: bool = False
+    summary: Optional[Summary] = None
+
+
 @dataclass
 class Message:
     """One message (MSG-3). Fixed by whoever creates it: id, sender, recipient, body, text, needs_answer, trigger,
@@ -708,6 +921,19 @@ class Message:
     discussion_chat: Optional[bool] = None  # user chat at send time; older records use the receiving turn
     insert_turn: str = ""  # selected for insertion at the next model step in this turn
     via_cli: bool = False  # critic dispatch through orch tell rather than a reply tag
+    question_id: str = ""
+    target_session_id: str = ""
+    target_session_key: str = ""
+    review: bool = False
+    critic_instructions: str = ""
+    delivery_target: str = ""
+    receipt: str = ""
+    skills: List[str] = field(default_factory=list)
+    batch_until: float = 0.0
+    classify_until: float = 0.0
+    urgent: bool = False
+    review_id: str = ""  # originating dispatch for a paired check
+    combined: bool = False
 
     @property
     def key(self) -> Optional[TextKey]:
@@ -837,6 +1063,17 @@ class Agent:
     route_digest: str = ""  # hash of the effective connection settings, never the credentials
     worker_only: bool = False  # excluded from automatic pairing
     detached: bool = False  # critic moved to Trash separately from its worker
+    tier: WorkerTier = WorkerTier.DEEP
+    mirror_group: str = ""
+    compact_pending: bool = False
+    context_usage_pct: Optional[float] = None
+    skills: List[str] = field(default_factory=list)
+    unresolved_skills: List[str] = field(default_factory=list)
+    skills_dirty: bool = False
+    archived_sessions: List[SessionRef] = field(default_factory=list)
+    stream_epoch: int = 0
+    compact_request: str = ""
+    pending_backups: Optional[List[Choice]] = None
 
     @property
     def session(self) -> Optional[SessionRef]:
@@ -918,6 +1155,7 @@ class Reply:
     summary: str = ""
     broken: List[BrokenLabel] = field(default_factory=list)
     health: Optional[Health] = None  # monitor only; None: unreadable
+    split_summary: Optional[Summary] = None
 
 
 @dataclass
@@ -945,6 +1183,9 @@ class Turn:
     cli_turn_id: str = ""
     cancel_requested: bool = False
     cancelled: bool = False
+    discussion_turn: bool = False
+    started_jobs: List[str] = field(default_factory=list)
+    task_board_writes: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -980,6 +1221,11 @@ class Gate:
     withdrawn: bool = False  # closed by Orch without an answer
     sent_in: str = ""  # [engine] the message that carried its answer (Message.gates)
     context: Optional[List[Tuple[str, str]]] = None  # (sender, body) of team messages received by the asking turn
+    answerer: str = ""  # empty for v1 gates, otherwise USER or the designated manager
+    session_id: str = ""
+    session_key: str = ""
+    resolution: str = ""
+    recommended: Optional[int] = None
 
     @property
     def is_open(self) -> bool:
@@ -1042,6 +1288,7 @@ class Discussion:
     by_terminal: bool = False
     apply_message: str = ""  # id of the DISCUSSION_APPLY message
     milestone_change: bool = False  # the user asked for a milestone change in it (MS-11)
+    question_ids: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -1097,6 +1344,10 @@ class Settings:
     writing: str = ""
     approve_plan: bool = True
     approve_milestones: bool = True
+    idle_compact_after: float = 1800.0  # seconds
+    auto_compact_threshold_pct: float = 30.0
+    batch_window_s: float = 30.0
+    delegated_review: bool = False
 
 
 @dataclass
@@ -1121,6 +1372,16 @@ def _paired_name(snap: "Snapshot", critic: str) -> bool:
     """`critic-<worker>` for a worker that exists."""
     w = snap.agents.get(critic[len("critic-"):]) if critic.startswith("critic-") else None
     return w is not None and w.role == Role.WORKER
+
+
+@dataclass
+class PendingReview:
+    dispatch_id: str = ""
+    worker: str = ""
+    critic: str = ""
+    instructions: str = ""
+    worker_response: str = ""
+    critic_message: str = ""
 
 
 @dataclass
@@ -1149,6 +1410,21 @@ class Snapshot:
     rounds: int = 0  # [supervisor] SIL-5: worker replies delivered to the critic
     silence: Silence = field(default_factory=Silence)
     orch_started: float = 0.0  # [engine] when this Orch process began
+    work_board: WorkBoard = field(default_factory=WorkBoard)
+    rubrics: Dict[str, MindMapRubric] = field(default_factory=dict)
+    milestone_mode: MilestoneMode = MilestoneMode.SINGLE
+    milestones_digest: str = ""
+    milestones_error: str = ""
+    task_board: GoldenBoard = field(default_factory=GoldenBoard)
+    file_backed: bool = False  # True for v2 runs. Legacy XML controllers supply read_checklist.
+    comments: CommentThread = field(default_factory=CommentThread)
+    mirror_groups: Dict[str, MirrorGroup] = field(default_factory=dict)
+    reviews: Dict[str, PendingReview] = field(default_factory=dict)
+    assignment_updates: int = 0
+    rev: int = 0
+
+    def needs_you(self) -> List[Gate]:
+        return [g for g in self.open_gates() if g.answerer in ("", USER)]
 
     def by_role(self, role: Role) -> List[Agent]:
         return [a for a in self.agents.values() if a.role == role]
@@ -1262,9 +1538,9 @@ class Snapshot:
         if (not a.is_open or not a.proc or not a.session or a.stopped_by_user or a.switch or a.holds
                 or agent in self.terminals or a.retry and a.retry.repair_stage):
             return "This session is not available for interruption."
-        if self.open_jobs(agent) or self.buffered_input(agent) or any(
+        if not self.file_backed and (self.open_jobs(agent) or self.buffered_input(agent) or any(
                 m.recipient == agent and m.sent_at and m.status == MessageStatus.WAITING and not m.drop
-                for m in self.messages.values()):
+                for m in self.messages.values())):
             return "A job or unconsumed input could start another turn. Cancellation is unavailable."
         return ""
 
@@ -1321,6 +1597,8 @@ class Snapshot:
         others is a draft, and its question, pause and decision have no effect (DISC-1, assumption 4). False for the
         reply to the apply message."""
         d, t = self.discussions.get(agent), self.turns.get(agent)
+        if self.file_backed:
+            return bool(t and t.discussion_turn)
         if d and t and d.phase == DiscussionPhase.APPLYING and d.apply_message in t.started_by + t.joined:
             return False
         return d is not None or (t is not None and t.draft)
@@ -1391,6 +1669,7 @@ class Text(AgentEvent):
     ToolStart, ToolEnd may repeat and are not saved one by one. Store: last_output."""
     text: str = ""
     block_id: str = ""  # deltas of one assistant message or content block
+    thinking: bool = False
 
 
 @dataclass(frozen=True)
@@ -1405,6 +1684,10 @@ class ToolStart(AgentEvent):
 class ToolEnd(AgentEvent):
     """Store: last_output, Agent.tools."""
     tool_id: str = ""
+    output_head: str = ""
+    blob_sha256: str = ""
+    status: str = ""
+    duration_ms: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -1592,6 +1875,51 @@ class Chat(UserCommand):
     """The user writes to `agent`."""
     handler: ClassVar[str] = "routing"
     text: str = ""
+    delivery: str = ""
+    skills: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class StopJobCommand(UserCommand):
+    job_id: str = ""
+
+
+@dataclass(frozen=True)
+class ResetSession(UserCommand):
+    pass
+
+
+@dataclass(frozen=True)
+class SwitchModel(UserCommand):
+    model: str = ""
+    effort: str = ""
+    backups: Optional[Tuple[str, ...]] = None
+    skills: Optional[Tuple[str, ...]] = None
+
+
+@dataclass(frozen=True)
+class SetWorkerTier(UserCommand):
+    tier: WorkerTier = WorkerTier.DEEP
+
+
+@dataclass(frozen=True)
+class ConfigureRun(UserCommand):
+    night: Optional[bool] = None
+    delegated_review: Optional[bool] = None
+    idle_compact_after: Optional[float] = None
+    auto_compact_threshold_pct: Optional[float] = None
+    batch_window_s: Optional[float] = None
+    milestone_mode: Optional[MilestoneMode] = None
+
+
+@dataclass(frozen=True)
+class PauseRun(UserCommand):
+    pass
+
+
+@dataclass(frozen=True)
+class ResumeRun(UserCommand):
+    pass
 
 
 @dataclass(frozen=True)
@@ -1631,6 +1959,7 @@ class GateAnswer(UserCommand):
     text: str = ""
     option: Optional[int] = None
     approve: Optional[bool] = None
+    discuss: bool = False
 
 
 @dataclass(frozen=True)
@@ -1643,6 +1972,7 @@ class WorkerAdd(UserCommand):
     effort: str = ""
     role: Role = Role.WORKER
     worker_only: bool = False
+    tier: WorkerTier = WorkerTier.DEEP
 
 
 @dataclass(frozen=True)
@@ -1967,6 +2297,7 @@ class CloseGate(Action):
     gate_id: str = ""
     answer: Optional[Answer] = None
     withdrawn: bool = False
+    resolution: str = ""
 
 
 @dataclass(frozen=True)
@@ -2131,10 +2462,23 @@ class SetLifecycle(Action):
 
 
 @dataclass(frozen=True)
+class ReviewProgress(Action):
+    emitters: ClassVar[Tuple[str, ...]] = ("routing",)
+    review: PendingReview = field(default_factory=PendingReview)
+    complete: bool = False
+
+
+@dataclass(frozen=True)
+class FlushBatch(Action):
+    emitters: ClassVar[Tuple[str, ...]] = ("engine", "routing")
+
+
+@dataclass(frozen=True)
 class StopJob(Action):
     """Store: stopped_by_user. Engine: adapter.stop_job."""
-    emitters: ClassVar[Tuple[str, ...]] = ("workers", "terminal")
+    emitters: ClassVar[Tuple[str, ...]] = ("workers", "terminal", "engine")
     job_id: str = ""
+    command_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -2205,7 +2549,7 @@ class SetFinished(Action):
 @dataclass(frozen=True)
 class SetDiscussion(Action):
     """Store: discussions[agent] (None: ended); a running turn keeps Turn.draft."""
-    emitters: ClassVar[Tuple[str, ...]] = ("discussion",)
+    emitters: ClassVar[Tuple[str, ...]] = ("discussion", "gates")
     agent: str = ""
     discussion: Optional[Discussion] = None
     end_notice: str = ""  # only an explicit manager DiscussionEnd sets this
@@ -2275,6 +2619,8 @@ class AgentSpec:
     system_prompt: str = ""
     run_dir: str = ""  # the adapter keeps its pipe, output file and pid file in run_dir/cli/<agent>/
     fork_from: str = ""
+    mcp: Dict[str, Any] = field(default_factory=dict)
+    skills: List[str] = field(default_factory=list)
 
 
 class Adapter(Protocol):
@@ -2294,7 +2640,7 @@ class Adapter(Protocol):
     def interrupt_turn(self, turn_id: str) -> bool:
         """Request a single interrupt only if the CLI is still on this turn. Never stop the process."""
 
-    def send(self, message_id: str, text: str) -> None:
+    def send(self, message_id: str, text: str, *, delivery: str = "") -> None:
         """Hand the text to the CLI now; returns when the CLI's input has taken it. Raises on failure."""
 
     def arrived(self, message_id: str) -> Optional[bool]:
@@ -2548,7 +2894,8 @@ def public_state(snap: Snapshot, *, dashboard: bool = False) -> Dict[str, Any]:
         d = {f.name: to_dict(getattr(snap, f.name)) for f in fields(snap) if f.name not in ("messages", "turns")}
         d["turns"] = {aid: {"id": t.id, "started": t.started, "ended": t.ended, "status": str(t.status),
                             "reported_model": t.reported_model,
-                            "draft": t.draft, "reply": {"silent": bool(t.reply and t.reply.silent),
+                            "draft": t.draft, "reply": {"split_summary": to_dict(t.reply.split_summary) if t.reply else None,
+                                                       "silent": bool(t.reply and t.reply.silent),
                                                        "silent_only": bool(t.reply and t.reply.text.strip() == "<silent/>")}}
                       for aid, t in snap.turns.items()}
         d["messages"], d["inbox_seqs"], d["latest_seq"] = {}, [], 0
@@ -2577,6 +2924,10 @@ def public_state(snap: Snapshot, *, dashboard: bool = False) -> Dict[str, Any]:
         p["display"] = snap.public_name(aid)
         p["choice"], p["choices"] = a.choice.public(), [c.public() for c in a.choices]
         p["sessions"], p["proc"] = len(a.sessions), a.proc is not None
+        p.pop("archived_sessions")
+        p.pop("pending_backups")
+        if a.assignment:
+            p["assignment"]["text"] = a.assignment.line
         p.pop("session_key")
         p.pop("route_digest")
         p["queued_model"] = a.queued_model.public() if a.queued_model else None
@@ -2601,6 +2952,17 @@ def public_state(snap: Snapshot, *, dashboard: bool = False) -> Dict[str, Any]:
             p["switch"]["target"] = a.switch.target.public()
     for m in d["messages"].values():
         m.pop("rendered")
+    d.pop("reviews", None)
+    d["settings"]["night"] = snap.night
+    stop = next((g for g in snap.open_gates() if g.kind in (GateKind.PAUSE, GateKind.OPERATIONAL)), None)
+    d["stop"] = {"reason": str(stop.cause or stop.kind), "detail": stop.text} if stop else None
+    for g in d["gates"].values():
+        g["created"] = g["opened"]
+        g.pop("session_key")
+        g.pop("session_id")
+    for m in d["messages"].values():
+        m.pop("target_session_key")
+        m.pop("target_session_id")
     return {"version": CONTRACT_VERSION, **d}
 
 

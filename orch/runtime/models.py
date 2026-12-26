@@ -173,8 +173,76 @@ def catalog(settings: Dict[str, Any], listed: Dict[str, List[ModelInfo]]) -> Lis
         else:
             efforts = list(info.efforts) if info else []
         default = c.effort or (info.default_effort if info else "")
-        out.append(ModelInfo(mid, c.backend, c.provider, c.model, mid, efforts, default if efforts else ""))
+        raw_entry = ((settings or {}).get("models") or {}).get(mid) or {}
+        label = str(raw_entry.get("label") or "").strip() if isinstance(raw_entry, dict) else ""
+        out.append(ModelInfo(mid, c.backend, c.provider, c.model, label or mid, efforts, default if efforts else ""))
     return out
+
+
+def picker_catalog(
+    settings: Optional[Dict[str, Any]],
+    listed: Optional[Dict[str, List[ModelInfo]]] = None,
+    *,
+    include_discovered: bool = False,
+) -> List[Any]:
+    """Build enriched cross-harness `PickerModel` entries via `model_picker` (`D5`)."""
+    from . import model_picker
+
+    return model_picker.build_picker_catalog(
+        settings, listed, include_discovered=include_discovered
+    )
+
+
+def search_catalog(
+    settings: Optional[Dict[str, Any]],
+    query: str = "",
+    *,
+    listed: Optional[Dict[str, List[ModelInfo]]] = None,
+    harness: str = "",
+    include_legacy: bool = False,
+    available_only: bool = False,
+    tier: str = "",
+    active_ids: Sequence[str] = (),
+    limit: int = 60,
+) -> List[Any]:
+    """Search and rank `(model, effort)` pairs across harnesses via `model_picker` (`D5`)."""
+    from . import model_picker
+
+    cat = model_picker.build_picker_catalog(settings, listed)
+    return model_picker.search_models(
+        cat,
+        query,
+        harness=harness,
+        include_legacy=include_legacy,
+        available_only=available_only,
+        tier=tier,
+        active_ids=active_ids,
+        limit=limit,
+    )
+
+
+def plan_coupled_backups(
+    new_primary: str,
+    *,
+    old_primary: str = "",
+    current_backups: Sequence[str] = (),
+    explicit_backups: Optional[Sequence[str]] = None,
+    settings: Optional[Dict[str, Any]] = None,
+    old_primary_healthy: Optional[bool] = None,
+    unhealthy_models: Sequence[str] = (),
+) -> Any:
+    """Compute the deterministic `OQ-6` coupled primary + backup update plan."""
+    from . import model_picker
+
+    return model_picker.compute_coupled_backups(
+        new_primary,
+        old_primary=old_primary,
+        current_backups=current_backups,
+        explicit_backups=explicit_backups,
+        settings=settings,
+        old_primary_healthy=old_primary_healthy,
+        unhealthy_models=unhealthy_models,
+    )
 
 
 # ------------------------------------------------------------------------------------------------ the module
@@ -324,6 +392,8 @@ def same_model(choice: Choice, reported: str) -> bool:
     if choice.backend == "qoder":
         # Qoder's selector displays model names while its stream reports internal IDs.
         return {"gfmodel": "glm-5.3-flash", "qmodel_latest": "qwen4-max"}.get(got) == want
+    if choice.backend == "qwen":
+        return want.endswith("/" + got) or got.endswith("/" + want)
     if choice.backend == "opencode":
         full = f"{choice.provider.lower()}/{want}" if choice.provider else want
         return got == full or full.endswith("/" + got)
@@ -342,28 +412,66 @@ def _plain(model: str) -> str:
 # ------------------------------------------------------------------------------------------------ the files
 
 
-def save_choice(agent_yaml: Path, choice: Choice) -> None:
-    """MOD-3: the choice replaces the old model and effort lines; everything else in the file stays as written."""
+def save_choice(agent_yaml: Path, choice: Choice, *, backups: Optional[Sequence[str]] = None) -> None:
+    """MOD-3: the choice replaces the old model and effort lines (and optional `backups`); everything else stays."""
     path = Path(agent_yaml).resolve()
-    _write(path, with_choice(path.read_text(encoding="utf-8"), choice.model_id, choice.effort))
+    _write(path, with_choice(path.read_text(encoding="utf-8"), choice.model_id, choice.effort, backups=backups))
 
 
-def with_choice(text: str, model_id: str, effort: str = "", backups: Sequence[str] = (),
+def save_coupled_choice(
+    agent_yaml: Path,
+    choice: Choice,
+    *,
+    settings: Optional[Dict[str, Any]] = None,
+    explicit_backups: Optional[Sequence[str]] = None,
+    old_primary_healthy: bool = True,
+    unhealthy_models: Sequence[str] = (),
+) -> Any:
+    """Persist `choice` and its `OQ-6` coupled backup list atomically into `agent.yaml`."""
+    path = Path(agent_yaml).resolve()
+    raw_text = path.read_text(encoding="utf-8")
+    parsed = yaml.safe_load(raw_text) or {}
+    old_primary = str(parsed.get("model") or "").strip()
+    current_backups = config.backup_ids(parsed)
+    resolved_settings = settings
+    if resolved_settings is None and len(path.parents) >= 2:
+        try:
+            resolved_settings = config.project_settings(path.parents[1])
+        except Exception:  # noqa: BLE001
+            resolved_settings = None
+    plan = plan_coupled_backups(
+        choice.model_id,
+        old_primary=old_primary,
+        current_backups=current_backups,
+        explicit_backups=explicit_backups,
+        settings=resolved_settings,
+        old_primary_healthy=old_primary_healthy,
+        unhealthy_models=unhealthy_models,
+    )
+    _write(path, with_choice(raw_text, choice.model_id, choice.effort, backups=plan.backups))
+    return plan
+
+
+def with_choice(text: str, model_id: str, effort: str = "", backups: Optional[Sequence[str]] = None,
                 drop_env: Sequence[str] = (), drop_options: Sequence[str] = ()) -> str:
-    """The text of an agent.yaml that refers to `model_id` (and, for MOD-4, to `backups` instead of inline ones)."""
+    """The text of an agent.yaml that refers to `model_id` (and, for MOD-4 / OQ-6, to `backups` when provided)."""
     if not model_id:
         raise config.ConfigError("a choice needs an id of the model list")
     want = yaml.safe_load(text) or {}
     text = _set(text, "model", model_id, before="backend")
     want["model"] = model_id
-    for key in ("backend", "model_id") + (("fallback",) if backups else ()):
+    for key in ("backend", "model_id") + (("fallback",) if backups is not None else ()):
         text = _remove(text, [key])
         want.pop(key, None)
-    if backups:
+    if backups is not None:
         text = _remove(text, ["backup2"])
         want.pop("backup2", None)
-        text = _set(text, "backup", ", ".join(backups), after="model")
-        want["backup"] = ", ".join(backups)
+        if backups:
+            text = _set(text, "backup", ", ".join(backups), after="model")
+            want["backup"] = ", ".join(backups)
+        else:
+            text = _remove(text, ["backup"])
+            want.pop("backup", None)
     had = isinstance(want.get("backend_options"), dict)
     opts = dict(want.get("backend_options") or {})
     if effort and "effort" in opts:

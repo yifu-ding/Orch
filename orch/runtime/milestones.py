@@ -1,9 +1,4 @@
-"""Milestones (docs/redesign.md 2.5): the list and its ids, the checklist file, the review trigger, the manager's
-decision, approvals, changes and the end of a run. Pure: `decide(snapshot, event, prior)`. `state.json` (the snapshot's
-milestone list) is the only store (MS-15); the checklist file is read by `read_checklist`, which the engine calls.
-
-Text is never written here: messages carry text keys and values.
-"""
+"""File-backed v2 stages and the legacy v1 checklist/approval protocol."""
 from __future__ import annotations
 
 import hashlib
@@ -124,6 +119,8 @@ class _Module:
     name = NAME
 
     def decide(self, snap: Snapshot, event: C.Event, prior: Sequence[C.Action] = ()) -> List[C.Action]:
+        if snap.file_backed:
+            return []  # Stage edits and completion never open a scheduling gate.
         return _Run(snap, event, prior).go()
 
 
@@ -493,3 +490,90 @@ class _Run:
                 done.append(a.id)
         if done:
             self.put(replace(m, refreshed=m.refreshed + done))
+
+
+# The IDs bind notes and assignments across renames and reorders. Lines of a
+# multiline description or summary are indented so headings inside stay literal.
+_STAGE = re.compile(r"^##\s+(?:\[(current|pending|done|dropped|x|>| )\]\s+)?(?:(m\d+):\s*)?(.+)$", re.I)
+_MARKS = {"x": S.DONE, ">": S.CURRENT, " ": S.PENDING}
+
+
+def render_milestones(ms: Sequence[Milestone]) -> str:
+    lines = ["# Milestones", "", "<!-- Keep mN IDs when reordering. Add a stage with ## Title.",
+             "Use [pending], [current] or [done]. Include a Summary when completing a stage. -->"]
+    for m in ms:
+        lines.extend(["", f"## [{m.status}] {m.id}: {m.title}"])
+        for key, body in (("Notes", m.text), ("Summary", m.summary)):
+            lines.append(key + ":")
+            if body:
+                lines.extend("    " + line for line in body.split("\n"))
+    return "\n".join(lines) + "\n"
+
+
+def parse_milestones(text: str, old: Sequence[Milestone] = (), now: float = 0.0) -> List[Milestone]:
+    """Read editable stages. An invalid/incomplete editor save must never erase the prior good plan."""
+    prior = {m.id: m for m in old}
+    rows = []
+    for line in text.splitlines():
+        match = _STAGE.fullmatch(line)
+        if match:
+            mark, mid, title = match.groups()
+            rows.append(((mark or "").lower(), (mid or "").lower(), title.strip(), []))
+        elif rows:
+            rows[-1][3].append(line)
+    if not rows and not old and text.strip() == render_milestones([]).strip():
+        return []  # Single Milestone is implicit until the first explicit stage is added.
+    if not rows:
+        raise ValueError("Add at least one stage with ## Title")
+    result, seen = [], set()
+    explicit = {mid for _, mid, _, _ in rows if mid}
+    nxt = _number(old)
+    for mark, mid, title, lines in rows:
+        if not title:
+            raise ValueError("Give each stage a title")
+        if not mid:
+            mid = next((m.id for m in old if m.title == title and m.id not in seen | explicit), "")
+            if not mid:
+                while f"m{nxt}" in explicit:
+                    nxt += 1
+                mid = f"m{nxt}"
+                nxt += 1
+        if mid in seen:
+            raise ValueError(f"Duplicate stage ID {mid}")
+        seen.add(mid)
+        was = prior.get(mid, Milestone(mid))
+        status = _MARKS.get(mark) or (S(mark) if mark else was.status)
+        parts, key = {}, "notes"
+        for line in lines:
+            header = re.match(r"^(Notes|Summary):\s*(.*)$", line, re.I)
+            if header:
+                key = header[1].lower()
+                parts[key] = [header[2]] if header[2] else []
+            elif line.strip() or line.startswith("    "):
+                parts.setdefault(key, []).append(line[4:] if line.startswith("    ") else line)
+        summary = "\n".join(parts["summary"]) if "summary" in parts else was.summary
+        notes = "\n".join(parts["notes"]) if "notes" in parts else was.text
+        if status == S.DONE and not summary.strip() and (was.status != S.DONE or was.summary):
+            raise ValueError(f"Add a completion Summary for {mid}")
+        result.append(replace(was, title=title, status=status, text=notes, summary=summary,
+                              ended=now if status == S.DONE and was.status != S.DONE else was.ended))
+    if sum(m.status == S.CURRENT for m in result) > 1:
+        raise ValueError("Mark only one stage current")
+    if not any(m.status == S.CURRENT for m in result):
+        first = next((m for m in result if m.status == S.PENDING), None)
+        if first:
+            first.status = S.CURRENT
+    # Tombstones keep references and summaries resolvable after deletion.
+    return result + [replace(m, status=S.DROPPED) for m in old if m.id not in seen]
+
+
+def sync_milestones(snap: Snapshot, raw: bytes, now: float) -> Snapshot:
+    digest = hashlib.sha256(raw).hexdigest()
+    if digest == snap.milestones_digest and not snap.milestones_error:
+        return snap
+    try:
+        ms = parse_milestones(raw.decode("utf-8"), snap.milestones, now)
+    except ValueError as exc:
+        return replace(snap, milestones_error=str(exc))
+    mode = C.MilestoneMode.MULTIPLE if sum(m.status != S.DROPPED for m in ms) > 1 else C.MilestoneMode.SINGLE
+    return replace(snap, milestones=ms, milestones_digest=digest, milestones_error="", milestone_mode=mode)

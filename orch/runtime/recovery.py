@@ -30,6 +30,7 @@ from .contracts import (Action, AdvanceSwitch, Agent, AgentFailed, CheckSwitchSe
                         new_id)
 
 from .adapters.opencode import missing_signature_history
+from . import model_picker
 from .models import same_model
 
 NAME = "recovery"
@@ -707,12 +708,22 @@ class _Decide:
         return f"{self.s.run.run_dir}/rounds"
 
     def start_new(self, a: Agent, sw: Switch) -> None:
-        """A new session: its first message, or who is to write it (SES-5)."""
+        """A new session: its first message, or who is to write it (SES-5; v2 D5 dead-model excerpt fallback)."""
         m = self.s.messages.get(sw.handover_message)
         if m is not None and m.status == MessageStatus.WAITING and not m.sent_at and m.drop is None:
             self.add(Send(message=m, bypass=(HoldReason.SWITCH,)))
             return self.step(sw, C, first_message=m.id)
         body = sw.handover or (m.body if m is not None else "")
+        if not body and self.s.file_backed and a.role in WORKING:
+            failed_label = sw.old.choice.label if sw.old and sw.old.choice else a.choice.label
+            reason = sw.error or sw.trigger_error or (sw.reason.value if isinstance(sw.reason, SwitchReason) else str(sw.reason))
+            body = model_picker.build_dead_model_excerpt(
+                snap=self.s,
+                agent_id=a.id,
+                failed_model=failed_label,
+                reason=reason,
+            )
+            sw = replace(sw, handover=body)
         if body:
             mid = self.send(a.id, TextKey.HANDOVER_INSTRUCTION, body=body, bypass=(HoldReason.SWITCH,))
         elif a.role == Role.MANAGER:

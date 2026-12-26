@@ -169,3 +169,10 @@ def _read(reply: Reply, name: str, attrs: Dict[str, str], body: str) -> Optional
     elif name == "summary":
         reply.summary = body
     return None
+
+
+def parse_native(text: str, role: Role) -> Reply:
+    """Native tool turns are ordinary prose. XML examples have no authority."""
+    if role == Role.MONITOR:
+        return parse(text, role)
+    return Reply(text=text, untagged=text.strip())

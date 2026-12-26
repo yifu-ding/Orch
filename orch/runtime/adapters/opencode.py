@@ -23,6 +23,7 @@ the one saved when it was started.
 from __future__ import annotations
 
 import base64
+import hashlib
 import http.client
 import json
 import os
@@ -45,7 +46,8 @@ from ..contracts import (AgentEvent, AgentSpec, Caps, Choice, ErrorClass, Job, J
                          JobState, ModelInfo, ModelReported, ProcRef, ProcessExited, Received, Said, SessionChange,
                          SessionChanged, SessionRef, Text, ToolEnd, ToolStart, TurnEnded, TurnStarted, TurnStatus,
                          USER)
-from .base import AdapterError, BaseAdapter, classify_error, job_id, running_process_start
+from ..mcp_server import build_client_config, extract_spec_mcp
+from .base import AdapterError, BaseAdapter, classify_error, describe_delivery_target, job_id, running_process_start
 
 OURS = re.compile(r"^x[0-9a-f]{12}$")
 # JOB-1: only simple forms are caught (probe 9); a deny rule never widens what the user's own config allows
@@ -188,6 +190,9 @@ class OpenCodeAdapter(BaseAdapter):
         self.attached = self._gone = False
         self._stopping: Optional[Tuple[float, List[int]]] = None  # (SIGKILL deadline, job pids)
         self._queue: List[AgentEvent] = []
+        self._send_next_queue: List[Tuple[str, str]] = []
+        self._reload_on_next_send = False
+        self._compacting_now = False
         self._reset_reading("")
 
     def _reset_reading(self, pos: str) -> None:
@@ -196,6 +201,7 @@ class OpenCodeAdapter(BaseAdapter):
         self._last_key = pos
         self._seen: set = {pos.split(":", 1)[1]} if ":" in pos else set()  # the record the position stands at
         self._open = False
+        self._last_tokens = 0
         self._asst: Dict[str, int] = {}
         self._texts: Dict[str, str] = {}
         self._tools: Dict[str, bool] = {}
@@ -304,9 +310,11 @@ class OpenCodeAdapter(BaseAdapter):
         except OSError:
             pass
 
-    def _adopt(self) -> bool:
+    def _adopt(self, *, want_config_digest: Optional[str] = None) -> bool:
         """Join the server of server.json if it lives and answers to its own password."""
         info = self._read_info()
+        if want_config_digest is not None and info.get("config_digest", "") != want_config_digest:
+            return False
         try:
             pw = (self.dir / "password").read_text().strip()
         except OSError:
@@ -325,6 +333,31 @@ class OpenCodeAdapter(BaseAdapter):
 
     # ------------------------------------------------------------------------------------------------ start
 
+    @staticmethod
+    def _mcp_opencode_entry(spec: AgentSpec) -> Dict[str, Any]:
+        mcp = extract_spec_mcp(spec)
+        if not mcp:
+            return {}
+        entry = mcp.get("opencode_mcp")
+        if isinstance(entry, dict):
+            return entry
+        if mcp.get("url") and mcp.get("token"):
+            return build_client_config(
+                backend="opencode",
+                url=str(mcp["url"]),
+                token=str(mcp["token"]),
+                run_dir=spec.run_dir,
+                agent=spec.agent,
+            )["opencode_mcp"]
+        return {
+            "orch": {
+                "type": "local",
+                "command": [mcp["command"], *list(mcp.get("args") or ())],
+                "environment": dict(mcp.get("env") or {}),
+                "enabled": True,
+            }
+        }
+
     def _server_config(self, spec: AgentSpec) -> Tuple[str, Optional[str]]:
         """(OPENCODE_CONFIG_CONTENT or "", the agent name): today's OpenCodeBackend.config() for this agent."""
         o = spec.choice.options or {}
@@ -336,6 +369,9 @@ class OpenCodeAdapter(BaseAdapter):
         rules = _tool_rules(o)
         if rules:
             cfg["permissions"] = rules
+        mcp_map = self._mcp_opencode_entry(spec)
+        if mcp_map:
+            cfg["mcp"] = mcp_map
         if isinstance(o.get("config"), dict):
             cfg = _merge(cfg, o["config"])
         if not cfg:
@@ -357,7 +393,8 @@ class OpenCodeAdapter(BaseAdapter):
         os.chmod(self.dir, 0o700)
         self.wait_stopped()
         config, agent = self._server_config(spec)
-        adopted = self._adopt()
+        cfg_digest = hashlib.sha256(config.encode("utf-8")).hexdigest() if config else ""
+        adopted = self._adopt(want_config_digest=cfg_digest)
         if not adopted:
             info = self._read_info()
             self._signal(int(info.get("pid") or 0), signal.SIGTERM, pstart=float(info.get("pstart") or 0))
@@ -372,7 +409,8 @@ class OpenCodeAdapter(BaseAdapter):
             with os.fdopen(fd, "w") as f:
                 f.write(pw)
             self._write_info(pid=self.pid, pstart=self.pstart, port=port, cwd=spec.cwd, agent=spec.agent,
-                             exe=self.exe, started=self.clock.now(), auto=self.auto, sid="")
+                             exe=self.exe, started=self.clock.now(), auto=self.auto, sid="",
+                             config_digest=cfg_digest)
             try:
                 self._wait_up(self.popen, port, pw, spec.cwd)
             except AdapterError:
@@ -552,11 +590,60 @@ class OpenCodeAdapter(BaseAdapter):
             return result is True
         return isinstance(result, dict) and result.get("interrupted") is True
 
-    def send(self, message_id: str, text: str) -> None:
-        if not self.sid:
-            raise AdapterError("no session is open", ErrorClass.OTHER)
+    def reload_system_prompt(self, system_prompt: str) -> bool:
+        """Stage updated active-skill system prompt for next activation without waking an idle server (`SC-8`)."""
+        if self.spec is not None:
+            if self.spec.system_prompt == system_prompt:
+                return True
+            self.spec.system_prompt = system_prompt
+        if self.dir.is_dir():
+            try:
+                (self.dir / "system.txt").write_text(system_prompt or "")
+                self._write_info(system_pending=bool(system_prompt))
+            except OSError:
+                pass
+        self._reload_on_next_send = True
+        return True
+
+    def reset_session(self) -> bool:
+        self._compact_queued = False
+        self._send_next_queue.clear()
+        self._reload_on_next_send = False
+        self._compacting_now = False
+        self.context_usage_pct = None
+        self.stop()
+        self.wait_stopped()
+        return True
+
+    def _after_idle_or_compact(self) -> None:
+        if not (self.sid and self.attached) or self._open or self._compacting_now:
+            return
+        if self._compact_queued:
+            self._compact_queued = False
+            if self.compact():
+                return
+        if not self._open and not self._compacting_now and self._send_next_queue:
+            next_mid, next_text = self._send_next_queue.pop(0)
+            try:
+                self._dispatch_prompt(next_mid, next_text, emit_received=False)
+                self._delivery[next_mid] = {
+                    "delivery_target": "send_next",
+                    "receipt": "sent",
+                    "label": "Delivered on next user turn",
+                }
+            except AdapterError:
+                self._send_next_queue.insert(0, (next_mid, next_text))
+
+    def _dispatch_prompt(self, message_id: str, text: str, *, emit_received: bool = True) -> None:
+        if self._reload_on_next_send and not self._open and self.spec is not None:
+            opts = self.spec.choice.options or {}
+            if opts.get("system_prompt_mode") == "replace" and not self._running_jobs():
+                self._reload_on_next_send = False
+                self.start(self.spec, SessionRef(session_id=self.sid, cwd=self.cwd))
+            else:
+                self._reload_on_next_send = False
         pending = self._read_info().get("system_pending")
-        if pending:  # no native system prompt: it goes in front of the first message
+        if pending:  # no native system prompt: it goes in front of the first message (or skill reload delta)
             try:
                 system = (self.dir / "system.txt").read_text()
             except OSError:
@@ -579,7 +666,23 @@ class OpenCodeAdapter(BaseAdapter):
             raise _fail(status, data, "send")
         if pending:
             self._write_info(system_pending=False)
-        self._queue.append(self._ev(Received, f"recv:{message_id}", message_id=message_id))
+        if emit_received:
+            self._queue.append(self._ev(Received, f"recv:{message_id}", message_id=message_id))
+
+    def send(self, message_id: str, text: str, *, delivery: str = "") -> None:
+        req = (delivery or "").strip().lower()
+        if req not in ("", "steer", "send_next"):
+            raise AdapterError(f"unsupported delivery mode: {delivery!r}", ErrorClass.OTHER)
+        if not self.sid:
+            raise AdapterError("no session is open", ErrorClass.OTHER)
+        self._delivery[message_id] = describe_delivery_target(
+            self.backend, self.caps, req, turn_running=self._open
+        )
+        if self._open and req == "send_next":
+            self._send_next_queue.append((message_id, text))
+            self._queue.append(self._ev(Received, f"recv:{message_id}", message_id=message_id))
+            return
+        self._dispatch_prompt(message_id, text, emit_received=True)
 
     def arrived(self, message_id: str) -> Optional[bool]:
         if not (self.sid and self.attached):
@@ -614,8 +717,10 @@ class OpenCodeAdapter(BaseAdapter):
         except Empty:
             pass
         else:
+            self._compacting_now = False
             out.append(self._ev(SessionChanged, "compact-failed:" + secrets.token_hex(8), session_id=self.sid,
                                 change=SessionChange.COMPACT_FAILED, detail=failure))
+            self._after_idle_or_compact()
         if self._stopping:
             out += self._stop_events()
         elif self.attached and self.sid:
@@ -763,6 +868,7 @@ class OpenCodeAdapter(BaseAdapter):
                 continue
             records.append({"id": info["id"], "time": info["time"], "type": "assistant",
                             "model": {"id": info["modelID"], "providerID": info["providerID"]},
+                            "tokens": info.get("tokens"),
                             "content": [{**p, "name": p["tool"]} if p["type"] == "tool" else p for p in parts]})
             completed = info["time"].get("completed")
             err = info.get("error")
@@ -827,7 +933,12 @@ class OpenCodeAdapter(BaseAdapter):
             return self._idle(rec, rid)
         if kind == "compaction" and rec.get("status") in ("completed", "failed") and rid not in self._compacted:
             self._compacted.add(rid)
+            self._compacting_now = False
             change = SessionChange.COMPACTED if rec["status"] == "completed" else SessionChange.COMPACT_FAILED
+            if change == SessionChange.COMPACTED:
+                self.context_usage_pct = None
+                self._last_tokens = 0
+            self._after_idle_or_compact()
             return [(SessionChanged, f"compact:{rid}", {"session_id": self.sid, "change": change})]
         return []
 
@@ -835,6 +946,7 @@ class OpenCodeAdapter(BaseAdapter):
         self._open = True
         self._model = ""  # record the actual model for this turn, even when unchanged
         self._texts = {}
+        self._last_tokens = 0
         self._turn_token = rid
         return [(TurnStarted, f"start:{rid}", {"message_ids": ids, "cli_turn_id": rid})]
 
@@ -876,6 +988,18 @@ class OpenCodeAdapter(BaseAdapter):
         if model and model != self._model:
             self._model = model
             made.append((ModelReported, f"model:{rid}", {"model": model}))
+        toks = rec.get("tokens") if isinstance(rec.get("tokens"), dict) else (
+            rec.get("usage") if isinstance(rec.get("usage"), dict) else {}
+        )
+        if toks:
+            cache = toks.get("cache") if isinstance(toks.get("cache"), dict) else {}
+            step_toks = (
+                sum(int(toks.get(k) or 0) for k in ("input", "output", "input_tokens", "output_tokens")
+                    if isinstance(toks.get(k), (int, float)))
+                + sum(int(cache.get(k) or 0) for k in ("read", "write") if isinstance(cache.get(k), (int, float)))
+            )
+            if step_toks > 0:
+                self._last_tokens = step_toks
         for i, part in enumerate(p for p in rec.get("content") or [] if isinstance(p, dict) and p.get("type") == "tool"):
             made += self._tool(part, f"{rid}:{i}", _created(rec) / 1000.0)
         text = _text_of(rec)
@@ -927,6 +1051,15 @@ class OpenCodeAdapter(BaseAdapter):
             made.append((ToolEnd, f"toolend:{tid}", {"tool_id": tid}))
         return made
 
+    def _compute_context_usage_pct(self) -> Optional[float]:
+        if self._last_tokens <= 0:
+            return None
+        opts = (self.spec.choice.options or {}) if self.spec else {}
+        win = opts.get("context_window") or self._read_info().get("context_window")
+        if not isinstance(win, (int, float)) or win <= 0:
+            return None
+        return round(max(0.0, min(100.0, (float(self._last_tokens) / float(win)) * 100.0)), 2)
+
     def _idle(self, rec: Dict[str, Any], rid: str) -> List[Tuple[type, str, Dict[str, Any]]]:
         if not self._open:  # a repeated message id makes an empty idle record; a compaction has none of its own turn
             return []
@@ -934,13 +1067,21 @@ class OpenCodeAdapter(BaseAdapter):
         outcome, err = rec.get("outcome"), rec.get("error")
         kw: Dict[str, Any] = {"text": rec.get("handoff") or "\n\n".join(self._texts.values()),
                               "session_id": self.sid}
+        meta: Dict[str, Any] = {}
+        pct = self._compute_context_usage_pct()
+        if pct is not None:
+            self.context_usage_pct = pct
+            meta["context_usage_pct"] = pct
         if outcome == "interrupted" or (isinstance(err, dict) and err.get("type") == "MessageAbortedError"):
-            kw["meta"] = {"interrupted": True}
+            meta["interrupted"] = True
             kw.update(status=TurnStatus.ERROR, error=ErrorClass.TRANSIENT, detail="turn interrupted")
         elif outcome == "failed" or err:
             kw.update(status=TurnStatus.ERROR, error=self._error_class(err), detail=self._error_text(err))
             if isinstance(err, dict) and isinstance(err.get("retryAfterMs"), (int, float)):
                 kw["retry_after"] = err["retryAfterMs"] / 1000.0
+        if meta:
+            kw["meta"] = meta
+        self._after_idle_or_compact()
         return [(TurnEnded, f"end:{rid}", kw)]
 
     @staticmethod
@@ -1001,7 +1142,7 @@ class OpenCodeAdapter(BaseAdapter):
             if questions_supported:
                 self._call("POST", f"/api/session/{sid}/question/{qid}/reject")
             else:
-                msg = quote("Ask your question in your final plain-text reply and end your turn.")
+                msg = quote("Call the Orch 'ask' MCP tool and end your turn instead of opening a question form.")
                 self._call("DELETE", f"/api/session/{sid}/form/{qid}?message={msg}")
 
     def _answer_legacy_requests(self) -> None:
@@ -1192,13 +1333,24 @@ class OpenCodeAdapter(BaseAdapter):
                             errors.put("OpenCode declined the summary request.")
                     except AdapterError as exc:
                         errors.put(str(exc))
+                self._compacting_now = True
                 threading.Thread(target=summarize, args=(self.port, self.pw, self.cwd, self._compact_errors),
                                  daemon=True).start()
                 return True
             status, _ = self._call("POST", f"/api/session/{self.sid}/compact", {})
+            if status == 200:
+                self._compacting_now = True
         except AdapterError:
             return False
         return status == 200
+
+    def schedule_compact(self) -> str:
+        if not (self.sid and self.attached):
+            return ""
+        if not self._open and not self._compacting_now:
+            return "started" if self.compact() else ""
+        self._compact_queued = True
+        return "scheduled"
 
     def terminal_command(self, spec: AgentSpec, session: SessionRef) -> List[str]:
         d = Path(spec.run_dir) / "cli" / spec.agent

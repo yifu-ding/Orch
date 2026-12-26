@@ -3,13 +3,17 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import inspect
 import json
 import logging
+import math
+import re
 import os
 import shutil
 import threading
 import time
-from concurrent.futures import Future
+import uuid
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
@@ -20,13 +24,14 @@ from typing import Any, Callable, Dict, Iterable, Optional, Sequence, Union
 import yaml
 
 from ..config import ConfigError
-from . import contracts as C
+from . import contracts as C, discussion, model_picker, skills, summarizer
 from . import recovery, routing, golden, labels, milestones, models, reminders, texts
 from .adapters.base import AdapterError, ProcessNotRunning, SteerRejected
 from .adapters.agy import AgyAdapter
 from .adapters.claude import surviving_shell_jobs
 from .adapters.codex import CodexAdapter, codex_env
 from .adapters.opencode import OpenCodeAdapter
+from .mcp_server import McpCallContext, OrchMcpHost
 from .store import Store, StoreError, append_reply, read_reply
 
 LOG = logging.getLogger(__name__)
@@ -36,9 +41,19 @@ class Engine:
     CLI_STREAM_KEEP_S = 86400  # a CLI's output is compressed once it is this old and its CLI is gone
 
     def __init__(self, run_dir, clock: C.Clock, adapters: Dict[str, Callable[[], C.Adapter]],
-                 settings: Dict[str, Any], modules: Optional[Iterable[C.Module]] = None):
+                 settings: Dict[str, Any], modules: Optional[Iterable[C.Module]] = None, *,
+                 mcp_host_factory=None, flash=None):
         self.run_dir, self.clock = Path(run_dir), clock
         self.factories, self.settings = adapters, settings
+        self._host_factory, self._host = mcp_host_factory, None
+        self._injected_flash, self._flash = flash, None
+        self._ack_pool = None
+        self._flash_results = SimpleQueue()
+        self._idle_compactions = {}
+        self._refresh_mcp = set()
+        self._live_seq = {}
+        self._tool_started = {}
+        self._input_generation = 0
         self.strict = settings.get("strict_actions", modules is not None)
         if modules is None:
             modules = [import_module(f".{name}", __package__).module(settings) if name in ("models", "workers")
@@ -86,6 +101,18 @@ class Engine:
             self.store = (Store(self.run_dir, self.clock, **options) if snap_or_none is None else
                           Store.create(self.run_dir, self.clock, snap_or_none, **options))
             saved = self.store.snapshot()
+            if saved.file_backed:
+                self._flash_results = SimpleQueue()
+                self._flash = self._injected_flash or summarizer.FlashSummarizerService(settings=self.settings)
+                self._ack_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="orch-ack")
+                self._idle_compactions.clear()
+                self._refresh_mcp.clear()
+                self._live_seq.clear()
+                self._tool_started.clear()
+                # A crash can lose an in-flight classification. Recover by forwarding.
+                for m in saved.messages.values():
+                    if m.classify_until and m.sendable:
+                        self.store.resolve_ack(m.id, False)
             if saved.run.side_chat:
                 if side_role is not None and saved.run.side_role != side_role:
                     self.store.configure(run=replace(saved.run, side_role=side_role))
@@ -172,6 +199,11 @@ class Engine:
                         connected = adapter.reconnect(agent.proc)
                     if connected:
                         self.store.set_agent(agent.id, caps=adapter.caps)
+                        # A surviving process still points at the previous controller's MCP host.
+                        # Let its jobs and current turn finish before resuming with a fresh token.
+                        if (self.store.state.snap.file_backed and agent.role in
+                                (C.Role.MANAGER, C.Role.WORKER, C.Role.CRITIC)):
+                            self._refresh_mcp.add(agent.id)
                     attached[agent.id] = (adapter, agent.proc, connected)
                     self.store.system_prompts[agent.id] = prompt
                 except Exception as exc:
@@ -255,6 +287,9 @@ class Engine:
             happened = self._reconcile_lifecycle() or happened
             now = self.clock.now()
             self._expire_compacts(now)
+            if self._flash:
+                happened = self._drain_flash() or happened
+                self._pending_compacts()
             for name in self.store.snapshot().agents:
                 if (self.store.snapshot().running_jobs(name)
                         and now - self._last_jobs.get(name, self._last_tick) >= self.jobs_check_s):
@@ -307,6 +342,17 @@ class Engine:
                 thread.join()
                 side.close()
             self._side_engines.clear()
+            if self._host:
+                for agent in self.store.state.snap.agents:
+                    self._host.revoke_agent(agent)
+                self._host.stop()
+                self._host = None
+            if self._ack_pool:
+                self._ack_pool.shutdown(wait=False, cancel_futures=True)
+                self._ack_pool = None
+            if self._flash and not self._injected_flash:
+                self._flash.close()
+            self._flash = None
             try:
                 for name in list(self.adapters):
                     self._detach(name)
@@ -324,6 +370,7 @@ class Engine:
         return self.state(dashboard=True)
 
     def submit_dashboard(self, command: C.UserCommand) -> Dict[str, Any]:
+        self._input_generation += 1
         # Queue under a separate guard so the engine can see a click between adapter polls.
         if type(command) in (C.DiscussionStart, C.DiscussionApply, C.DiscussionEnd, C.SetNight, C.Chat, C.GateAnswer):
             with self._board_guard:
@@ -337,6 +384,7 @@ class Engine:
         return self.submit(command)
 
     def submit(self, command: C.UserCommand) -> Dict[str, Any]:
+        self._input_generation += 1
         future: Future = Future()
         with self._lock:
             if self._closed or self._stop_requested:
@@ -355,6 +403,236 @@ class Engine:
             return self.store.messages(before, limit, q, agent)
 
     # Event and command handling
+
+    def _connection(self, agent, backend, session):
+        if self._host is None:
+            host = (self._host_factory or OrchMcpHost)(self._mcp_call)
+            host.start()
+            self._host = host
+        self._host.revoke_agent(agent.id)
+        token = self._host.issue_token(agent.id, agent.role, session.session_id if session else "")
+        return self._host.client_config_for(backend, token, str(self.run_dir), agent.id)
+
+    def _mcp_call(self, ctx: McpCallContext, name: str, arguments: dict) -> dict:
+        with self._lock:
+            snap = self.store.snapshot()
+            agent = snap.agents.get(ctx.agent)
+            turn = snap.turns.get(ctx.agent)
+            if not agent or agent.role != ctx.role or self._closed:
+                raise ValueError("Tool unavailable")
+            if ctx.turn_id and (not turn or turn.id != ctx.turn_id or turn.status != C.TurnStatus.RUNNING):
+                raise ValueError("That turn has finished")
+            session = agent.switch.new if agent.switch and agent.switch.new else agent.session
+            if ctx.session_id and (not session or session.session_id != ctx.session_id):
+                raise ValueError("That session has changed")
+            try:
+                return self.handle_tool(ctx.agent, name, arguments)
+            except ValueError as exc:
+                if name != "send_message":
+                    raise
+                return {"ok": False, "status": "not_sent", "error": str(exc)}
+
+    def handle_tool(self, agent: str, name: str, arguments: Dict[str, Any], call_id: str = "") -> Dict[str, Any]:
+        """Called by the authenticated host. Never take identity or role from arguments."""
+        self._input_generation += 1
+        with self._lock:
+            if self._closed or not isinstance(arguments, dict):
+                raise ValueError("Cannot handle a tool call")
+            snap = self.store.snapshot()
+            a = snap.agents.get(agent)
+            if not a or not a.is_open or not snap.file_backed:
+                raise ValueError("Tool unavailable")
+            uid = C.new_id(name, C.EngineEvent(agent, uid=call_id or uuid.uuid4().hex))
+            args = dict(arguments)
+            if name == "ask":
+                if set(args) - {"question", "options"}:
+                    raise ValueError("Provide question and optional options")
+                self.store.ask(agent, args.get("question"), args.get("options"), gate_id=uid)
+                return {"ok": True, "status": "queued", "message": "Question saved. End this turn without waiting."}
+            if a.role != C.Role.MANAGER:
+                raise ValueError("Tool unavailable")
+            if name == "send_message":
+                to = args.get("to", "")
+                block = discussion.dispatch_block(snap, agent, to)
+                # Some adapters publish the tool call before we poll TurnStarted.
+                if any(m.recipient == agent and m.discussion_chat and m.open and m.sent_at
+                       and not m.taken_at for m in snap.messages.values()):
+                    block = f"not sent to {to}: discussion turn"
+                if block:
+                    return {"ok": False, "status": "not_sent", "message": block, "error": block}
+                if set(args) - {"to", "body", "skills", "review", "critic_instructions"}:
+                    raise ValueError("Use to, body and optional skills, review and critic_instructions")
+                msg = routing.dispatch(snap, agent, uid, to, args.get("body"), args.get("skills", ()),
+                                       args.get("review", False), args.get("critic_instructions", ""))
+                # Answer the oldest outstanding question for this recipient, without exposing gate IDs.
+                gate = next((g for g in snap.open_gates() if g.answerer == agent and g.agent == msg.recipient), None)
+                if gate and not msg.review:
+                    msg = self.store.answer_question(gate.id, agent, msg.body, skills=msg.skills)
+                else:
+                    self.store.send_message(msg)
+                return {"ok": True, "status": "queued", "message_id": msg.id}
+            if name == "upsert_assignment":
+                if "id" in args:
+                    if "assignment_id" in args:
+                        raise ValueError("Supply just one assignment ID")
+                    args["assignment_id"] = args.pop("id")
+                if set(args) & {"now", "board"}:
+                    raise ValueError("Only supply editable assignment fields")
+                card = self.store.upsert_assignment(**args)
+                return {"ok": True, "assignment_id": card.id, "item": C.to_dict(card)}
+            if name == "propose_rubric":
+                if not {"assignment_id", "markdown"} <= args.keys() or set(args) - {
+                        "assignment_id", "markdown", "reason", "base_version"}:
+                    raise ValueError("Provide assignment_id, markdown and optional reason")
+                if "base_version" in args:
+                    args["base"] = args.pop("base_version")
+                v = self.store.propose_rubric(**args)
+                return {"ok": True, "rubric_version": v.rubric_version, "diff": C.to_dict(v.diff),
+                        "status": "active" if v.approved_by else "pending"}
+            raise ValueError("Unknown tool")
+
+    def _after_turn(self, snap, ev, actions):
+        turn = snap.turns.get(ev.agent)
+        if not turn or not self._flash:
+            return
+        results, flash = self._flash_results, self._flash
+        for action in actions:
+            if isinstance(action, C.Send) and action.message.classify_until:
+                m = action.message
+                def classify(message=m):
+                    suppress = False
+                    try:
+                        # The classifier's payload window is 4000 characters. Never judge just a prefix.
+                        if len(message.body) <= 4000:
+                            verdict = flash.classify_launch_ack_sync(
+                                message.body, turn_started_job=True, timeout_s=3,
+                                job_descriptions=[snap.jobs[j].label for j in turn.started_jobs if j in snap.jobs])
+                            suppress = (verdict.step == 2 and verdict.classification == "launch_only_ack"
+                                        and verdict.suppress_manager_delivery is True)
+                    except Exception:
+                        LOG.warning("Launch check unavailable. Forwarding original report.")
+                    results.put(("ack", message.id, "", suppress))
+                self._ack_pool.submit(classify)
+        if turn.reply and turn.text.strip() and snap.agents[ev.agent].role != C.Role.MONITOR:
+            def callback(result):
+                results.put(("summary", ev.agent, turn.id, result))
+
+            try:
+                initial, _ = flash.summarize_in_background(turn.text, key=ev.agent, on_result=callback)
+            except Exception:
+                initial = summarizer.deterministic_summary(turn.text)
+            self.store.set_summary(ev.agent, turn.id, C.Summary(initial.phrase, initial.sentence))
+
+    def _drain_flash(self):
+        happened = False
+        now = self.clock.now()
+        for m in self.store.state.snap.messages.values():
+            if m.sendable and m.classify_until and m.classify_until <= now:
+                self.store.resolve_ack(m.id, False)
+                happened = True
+        while True:
+            try:
+                kind, key, turn_id, result = self._flash_results.get_nowait()
+            except Empty:
+                break
+            if kind == "ack":
+                self.store.resolve_ack(key, result)
+            else:
+                self.store.set_summary(key, turn_id, C.Summary(result.phrase, result.sentence))
+            happened = True
+        return happened
+
+    def _slash(self, cmd):
+        word, _, value = cmd.text.strip().partition(" ")
+        args = (cmd.agent, cmd.at, cmd.id)
+        if not value and word in ("/reset", "/clear"):
+            return C.ResetSession(*args)
+        if word == "/compact" and not value:
+            return C.CompactWorker(*args)
+        if word in ("/model", "/effort") and value and cmd.agent in self.store.state.snap.agents:
+            a = self.store.state.snap.agents[cmd.agent]
+            if word == "/effort":
+                return C.SwitchModel(*args, model=a.choice.model_id, effort=value.strip())
+            return C.SwitchModel(*args, model=value.strip())
+        return cmd
+
+    def _native_command(self, ev, snap):
+        ok = C.CommandReply(ev.id)
+        if isinstance(ev, C.ConfigureRun):
+            patch = {k: getattr(ev, k) for k in ("delegated_review", "idle_compact_after",
+                     "auto_compact_threshold_pct", "batch_window_s") if getattr(ev, k) is not None}
+            for key, value in patch.items():
+                if key != "delegated_review" and (not math.isfinite(value) or value < 0 or
+                        (key == "auto_compact_threshold_pct" and value > 100)):
+                    raise ValueError(f"Invalid {key}")
+            options = {k: getattr(ev, k) for k in ("night", "milestone_mode") if getattr(ev, k) is not None}
+            self.store.configure(settings=replace(snap.settings, **patch), **options)
+            return [ok]
+        if isinstance(ev, C.PauseRun):
+            if snap.paused:
+                return [ok]
+            return [C.OpenGate(C.Gate(C.new_id("pause", ev), C.GateKind.PAUSE, "Paused by user")), ok]
+        if isinstance(ev, C.ResumeRun):
+            return [C.CloseGate(g.id, withdrawn=True) for g in snap.open_gates()
+                    if g.kind == C.GateKind.PAUSE] + [ok]
+        if isinstance(ev, C.StopJobCommand):
+            job = snap.jobs.get(ev.job_id)
+            if not job or job.state != C.JobState.RUNNING or job.agent not in self.adapters:
+                raise ValueError("Choose a running job with an active connection")
+            if not snap.agents[job.agent].caps.stops_jobs:
+                raise ValueError("This session cannot stop an individual job")
+            return [C.StopJob(ev.job_id, command_id=ev.id)]
+        a = snap.agents.get(ev.agent)
+        if not a or not a.is_open:
+            raise ValueError("Choose an open agent")
+        if isinstance(ev, C.ResetSession):
+            if (not snap.settled(a.id) or a.holds or a.compact_pending or snap.waiting_for(a.id)
+                    or any(g.agent == a.id for g in snap.open_gates())):
+                raise ValueError("Finish pending input, questions, jobs and turns before resetting")
+            return [C.CommandReply(ev.id, data={"reset": a.id, "epoch": a.stream_epoch})]
+        if isinstance(ev, C.SetWorkerTier):
+            if a.role != C.Role.WORKER:
+                raise ValueError("Choose a worker")
+            self.store.set_agent(a.id, tier=ev.tier)
+            self._sync_team_status()
+            return [ok]
+        if isinstance(ev, C.SwitchModel):
+            return self._switch_model(snap, a, ev)
+        raise ValueError("Unknown command")
+
+    def _switch_model(self, snap, a, cmd):
+        catalog = models.catalog_choices(self.settings)
+        primary = a.choices[0] if a.choices else a.choice
+        mid = cmd.model or primary.model_id
+        unchanged = mid == primary.model_id and (not cmd.effort or cmd.effort == primary.effort)
+        target = primary if unchanged else catalog.get(mid)
+        if not target:
+            raise ValueError("Choose a listed model")
+        if unchanged and cmd.backups is None:
+            if cmd.skills is not None:
+                self.store.set_agent(a.id, skills=routing.checked_skills(snap, a, cmd.skills))
+            return [C.CommandReply(cmd.id)]
+        old = [c.model_id for c in a.choices[1:] if c.model_id]
+        plan = model_picker.compute_coupled_backups(mid, old_primary=primary.model_id, current_backups=old,
+                explicit_backups=cmd.backups, settings=self.settings, old_primary_healthy=not (a.failed_why or a.on_backup))
+        available = {**{c.model_id: c for c in a.choices}, **catalog}
+        if any(k not in available for k in plan.backups):
+            raise ValueError("Choose listed backups")
+        backups = [replace(available[k], name=k) for k in plan.backups]
+        changes = {}
+        if cmd.skills is not None:
+            changes["skills"] = routing.checked_skills(snap, replace(a, choice=target), cmd.skills)
+        if unchanged:
+            changes["choices"] = [primary] + backups
+            actions = [C.CommandReply(cmd.id)]
+        else:
+            choose = C.ChooseModel(a.id, cmd.at, cmd.id, model_id=mid, effort=cmd.effort)
+            actions = models.module(self.settings).decide(snap, choose)
+            if any(isinstance(x, C.CommandReply) and not x.ok for x in actions):
+                return actions
+            changes["pending_backups"] = backups
+        self.store.set_agent(a.id, **changes)
+        return actions
 
     def _event(self, event: C.Event, *, record_live: bool = False) -> bool:
         if isinstance(event, C.TurnEnded):
@@ -378,8 +656,23 @@ class Engine:
         if isinstance(ev, C.UserCommand) and ev.handler == "engine":
             prior.extend(self._engine_command(ev, snap))
         self._perform(self.store.apply(ev, prior))
-        self._write_rubrics(snap.run.run_dir, prior)
-        if record_live and isinstance(ev, (C.Text, C.ToolStart)):
+        if snap.file_backed:
+            if self._host and isinstance(ev, (C.TurnStarted, C.TurnEnded, C.SessionChanged)):
+                turn = snap.turns.get(ev.agent)
+                if isinstance(ev, C.SessionChanged):
+                    if ev.session_id:
+                        self._host.update_agent_context(ev.agent, session_id=ev.session_id)
+                else:
+                    tid = turn.id if turn and turn.status == C.TurnStatus.RUNNING else ""
+                    self._host.update_agent_context(ev.agent, turn_id=tid)
+            if isinstance(ev, C.TurnEnded):
+                self._after_turn(snap, ev, prior)
+                self._pending_compacts()
+        else:
+            self._write_rubrics(snap.run.run_dir, prior)
+        if record_live and snap.file_backed and isinstance(ev, C.AgentEvent):
+            self._stream_event(snap, ev)
+        elif record_live and isinstance(ev, (C.Text, C.ToolStart)):
             turn = snap.turns.get(ev.agent)
             if turn and turn.status == C.TurnStatus.RUNNING:
                 self._write_live(ev, turn.id)
@@ -405,19 +698,107 @@ class Engine:
             item["block_id"] = event.block_id
         if isinstance(event, C.ToolStart):
             item.update(tool_id=event.tool_id, call=C.redact(event.call))
+        self._append_live(event.agent, item)
+
+    def _stream_event(self, snap, ev):
+        """Record what actually entered a session, including mid-turn receipts."""
+        name = ev.agent
+        turn = snap.turns.get(name)
+        kind = C.StreamKind
+        if isinstance(ev, C.SessionChanged) and ev.change == C.SessionChange.COMPACTED:
+            self._stream(snap, name, kind.BOUNDARY, ev.at, text="Context compacted", status="compacted")
+            return
+        if not turn:
+            return
+
+        def emit(k, **fields):
+            self._stream(snap, name, k, ev.at, turn=turn.id, **fields)
+
+        if isinstance(ev, (C.TurnStarted, C.Received)):
+            if isinstance(ev, C.TurnStarted):
+                emit(kind.TURN_START)
+                ids = turn.started_by
+            elif ev.taken and ev.message_id in turn.joined:
+                ids = [ev.message_id]
+            else:
+                return
+            for mid in ids:
+                msg = snap.messages.get(mid)
+                if not msg or msg.reply_turn != turn.id:
+                    continue
+                body = msg.rendered or msg.body
+                reminders = ()
+                marker = "\n\n<system-reminder>\n"
+                if marker in body and body.endswith("\n</system-reminder>") and body != msg.body:
+                    body, block = body.rsplit(marker, 1)
+                    reminders = (C.redact(block.removesuffix("\n</system-reminder>")),)
+                emit(kind.INPUT, message_id=mid, text=C.redact(body), skills=tuple(msg.skills),
+                     reminders=reminders, delivery_target=msg.delivery_target, receipt=msg.receipt)
+        elif isinstance(ev, C.Text):
+            emit((kind.THINKING if ev.thinking else kind.TEXT) if ev.text else kind.RETRY,
+                 text=C.redact(ev.text), block_id=ev.block_id)
+        elif isinstance(ev, C.ToolStart):
+            self._tool_started[name, ev.tool_id] = ev.at
+            emit(kind.TOOL_START, tool_id=ev.tool_id, label=C.redact(ev.label), call=C.redact(ev.call))
+        elif isinstance(ev, C.ToolEnd):
+            start = self._tool_started.pop((name, ev.tool_id), None)
+            duration = ev.duration_ms
+            if duration is None and start is not None:
+                duration = max(0, round((ev.at - start) * 1000))
+            output = C.redact(ev.output_head).encode("utf-8")
+            digest = ev.blob_sha256
+            if not digest and len(output) > 4096:
+                digest = hashlib.sha256(output).hexdigest()
+                try:
+                    self._write(self.run_dir / "blobs" / digest, output.decode("utf-8"))
+                except OSError:
+                    digest = ""
+            emit(kind.TOOL_END, tool_id=ev.tool_id, status=ev.status, duration_ms=duration,
+                 output_head=output[:16384].decode("utf-8", "ignore"), blob_sha256=digest)
+        elif isinstance(ev, C.TurnEnded):
+            for key in list(self._tool_started):
+                if key[0] == name:
+                    del self._tool_started[key]
+            emit(kind.TURN_END, status=str(turn.status), duration_ms=max(0, round((turn.ended - turn.started) * 1000)))
+
+    def _stream(self, snap, agent, kind, at, **fields):
+        epoch = snap.agents[agent].stream_epoch
+        if agent not in self._live_seq:
+            # Recover the last cursor without loading a workspace's entire history.
+            try:
+                with (self.run_dir / "live" / f"{agent}.jsonl").open("rb") as f:
+                    end = f.seek(0, os.SEEK_END)
+                    size = 4096
+                    while True:
+                        f.seek(max(0, end - size))
+                        data = f.read().rstrip(b"\n")
+                        if size >= end or b"\n" in data:
+                            break
+                        size *= 2
+                    last = json.loads(data.rsplit(b"\n", 1)[-1])
+                    self._live_seq[agent] = C.from_dict(C.Cursor, last.get("cursor", {}))
+            except (OSError, ValueError):
+                self._live_seq[agent] = C.Cursor()
+        previous = self._live_seq[agent]
+        cursor = C.Cursor(epoch, previous.seq + 1 if previous.epoch == epoch else 1)
+        self._live_seq[agent] = cursor
+        event = C.StreamEvent(kind=kind, cursor=cursor, agent=agent, at=at, **fields)
+        self._append_live(agent, C.to_dict(event))
+
+    def _append_live(self, agent, item):
         directory = self.run_dir / "live"
         try:
-            f = self._live.get(event.agent)
+            f = self._live.get(agent)
             if f is None:
                 directory.mkdir(exist_ok=True)
-                fd = os.open(directory / f"{event.agent}.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+                fd = os.open(directory / f"{agent}.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
                 f = os.fdopen(fd, "a", encoding="utf-8")
-                self._live[event.agent] = f
+                self._live[agent] = f
             f.write(json.dumps(item) + "\n")
             f.flush()
         except OSError as exc:
-            LOG.debug("Could not write live activity for %s: %s", event.agent, exc)
-            self._close_live(event.agent)
+            LOG.debug("Could not write live activity for %s: %s", agent, exc)
+            self._close_live(agent)
 
     def _close_live(self, agent: str) -> None:
         f = self._live.pop(agent, None)
@@ -548,6 +929,8 @@ class Engine:
         return side
 
     def _command(self, command: C.UserCommand, confirm: Optional[Future] = None) -> Dict[str, Any]:
+        if type(command) is C.Chat and self.store.state.snap.file_backed:
+            command = self._slash(command)
         if isinstance(command, C.SideChat):
             saved = read_reply(self.run_dir, command.id)
             if saved is not None:
@@ -623,8 +1006,16 @@ class Engine:
         return happened
 
     def _engine_command(self, ev: C.UserCommand, snap: C.Snapshot):
+        if isinstance(ev, (C.StopJobCommand, C.ResetSession, C.SwitchModel, C.SetWorkerTier,
+                           C.ConfigureRun, C.PauseRun, C.ResumeRun)):
+            try:
+                return self._native_command(ev, snap)
+            except (ValueError, ConfigError, OSError, skills.SkillError) as exc:
+                return [C.CommandReply(ev.id, False, data={"why": C.redact(str(exc))})]
         if isinstance(ev, C.CancelTurn):
             t = snap.turns.get(ev.agent)
+            if t and not ev.turn_id:
+                ev = replace(ev, turn_id=t.id)
             why = snap.cancel_unavailable(ev.agent)
             if not t or t.id != ev.turn_id:
                 why = "The turn has changed. Nothing was cancelled."
@@ -644,6 +1035,13 @@ class Engine:
                 return [C.CommandReply(ev.id, ok=False, data={"why": "This message can no longer be removed."})]
             return [C.Drop(m.id, C.DropReason.USER_REMOVED), C.CommandReply(ev.id)]
         if isinstance(ev, C.CompactWorker):
+            a = snap.agents.get(ev.agent)
+            if snap.file_backed and a:
+                if a.compact_pending or self._effect_path("compact", a.id).exists():
+                    return [C.CommandReply(ev.id, data={"queued": True})]
+                if a.status == C.AgentStatus.WRITING and a.caps.compacts:
+                    self.store.set_agent(a.id, compact_pending=True, compact_request=ev.id)
+                    return [C.CommandReply(ev.id, data={"queued": True})]
             why = snap.compact_unavailable(ev.agent)
             if why:
                 return [C.CommandReply(ev.id, ok=False, data={"why": why})]
@@ -708,6 +1106,16 @@ class Engine:
                     self._event(C.StopAgents(at=intent.created, id=f"stop/{a.command_id}"))
                 self._reconcile_lifecycle()
             if read_reply(self.run_dir, a.command_id) is None:
+                if a.data.get("reset"):
+                    name = a.data["reset"]
+                    if self.store.snapshot().agents[name].stream_epoch == a.data["epoch"]:
+                        self._stop(name)
+                        if self.store.snapshot().agents[name].proc:
+                            a = replace(a, ok=False, data={"why": "Could not stop the current session"})
+                        else:
+                            self.store.reset_session(name)
+                            self._stream(self.store.snapshot(), name, C.StreamKind.BOUNDARY,
+                                         self.clock.now(), text="New session", status="reset")
                 shown = texts.words(a.text, self.store.snapshot()) if a.text else ""
                 extra = self._effect_path("command", a.command_id)
                 if extra.exists():
@@ -788,7 +1196,20 @@ class Engine:
                 LOG.info("No agent.yaml for %s: %s", a.agent.id, exc)
         elif isinstance(a, C.StopJob):
             job = self.store.snapshot().jobs.get(a.job_id)
-            if job and job.agent in self.adapters and not self.adapters[job.agent].stop_job(job.id):
+            if a.command_id:
+                if read_reply(self.run_dir, a.command_id) is not None:
+                    return True
+                try:
+                    stopped = bool(job and (job.state != C.JobState.RUNNING or (
+                        job.agent in self.adapters and self.adapters[job.agent].stop_job(job.id))))
+                except (AdapterError, OSError, ValueError):
+                    stopped = False
+                actions = [C.CommandReply(a.command_id, ok=stopped,
+                                          data={} if stopped else {"why": "Could not stop the job"})]
+                if stopped:
+                    self.store.confirm_job_stop(a.job_id)
+                self._perform(self.store.act(intent.id + "/reply", actions))
+            elif job and job.agent in self.adapters and not self.adapters[job.agent].stop_job(job.id):
                 raise AdapterError(f"could not stop job {job.id}")
         elif isinstance(a, C.SetLifecycle):
             self._reconcile_lifecycle()
@@ -841,6 +1262,16 @@ class Engine:
             return None
         snap = self.store.snapshot()
         agent = snap.agents[msg.recipient]
+        if (agent.skills_dirty or agent.id in self._refresh_mcp) and agent.proc:
+            # Leave a busy CLI and its jobs intact. Its next activation can
+            # reload the prompt once the session is resumable.
+            if not snap.settled(agent.id) or not agent.session or not agent.session.confirmed:
+                return None
+            self._stop(agent.id)
+            snap = self.store.snapshot()
+            agent = snap.agents[msg.recipient]
+            if agent.proc:
+                return None
         if snap.can_insert(msg):
             r = texts.render(snap, msg)
             tid = snap.turns[agent.id].id
@@ -869,7 +1300,12 @@ class Engine:
         self._attempted.add(msg.id)
         msg = self.store.message(msg.id)
         try:
-            adapter.send(msg.id, r.text)
+            # Older adapters expose only send(id, text). Never retry a send
+            # after a TypeError: the CLI may already have accepted that ID.
+            if msg.delivery_target and "delivery" in inspect.signature(adapter.send).parameters:
+                adapter.send(msg.id, r.text, delivery=msg.delivery_target)
+            else:
+                adapter.send(msg.id, r.text)
         except SteerRejected:
             self.store.defer_input(msg.id)
             return ""
@@ -990,9 +1426,15 @@ class Engine:
             elif resolved.backend in ("claude", "qoder", "qwen", "opencode"):
                 options.update(permission_mode="bypassPermissions")
             resolved = replace(resolved, options=options)
-        parent = snap.run.fork_from if not session and not agent.sessions else ""
+        connection = {}
+        if (snap.file_backed and run_dir == self.run_dir and
+                agent.role in (C.Role.MANAGER, C.Role.WORKER, C.Role.CRITIC)):
+            connection = self._connection(agent, resolved.backend, session)
+            resolved = replace(resolved, options={**resolved.options, "orch_mcp": connection})
+        parent = snap.run.fork_from if not session and not agent.sessions and not agent.archived_sessions else ""
         return C.AgentSpec(name, agent.role, resolved, (session.cwd if session else "") or agent.cwd,
-                           texts.system_prompt(snap, name, resolved.backend), str(run_dir), parent)
+                           texts.system_prompt(snap, name, resolved.backend), str(run_dir), parent,
+                           mcp=connection, skills=list(agent.skills))
 
     def _make_adapter(self, name: str, choice: C.Choice) -> C.Adapter:
         if choice.backend not in self.factories:
@@ -1017,6 +1459,12 @@ class Engine:
                 return False
             self.store.set_agent(name, caps=adapter.caps)
             self.store.set_proc(name, proc)
+            if self.store.state.snap.file_backed:
+                resolved = skills.resolve_skills_for_harness(agent.skills, target_harness=spec.choice.backend,
+                                                             workspace=self.store.state.snap.run.workspace)
+                self._refresh_mcp.discard(name)
+                self.store.set_agent(name, skills_dirty=False,
+                                     unresolved_skills=[r.requested for r in resolved if not r.resolved])
             self.store.system_prompts[name] = spec.system_prompt
             self._last_jobs[name] = self.clock.now()
             self._drain(name, adapter, flush=False)
@@ -1043,6 +1491,10 @@ class Engine:
         self._awaiting_turn.discard(name)
 
     def _detach(self, name: str) -> None:
+        if self._host:
+            self._host.revoke_agent(name)
+        self._idle_compactions.pop(name, None)
+        self._refresh_mcp.discard(name)
         adapter = self.adapters.pop(name, None)
         if adapter is not None:
             try:
@@ -1080,6 +1532,10 @@ class Engine:
             except Exception as exc:
                 self._adapter_failed(name, exc, "events")
                 return True
+            if isinstance(ev, C.TurnEnded) and "context_usage_pct" not in ev.meta:
+                usage = getattr(adapter, "context_usage_pct", None)
+                if type(usage) in (int, float) and 0 <= usage <= 100:
+                    ev = replace(ev, meta={**ev.meta, "context_usage_pct": usage})
             if isinstance(ev, C.TurnEnded) and not catching_up and ev.status != C.TurnStatus.STOPPED:
                 if not self.store.handled(ev.key):
                     self._check_jobs(name, adapter, ev.key)
@@ -1100,6 +1556,9 @@ class Engine:
             happened = self._event(ev, record_live=not catching_up) or happened
             if isinstance(ev, C.SessionChanged) and ev.change in (C.SessionChange.COMPACTED, C.SessionChange.COMPACT_FAILED):
                 self._release_compact(name, ev.key)
+                idle = self._idle_compactions.pop(name, None)
+                if idle and ev.change == C.SessionChange.COMPACTED and ev.session_id == idle[0]:
+                    self._release_idle(name, idle)
             if isinstance(ev, C.ProcessExited):
                 agent = self.store.snapshot().agents[name]
                 if agent.proc is None and self.adapters.get(name) is adapter:
@@ -1222,9 +1681,68 @@ class Engine:
             message = C.Message(C.new_id("engine", ev), recipient=agent.id, text=C.TextRef(C.TextKey.SESSION_FRESH))
             self._perform(self.store.act(intent.id, [C.Send(message)]))
 
+    def _pending_compacts(self):
+        snap = self.store.snapshot()
+        for a in snap.agents.values():
+            if not a.compact_pending or (a.proc and snap.compact_unavailable(a.id)):
+                continue
+            # Reserve the head slot before any next-turn message can be sent.
+            self.store.set_agent(a.id, compact_pending=False, compact_request="")
+            if a.session and a.proc and a.caps.compacts and not a.switch:
+                self._event(C.CompactWorker(a.id, self.clock.now(), f"queued-compact/{a.compact_request}"))
+
+    def _idle_safe(self, snap, a):
+        return (a.is_open and a.proc and a.id in self.adapters and a.session and a.session.session_id
+                and a.session.confirmed and not a.stopped_by_user and not a.holds and not a.retry
+                and not a.failed_why and not a.switch and not a.compact_pending and a.id not in snap.terminals
+                and a.id not in self._awaiting_turn and snap.settled(a.id) and not snap.open_jobs(a.id)
+                and not snap.waiting_for(a.id) and self._commands.empty()
+                and not any(m.recipient == a.id and m.open for m in snap.messages.values()))
+
+    def _idle_tick(self, snap, a, now):
+        since = max([a.idle_since] + [j.ended for j in snap.jobs.values() if j.agent == a.id])
+        if (not since or now - since < snap.settings.idle_compact_after or not self._idle_safe(snap, a)
+                or self._effect_path("compact", a.id).exists()):
+            return
+        fence = (a.session.session_id, self._input_generation, a.proc.stream, a.idle_since)
+        if (a.context_usage_pct or 0) <= snap.settings.auto_compact_threshold_pct:
+            self._release_idle(a.id, fence)
+        elif a.caps.compacts and a.id not in self._idle_compactions:
+            cmd = C.CompactWorker(a.id, now, f"idle-compact/{a.id}/{a.session.session_id}/{since}")
+            if not self.store.handled(cmd.key):
+                self._idle_compactions[a.id] = fence
+                self._event(cmd)
+                if not self._effect_path("compact", a.id).exists():
+                    self._idle_compactions.pop(a.id, None)
+
+    def _release_idle(self, name, fence):
+        def safe():
+            snap = self.store.snapshot()
+            a = snap.agents[name]
+            return self._idle_safe(snap, a) and fence == (
+                a.session.session_id, self._input_generation, a.proc.stream, a.idle_since)
+
+        if not safe():
+            return
+        try:
+            # Adapters with native checkpoint support may veto release. All
+            # sessions must also be durably recorded before stopping the CLI.
+            save = getattr(self.adapters[name], "save_session", None)
+            if save and save() is False:
+                return
+            self.store.sync_boards()
+        except Exception:
+            LOG.warning("Could not save %s. Keeping its process open.", name)
+            return
+        if safe():
+            self._stop(name)
+
     def _compact_idle(self, now: float) -> None:
         snap = self.store.snapshot()
         for a in snap.agents.values():
+            if snap.file_backed:
+                self._idle_tick(snap, a, now)
+                continue
             since = max([a.idle_since] + [j.ended for j in snap.jobs.values() if j.agent == a.id])
             if not since or now - since < 29 * 60 or not a.session or a.session.compacted_at:
                 continue
@@ -1264,6 +1782,7 @@ class Engine:
             if C.HoldReason.TURN in agent.holds:
                 path = self._effect_path("compact", agent.id)
                 if path.exists() and now - float(path.read_text(encoding="utf-8")) >= snap.settings.compact_wait:
+                    self._idle_compactions.pop(agent.id, None)
                     self._release_compact(agent.id, f"compact-timeout/{now}")
 
     def _smoke(self, intent: C.Intent, name: str, choice: C.Choice) -> bool:

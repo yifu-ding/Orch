@@ -1,0 +1,1 @@
+Carry out my request, verify the result and give me the deliverable paths and a way to check them. If a long job continues in the background, tell me what is running and where to find the log. End the turn while it runs.

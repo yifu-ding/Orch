@@ -89,7 +89,21 @@ class _Module:
         n = 0
         for said in ev.said:
             text = said.text.strip()
-            if not text or said.by != a.id:
+            if not text:
+                continue
+            if said.by == C.USER and snap.file_backed:
+                msg = C.Message(
+                    C.new_id(NAME, ev, n),
+                    C.USER,
+                    a.id,
+                    body=text,
+                    needs_answer=False,
+                    trigger=Trigger.USER_CHAT,
+                )
+                out.append(C.ToUser(msg))
+                n += 1
+                continue
+            if said.by != a.id:
                 continue
             msg = C.Message(C.new_id(NAME, ev, n), a.id, C.USER, body=text, needs_answer=False,
                             trigger=Trigger(a.role.value))

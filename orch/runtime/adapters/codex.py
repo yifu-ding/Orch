@@ -34,8 +34,9 @@ from typing import Any, Deque, Dict, Iterator, List, Optional, Set, Tuple
 from ..contracts import (AgentEvent, AgentSpec, Caps, Choice, Clock, ErrorClass, Job, JobEnded, JobStarted, JobState,
                          ModelInfo, ModelReported, ProcRef, ProcessExited, Received, Said, SessionChange,
                          SessionChanged, SessionRef, Text, ToolEnd, ToolStart, TurnEnded, TurnStarted, TurnStatus, USER)
+from ..mcp_server import build_client_config, extract_spec_mcp
 from ..models import same_model
-from .base import AdapterError, BaseAdapter, SteerRejected, classify_error, job_id, running_process_start
+from .base import AdapterError, BaseAdapter, SteerRejected, classify_error, describe_delivery_target, job_id, running_process_start
 
 UNLOAD_SECS = 31536000  # thread_unload_delay_secs: jobs must outlive a client-less minute
 TURN_STATUS_POLL_SECS = 15  # recover a missing turn/completed notification from the server's history
@@ -265,6 +266,8 @@ class CodexAdapter(BaseAdapter):
         self._detached = False
         self._n = 0
         self._last_turn_poll = self.clock.now()
+        self._send_next_queue: List[Tuple[str, str]] = []
+        self._prompt_reload_pending = False
 
     # ------------------------------------------------------------------------------------------ opening
 
@@ -275,13 +278,44 @@ class CodexAdapter(BaseAdapter):
     def _exe(self) -> str:
         return str(self._options.get("executable", "codex"))
 
+    @staticmethod
+    def _mcp_toml_args(spec: Optional[AgentSpec]) -> Tuple[List[str], str]:
+        if spec is None:
+            return [], ""
+        mcp = extract_spec_mcp(spec)
+        if not mcp:
+            return [], ""
+        overrides = mcp.get("toml_overrides")
+        if not isinstance(overrides, list):
+            if mcp.get("url") and mcp.get("token"):
+                overrides = build_client_config(
+                    backend="codex",
+                    url=str(mcp["url"]),
+                    token=str(mcp["token"]),
+                    run_dir=spec.run_dir,
+                    agent=spec.agent,
+                )["toml_overrides"]
+            else:
+                env_pairs = ", ".join(f"{k}={json.dumps(v)}" for k, v in sorted((mcp.get("env") or {}).items()))
+                overrides = [
+                    f"mcp_servers.orch.command={json.dumps(mcp['command'])}",
+                    f"mcp_servers.orch.args=[{', '.join(json.dumps(a) for a in (mcp.get('args') or ()))}]",
+                    f"mcp_servers.orch.env={{{env_pairs}}}",
+                ]
+        c_args: List[str] = []
+        for ov in overrides:
+            c_args += ["-c", str(ov)]
+        digest = hashlib.sha256(json.dumps(overrides, sort_keys=True).encode("utf-8")).hexdigest()
+        return c_args, digest
+
     def start(self, spec: AgentSpec, session: Optional[SessionRef]) -> ProcRef:
         self.spec, self.agent = spec, spec.agent
         self._reset()
         self._dir = os.path.join(spec.run_dir or ".", "cli", spec.agent)
         os.makedirs(self._dir, exist_ok=True)
         self._sock_path = _socket_path(self._dir)
-        pid, ws = self._join_old()
+        _, want_mcp_digest = self._mcp_toml_args(spec)
+        pid, ws = self._join_old(want_mcp_digest=want_mcp_digest)
         if ws is None:
             pid, ws = self._spawn(spec)
             open_uid = f"start:{pid}"
@@ -308,6 +342,7 @@ class CodexAdapter(BaseAdapter):
         self._closed.clear()
         self._jobs.clear()
         self._asked = self._exit_reported = self._detached = False
+        self._prompt_reload_pending = False
         self._last_turn_poll = self.clock.now()
 
     def _pid_file(self) -> str:
@@ -316,7 +351,7 @@ class CodexAdapter(BaseAdapter):
     def _proc_started(self, pid: int) -> float:
         return _epoch(running_process_start(pid), self.clock.now())
 
-    def _join_old(self) -> Tuple[int, Optional[_WS]]:
+    def _join_old(self, *, want_mcp_digest: str = "") -> Tuple[int, Optional[_WS]]:
         """A server an earlier start left (Orch died before saving its ProcRef): join it, or end it if it does not answer."""
         try:
             with open(self._pid_file()) as f:
@@ -325,10 +360,13 @@ class CodexAdapter(BaseAdapter):
         except (OSError, ValueError, KeyError, TypeError):
             return 0, None
         if self._alive(pid, rec.get("started", "")):
-            try:
-                return pid, _WS(self._sock_path)
-            except OSError:
+            if rec.get("mcp_digest", "") != want_mcp_digest:
                 self._kill(pid)
+            else:
+                try:
+                    return pid, _WS(self._sock_path)
+                except OSError:
+                    self._kill(pid)
         try:
             os.unlink(self._pid_file())
         except OSError:
@@ -337,10 +375,11 @@ class CodexAdapter(BaseAdapter):
 
     def _spawn(self, spec: AgentSpec) -> Tuple[int, _WS]:
         o = spec.choice.options
+        mcp_args, mcp_digest = self._mcp_toml_args(spec)
         cmd = [self._exe(), "app-server", "--listen", "unix://" + self._sock_path,
                "-c", "sandbox_mode=" + json.dumps(str(o.get("sandbox", "workspace-write"))),
                "-c", "approval_policy=" + json.dumps(str(o.get("approval_policy", "never"))),
-               "-c", f"thread_unload_delay_secs={UNLOAD_SECS}"] + _args(o.get("app_server_args"))
+               "-c", f"thread_unload_delay_secs={UNLOAD_SECS}"] + mcp_args + _args(o.get("app_server_args"))
         try:
             os.unlink(self._sock_path)
         except OSError:
@@ -359,7 +398,8 @@ class CodexAdapter(BaseAdapter):
             log.close()
         pid = self._popen.pid
         with open(self._pid_file(), "w") as f:
-            json.dump({"pid": pid, "started": running_process_start(pid), "socket": self._sock_path}, f)
+            json.dump({"pid": pid, "started": running_process_start(pid), "socket": self._sock_path,
+                       "mcp_digest": mcp_digest}, f)
         end = time.monotonic() + 20
         while True:
             try:
@@ -630,7 +670,20 @@ class CodexAdapter(BaseAdapter):
                 self._responses[m["id"]] = m
             elif "method" in m and "id" not in m:
                 self._inbox.append(m)
-            # a request from the server (an approval) is not answered: approval_policy is "never"
+            elif "method" in m and "id" in m and self._ws is not None:
+                # Guard native interactive user-input / elicitation RPCs so headless turns never hang (OQ-11).
+                method = str(m.get("method") or "")
+                if method in ("item/tool/requestUserInput", "tool/requestUserInput", "mcpServer/elicitation/request"):
+                    try:
+                        self._ws.send({
+                            "id": m["id"],
+                            "error": {
+                                "code": -32000,
+                                "message": "Interactive input is disabled in headless Orch sessions. Call the Orch 'ask' MCP tool and end your turn instead.",
+                            },
+                        })
+                    except OSError:
+                        pass
 
     def _ws_lost(self) -> None:
         if self._ws:
@@ -713,6 +766,21 @@ class CodexAdapter(BaseAdapter):
             model = (p.get("threadSettings") or {}).get("model") or p.get("toModel") or p.get("model")
             if model:
                 self._emit(ModelReported, f"model:{model}:{self._stamp()}", model=str(model))
+        elif method == "thread/tokenUsage/updated":
+            tu = p.get("tokenUsage") if isinstance(p.get("tokenUsage"), dict) else {}
+            win = tu.get("modelContextWindow") or self._options.get("context_window")
+            last = tu.get("last") if isinstance(tu.get("last"), dict) else (
+                tu.get("total") if isinstance(tu.get("total"), dict) else {}
+            )
+            used = last.get("totalTokens")
+            if not isinstance(used, (int, float)):
+                used = sum(
+                    int(last.get(k) or 0)
+                    for k in ("inputTokens", "cachedInputTokens", "outputTokens")
+                    if isinstance(last.get(k), (int, float))
+                )
+            if isinstance(win, (int, float)) and win > 0 and isinstance(used, (int, float)) and used > 0:
+                self.context_usage_pct = round(max(0.0, min(100.0, (float(used) / float(win)) * 100.0)), 2)
 
     def _turn_of(self, p: Dict[str, Any]) -> Optional[_Turn]:
         """The turn a notification belongs to; one we joined in the middle (resume) starts being followed here."""
@@ -788,8 +856,12 @@ class CodexAdapter(BaseAdapter):
         status = turn.get("status")
         if t.compact:
             change = SessionChange.COMPACTED if status == "completed" else SessionChange.COMPACT_FAILED
+            if change == SessionChange.COMPACTED:
+                self.context_usage_pct = None
             self._emit(SessionChanged, f"compact:{t.id}", session_id=self.thread_id, change=change)
             self._finish(t)
+            if not self._replaying:
+                self._after_turn_end()
             return
         self._started(t)
         running = self._late if self._replaying else self._running_ids()
@@ -809,10 +881,15 @@ class CodexAdapter(BaseAdapter):
             error = _error_class(err.get("codexErrorInfo"), detail)
         ts = {"completed": TurnStatus.OK, "interrupted": TurnStatus.STOPPED}.get(status, TurnStatus.ERROR)
         pos = f"{t.id}/{t.last_item}"
+        meta: Dict[str, Any] = {}
+        if self.context_usage_pct is not None:
+            meta["context_usage_pct"] = self.context_usage_pct
         self._emit(TurnEnded, f"turn:{t.id}:end", pos, text="" if ts != TurnStatus.OK else (t.final or t.last_text),
-                   status=ts, error=error, detail=detail, session_id=self.thread_id)
+                   status=ts, error=error, detail=detail, session_id=self.thread_id, meta=meta)
         self.cursor = pos
         self._finish(t)
+        if not self._replaying:
+            self._after_turn_end()
 
     def _finish(self, t: _Turn) -> None:
         self._closed.add(t.id)
@@ -961,7 +1038,58 @@ class CodexAdapter(BaseAdapter):
             return False
         return True
 
-    def send(self, message_id: str, text: str) -> None:
+    def _after_turn_end(self) -> None:
+        if self._detached or self._ws is None or not self.thread_id:
+            return
+        if self._compact_queued and (self._t is None or self._t.id in self._closed):
+            self._compact_queued = False
+            if self.compact():
+                return
+        if (self._t is None or self._t.id in self._closed) and self._send_next_queue:
+            next_mid, next_text = self._send_next_queue.pop(0)
+            try:
+                self._apply_pending_prompt_reload()
+                self._start_turn(next_mid, [{"type": "text", "text": next_text}])
+                self._delivery[next_mid] = {
+                    "delivery_target": "send_next",
+                    "receipt": "sent",
+                    "label": "Delivered on next user turn",
+                }
+            except (AdapterError, _RpcError):
+                self._send_next_queue.insert(0, (next_mid, next_text))
+
+    def reload_system_prompt(self, system_prompt: str) -> bool:
+        """Stage updated `developerInstructions` for the next idle turn without waking or restarting (`SC-8`)."""
+        if self.spec is not None:
+            if self.spec.system_prompt == system_prompt:
+                return True
+            self.spec.system_prompt = system_prompt
+        self._prompt_reload_pending = True
+        return True
+
+    def _apply_pending_prompt_reload(self) -> None:
+        if not self._prompt_reload_pending or not self.thread_id or self._ws is None or self.spec is None:
+            return
+        if self._t is not None and self._t.id not in self._closed:
+            return
+        self._prompt_reload_pending = False
+        try:
+            self._resume(self.thread_id)
+        except (AdapterError, _RpcError):
+            pass
+
+    def reset_session(self) -> bool:
+        self._compact_queued = False
+        self._send_next_queue.clear()
+        self._prompt_reload_pending = False
+        self.context_usage_pct = None
+        self.stop()
+        return True
+
+    def send(self, message_id: str, text: str, *, delivery: str = "") -> None:
+        req = (delivery or "").strip().lower()
+        if req not in ("", "steer", "send_next"):
+            raise AdapterError(f"unsupported delivery mode: {delivery!r}", ErrorClass.OTHER)
         if self._detached:
             raise AdapterError("not connected", ErrorClass.OTHER)
         if self._ws is None:
@@ -969,10 +1097,19 @@ class CodexAdapter(BaseAdapter):
         if self._ws is None or not self.thread_id:
             raise AdapterError("not connected", ErrorClass.TRANSIENT)
         self._pump()  # a turn that just ended must not be steered
-        inp = [{"type": "text", "text": text}]
         t = self._t
+        turn_active = t is not None and t.id not in self._closed
+        self._delivery[message_id] = describe_delivery_target(
+            self.backend, self.caps, req, turn_running=turn_active
+        )
+        if turn_active and req == "send_next":
+            self._send_next_queue.append((message_id, text))
+            self._emit(Received, f"recv:{message_id}:{self._stamp()}", message_id=message_id)
+            return
+        inp = [{"type": "text", "text": text}]
         try:
-            if t is not None and t.id not in self._closed:
+            if turn_active:
+                assert t is not None
                 try:
                     self._rpc("turn/steer", {"threadId": self.thread_id, "expectedTurnId": t.id,
                                              "clientUserMessageId": message_id, "input": inp})
@@ -981,8 +1118,10 @@ class CodexAdapter(BaseAdapter):
                         raise SteerRejected(e.text)
                     if not re.search(r"no active turn|expected active turn", e.text):
                         raise
+                    self._apply_pending_prompt_reload()
                     self._start_turn(message_id, inp)
             else:
+                self._apply_pending_prompt_reload()
                 self._start_turn(message_id, inp)
         except _RpcError as e:
             if re.search(r"no rollout|invalid session", e.text, re.I):
@@ -1067,13 +1206,25 @@ class CodexAdapter(BaseAdapter):
     # --------------------------------------------------------------------------------------------- the rest
 
     def compact(self) -> bool:
+        self._pump()
         if self._ws is None or not self.thread_id:
+            return False
+        if self._t is not None and self._t.id not in self._closed:
             return False
         try:
             self._rpc("thread/compact/start", {"threadId": self.thread_id})
         except (AdapterError, _RpcError):
             return False
         return True
+
+    def schedule_compact(self) -> str:
+        self._pump()
+        if self._ws is None or not self.thread_id:
+            return ""
+        if self._t is None or self._t.id in self._closed:
+            return "started" if self.compact() else ""
+        self._compact_queued = True
+        return "scheduled"
 
     def terminal_command(self, spec: AgentSpec, session: SessionRef) -> List[str]:
         o, c = spec.choice.options, spec.choice
@@ -1089,6 +1240,8 @@ class CodexAdapter(BaseAdapter):
             conf["developer_instructions"] = spec.system_prompt
         for k, v in conf.items():
             cmd += ["-c", f"{k}={json.dumps(v)}"]
+        mcp_args, _ = self._mcp_toml_args(spec)
+        cmd += mcp_args
         return cmd + [session.session_id]
 
     def transcript(self, session: SessionRef, since: float) -> Optional[List[Said]]:

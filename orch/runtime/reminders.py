@@ -190,7 +190,8 @@ def _team_state(agent: Agent) -> str:
 def team_roster(snap: Snapshot) -> str:
     """Fingerprint of active workers and critics (internal id, public name, lifecycle) to detect any change."""
     return ",".join(sorted(
-        f"{a.id}:{snap.public_name(a.id)}:{a.lifecycle.value}"
+        f"{a.id}:{snap.public_name(a.id)}:{a.lifecycle.value}" +
+        (f":{a.tier}:{a.detached}:{bool(a.failed_why)}" if snap.file_backed else "")
         for a in snap.agents.values()
         if a.role in (Role.WORKER, Role.CRITIC) and a.lifecycle != Lifecycle.DELETED
     ))
@@ -202,7 +203,8 @@ def team_status(snap: Snapshot) -> str:
         if a.role not in (Role.WORKER, Role.CRITIC) or not a.is_open:
             continue
         pair = snap.critic_of(a.id) if a.role == Role.WORKER else snap.worker_of(a.id)
-        lines.extend(["", f"## {snap.public_name(a.id)}", "", f"- Status: {_team_state(a)}"])
+        tier = f" ({a.tier.title()})" if snap.file_backed and a.role == Role.WORKER else ""
+        lines.extend(["", f"## {snap.public_name(a.id)}{tier}", "", f"- Status: {_team_state(a)}"])
         if pair:
             lines.append(f"- Paired with: {snap.public_name(pair.id)}")
         if a.assignment:
@@ -252,3 +254,130 @@ def gate_line(g: Gate) -> Any:
     if g.words is not None:
         return {"key": g.words.key.value, "values": dict(g.words.values)}
     return {"kind": g.kind.value}
+
+
+# V2 uses session receipts for once-only reminders. Rendering alone consumes nothing.
+BH_TIERS = ("Match tasks to worker tiers. Use Deep workers for reports, analysis, logical judgment, and substantial "
+            "development. Use Fast workers for launching jobs, simple tasks, running code, and monitoring.")
+BH_BOARDS = ("Review and update the Golden Board and Task Board as work progresses. Keep both concise. "
+             "Replace superseded decisions, merge duplicates and remove stale information from the active view. "
+             "Keep current agreements on the Golden Board and reflect actual progress, open work and blockers on the Task Board.")
+BH_RESULT = ("Be concise. Lead with the result, any blockers and material caveats or unverified items, "
+             "then link file paths and test commands for detailed evidence.")
+CC_INSTRUCTIONS = ("Write as the user, using “I” and “you”. Give a self-contained request with relevant paths and "
+                   "concrete criteria for success. Do not point to a Rubric file. Assess the findings and give "
+                   "specific guidance only where needed.")
+CC_EVIDENCE = ("Please check each criterion against the files and any tests you can run. Report PASS, FAIL or "
+               "UNVERIFIED with supporting evidence. If you cannot verify something, explain why.")
+CC_PATHS = "When I give you file paths, start with those files and avoid broad searches."
+ROSTER_CHANGED = "The team has changed. Check Team Status before assigning work."
+
+
+def project_memory(snap: Snapshot) -> str:
+    """OQ-3. Read both documents verbatim, including Markdown headings and comments."""
+    def document(path):
+        if not path:
+            return ""
+        try:
+            return Path(snap.run.workspace, path).read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            return f"Could not read {path}"
+
+    stages = "\n".join(f"{m.id} [{m.status}] {m.title}\n{m.text}\n{m.summary}" for m in snap.milestones)
+    cards = "\n".join(f"{m.id} [{m.status}] {m.title} ({', '.join(m.assignees)}) after {', '.join(m.flow_after or [])}"
+                      for m in snap.work_board.items.values() if m.status not in ("done", "dropped"))
+    sections = [("Goal", snap.run.goal), ("Stage summaries", stages or "Single Milestone"),
+                ("Golden Board", document(snap.golden.path or ".orch/golden.md")),
+                ("Task Board", document(snap.task_board.path or str(Path(snap.run.run_dir) / "task-board.md"))),
+                ("Assignment summary", cards or "No active assignments"), ("Team Status", team_status(snap))]
+    return "\n\n".join(f"## {title}\n{body}" for title, body in sections)
+
+
+def native_lines(snap: Snapshot, message: Message, rng: Any) -> Tuple[List[str], Dict[str, str]]:
+    from . import contracts as C, skills
+
+    a = snap.agents[message.recipient]
+    if message.key in NONE_FOR:
+        return [], {}
+    seen, given, out = given_to(a), {}, []
+    # A second message joining an in-flight turn must not add another habit.
+    current = snap.turns.get(a.id)
+    joining = bool(current and current.status == C.TurnStatus.RUNNING and not message.when_idle)
+    # A CLI can accept several batched inputs before echoing its first TurnStarted.
+    ahead = [m for m in snap.messages.values() if m.recipient == a.id and m.id != message.id
+             and m.open and m.sent_at and not m.taken_at]
+    for queued in ahead:
+        seen.update(queued.given)
+    joining = joining or bool(ahead)
+    casual = message.trigger == C.Trigger.USER_CHAT
+    urgent = message.question_id or (message.urgent and not casual)
+    if a.role == Role.MANAGER:
+        ref = a.session
+        recovery = bool(ref and ref.post_compact_memory_pending and
+                        not any(m.given.get("post_compact_memory") for m in ahead))
+        if ref and ref.tool_migration_pending and not seen.get("tool_migration"):
+            out.append("Use send_message, ask, upsert_assignment and propose_rubric instead of XML tags.")
+            given["tool_migration"] = "2"
+        roster = team_roster(snap)
+        over = snap.golden.chars > snap.settings.golden_limit
+        changed = snap.golden.chars > 0 and seen.get("golden") != snap.golden.digest
+        large = over and seen.get("golden_large") != "1"
+        stage = snap.milestone.id if snap.milestone else ""
+        questions = [g for g in snap.needs_you() if g.kind in (C.GateKind.QUESTION, C.GateKind.PAUSE)]
+        pending = ",".join(sorted(g.id for g in questions))
+        given.update(golden=snap.golden.digest, golden_large=str(int(over)), team_roster=roster,
+                     task_board=snap.task_board.digest, stage=stage, open_gates=pending, night=str(snap.night))
+        if recovery:
+            out.append(project_memory(snap))
+            given["post_compact_memory"] = "1"
+        else:
+            if changed:
+                out.append(f"The Golden Board ({snap.golden.path}) changed. Read it before acting.")
+            if large:
+                out.append(f"The Golden Board exceeds {snap.settings.golden_limit} characters. Merge stale entries.")
+            if "team_roster" in seen and seen["team_roster"] != roster and team_status(snap) not in message.body:
+                out.append(ROSTER_CHANGED)
+            if (snap.task_board.digest and seen.get("task_board") != snap.task_board.digest
+                    or stage != seen.get("stage", "")):
+                out.append(f"Review the current stage and Task Board at {snap.task_board.path}.")
+        if questions and not snap.night and seen.get("open_gates") != pending:
+            out.append("Still awaiting your response on " + " | ".join(g.text for g in questions))
+        if ("night" in seen or snap.night) and seen.get("night") != str(snap.night):
+            out.append("Night Mode is on. Proceed autonomously on routine decisions." if snap.night else
+                       "Night Mode is off. Confirm major decisions with me.")
+        if message.discussion_chat:
+            d = snap.discussions.get(a.id)
+            carried = [snap.gates[i].text for i in d.question_ids if i in snap.gates] if d else []
+            out.append("Discuss with me. Edit the plan directly and leave dispatch until Apply.")
+            out.extend(carried)
+        if not joining and not recovery and not urgent:
+            completion = (message.trigger in (C.Trigger.WORKER, C.Trigger.CRITIC)
+                          and not snap.open_jobs(message.sender))
+            if (completion or (snap.assignment_updates >= 5 and not casual)) and not (changed or large) and rng.random() < .05:
+                out.append(BH_BOARDS)
+            elif len({w.tier for w in snap.workers}) > 1 and rng.random() < .05:
+                out.append(BH_TIERS)
+        if not seen.get("voice") or recovery or message.combined:
+            out.append(CC_INSTRUCTIONS)
+            given["voice"] = "1"
+    elif a.role in (Role.CRITIC, Role.WORKER) and not casual:
+        long_report = bool(current and len(current.text) > 2500 and current.triggers != [C.Trigger.USER_CHAT]
+                           and seen.get("long_report") != current.id)
+        if not joining and not urgent and (long_report or rng.random() < .10):
+            out.append(BH_RESULT)
+            if long_report:
+                given["long_report"] = current.id
+        if a.role == Role.CRITIC and message.trigger == C.Trigger.MANAGER:
+            out.append(CC_EVIDENCE)
+        if a.role == Role.WORKER and (not seen.get("paths") or
+                                      (a.tier == C.WorkerTier.FAST and message.trigger == C.Trigger.MANAGER)):
+            out.append(CC_PATHS)
+            given["paths"] = "1"
+    if message.skills:
+        resolved = skills.resolve_skills_for_harness(message.skills, target_harness=a.choice.backend,
+                                                     workspace=snap.run.workspace)
+        attached = skills.format_message_skills_reminder(resolved)
+        if attached:
+            out.append(attached)
+        out.extend(f"Unavailable skill: {r.requested}" for r in resolved if not r.resolved)
+    return out, given

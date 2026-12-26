@@ -5,6 +5,7 @@ import datetime as _dt
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -13,6 +14,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 import yaml
 
 from .. import __version__, config
+from .. import boards as B
+from . import contracts as C
 from .. import jobs as _jobs
 from ..recorder import Recorder, read_json, write_json
 from . import models, texts
@@ -344,6 +347,9 @@ def build_snapshot(
         writing=mon.controller.writing,
         approve_plan=mon.controller.approve_plan,
         approve_milestones=mon.controller.approve_milestones,
+        idle_compact_after=float(settings.get("idle_compact_after", 1800)),
+        auto_compact_threshold_pct=float(settings.get("auto_compact_threshold_pct", 30)),
+        delegated_review=bool(settings.get("delegated_review", False)),
     )
     agents: Dict[str, Agent] = {}
     for ag in mon.agents:
@@ -367,6 +373,7 @@ def build_snapshot(
         agents[ag.name] = Agent(
             id=ag.name,
             role=role,
+            tier=C.WorkerTier(str(ay_dict.get("tier", "deep")).lower()),
             display=display,
             cwd=ag.working_dir or mon.working_dir or mon.workspace,
             fresh_session=fresh,
@@ -386,6 +393,7 @@ def build_snapshot(
         settings=rt_settings,
         agents=agents,
         messages=msgs,
+        file_backed=True,
         golden=GoldenBoard(path=mon.controller.golden_board),
         orch_started=now,
     )
@@ -692,6 +700,92 @@ def migrate_run(
         rounds=int(old.get("round", 0) or 0),
         orch_started=now,
     )
-    store = Store.create(run, clock, snap)
+    # This bridge still produces a legacy checklist run.
+    from .milestones import read_checklist
+    store = Store.create(run, clock, snap, read_checklist=read_checklist)
     store.close()
     return store.snapshot()
+
+
+# v1 runtime records are already typed. The only new source is the numbered
+# checklist beside *this* state.json. Never follow paths embedded in a backup.
+_TASK = re.compile(r"^(?:task\b|step\b|任务\s*[A-Z0-9]+|步骤\s*\d+)", re.I)
+_OWNER = re.compile(r"(?:worker|assignee|执行者|负责人)\s*\**[:：]", re.I)
+
+
+def _legacy_tasks(text):
+    """Include nested task headings and Chinese boards, preserving all checkbox states."""
+    tasks, common, current, level = [], [], None, 0
+    for line in B._COMMENT.sub("", text).splitlines():
+        heading = B._CHECKLIST_HEADING.match(line)
+        if heading:
+            depth, title = len(heading[1]), heading[2]
+            mark = B._MARK.match(title)
+            title = title[mark.end():] if mark else title
+            if current and depth <= level:
+                current = None
+            if depth >= 2 and _TASK.match(title):
+                level = depth
+                current = dict(title=title, mark=mark[1] != " " if mark else None, items=[], owners=[])
+                tasks.append(current)
+            continue
+        item = B._item(line)
+        if item:
+            (current["items"] if current else common).append(item)
+        elif current and _OWNER.search(line):
+            current["owners"].extend(re.findall(r"\bworker-\d+\b", line))
+    if not tasks and common:
+        tasks = [dict(title="Checklist", mark=None, items=common, owners=[])]
+        common = []
+    return common, tasks
+
+
+def migrate_v1_to_v2(state, run_dir: Path):
+    """One-time in-memory upgrade. Only Store's normal commit makes this permanent."""
+    if state.v2_migrated:
+        return state
+    snap = state.snap
+    snap.file_backed = True
+    if snap.manager:
+        for ref in snap.manager.sessions.values():
+            ref.tool_migration_pending = True
+    snap.milestone_mode = (C.MilestoneMode.MULTIPLE if sum(
+        m.status != MilestoneStatus.DROPPED for m in snap.milestones) > 1 else C.MilestoneMode.SINGLE)
+    files = sorted((p for p in Path(run_dir).glob("checklist-*.md")
+                    if re.fullmatch(r"checklist-\d+\.md", p.name)), key=lambda p: int(p.stem[10:]))
+    items, context = {}, {}
+    for path in files:
+        if path.is_symlink():
+            raise MigrationError(f"Refusing a linked checklist: {path.name}")
+        number = int(path.stem[10:])
+        stage = next((m for m in snap.milestones if Path(m.checklist_path).name == path.name), None)
+        if not stage and 0 < number <= len(snap.milestones):
+            stage = snap.milestones[number - 1]
+        common, tasks = _legacy_tasks(path.read_text(encoding="utf-8"))
+        if common:
+            context[path.name] = common
+        for index, task in enumerate(tasks, 1):
+            aid = f"a{number}-{index}"
+            rid = f"rubric-{aid}"
+            status = MilestoneStatus.DONE if B.step_done(task) else MilestoneStatus.PENDING
+            items[aid] = C.WorkItem(aid, task["title"], order=len(items), status=status, flow_after=[],
+                                    milestone_id=stage.id if stage else "", rubric_id=rid,
+                                    assignees=list(dict.fromkeys(task["owners"])))
+            nodes = {}
+            for i, (done, label) in enumerate(task["items"]):
+                key = f"n{i + 1}"
+                nodes[key] = C.RubricNode(key, label, order=i, done=done)
+            v = C.RubricVersion(1, nodes, diff=B.rubric_diff({}, nodes), author=ORCH,
+                                reason=f"Imported {path.name}", approved_by=ORCH)
+            snap.rubrics[rid] = C.MindMapRubric(rid, aid, [v], active_version=1)
+    snap.work_board = C.WorkBoard(items, B.flow_revision(items.values()), context)
+    state.v2_migrated = True
+    return state
+
+
+def migration_reminder(agent: Agent) -> C.Rendered:
+    """Compose with the next real input. Store clears the flag only on a taken receipt."""
+    if agent.session and agent.session.tool_migration_pending:
+        return C.Rendered("<system-reminder>Use send_message, ask, upsert_assignment and propose_rubric "
+                          "instead of XML tags.</system-reminder>", {"tool_migration": "2"})
+    return C.Rendered("")
