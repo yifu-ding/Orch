@@ -3,6 +3,7 @@ import { useNativeChatQuestionForm } from './use-native-chat-question-form'
 import { cn } from '@/lib/class-names'
 import { useTranslate } from '@/i18n/use-translate'
 import { NativeChatQuestionOption } from './NativeChatQuestionOption'
+import { Button } from '@/components/ui/button'
 import { CONFIRM_LABEL, NativeChatQuestionConfirmButton } from './NativeChatQuestionConfirmButton'
 import {
   NativeChatQuestionCardHeader,
@@ -49,6 +50,7 @@ export function NativeChatQuestionCard({
   isSubmitting = false,
   isCancelling = false,
   onAnswer,
+  onDiscuss,
   allowOther = true,
   freeTextInputs,
   onCancel,
@@ -413,6 +415,21 @@ export function NativeChatQuestionCard({
                 disabled={isSubmitting}
                 full={inlineAnswerSubmit}
               />
+              {onDiscuss ? (
+                <Button
+                  type="button"
+                  variant="ghost-muted"
+                  size="sm"
+                  data-testid="orch-inline-question-discuss"
+                  disabled={blocked}
+                  onClick={() => {
+                    autoAdvance.cancel()
+                    onDiscuss()
+                  }}
+                >
+                  Discuss
+                </Button>
+              ) : null}
               <NativeChatQuestionConfirmButton
                 label={
                   isSubmitting

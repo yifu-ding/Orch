@@ -7,11 +7,21 @@ type AgentSessionContinuationMenuItemProps = {
   onSelect: () => void
 }
 
+function isOrchWebShellActive(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    Boolean((window as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__)
+  )
+}
+
 export function AgentSessionContinuationMenuItem({
   onSelect,
   disabled = false
-}: AgentSessionContinuationMenuItemProps): React.JSX.Element {
+}: AgentSessionContinuationMenuItemProps): React.JSX.Element | null {
   const t = useTranslate()
+  if (isOrchWebShellActive()) {
+    return null
+  }
   return (
     <DropdownMenuItem disabled={disabled} onSelect={onSelect}>
       <MessageSquarePlus />

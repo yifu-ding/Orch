@@ -7,6 +7,7 @@ import {
   GitGraph,
   GitPullRequest,
   FileText,
+  Files,
   FolderPlus,
   Globe,
   Columns2,
@@ -31,6 +32,16 @@ import { getAppQuickActions } from './app-quick-actions'
 import { getNativeChatSplitQuickActions } from './native-chat-split-quick-actions'
 import { getEditorReloadQuickAction } from './editor-reload-quick-action'
 import { openOrchCenterViewTab, openOrchInspectorSidebar } from '@/web/orch-ui/orch-tab-actions'
+import { appStoreActions } from '@/store/actions'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+
+function isOrchWebMode(): boolean {
+  return (
+    isWebClientLocation() ||
+    (typeof window !== 'undefined' &&
+      Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__))
+  )
+}
 
 export type CmdJQuickActionRunResult =
   | { status: 'ok' }
@@ -92,84 +103,94 @@ export async function runBrowserWorkspaceAction(
 }
 
 // Keep context-heavy imports in Settings, where explanatory UI and failure states fit.
-export const getCmdJQuickActions = createLocalizedCatalog((): CmdJQuickAction[] => [
-  {
-    id: 'open-pull-request',
-    kind: 'action',
-    title: translate('pullRequestTab.openAction', 'Open pull request'),
-    description: '',
-    icon: GitPullRequest,
-    verbKeywords: ['open pull request', 'pull request', 'pr', 'checks'],
-    isAvailable: (ctx) =>
-      ctx.activeWorktreeId && pullRequestTabScope(ctx.activeWorktreeId) !== null
-        ? { available: true }
-        : { available: false, reason: 'no-active-workspace' },
-    run: async (ctx) => {
-      if (!ctx.activeWorktreeId || pullRequestTabScope(ctx.activeWorktreeId) === null) {
-        return { status: 'unavailable', reason: 'no-active-workspace' }
+export const getCmdJQuickActions = createLocalizedCatalog((): CmdJQuickAction[] => {
+  const orchWeb = isOrchWebMode()
+  const actions: CmdJQuickAction[] = [
+    {
+      id: 'open-pull-request',
+      kind: 'action',
+      title: translate('pullRequestTab.openAction', 'Open pull request'),
+      description: '',
+      icon: GitPullRequest,
+      verbKeywords: ['open pull request', 'pull request', 'pr', 'checks'],
+      isAvailable: (ctx) =>
+        !orchWeb && ctx.activeWorktreeId && pullRequestTabScope(ctx.activeWorktreeId) !== null
+          ? { available: true }
+          : { available: false, reason: 'no-active-workspace' },
+      run: async (ctx) => {
+        if (orchWeb || !ctx.activeWorktreeId || pullRequestTabScope(ctx.activeWorktreeId) === null) {
+          return { status: 'unavailable', reason: 'no-active-workspace' }
+        }
+        openPullRequestTab(ctx.activeWorktreeId)
+        return { status: 'ok' }
       }
-      openPullRequestTab(ctx.activeWorktreeId)
-      return { status: 'ok' }
-    }
-  },
-  {
-    id: 'git-graph',
-    kind: 'action',
-    title: translate('gitGraph.title', 'Git Graph'),
-    description: '',
-    icon: GitGraph,
-    verbKeywords: ['git graph', 'commit history', 'branches'],
-    isAvailable: (ctx) =>
-      ctx.activeWorktreeId && gitGraphSupport(ctx.activeWorktreeId) === true
-        ? { available: true }
-        : { available: false, reason: 'loading' },
-    run: async (ctx) => {
-      if (!ctx.activeWorktreeId || gitGraphSupport(ctx.activeWorktreeId) !== true) {
-        return { status: 'unavailable', reason: 'loading' }
+    },
+    {
+      id: 'git-graph',
+      kind: 'action',
+      title: translate('gitGraph.title', 'Git Graph'),
+      description: '',
+      icon: GitGraph,
+      verbKeywords: ['git graph', 'commit history', 'branches'],
+      isAvailable: (ctx) =>
+        ctx.activeWorktreeId && gitGraphSupport(ctx.activeWorktreeId) === true
+          ? { available: true }
+          : { available: false, reason: 'loading' },
+      run: async (ctx) => {
+        if (!ctx.activeWorktreeId || gitGraphSupport(ctx.activeWorktreeId) !== true) {
+          return { status: 'unavailable', reason: 'loading' }
+        }
+        await openGitGraph(ctx.activeWorktreeId)
+        return { status: 'ok' }
       }
-      await openGitGraph(ctx.activeWorktreeId)
-      return { status: 'ok' }
-    }
-  },
-  {
-    id: 'new-browser-tab',
-    kind: 'action',
-    title: translate('auto.components.cmd.j.quick.actions.892bfa9339', 'New Browser Tab'),
-    description: translate(
-      'auto.components.cmd.j.quick.actions.784812ca24',
-      'Open a browser tab in the active workspace.'
-    ),
-    icon: Globe,
-    verbKeywords: [
-      translate('auto.components.cmd.j.quick.actions.verbs.newBrowser', 'new browser'),
-      translate('auto.components.cmd.j.quick.actions.verbs.newBrowserTab', 'new browser tab'),
-      translate('auto.components.cmd.j.quick.actions.verbs.openBrowser', 'open browser'),
-      translate('auto.components.cmd.j.quick.actions.verbs.browserTab', 'browser tab')
-    ],
-    isAvailable: getBrowserWorkspaceActionAvailability,
-    run: (ctx) => runBrowserWorkspaceAction(ctx, ctx.openNewBrowserTab)
-  },
-  {
-    id: 'new-browser-tab-split-right',
-    kind: 'action',
-    title: translate(
-      'auto.components.cmd.j.quick.actions.newBrowserTabSplitRight',
-      'New Browser Tab in Right Split'
-    ),
-    description: translate(
-      'auto.components.cmd.j.quick.actions.newBrowserTabSplitRightDescription',
-      'Open a browser tab in a new split to the right.'
-    ),
-    icon: Columns2,
-    verbKeywords: [
-      translate('auto.components.cmd.j.quick.actions.verbs.browserRight', 'browser right'),
-      translate('auto.components.cmd.j.quick.actions.verbs.splitBrowser', 'split browser'),
-      translate('auto.components.cmd.j.quick.actions.verbs.browserSplit', 'browser split')
-    ],
-    isAvailable: getBrowserWorkspaceActionAvailability,
-    run: (ctx) =>
-      runBrowserWorkspaceAction(ctx, (groupId) => ctx.openNewBrowserTab(groupId, 'right'))
-  },
+    },
+    ...(orchWeb
+      ? []
+      : [
+          {
+            id: 'new-browser-tab',
+            kind: 'action' as const,
+            title: translate('auto.components.cmd.j.quick.actions.892bfa9339', 'New Browser Tab'),
+            description: translate(
+              'auto.components.cmd.j.quick.actions.784812ca24',
+              'Open a browser tab in the active workspace.'
+            ),
+            icon: Globe,
+            verbKeywords: [
+              translate('auto.components.cmd.j.quick.actions.verbs.newBrowser', 'new browser'),
+              translate(
+                'auto.components.cmd.j.quick.actions.verbs.newBrowserTab',
+                'new browser tab'
+              ),
+              translate('auto.components.cmd.j.quick.actions.verbs.openBrowser', 'open browser'),
+              translate('auto.components.cmd.j.quick.actions.verbs.browserTab', 'browser tab')
+            ],
+            isAvailable: getBrowserWorkspaceActionAvailability,
+            run: (ctx: CmdJQuickActionContext) =>
+              runBrowserWorkspaceAction(ctx, ctx.openNewBrowserTab)
+          },
+          {
+            id: 'new-browser-tab-split-right',
+            kind: 'action' as const,
+            title: translate(
+              'auto.components.cmd.j.quick.actions.newBrowserTabSplitRight',
+              'New Browser Tab in Right Split'
+            ),
+            description: translate(
+              'auto.components.cmd.j.quick.actions.newBrowserTabSplitRightDescription',
+              'Open a browser tab in a new split to the right.'
+            ),
+            icon: Columns2,
+            verbKeywords: [
+              translate('auto.components.cmd.j.quick.actions.verbs.browserRight', 'browser right'),
+              translate('auto.components.cmd.j.quick.actions.verbs.splitBrowser', 'split browser'),
+              translate('auto.components.cmd.j.quick.actions.verbs.browserSplit', 'browser split')
+            ],
+            isAvailable: getBrowserWorkspaceActionAvailability,
+            run: (ctx: CmdJQuickActionContext) =>
+              runBrowserWorkspaceAction(ctx, (groupId) => ctx.openNewBrowserTab(groupId, 'right'))
+          }
+        ]),
   {
     id: 'new-markdown-file',
     kind: 'action',
@@ -329,6 +350,19 @@ export const getCmdJQuickActions = createLocalizedCatalog((): CmdJQuickAction[] 
     }
   },
   {
+    id: 'orch-open-artifacts',
+    kind: 'action',
+    title: 'Open Artifacts',
+    description: 'Open project Artifacts (.md and .html deliverables).',
+    icon: Files,
+    verbKeywords: ['artifacts', 'deliverables', 'reports', 'orch artifacts'],
+    isAvailable: () => ({ available: true }),
+    run: async () => {
+      appStoreActions.openArtifactsPage()
+      return { status: 'ok' }
+    }
+  },
+  {
     id: 'orch-open-inspector',
     kind: 'action',
     title: 'Open Orch Inspector',
@@ -342,4 +376,6 @@ export const getCmdJQuickActions = createLocalizedCatalog((): CmdJQuickAction[] 
     }
   },
   ...getAppQuickActions()
-])
+  ]
+  return actions
+})

@@ -4,7 +4,17 @@ import {
   getDefaultOnboardingState
 } from '../../../../../shared/onboarding/onboarding-defaults'
 import type { OnboardingState } from '../../../../../shared/onboarding/onboarding-state-types'
+import {
+  ORCH_OPEN_ONBOARDING_EVENT
+} from '../../orch-ui/onboarding/orch-onboarding-store'
 import { ONBOARDING_STORAGE_KEY, readJson, writeJson } from '../web-storage'
+
+function isOrchWebShell(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    Boolean((window as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__)
+  )
+}
 
 export function getStoredOnboarding(): OnboardingState {
   const storedRaw = window.localStorage.getItem(ONBOARDING_STORAGE_KEY)
@@ -42,6 +52,13 @@ export function createWebOnboardingApi(): Partial<PreloadApi> {
       get: () => Promise.resolve(getStoredOnboarding()),
       update: async (updates) => {
         const current = getStoredOnboarding()
+        const reopeningInOrchShell =
+          isOrchWebShell() &&
+          (updates.closedAt === null || updates.checklist?.dismissed === false)
+        if (reopeningInOrchShell) {
+          window.dispatchEvent(new CustomEvent(ORCH_OPEN_ONBOARDING_EVENT))
+          return current
+        }
         const next: OnboardingState = {
           ...current,
           ...updates,

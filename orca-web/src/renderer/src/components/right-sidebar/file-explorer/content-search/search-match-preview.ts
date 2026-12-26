@@ -18,10 +18,10 @@ export type SearchMatchPreviewParts = { before: string; match: string; after: st
 
 /** Keeps the match in view: the whole line start when it fits, else a few words of context after an ellipsis. */
 export function getSearchMatchPreviewParts(match: SearchMatch): SearchMatchPreviewParts {
-  const content = match.lineContent
+  const content = typeof match.lineContent === 'string' ? match.lineContent : ''
   const col = (match.displayColumn ?? match.column) - 1
   const len = match.displayMatchLength ?? match.matchLength
-  if (col < 0 || col + len > content.length) {
+  if (col < 0 || len < 0 || col + len > content.length) {
     return { before: content.trimStart(), match: '', after: '' }
   }
   const before = content.slice(0, col).trimStart()

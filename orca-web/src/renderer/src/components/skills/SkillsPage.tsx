@@ -29,7 +29,12 @@ import { RailPage, RailPageScroll } from '@/components/rail-page/RailPage'
 import { RailPageRefreshButton } from '@/components/rail-page/RailPageHeader'
 import { scannedSkillSourceCount, summarizeSkillSources } from './catalog/skill-source-inventory'
 import { useSkillDiscoveryHostLabel } from './catalog/use-skill-discovery-host-label'
-import { countSkillsBySource, filterSkills, type SkillsFilterState } from './catalog/skills-filter'
+import {
+  countSkillsBySource,
+  filterSkills,
+  isHarnessBuiltinDiscoveredSkill,
+  type SkillsFilterState
+} from './catalog/skills-filter'
 import { skillAgentByRootPath, skillAgentOptions } from './catalog/skill-agent-filter'
 import { SkillSharedLinksView } from './sharing/SkillSharedLinksView'
 import { useOwnedSkillShares } from './sharing/use-owned-skill-shares'
@@ -62,7 +67,8 @@ const EMPTY_SKILLS: DiscoveredSkill[] = []
 const NO_FILTERS: SkillsFilterState = {
   query: '',
   sourceKind: 'all',
-  agent: 'all'
+  agent: 'all',
+  showHarnessBuiltins: false
 }
 
 type SkillScanState = {
@@ -206,6 +212,17 @@ export default function SkillsPage(): React.JSX.Element {
   })
 
   const skills = result?.skills ?? EMPTY_SKILLS
+  const harnessBuiltinCount = useMemo(
+    () => skills.filter(isHarnessBuiltinDiscoveredSkill).length,
+    [skills]
+  )
+  const scopedSkills = useMemo(
+    () =>
+      filters.showHarnessBuiltins === true
+        ? skills
+        : skills.filter((skill) => !isHarnessBuiltinDiscoveredSkill(skill)),
+    [filters.showHarnessBuiltins, skills]
+  )
   const local = runtimeTarget?.kind === 'local'
   const agentByRootPath = useMemo(() => skillAgentByRootPath(result), [result])
   const agentOptions = useMemo(() => skillAgentOptions(result), [result])
@@ -214,7 +231,7 @@ export default function SkillsPage(): React.JSX.Element {
     () => filterSkills(skills, filters, agentByRootPath, sourceLabels),
     [agentByRootPath, filters, skills, sourceLabels]
   )
-  const sourceCounts = useMemo(() => countSkillsBySource(skills), [skills])
+  const sourceCounts = useMemo(() => countSkillsBySource(scopedSkills), [scopedSkills])
   const sourceEntries = useMemo(() => summarizeSkillSources(result), [result])
   const eligibleCount =
     selectionMode === 'delete'
@@ -248,7 +265,7 @@ export default function SkillsPage(): React.JSX.Element {
     !loading &&
     !scanError &&
     sourceEntries.every(({ status }) => status !== 'unavailable')
-      ? skills.length
+      ? scopedSkills.length
       : null
   const refreshing = view === 'shared' ? ownedShares.loading : loading
   const refreshSkills = (): void => {
@@ -334,6 +351,7 @@ export default function SkillsPage(): React.JSX.Element {
         sourceCounts={sourceCounts}
         totalCount={totalCount}
         resultCount={visibleSkills.length}
+        harnessBuiltinCount={harnessBuiltinCount}
         linkCount={ownedShares.shares.length}
         linkCountKnown={!ownedShares.loading && !ownedShares.error}
         onOpenSharedLinks={openSharedLinks}

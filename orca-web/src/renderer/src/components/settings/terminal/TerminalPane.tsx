@@ -34,6 +34,15 @@ import { TerminalCustomShellInput } from './platform/TerminalCustomShellInput'
 import { SettingsSegmentedControl } from '../form-controls/SettingsFormControls'
 import { useTranslate } from '@/i18n/use-translate'
 import { SettingsGroup } from '../section-layout/SettingsGroup'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+
+function isOrchWebMode(): boolean {
+  return (
+    isWebClientLocation() ||
+    (typeof window !== 'undefined' &&
+      Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__))
+  )
+}
 
 type TerminalPaneProps = {
   hostScope?: SettingsHostScope
@@ -67,10 +76,11 @@ export function TerminalPane({
   isWindowsTerminalHost = false
 }: TerminalPaneProps): React.JSX.Element {
   const t = useTranslate()
+  const orchWebMode = isOrchWebMode()
   const searchQuery = useAppStoreKey('settingsSearchQuery')
   const isWindows = isWindowsUserAgent()
-  const showPosixShellSettings = !(isLocalWindowsHost ?? isWindows)
-  const showWindowsShellSettings = !showPosixShellSettings || isWindowsTerminalHost
+  const showPosixShellSettings = !orchWebMode && !(isLocalWindowsHost ?? isWindows)
+  const showWindowsShellSettings = !orchWebMode && (!showPosixShellSettings || isWindowsTerminalHost)
   const isMac = isMacUserAgent()
   const windowsShell = settings.terminalWindowsShell ?? 'powershell.exe'
   const showWindowsPowerShellImplementation =
@@ -318,7 +328,7 @@ export function TerminalPane({
         searchQuery={searchQuery}
       />
     ) : null,
-    matchesSettingsSearch(searchQuery, getManageSessionsSearchEntries()) ? (
+    !orchWebMode && matchesSettingsSearch(searchQuery, getManageSessionsSearchEntries()) ? (
       <ManageSessionsSection key="manage-sessions" />
     ) : null,
     matchesSettingsSearch(searchQuery, getTerminalAdvancedSearchEntries()) ||

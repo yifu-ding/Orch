@@ -1,11 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, MessageSquare, SlidersHorizontal, X } from 'lucide-react'
+import { AlertTriangle, Check, MessageSquare, SlidersHorizontal, Sparkles, X } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { cn } from '@/lib/class-names'
+import {
+  clearOrchDiscussionOptimisticOverride,
+  isOrchDiscussionOptimisticallyCleared,
+  markOrchDiscussionOptimisticallyCleared,
+  markOrchGatesOptimisticallyClosed,
+  useOrchOptimisticGateState
+} from '../../orch-bridge/orch-chat-runtime'
 import { refreshOrchProjectState, useOrchHubStore } from '../../orch-bridge/orch-hub-store'
 import { sendOrchCommand } from '../../orch-bridge/orch-url'
 
@@ -36,7 +43,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function extractOpenUserQuestions(snap: Record<string, unknown>): OpenQuestionGate[] {
+function extractOpenUserQuestions(
+  snap: Record<string, unknown>,
+  optimisticallyClosedIds: ReadonlySet<string>
+): OpenQuestionGate[] {
   if (!isRecord(snap.gates)) return []
 
   const agentRoles: Record<string, string> = {}
@@ -52,6 +62,8 @@ function extractOpenUserQuestions(snap: Record<string, unknown>): OpenQuestionGa
   const result: OpenQuestionGate[] = []
   for (const [id, raw] of Object.entries(snap.gates)) {
     if (!isRecord(raw)) continue
+    const gateId = typeof raw.id === 'string' && raw.id ? raw.id : id
+    if (optimisticallyClosedIds.has(gateId)) continue
     if (raw.kind !== 'question') continue
     if (raw.closed) continue
     if (typeof raw.resolution === 'string' && raw.resolution.trim().length > 0) continue
@@ -71,7 +83,7 @@ function extractOpenUserQuestions(snap: Record<string, unknown>): OpenQuestionGa
     const recommended = typeof raw.recommended === 'number' ? raw.recommended : null
 
     result.push({
-      id: typeof raw.id === 'string' && raw.id ? raw.id : id,
+      id: gateId,
       agent,
       text: typeof raw.text === 'string' ? raw.text : '',
       options,
@@ -79,6 +91,29 @@ function extractOpenUserQuestions(snap: Record<string, unknown>): OpenQuestionGa
     })
   }
   return result
+}
+
+type OpenDiscussionState = {
+  agent: string
+  questionIds: string[]
+}
+
+function extractOpenDiscussion(
+  snap: Record<string, unknown>,
+  projectId: string
+): OpenDiscussionState | null {
+  if (!isRecord(snap.discussions)) return null
+  const snapRev = typeof snap.rev === 'number' ? snap.rev : undefined
+  for (const [agentId, raw] of Object.entries(snap.discussions)) {
+    if (!isRecord(raw)) continue
+    if (raw.phase !== 'open') continue
+    if (isOrchDiscussionOptimisticallyCleared(projectId, agentId, snapRev)) continue
+    const questionIds = Array.isArray(raw.question_ids)
+      ? raw.question_ids.filter((q): q is string => typeof q === 'string')
+      : []
+    return { agent: agentId, questionIds }
+  }
+  return null
 }
 
 function NeedsYouGateCard({
@@ -118,7 +153,10 @@ function NeedsYouGateCard({
           },
           projectId
         )
-        await refreshOrchProjectState(projectId)
+        markOrchGatesOptimisticallyClosed(projectId, [gate.id])
+        if (discuss) {
+          clearOrchDiscussionOptimisticOverride(projectId, gate.agent)
+        }
         setSelectedOption(undefined)
         setFreeText('')
         if (discuss) {
@@ -126,6 +164,7 @@ function NeedsYouGateCard({
         } else {
           onAnswered?.()
         }
+        await refreshOrchProjectState(projectId)
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err))
       } finally {
@@ -272,8 +311,13 @@ export function OrchNeedsYouBar({
   const { activeProjectId, stateSnapshotsByProject } = useOrchHubStore()
   const pid = projectId ?? activeProjectId
   const snap = (pid ? stateSnapshotsByProject[pid] : undefined) ?? {}
+  const optimistic = useOrchOptimisticGateState(pid)
 
   const [open, setOpen] = useState(false)
+  const [applyOpen, setApplyOpen] = useState(false)
+  const [applyText, setApplyText] = useState('')
+  const [applyBusy, setApplyBusy] = useState(false)
+  const [applyError, setApplyError] = useState<string | null>(null)
 
   useEffect(() => {
     if (pid && !stateSnapshotsByProject[pid]) {
@@ -281,16 +325,63 @@ export function OrchNeedsYouBar({
     }
   }, [pid, stateSnapshotsByProject])
 
-  const openGates = useMemo(
-    () => extractOpenUserQuestions(snap as Record<string, unknown>),
-    [snap]
+  const closedGateSet = useMemo(
+    () => new Set(optimistic.closedGateIds),
+    [optimistic.closedGateIds]
   )
 
-  if (openGates.length === 0) {
+  const openGates = useMemo(
+    () => extractOpenUserQuestions(snap as Record<string, unknown>, closedGateSet),
+    [snap, closedGateSet]
+  )
+
+  const openDiscussion = useMemo(
+    () => (pid ? extractOpenDiscussion(snap as Record<string, unknown>, pid) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- subscribe to optimistic discussion clear map
+    [snap, pid, optimistic.clearedDiscussionRevByAgent]
+  )
+
+  const submitApplyDiscussion = useCallback(async () => {
+    if (!openDiscussion || !pid || applyBusy) return
+    const trimmed = applyText.trim()
+    setApplyBusy(true)
+    setApplyError(null)
+    try {
+      const res = await sendOrchCommand(
+        'DiscussionApply',
+        {
+          agent: openDiscussion.agent,
+          text: trimmed
+        },
+        pid
+      )
+      const confirmed = isRecord((res as Record<string, unknown>).confirmed)
+        ? ((res as Record<string, unknown>).confirmed as Record<string, unknown>)
+        : null
+      const closedFromReply = Array.isArray(confirmed?.closed_gates)
+        ? confirmed.closed_gates.filter((g): g is string => typeof g === 'string')
+        : []
+      markOrchDiscussionOptimisticallyCleared(pid, openDiscussion.agent, [
+        ...openDiscussion.questionIds,
+        ...openGates.map((g) => g.id),
+        ...closedFromReply
+      ])
+      setApplyText('')
+      setApplyOpen(false)
+      setOpen(false)
+      await refreshOrchProjectState(pid)
+    } catch (err) {
+      setApplyError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setApplyBusy(false)
+    }
+  }, [openDiscussion, pid, applyBusy, applyText, openGates])
+
+  if (openGates.length === 0 && !openDiscussion) {
     return null
   }
 
-  const firstGate = openGates[0]!
+  const firstGate = openGates[0]
 
   return (
     <div
@@ -300,16 +391,30 @@ export function OrchNeedsYouBar({
       className="flex shrink-0 items-center justify-between gap-2 border-b border-status-warning-border bg-status-warning-background px-3 py-1.5 text-xs text-status-warning-text"
     >
       <div className="flex min-w-0 flex-1 items-center gap-2">
-        <AlertTriangle className="size-3.5 shrink-0 text-status-warning-text" aria-hidden="true" />
-        <Badge
-          variant="warning"
-          className="shrink-0 px-1.5 py-0 text-[11px] font-semibold tabular-nums"
-        >
-          Needs you · {openGates.length}
-        </Badge>
-        <span className="min-w-0 truncate text-xs font-medium text-foreground/90">
-          {firstGate.text}
-        </span>
+        {firstGate ? (
+          <>
+            <AlertTriangle className="size-3.5 shrink-0 text-status-warning-text" aria-hidden="true" />
+            <Badge
+              variant="warning"
+              className="shrink-0 px-1.5 py-0 text-[11px] font-semibold tabular-nums"
+            >
+              Needs you · {openGates.length}
+            </Badge>
+            <span className="min-w-0 truncate text-xs font-medium text-foreground/90">
+              {firstGate.text}
+            </span>
+          </>
+        ) : openDiscussion ? (
+          <>
+            <Sparkles className="size-3.5 shrink-0 text-status-warning-text" aria-hidden="true" />
+            <Badge variant="warning" className="shrink-0 px-1.5 py-0 text-[11px] font-semibold">
+              Discussion Mode
+            </Badge>
+            <span className="min-w-0 truncate text-xs font-medium text-foreground/90">
+              Discussion open with {openDiscussion.agent} — apply when ready to continue execution.
+            </span>
+          </>
+        ) : null}
       </div>
 
       <div className="flex shrink-0 items-center gap-1.5">
@@ -327,62 +432,157 @@ export function OrchNeedsYouBar({
           </Button>
         ) : null}
 
-        <Popover open={open} onOpenChange={setOpen}>
-          <PopoverTrigger asChild>
-            <Button
-              type="button"
-              variant="warning-chip"
-              size="xs"
-              data-testid="orch-needs-you-trigger"
-              aria-label={`Needs you (${openGates.length})`}
-            >
-              <span>Answer</span>
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent
-            tone="panel"
-            align="end"
-            sideOffset={8}
-            collisionPadding={12}
-            className="scrollbar-sleek max-h-[75vh] w-[min(420px,92vw)] space-y-2.5 overflow-y-auto p-3"
-          >
-            <div className="flex items-center justify-between gap-2 px-0.5">
-              <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-                Needs your input ({openGates.length})
-              </span>
+        {openDiscussion ? (
+          <Popover open={applyOpen} onOpenChange={setApplyOpen}>
+            <PopoverTrigger asChild>
               <Button
                 type="button"
-                variant="ghost-muted"
-                size="icon-xs"
-                aria-label="Close questions popover"
-                onClick={() => setOpen(false)}
+                variant="warning-chip"
+                size="xs"
+                data-testid="orch-needs-you-apply-discussion-trigger"
               >
-                <X className="size-3.5" />
+                <Check className="size-3" />
+                <span>Apply Discussion</span>
               </Button>
-            </div>
+            </PopoverTrigger>
+            <PopoverContent
+              tone="panel"
+              align="end"
+              sideOffset={8}
+              collisionPadding={12}
+              className="w-[min(380px,92vw)] space-y-2.5 p-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                  Apply Discussion ({openDiscussion.agent})
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost-muted"
+                  size="icon-xs"
+                  aria-label="Close apply discussion popover"
+                  onClick={() => setApplyOpen(false)}
+                >
+                  <X className="size-3.5" />
+                </Button>
+              </div>
 
-            {openGates.map((gate) => (
-              <NeedsYouGateCard
-                key={gate.id}
-                gate={gate}
-                projectId={pid}
-                onOpenChat={
-                  onOpenAgentChat
-                    ? () => {
-                        setOpen(false)
-                        onOpenAgentChat(gate.agent)
-                      }
-                    : undefined
-                }
-                onAnswered={() => {
-                  if (openGates.length <= 1) {
-                    setOpen(false)
+              <p className="text-xs leading-snug text-muted-foreground">
+                Optionally include closing instructions, or leave blank to apply the discussion as-is.
+              </p>
+
+              <Input
+                density="compact"
+                aria-label="Optional Apply Discussion message"
+                data-testid="orch-needs-you-discussion-apply-input"
+                placeholder="Optional message when applying discussion…"
+                value={applyText}
+                disabled={applyBusy}
+                onChange={(e) => setApplyText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !applyBusy) {
+                    e.preventDefault()
+                    void submitApplyDiscussion()
                   }
                 }}
               />
-            ))}
-          </PopoverContent>
-        </Popover>
+
+              {applyError ? (
+                <div
+                  role="alert"
+                  className="rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1 text-[11px] text-destructive"
+                >
+                  {applyError}
+                </div>
+              ) : null}
+
+              <div className="flex items-center justify-end gap-2 pt-0.5">
+                {onOpenAgentChat ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="toolbar"
+                    onClick={() => {
+                      setApplyOpen(false)
+                      onOpenAgentChat(openDiscussion.agent)
+                    }}
+                  >
+                    Open Chat
+                  </Button>
+                ) : null}
+                <Button
+                  type="button"
+                  variant="default"
+                  size="toolbar"
+                  data-testid="orch-needs-you-discussion-apply-submit"
+                  disabled={applyBusy}
+                  onClick={() => void submitApplyDiscussion()}
+                >
+                  Apply Discussion
+                </Button>
+              </div>
+            </PopoverContent>
+          </Popover>
+        ) : null}
+
+        {openGates.length > 0 ? (
+          <Popover open={open} onOpenChange={setOpen}>
+            <PopoverTrigger asChild>
+              <Button
+                type="button"
+                variant="warning-chip"
+                size="xs"
+                data-testid="orch-needs-you-trigger"
+                aria-label={`Needs you (${openGates.length})`}
+              >
+                <span>Answer</span>
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent
+              tone="panel"
+              align="end"
+              sideOffset={8}
+              collisionPadding={12}
+              className="scrollbar-sleek max-h-[75vh] w-[min(420px,92vw)] space-y-2.5 overflow-y-auto p-3"
+            >
+              <div className="flex items-center justify-between gap-2 px-0.5">
+                <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                  Needs your input ({openGates.length})
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost-muted"
+                  size="icon-xs"
+                  aria-label="Close questions popover"
+                  onClick={() => setOpen(false)}
+                >
+                  <X className="size-3.5" />
+                </Button>
+              </div>
+
+              {openGates.map((gate) => (
+                <NeedsYouGateCard
+                  key={gate.id}
+                  gate={gate}
+                  projectId={pid}
+                  onOpenChat={
+                    onOpenAgentChat
+                      ? () => {
+                          setOpen(false)
+                          onOpenAgentChat(gate.agent)
+                        }
+                      : undefined
+                  }
+                  onAnswered={() => {
+                    if (openGates.length <= 1) {
+                      setOpen(false)
+                    }
+                  }}
+                />
+              ))}
+            </PopoverContent>
+          </Popover>
+        ) : null}
       </div>
     </div>
   )

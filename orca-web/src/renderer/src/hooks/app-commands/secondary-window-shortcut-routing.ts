@@ -34,6 +34,7 @@ import {
 } from '../../../../shared/keybindings/window-shortcut-policy'
 import { findPluginCommandForKeybinding } from '@/lib/plugins/commands/plugin-command-keybindings'
 import { runPluginCommandFromKeybinding } from '@/lib/plugins/commands/plugin-command-execution'
+import { isReservedNativeBrowserShortcut } from '@/lib/keyboard/shortcut-platform'
 import { createBareOrShiftOnlyKeybindingMatcher } from './global-keybinding-fast-path'
 import {
   jumpToTabIndexFromShortcut,
@@ -209,6 +210,7 @@ export function createSecondaryWindowShortcutRouter(
     const { keybindings, floatingWorkspaceShortcutsActive } = state
     if (
       event.defaultPrevented ||
+      isReservedNativeBrowserShortcut(event) ||
       (!detected && canSkipPlainKeystroke(event, keybindings, NO_PLUGIN_COMMANDS)) ||
       textInputOwnsComposition(event) ||
       (event.target instanceof Element &&

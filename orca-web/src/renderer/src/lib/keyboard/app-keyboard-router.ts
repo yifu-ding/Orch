@@ -1,4 +1,5 @@
 // Install before React so app owners run in registration order ahead of pane capture listeners, independent of effect order (STA-11205).
+import { isReservedNativeBrowserShortcut } from './shortcut-platform'
 
 type AppKeyEventType = 'keydown' | 'keyup'
 type AppKeyListener = (event: KeyboardEvent) => void
@@ -8,6 +9,9 @@ const registrations: Record<AppKeyEventType, Registration[]> = { keydown: [], ke
 let installedOn: Window | null = null
 
 function dispatch(type: AppKeyEventType, event: KeyboardEvent): void {
+  if (type === 'keydown' && isReservedNativeBrowserShortcut(event)) {
+    return
+  }
   // Why: like native listeners, owners added during a dispatch first see the next event.
   const snapshot = registrations[type].slice()
   let stoppedImmediately = false

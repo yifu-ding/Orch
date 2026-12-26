@@ -5,7 +5,17 @@ import { useTranslate } from '@/i18n/use-translate'
 import { useWorktreeGitOwnerTarget } from '@/components/right-sidebar/source-control/sync/worktree-git-owner-target'
 import { WorkspaceBranchPicker } from '@/components/right-sidebar/source-control/branches/WorkspaceBranchPicker'
 import { recordWorktreeBranchSwitchLanded } from '@/components/right-sidebar/source-control/branches/workspace-branch-switch-status'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { useOrchHubStore } from '@/web/orch-bridge/orch-hub-store'
 import type { ExecutionHostId } from '../../../../../../shared/execution-host/execution-host'
+
+function isOrchWebMode(): boolean {
+  return (
+    isWebClientLocation() ||
+    (typeof window !== 'undefined' &&
+      Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__))
+  )
+}
 
 export function NativeChatComposerBranchPicker({
   worktreeId,
@@ -29,12 +39,34 @@ export function NativeChatComposerBranchPicker({
   fallback: React.ReactNode
 }): React.JSX.Element | null {
   const t = useTranslate()
+  const orchWebMode = isOrchWebMode()
+  const { activeProject: activeOrchProject } = useOrchHubStore()
   // The same owner resolution as the status read, so both reach one copy.
   const target = useWorktreeGitOwnerTarget(worktreeId, hostId)
   const onLanded = useCallback(
     () => recordWorktreeBranchSwitchLanded(worktreeId, hostId, worktreePath),
     [worktreeId, hostId, worktreePath]
   )
+  if (orchWebMode) {
+    const resolvedBranch = (activeOrchProject ? activeOrchProject.branch : branch)?.trim()
+    const isGit = activeOrchProject ? activeOrchProject.is_git === true : Boolean(resolvedBranch)
+    if (!isGit || !resolvedBranch) {
+      return null
+    }
+    return (
+      <span
+        data-orch-readonly-branch="true"
+        title={resolvedBranch}
+        aria-label={t('orch.composer.gitBranchReadOnly', 'Git branch: {{branch}}', {
+          branch: resolvedBranch
+        })}
+        className="inline-flex h-5.5 min-w-0 max-w-full shrink items-center gap-1 px-1.5 text-2xs text-chat-foreground-faint select-text"
+      >
+        <GitBranch className="size-3 shrink-0" aria-hidden />
+        <span className={`${textClassName} font-mono`}>{resolvedBranch}</span>
+      </span>
+    )
+  }
   if (!target) {
     return <>{fallback}</>
   }

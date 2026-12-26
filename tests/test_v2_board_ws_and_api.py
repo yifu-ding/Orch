@@ -190,7 +190,8 @@ class TestV2BoardStaticAndSecurity(unittest.TestCase):
 
         assets = sorted((B.PAGE_DIST_DIR / "assets").glob("*.js"))
         self.assertTrue(assets, "compiled dist/assets/*.js missing")
-        status, body, hdrs = http_call(self.port, "GET", f"/assets/{assets[0].name}")
+        entry_js = next((a for a in assets if a.name.startswith("index-")), assets[0])
+        status, body, hdrs = http_call(self.port, "GET", f"/assets/{entry_js.name}")
         self.assertEqual(status, 200)
         self.assertIn("javascript", hdrs.get("content-type", ""))
         self.assertGreater(len(body), 100)

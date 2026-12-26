@@ -1,8 +1,8 @@
 import React from 'react'
 import { Kanban } from 'lucide-react'
 import { useTranslate } from '@/i18n/use-translate'
-import { TOGGLE_WORKSPACE_BOARD_EVENT } from '@/components/sidebar/workspace-board/surface/useWorkspaceBoardPanel'
 import { useWorkspaceBoardOpenState } from '@/components/sidebar/workspace-board/surface/workspace-board-open-state'
+import { openOrchCenterViewTab } from '@/web/orch-ui/orch-tab-actions'
 import {
   APP_RAIL_ICON_SIZE,
   APP_RAIL_ICON_STROKE_WIDTH,
@@ -11,7 +11,7 @@ import {
   RailItem
 } from './AppRailButton'
 
-/** The list footer's Workspace board toggle, on the rail while the Workspaces list is in front. */
+/** Assignment Board button on the rail; opens the Orch Assignment DAG Board center tab. */
 export function WorkspaceBoardRailButton({ tabStop }: { tabStop: boolean }): React.JSX.Element {
   const t = useTranslate()
   const open = useWorkspaceBoardOpenState()
@@ -29,15 +29,9 @@ export function WorkspaceBoardRailButton({ tabStop }: { tabStop: boolean }): Rea
         ?.focus({ preventScroll: true })
     }
   }, [])
-  const label = t('auto.components.sidebar.SidebarToolbar.49f62c5665', 'Workspace board')
+  const label = t('orch.assignmentBoard.title', 'Assignment Board')
   return (
-    <RailItem
-      tooltip={
-        open
-          ? t('auto.components.sidebar.SidebarToolbar.a30e34eb5c', 'Close workspace board')
-          : label
-      }
-    >
+    <RailItem tooltip={label}>
       <AppRailButton
         ref={buttonRef}
         itemId="workspaceBoard"
@@ -47,8 +41,7 @@ export function WorkspaceBoardRailButton({ tabStop }: { tabStop: boolean }): Rea
         label={label}
         pressed={open}
         tabStop={tabStop}
-        // The sidebar owns the board panel; the same event the app command and shortcut use toggles it.
-        onClick={() => window.dispatchEvent(new CustomEvent(TOGGLE_WORKSPACE_BOARD_EVENT))}
+        onClick={() => openOrchCenterViewTab('board')}
       />
     </RailItem>
   )

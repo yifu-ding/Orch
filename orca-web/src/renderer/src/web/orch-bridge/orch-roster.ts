@@ -18,6 +18,11 @@ export type OrchRosterMember = {
   lifecycle?: string
   active_tool?: string
   job_id?: string
+  waiting_for_job?: boolean
+  open_job_ids?: string[]
+  backups?: string[]
+  queued_model?: string
+  stopped_by_user?: boolean
   summary_phrase?: string
   context_usage_pct?: number
   pending_question?: boolean
@@ -171,15 +176,49 @@ export function groupAndSortOrchRoster(members: readonly OrchRosterMember[]): Or
   }
 }
 
+function choiceId(choice: unknown): string {
+  if (typeof choice === 'string') return choice
+  const entry = choice as Record<string, unknown> | undefined
+  return String(entry?.model_id || entry?.id || entry?.model || '')
+}
+
+// A live status diff supplies the first job id (or an explicit empty string on completion).
+export function openJobIds(member: OrchRosterMember): string[] {
+  const ids = member.open_job_ids ?? []
+  if (member.job_id === undefined) return ids
+  if (!member.job_id) return []
+  return ids.includes(member.job_id) ? ids.slice(ids.indexOf(member.job_id)) : [member.job_id]
+}
+
+export function waitingForJob(member: OrchRosterMember): boolean {
+  return ['waiting_job', 'waiting_for_job'].includes(member.status) ||
+    (member.job_id === undefined && !!member.waiting_for_job) || openJobIds(member).length > 0
+}
+
+export function agentIsBusy(member: OrchRosterMember): boolean {
+  return waitingForJob(member) || ['writing', 'running', 'working', 'busy', 'switching'].includes(member.status)
+}
+
 export function buildRosterFromStateSnapshot(snapshot: Record<string, unknown>): OrchRosterMember[] {
   const agentsMap = (snapshot.agents ?? {}) as Record<string, Record<string, unknown>>
   const gatesMap = (snapshot.gates ?? {}) as Record<string, Record<string, unknown>>
   const openQuestionAgents = new Set<string>()
   for (const gate of Object.values(gatesMap)) {
-    if (gate && gate.kind === 'question' && !gate.closed && !gate.resolution && typeof gate.agent === 'string') {
+    if (gate && gate.kind === 'question' && !gate.closed && !gate.resolution && gate.answerer !== 'manager' && typeof gate.agent === 'string') {
       openQuestionAgents.add(gate.agent)
     }
   }
+  const jobs = new Map<string, string[]>()
+  const jobMap = (snapshot.open_jobs ?? snapshot.jobs ?? {}) as Record<string, Record<string, unknown>>
+  for (const [key, job] of Object.entries(jobMap)) {
+    if (!job || job.ended || job.stopped_by_user ||
+      ['ended', 'lost', 'done', 'failed', 'stopped'].includes(String(job.state || job.status))) continue
+    const owner = String(job.agent || job.owner || '')
+    const ids = jobs.get(owner) ?? []
+    ids.push(String(job.id || job.job_id || key))
+    jobs.set(owner, ids)
+  }
+  const turns = snapshot.turns as Record<string, { reply?: { split_summary?: { phrase?: string } } }>
   const rawMembers: OrchRosterMember[] = []
   for (const [id, raw] of Object.entries(agentsMap)) {
     if (!raw || typeof raw !== 'object') continue
@@ -192,15 +231,20 @@ export function buildRosterFromStateSnapshot(snapshot: Record<string, unknown>):
       (typeof raw.backend === 'string' && raw.backend) ||
       'claude'
     const model =
-      (typeof choice.model === 'string' && choice.model) ||
-      (typeof choice.id === 'string' && choice.id) ||
+      choiceId(choice) ||
       (typeof raw.model === 'string' && raw.model) ||
       backend
     const effort =
       (typeof choice.effort === 'string' && choice.effort) ||
       (typeof raw.effort === 'string' && raw.effort) ||
       ''
-    const summary = (raw.summary ?? {}) as Record<string, unknown>
+    const summary = (raw.summary ?? turns?.[id]?.reply?.split_summary ?? {}) as Record<string, unknown>
+    const agentJobs = raw.open_job_ids ?? raw.jobs
+    const ids = [...new Set([...(jobs.get(id) ?? []),
+      ...(Array.isArray(agentJobs) ? agentJobs.filter((j): j is string => typeof j === 'string' && !!j) : [])
+    ])]
+    const backups = Array.isArray(raw.backups) ? raw.backups : Array.isArray(raw.choices) ? raw.choices.slice(1) : undefined
+    const status = String(raw.status || 'idle')
     const group: OrchRosterGroup =
       role === 'manager' ? 'manager' : role === 'worker' || role === 'critic' ? 'workers' : 'support'
     rawMembers.push({
@@ -210,7 +254,12 @@ export function buildRosterFromStateSnapshot(snapshot: Record<string, unknown>):
       group,
       order_key: [0, 0, id],
       tier: typeof raw.tier === 'string' && raw.tier ? raw.tier.toLowerCase() : role === 'manager' ? 'deep' : 'fast',
-      status: typeof raw.status === 'string' && raw.status ? raw.status : 'idle',
+      status,
+      waiting_for_job: ids.length > 0 || raw.waiting_for_job === true || ['waiting_job', 'waiting_for_job'].includes(status),
+      open_job_ids: ids,
+      stopped_by_user: raw.stopped_by_user === true,
+      backups: backups?.map(choiceId).filter(Boolean),
+      queued_model: choiceId(raw.queued_model || (raw.switch as { target?: unknown })?.target),
       model,
       backend,
       effort,
@@ -222,9 +271,9 @@ export function buildRosterFromStateSnapshot(snapshot: Record<string, unknown>):
             : '',
       unread: typeof raw.unread === 'number' ? raw.unread : 0,
       lifecycle,
-      active_tool: typeof raw.active_tool === 'string' ? raw.active_tool : undefined,
+      active_tool: typeof raw.active_tool === 'string' ? raw.active_tool : Array.isArray(raw.tools) ? raw.tools.at(-1) : undefined,
       job_id: typeof raw.job_id === 'string' ? raw.job_id : undefined,
-      summary_phrase: typeof summary.phrase === 'string' ? summary.phrase : undefined,
+      summary_phrase: typeof raw.summary_phrase === 'string' ? raw.summary_phrase : typeof summary.phrase === 'string' ? summary.phrase : undefined,
       context_usage_pct: typeof raw.context_usage_pct === 'number' ? raw.context_usage_pct : undefined,
       pending_question: raw.pending_question === true || openQuestionAgents.has(id)
     })

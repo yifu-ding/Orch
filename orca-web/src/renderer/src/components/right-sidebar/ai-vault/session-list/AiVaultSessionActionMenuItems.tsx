@@ -124,7 +124,10 @@ export function SessionActionMenuItems({
           )}
         </Item>
       ) : null}
-      {onContinueInNewSession ? (
+      {!(
+        typeof window !== 'undefined' &&
+        Boolean((window as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__)
+      ) && onContinueInNewSession ? (
         <>
           {hasItemsAboveHandOff ? <Separator /> : null}
           <Item onSelect={onContinueInNewSession}>

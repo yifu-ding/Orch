@@ -10,6 +10,15 @@ import {
 import { selectWorktreesByRepo } from '@/store/workspaces/catalog/workspace-record-fields'
 import { readAppRuntimeStatuses } from '@/store/slices/runtime-status/views/app-runtime-status-binding'
 import { resolveActiveEditorReloadFileId } from './editor-reload-quick-action'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+
+function isOrchWebMode(): boolean {
+  return (
+    isWebClientLocation() ||
+    (typeof window !== 'undefined' &&
+      Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__))
+  )
+}
 import type { AppState } from '@/store/types'
 import type { LocalFileUrl } from '../../../../shared/file-links/html-file-url'
 import type { Worktree } from '../../../../shared/worktree/types'
@@ -120,7 +129,7 @@ export function getWorkspaceScopedActionAvailability(
 export function getBrowserWorkspaceActionAvailability(
   ctx: CmdJQuickActionContext
 ): CmdJQuickActionAvailability {
-  if (ctx.managedBrowserCreationEnabled === false) {
+  if (isOrchWebMode() || ctx.managedBrowserCreationEnabled === false) {
     return { available: false, reason: 'client-action-unsupported' }
   }
   return getWorkspaceScopedActionAvailability(ctx)
@@ -176,9 +185,10 @@ export function buildCmdJQuickActionContext(args: {
       ? 'paired-web'
       : 'local-desktop'
   const statuses = readAppRuntimeStatuses()
-  const managedBrowserCreationEnabled =
-    getClientCreationActionPolicy(args.state, activeWorktreeId, statuses)['managed-browser']
-      .state === 'enabled'
+  const managedBrowserCreationEnabled = isOrchWebMode()
+    ? false
+    : getClientCreationActionPolicy(args.state, activeWorktreeId, statuses)['managed-browser']
+        .state === 'enabled'
   const activeChatTarget =
     args.state.activeView === 'terminal'
       ? resolveActiveNativeChatSplitTarget(args.state, activeWorktreeId, activeGroupId)

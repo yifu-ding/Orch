@@ -48,6 +48,16 @@ import { getGeneralSubPageTitle, type GeneralSubPage } from './general-sub-pages
 import { useOpenInMenuDraft } from './OpenInMenuSetting'
 import { getRuntimeTargetHostId } from '@/runtime/rpc/targets/runtime-client-target'
 import { appStoreActions } from '@/store/actions'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { OrchContextCompactionCard } from '../orch/OrchContextCompactionCard'
+
+function isOrchWebMode(): boolean {
+  return (
+    isWebClientLocation() ||
+    (typeof window !== 'undefined' &&
+      Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__))
+  )
+}
 
 export function getDesktopPlatformFromUserAgent(userAgent: string): 'darwin' | 'win32' | 'other' {
   if (userAgent.includes('Mac')) {
@@ -190,6 +200,7 @@ function GeneralRootSettings({
   aboutMatches: boolean
 }): React.JSX.Element {
   const t = useTranslate()
+  const orchWebMode = isOrchWebMode()
   const nestWorkspaces = useNestWorkspacesSetting(hostScope, settings, updateSettings)
   const workspaceDir = useWorkspaceDirSetting(hostScope, settings, updateSettings)
   const tabsEntries = getGeneralNavigationSearchEntries()
@@ -221,9 +232,12 @@ function GeneralRootSettings({
   return (
     <>
       {aboutMatches ? (
-        <GeneralUpdateSettingsSection headerAction={<GeneralSupportStarAction />} />
+        <GeneralUpdateSettingsSection
+          headerAction={orchWebMode ? undefined : <GeneralSupportStarAction />}
+        />
       ) : null}
-      {showNavigation || showRuntime || showDefaultWorktreeHost ? (
+      {orchWebMode ? <OrchContextCompactionCard /> : null}
+      {!orchWebMode && (showNavigation || showRuntime || showDefaultWorktreeHost) ? (
         <SettingsGroup title={t('settings.general.workspaces.title', 'Workspaces')}>
           {showNavigation ? (
             <>
@@ -336,7 +350,7 @@ function GeneralRootSettings({
         </SettingsGroup>
       ) : null}
       <GeneralConfirmationsSection settings={settings} updateSettings={updateSettings} />
-      {matchesSettingsSearch(query, getGeneralCliSearchEntries()) ? (
+      {!orchWebMode && matchesSettingsSearch(query, getGeneralCliSearchEntries()) ? (
         <CliSection
           currentPlatform={getDesktopPlatformFromUserAgent(navigator.userAgent)}
           settings={settings}

@@ -8,6 +8,10 @@ import {
 import { parseKeybinding } from '../../../../shared/keybindings/parser'
 import type { KeybindingActionId, KeybindingOverrides } from '../../../../shared/keybindings/types'
 import { PLUGIN_COMMAND_ALIAS_ACTION_IDS } from '../../../../shared/plugins/contributions/plugin-command-actions'
+import {
+  isReservedNativeBrowserShortcut,
+  isWebBrowserShellMode
+} from '@/lib/keyboard/shortcut-platform'
 import type { ShortcutDispatchInput } from '../../lib/app-commands/app-command-handlers'
 
 export const DEFERRED_APP_ACTIONS_WITH_PLUGINS: readonly KeybindingActionId[] = [
@@ -81,6 +85,9 @@ export function createBareOrShiftOnlyKeybindingMatcher(
     overrides: KeybindingOverrides | undefined,
     pluginCommands: readonly ActivePluginCommand[]
   ): boolean {
+    if (isReservedNativeBrowserShortcut(input)) {
+      return true
+    }
     if (
       input.doubleTapModifier ||
       input.metaKey ||
@@ -117,8 +124,12 @@ export function dispatchLazyAppActions<TActionId extends string>(
   matchAction: (actionId: TActionId) => boolean,
   buildHandlers: () => ReadonlyMap<TActionId, () => boolean>
 ): boolean {
+  const webMode = isWebBrowserShellMode()
   let handlers: ReadonlyMap<TActionId, () => boolean> | null = null
   for (const actionId of actionIds) {
+    if (webMode && actionId === 'tab.rename') {
+      continue
+    }
     if (!matchAction(actionId)) {
       continue
     }

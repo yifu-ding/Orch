@@ -205,7 +205,10 @@ export function SessionInlineDetails({
               </TooltipContent>
             </Tooltip>
           ) : null}
-          {onContinueInNewSession ? (
+          {!(
+            typeof window !== 'undefined' &&
+            Boolean((window as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__)
+          ) && onContinueInNewSession ? (
             <Button
               type="button"
               variant="secondary"

@@ -18,6 +18,16 @@ import {
 import { NativeChatComposerBranchPicker } from './NativeChatComposerBranchPicker'
 import { NativeChatSlackMirrorItem } from '../../slack-mirror/NativeChatSlackMirrorItem'
 import { NativeChatAntigravityAuthChip } from '../../antigravity-auth/NativeChatAntigravityAuthChip'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { useOrchHubStore } from '@/web/orch-bridge/orch-hub-store'
+
+function isOrchWebMode(): boolean {
+  return (
+    isWebClientLocation() ||
+    (typeof window !== 'undefined' &&
+      Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__))
+  )
+}
 
 // Trim to cap height so flex centering aligns glyphs with icons; clip x only to keep descenders.
 const FOOTER_TEXT =
@@ -33,8 +43,10 @@ export function NativeChatComposerWorkspace({
   pendingCreationId?: string
   structuredTransport?: NativeChatComposerWorkspaceTarget
   isWorking?: boolean
-}): React.JSX.Element {
+}): React.JSX.Element | null {
   const t = useTranslate()
+  const orchWebMode = isOrchWebMode()
+  const { activeProject: activeOrchProject } = useOrchHubStore()
   const { worktreeId, runtimeEnvironmentId } = structuredTransport ?? {}
   const creationId = pendingCreationId ?? structuredTransport?.pendingCreationId
   const hasTransport = structuredTransport !== undefined
@@ -120,6 +132,31 @@ export function NativeChatComposerWorkspace({
         </TooltipContent>
       </Tooltip>
     ) : null
+
+  if (orchWebMode) {
+    const showGitBranch =
+      activeOrchProject?.is_git === true && Boolean(activeOrchProject.branch?.trim())
+    if (!showGitBranch) {
+      return null
+    }
+    const gitBranch = activeOrchProject.branch.trim()
+    return (
+      <div className="@container mt-1 flex h-5.5 shrink-0 min-w-0 items-center gap-1.5 px-3 text-2xs text-chat-foreground-faint">
+        <div className="flex min-w-[min(100%,calc(var(--spacing)*18))] flex-1 items-center">
+          <NativeChatComposerBranchPicker
+            worktreeId={rowWorktreeId ?? ''}
+            worktreePath={activeOrchProject.workspace}
+            hostId={hostId ?? 'local'}
+            repoId={repoId ?? ''}
+            branch={gitBranch}
+            turnActive={isWorking}
+            textClassName={FOOTER_TEXT}
+            fallback={null}
+          />
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="@container mt-1 flex h-5.5 shrink-0 min-w-0 items-center gap-1.5 px-3 text-2xs text-chat-foreground-faint">

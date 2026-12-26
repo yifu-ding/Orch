@@ -133,11 +133,14 @@ function cacheKey(projectId: string, relPath: string): string {
   return `${projectId}\u0000${relPath}`
 }
 
-async function listFlatFilesFallback(projectId: string): Promise<string[]> {
-  const reply = await orchFetchJson<{ files?: Array<string | { path: string }> }>('files', {
-    project: projectId
+async function listFlatFilesFallback(projectId: string, q?: string): Promise<string[]> {
+  const reply = await orchFetchJson<{ files?: Array<string | { path?: string }> }>('files', {
+    project: projectId,
+    ...(q ? { query: { q } } : {})
   })
-  return (reply.files ?? []).map((f) => (typeof f === 'string' ? f : f.path)).filter(Boolean)
+  return (reply.files ?? [])
+    .map((f) => (typeof f === 'string' ? f : (f?.path ?? '')))
+    .filter((p): p is string => typeof p === 'string' && p.length > 0)
 }
 
 export function createOrchFileApi(): NonNullable<Partial<PreloadApi>['fs']> {
@@ -435,34 +438,55 @@ export function createOrchFileApi(): NonNullable<Partial<PreloadApi>['fs']> {
     listFiles: async ({ rootPath, searchQuery, nameFilter, maxResults }) => {
       const { projectId } = resolveProjectAndRelPath(rootPath)
       const q = (searchQuery ?? nameFilter ?? '').trim()
+      const limit = maxResults ?? 200
+      if (!q) {
+        try {
+          const flat = await listFlatFilesFallback(projectId)
+          return flat.slice(0, limit)
+        } catch {
+          return []
+        }
+      }
       try {
         const res = await orchFetchJson<{
-          results?: Array<{ path: string; kind?: string }>
+          results?: Array<string | { path?: string; kind?: string }>
+          entries?: Array<string | { path?: string; kind?: string }>
+          files?: Array<string | { path?: string; kind?: string }>
         }>('hub/fs', {
           project: projectId,
-          query: { action: 'search', q, limit: maxResults ?? 200 }
+          query: { op: 'search', action: 'search', q, limit }
         })
+        const rawList = res.results ?? res.entries ?? res.files ?? []
         const unique = new Set<string>()
-        for (const item of res.results ?? []) {
-          if (item.path) unique.add(item.path)
+        for (const item of rawList) {
+          const p = typeof item === 'string' ? item : item?.path
+          if (typeof p === 'string' && p.length > 0) unique.add(p)
         }
-        return [...unique]
+        if (unique.size > 0) {
+          return [...unique].slice(0, limit)
+        }
       } catch {
-        const flat = await listFlatFilesFallback(projectId)
-        if (!q) return flat.slice(0, maxResults ?? 200)
+        // Fallback to flat files endpoint below.
+      }
+      try {
+        const flat = await listFlatFilesFallback(projectId, q)
         const low = q.toLowerCase()
-        return flat.filter((p) => p.toLowerCase().includes(low)).slice(0, maxResults ?? 200)
+        return flat.filter((p) => p.toLowerCase().includes(low)).slice(0, limit)
+      } catch {
+        return []
       }
     },
     listMarkdownDocuments: async ({ rootPath }) => {
       const { projectId, workspaceRoot } = resolveProjectAndRelPath(rootPath)
       let paths: string[] = []
       try {
-        const res = await orchFetchJson<{ results?: Array<{ path: string }> }>('hub/fs', {
+        const res = await orchFetchJson<{ results?: Array<{ path?: string }> }>('hub/fs', {
           project: projectId,
-          query: { action: 'search', q: '.md', limit: 200 }
+          query: { op: 'search', action: 'search', q: '.md', limit: 200 }
         })
-        paths = (res.results ?? []).map((r) => r.path).filter((p) => p.endsWith('.md'))
+        paths = (res.results ?? [])
+          .map((r) => r?.path ?? '')
+          .filter((p): p is string => p.endsWith('.md'))
       } catch {
         paths = (await listFlatFilesFallback(projectId)).filter((p) => p.endsWith('.md'))
       }
@@ -482,31 +506,70 @@ export function createOrchFileApi(): NonNullable<Partial<PreloadApi>['fs']> {
       const { projectId, workspaceRoot } = resolveProjectAndRelPath(args.rootPath)
       const q = args.query?.trim() ?? ''
       if (!q) {
-        return { files: [], totalMatches: 0, truncated: false } as unknown as SearchResult
+        return { files: [], totalMatches: 0, truncated: false } satisfies SearchResult
       }
-      const res = await orchFetchJson<{
-        results?: Array<{ path: string; line?: number; preview?: string; kind?: string }>
-      }>('hub/fs', {
-        project: projectId,
-        query: { action: 'search', q, limit: args.maxResults ?? 100 }
-      })
-      const grouped = new Map<string, Array<{ line: number; column: number; lineText: string; matchLength: number }>>()
+      const limit = args.maxResults ?? 100
+      type RawSearchHit = {
+        path?: string
+        line?: number
+        preview?: string
+        lineContent?: string
+        kind?: string
+      }
+      let hits: RawSearchHit[] = []
+      let truncated = false
+      try {
+        const res = await orchFetchJson<{
+          results?: RawSearchHit[]
+          entries?: RawSearchHit[]
+          files?: Array<string | RawSearchHit>
+          truncated?: boolean
+        }>('hub/fs', {
+          project: projectId,
+          query: { op: 'search', action: 'search', q, limit }
+        })
+        const rawList = res.results ?? res.entries ?? res.files ?? []
+        hits = rawList.map((entry) =>
+          typeof entry === 'string' ? { path: entry, line: 1, preview: entry } : entry
+        )
+        truncated = Boolean(res.truncated)
+      } catch {
+        const fallback = await listFlatFilesFallback(projectId, q).catch(() => [])
+        const low = q.toLowerCase()
+        hits = fallback
+          .filter((p) => p.toLowerCase().includes(low))
+          .slice(0, limit)
+          .map((p) => ({ path: p, line: 1, preview: p, kind: 'file' }))
+      }
+      const grouped = new Map<
+        string,
+        Array<{ line: number; column: number; lineContent: string; matchLength: number }>
+      >()
       let totalMatches = 0
-      for (const hit of res.results ?? []) {
-        if (!hit.path) continue
-        const full = `${workspaceRoot}/${hit.path}`
+      const qLow = q.toLowerCase()
+      for (const hit of hits) {
+        const rel = typeof hit?.path === 'string' ? hit.path.replace(/^\/+/, '') : ''
+        if (!rel) continue
+        const full = `${workspaceRoot}/${rel}`
         let arr = grouped.get(full)
         if (!arr) {
           arr = []
           grouped.set(full, arr)
         }
-        const preview = hit.preview ?? hit.path
-        const col = Math.max(0, preview.toLowerCase().indexOf(q.toLowerCase()))
+        const preview =
+          typeof hit.lineContent === 'string'
+            ? hit.lineContent
+            : typeof hit.preview === 'string'
+              ? hit.preview
+              : rel
+        const foundIdx = preview.toLowerCase().indexOf(qLow)
+        const col = foundIdx >= 0 ? foundIdx : 0
+        const matchLen = foundIdx >= 0 ? Math.min(q.length, preview.length - col) : 0
         arr.push({
-          line: hit.line ?? 1,
+          line: typeof hit.line === 'number' && hit.line > 0 ? hit.line : 1,
           column: col + 1,
-          lineText: preview,
-          matchLength: q.length
+          lineContent: preview,
+          matchLength: matchLen
         })
         totalMatches += 1
       }
@@ -516,11 +579,12 @@ export function createOrchFileApi(): NonNullable<Partial<PreloadApi>['fs']> {
           relativePath: filePath.startsWith(`${workspaceRoot}/`)
             ? filePath.slice(workspaceRoot.length + 1)
             : filePath,
-          matches
+          matches,
+          matchCount: matches.length
         })),
         totalMatches,
-        truncated: false
-      } as unknown as SearchResult
+        truncated
+      } satisfies SearchResult
     },
     readLocalLogTail: async () => {
       throw new Error('Local log tailing is unavailable')

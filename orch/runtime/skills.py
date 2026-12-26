@@ -32,7 +32,12 @@ MANAGED_SCOPES = (SCOPE_PROJECT, SCOPE_GLOBAL)
 
 SOURCE_ORCH_PROJECT = "orch_project"
 SOURCE_ORCH_GLOBAL = "orch_global"
+SOURCE_ORCH_BUILTIN = "orch_builtin"
 MANAGED_SOURCE_TAGS = (SOURCE_ORCH_PROJECT, SOURCE_ORCH_GLOBAL)
+
+SOURCE_CATEGORY_USER = "user"
+SOURCE_CATEGORY_ORCH_BUILTIN = "orch_builtin"
+SOURCE_CATEGORY_HARNESS_BUILTIN = "harness_builtin"
 
 SKILL_FILENAME = "SKILL.md"
 SKILL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
@@ -130,6 +135,7 @@ class SkillEntry:
             "canonical_file": self.canonical_file,
             "scope": self.scope,
             "source_tag": self.source_tag,
+            "source_category": classify_skill_source(self),
             "source_label": self.source_label,
             "harness": self.harness,
             "native_harnesses": list(self.native_harnesses),
@@ -169,12 +175,22 @@ class ResolvedSkill:
             "skill_file": self.skill_file,
             "directory": self.directory,
             "source_tag": self.source_tag,
+            "source_category": classify_skill_source(self),
             "source_label": self.source_label,
             "scope": self.scope,
             "target_harness": self.target_harness,
             "mode": self.mode,
             "error": self.error,
         }
+
+
+def classify_skill_source(entry: SkillEntry) -> str:
+    """Classify a skill for UI filtering: 'user', 'orch_builtin', or 'harness_builtin'."""
+    if entry.source_tag in MANAGED_SOURCE_TAGS or (entry.editable and entry.scope in MANAGED_SCOPES):
+        return SOURCE_CATEGORY_USER
+    if entry.source_tag == SOURCE_ORCH_BUILTIN or entry.scope == SOURCE_ORCH_BUILTIN:
+        return SOURCE_CATEGORY_ORCH_BUILTIN
+    return SOURCE_CATEGORY_HARNESS_BUILTIN
 
 
 def normalize_harness(harness: str) -> str:

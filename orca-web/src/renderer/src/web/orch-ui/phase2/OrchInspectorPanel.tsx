@@ -22,9 +22,16 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
 import { Separator } from '@/components/ui/separator'
 import { cn } from '@/lib/class-names'
+import {
+  clearOrchDiscussionOptimisticOverride,
+  isOrchDiscussionOptimisticallyCleared,
+  markOrchDiscussionOptimisticallyCleared,
+  useOrchOptimisticGateState
+} from '../../orch-bridge/orch-chat-runtime'
 import { refreshOrchProjectState, useOrchHubStore } from '../../orch-bridge/orch-hub-store'
 import { sendOrchCommand } from '../../orch-bridge/orch-url'
 
@@ -135,12 +142,14 @@ export function OrchInspectorPanel({
   )
   const rawSnap = pid ? stateSnapshotsByProject[pid] : undefined
   const snap = (rawSnap ?? {}) as Record<string, unknown>
+  const optimistic = useOrchOptimisticGateState(pid)
 
   const [busyAction, setBusyAction] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [stagesOpen, setStagesOpen] = useState(true)
+  const [applyDiscussionText, setApplyDiscussionText] = useState('')
 
   useEffect(() => {
     if (pid && !stateSnapshotsByProject[pid]) {
@@ -164,15 +173,21 @@ export function OrchInspectorPanel({
 
     const managerId = resolveManagerId(agentsMap)
     const paused = typeof snap.paused === 'boolean' ? snap.paused : (project?.paused ?? false)
+    const snapRev = typeof snap.rev === 'number' ? snap.rev : undefined
+    const closedGateSet = new Set(optimistic.closedGateIds)
 
     let discussion: InspectorDiscussion | null = null
     if (isRecord(snap.discussions)) {
       const rawDisc = snap.discussions[managerId]
-      if (isRecord(rawDisc)) {
+      const discCleared =
+        pid && rawDisc && isRecord(rawDisc) && rawDisc.phase === 'open'
+          ? isOrchDiscussionOptimisticallyCleared(pid, managerId, snapRev)
+          : false
+      if (isRecord(rawDisc) && !discCleared) {
         discussion = {
           phase: typeof rawDisc.phase === 'string' ? rawDisc.phase : undefined,
           question_ids: Array.isArray(rawDisc.question_ids)
-            ? rawDisc.question_ids.filter((q): q is string => typeof q === 'string')
+            ? rawDisc.question_ids.filter((q): q is string => typeof q === 'string' && !closedGateSet.has(q))
             : undefined
         }
       }
@@ -183,20 +198,23 @@ export function OrchInspectorPanel({
     if (isRecord(snap.gates)) {
       for (const [id, raw] of Object.entries(snap.gates)) {
         if (!isRecord(raw)) continue
+        const gateId = typeof raw.id === 'string' ? raw.id : id
+        const isOptimisticallyClosed = closedGateSet.has(gateId)
         const gate: InspectorGate = {
-          id: typeof raw.id === 'string' ? raw.id : id,
+          id: gateId,
           kind: typeof raw.kind === 'string' ? raw.kind : undefined,
           agent: typeof raw.agent === 'string' ? raw.agent : undefined,
           text: typeof raw.text === 'string' ? raw.text : undefined,
           answerer: typeof raw.answerer === 'string' ? raw.answerer : undefined,
-          closed:
-            typeof raw.closed === 'number' || typeof raw.closed === 'boolean'
+          closed: isOptimisticallyClosed
+            ? true
+            : typeof raw.closed === 'number' || typeof raw.closed === 'boolean'
               ? raw.closed
               : undefined,
           resolution: typeof raw.resolution === 'string' ? raw.resolution : undefined
         }
         gatesMap[gate.id] = gate
-        const isOpen = !gate.closed && !gate.resolution
+        const isOpen = !gate.closed && !gate.resolution && !isOptimisticallyClosed
         const agentRole = gate.agent ? agentsMap[gate.agent]?.role : undefined
         const isUserFacing =
           gate.kind === 'question' &&
@@ -312,7 +330,7 @@ export function OrchInspectorPanel({
       taskBoardPath,
       milestonesPath
     }
-  }, [snap, project?.paused])
+  }, [snap, project?.paused, pid, optimistic.closedGateIds, optimistic.clearedDiscussionRevByAgent])
 
   const runCommand = useCallback(
     async (
@@ -329,6 +347,28 @@ export function OrchInspectorPanel({
         if (res.shown) {
           setNotice(res.shown)
         }
+        const targetAgent =
+          typeof fields.agent === 'string' && fields.agent ? fields.agent : parsed.managerId
+        if (pid && command === 'DiscussionStart') {
+          clearOrchDiscussionOptimisticOverride(pid, targetAgent)
+        } else if (pid && (command === 'DiscussionApply' || command === 'DiscussionEnd')) {
+          const confirmed = isRecord((res as Record<string, unknown>).confirmed)
+            ? ((res as Record<string, unknown>).confirmed as Record<string, unknown>)
+            : null
+          const closedFromReply = Array.isArray(confirmed?.closed_gates)
+            ? confirmed.closed_gates.filter((g): g is string => typeof g === 'string')
+            : []
+          const gateIdsToClear =
+            command === 'DiscussionApply'
+              ? [
+                  ...(parsed.discussion?.question_ids ?? []),
+                  ...parsed.openUserGates.map((g) => g.id),
+                  ...closedFromReply
+                ]
+              : closedFromReply
+          markOrchDiscussionOptimisticallyCleared(pid, targetAgent, gateIdsToClear)
+          setApplyDiscussionText('')
+        }
         await refreshOrchProjectState(pid)
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err))
@@ -336,7 +376,7 @@ export function OrchInspectorPanel({
         setBusyAction(null)
       }
     },
-    [busyAction, pid]
+    [busyAction, pid, parsed.managerId, parsed.discussion?.question_ids, parsed.openUserGates]
   )
 
   const handleRefresh = useCallback(async () => {
@@ -428,6 +468,15 @@ export function OrchInspectorPanel({
             </Button>
           </div>
 
+          {parsed.paused ? (
+            <div
+              data-testid="orch-inspector-paused-explainer"
+              className="rounded-md border border-status-warning-border/80 bg-status-warning-background/70 px-2 py-1.5 text-[11px] leading-snug text-status-warning-text"
+            >
+              PAUSE gate open — active turns &amp; jobs finish normally; auto-dispatch pauses after active turns finish, and new chat messages queue until resumed.
+            </div>
+          ) : null}
+
           <Separator />
 
           <div className="space-y-2">
@@ -472,7 +521,8 @@ export function OrchInspectorPanel({
                       disabled={busyAction !== null}
                       onClick={() =>
                         void runCommand('discussion-apply', 'DiscussionApply', {
-                          agent: parsed.managerId
+                          agent: parsed.managerId,
+                          text: applyDiscussionText.trim()
                         })
                       }
                     >
@@ -512,6 +562,27 @@ export function OrchInspectorPanel({
                 )}
               </div>
             </div>
+
+            {isDiscussionOpen ? (
+              <Input
+                density="compact"
+                aria-label="Optional Apply Discussion message"
+                data-testid="orch-inspector-discussion-apply-input"
+                placeholder="Optional message when applying discussion…"
+                value={applyDiscussionText}
+                disabled={busyAction !== null}
+                onChange={(e) => setApplyDiscussionText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && busyAction === null) {
+                    e.preventDefault()
+                    void runCommand('discussion-apply', 'DiscussionApply', {
+                      agent: parsed.managerId,
+                      text: applyDiscussionText.trim()
+                    })
+                  }
+                }}
+              />
+            ) : null}
 
             {isDiscussionOpen &&
             parsed.discussion?.question_ids &&

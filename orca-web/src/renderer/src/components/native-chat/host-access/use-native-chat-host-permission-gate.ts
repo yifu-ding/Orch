@@ -14,6 +14,12 @@ export type NativeChatHostPermissionGate = {
 
 const OPEN: NativeChatHostPermissionGate = { sendBlockedReason: null, notice: null }
 
+function isOrchWebShellActive(): boolean {
+  if (typeof window === 'undefined') return false
+  const w = window as { __ORCH_WEB_SHELL__?: boolean; __ORCA_WEB_CLIENT__?: boolean }
+  return Boolean(w.__ORCH_WEB_SHELL__ || w.__ORCA_WEB_CLIENT__)
+}
+
 /** Block sends to older paired hosts that ignore per-chat modes and would grant more access than requested. */
 export function useNativeChatHostPermissionGate(
   target: RuntimeClientTarget,
@@ -21,11 +27,12 @@ export function useNativeChatHostPermissionGate(
   agentLabel: string
 ): NativeChatHostPermissionGate {
   const t = useTranslate()
+  const webBypass = isOrchWebShellActive()
   const verdict = useStructuredChatHostPermissionVerdict(target, agent)
   const requested = useAppStoreKey('settings', (settings) =>
     newChatPermissionModeForSettings(agent, settings)
   )
-  if (verdict.kind === 'allowed') {
+  if (webBypass || verdict.kind === 'allowed') {
     return OPEN
   }
   if (verdict.kind === 'checking') {

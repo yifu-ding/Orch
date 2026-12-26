@@ -21,6 +21,7 @@ import {
 } from '../../../../../shared/work-items/task-providers'
 import { localPreflightContextKey } from '../../../runtime/hosts/preflight/local-preflight-context-key'
 import { appStoreActions } from '@/store/actions'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
 
 function TaskProviderShortcut({
   label,
@@ -144,7 +145,12 @@ export function SidebarTaskNavButton(): React.JSX.Element | null {
     void updateSettings({ showTasksButton: false })
   }, [updateSettings])
 
-  if (!showTasksButton) {
+  if (
+    !showTasksButton ||
+    isWebClientLocation() ||
+    (typeof window !== 'undefined' &&
+      Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__))
+  ) {
     return null
   }
 

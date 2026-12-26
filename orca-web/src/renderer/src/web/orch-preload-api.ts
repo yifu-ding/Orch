@@ -7,7 +7,6 @@ import {
 } from '../../../shared/plugins/artifacts/plugin-theme-artifact'
 import type { GlobalSettings } from '../../../shared/settings/global-settings-types'
 import { MAIN_WINDOW_KEY } from '../../../shared/window-ownership/window-claims'
-import { createEmptyRateLimitState } from '../../../shared/agent-usage/rate-limits/rate-limit-state-factory'
 import { createWebAgentStatusApi } from './preload-api/agents/web-agent-status-api'
 import { createWebAiVaultApi } from './preload-api/agents/web-ai-vault-api'
 import { createWebNativeChatApi } from './preload-api/agents/web-native-chat-api'
@@ -44,6 +43,7 @@ import {
 import { createWorkspaceCleanupApi } from './preload-api/workspaces/web-workspace-cleanup-api'
 import { createWebWorkspaceSessionApi } from './preload-api/workspaces/web-workspace-session-api'
 import { createWebWorkspaceSpaceApi } from './preload-api/workspaces/web-workspace-space-api'
+import { createOrchArtifactsPreloadApi } from './orch-bridge/orch-artifacts-api'
 import { createOrchRuntimeApi } from './orch-bridge/orch-chat-runtime'
 import { createOrchFileApi, createOrchGitApi } from './orch-bridge/orch-fs-git-api'
 import {
@@ -57,6 +57,7 @@ import {
   toOrcaWorktree
 } from './orch-bridge/orch-hub-store'
 import { getSharedOrchPtyApi } from './orch-bridge/orch-pty-api'
+import { createOrchRateLimitsApi } from './orch-bridge/orch-rate-limits-api'
 import { mapOrchBackendToOrcaAgent } from './orch-bridge/orch-roster'
 import {
   createOrchSkillsPreloadApi,
@@ -66,6 +67,7 @@ import {
 import { ORCH_USER_COMMANDS } from './orch-bridge/orch-url'
 
 const ZOOM_STORAGE_KEY = 'orch.orca.zoomLevel'
+const ARTIFACTS_BUTTON_MIGRATED_KEY = 'orch.orca.artifactsButtonMigrated.v2'
 
 function buildDefaultOrchSettings(): GlobalSettings {
   const base = getDefaultSettings('/root')
@@ -85,7 +87,7 @@ function buildDefaultOrchSettings(): GlobalSettings {
     showSkillsButton: true,
     showAutomationsButton: false,
     showMobileButton: false,
-    showArtifactsButton: false,
+    showArtifactsButton: true,
     agentsSidebarIntroShown: true
   }
 }
@@ -93,13 +95,28 @@ function buildDefaultOrchSettings(): GlobalSettings {
 function readStoredOrchSettings(): GlobalSettings {
   const defaults = buildDefaultOrchSettings()
   const saved = readJson<Partial<GlobalSettings>>(SETTINGS_STORAGE_KEY, {})
+  let migratedSaved = saved
+  try {
+    if (
+      typeof window !== 'undefined' &&
+      window.localStorage &&
+      window.localStorage.getItem(ARTIFACTS_BUTTON_MIGRATED_KEY) !== '1'
+    ) {
+      window.localStorage.setItem(ARTIFACTS_BUTTON_MIGRATED_KEY, '1')
+      if (saved.showArtifactsButton === false) {
+        migratedSaved = { ...saved, showArtifactsButton: true }
+        writeJson(SETTINGS_STORAGE_KEY, migratedSaved)
+      }
+    }
+  } catch {
+    // ignore localStorage errors
+  }
   return {
     ...defaults,
-    ...saved,
+    ...migratedSaved,
     // Keep excluded §2.C entry points hidden even if stale defaults exist
     showAutomationsButton: false,
     showMobileButton: false,
-    showArtifactsButton: false,
     skillsPageAvailable: true
   }
 }
@@ -114,9 +131,10 @@ export function createOrchPreloadApi(): Partial<PreloadApi> {
   const gitApi = createOrchGitApi()
   const skillsApi = createOrchSkillsPreloadApi()
   const baseUiApi = createWebUiApi()
-  const emptyRateLimits = createEmptyRateLimitState()
+  const rateLimitsApi = createOrchRateLimitsApi()
+  const artifactsApi = createOrchArtifactsPreloadApi()
 
-  return {
+  const api = {
     ...createWebPlatformApi(),
     ...createWebWorkspacePortsApi(),
     linkPreview: createWebLinkPreviewApi(),
@@ -154,30 +172,8 @@ export function createOrchPreloadApi(): Partial<PreloadApi> {
     updater: createUpdaterApi(),
     shell: createShellApi(),
 
-    rateLimits: {
-      get: async () => emptyRateLimits,
-      refresh: async () => emptyRateLimits,
-      refreshOnOwnerReturn: async () => {},
-      refreshCodexForTarget: async () => emptyRateLimits,
-      consumeCodexResetCredit: async () => ({ outcome: 'noCredit', state: emptyRateLimits }),
-      useClaudeResetGrant: async () => ({ outcome: 'ineligible', state: emptyRateLimits }),
-      refreshClaudeForTarget: async () => emptyRateLimits,
-      claudeTargetRefreshIncludesInactive: true,
-      fetchInactiveClaudeAccounts: async () => {},
-      fetchInactiveCodexAccounts: async () => {},
-      fetchInactiveAntigravityAccounts: async () => {},
-      refreshGrok: async () => emptyRateLimits,
-      refreshKimi: async () => emptyRateLimits,
-      refreshCursor: async () => emptyRateLimits,
-      refreshCopilot: async () => emptyRateLimits,
-      refreshOpenCodeGo: async () => emptyRateLimits,
-      refreshZcode: async () => emptyRateLimits,
-      refreshDeepSeek: async () => emptyRateLimits,
-      refreshAntigravity: async () => emptyRateLimits,
-      readUsageForRuntimeTarget: async () => null,
-      readAntigravityUsageForTarget: async () => null,
-      onUpdate: () => noopUnsubscribe
-    } as unknown as PreloadApi['rateLimits'],
+    rateLimits: rateLimitsApi,
+    artifacts: artifactsApi,
 
     app: {
       getVersion: () => Promise.resolve('2.1.0-orch'),
@@ -223,7 +219,6 @@ export function createOrchPreloadApi(): Partial<PreloadApi> {
           ...updates,
           showAutomationsButton: false,
           showMobileButton: false,
-          showArtifactsButton: false,
           skillsPageAvailable: true
         }
         writeJson(SETTINGS_STORAGE_KEY, next)
@@ -694,6 +689,7 @@ export function createOrchPreloadApi(): Partial<PreloadApi> {
     telemetryTrack: async () => false,
     telemetrySetOptIn: async () => {}
   }
+  return api as unknown as Partial<PreloadApi>
 }
 
 export function installOrchPreloadApi(): void {

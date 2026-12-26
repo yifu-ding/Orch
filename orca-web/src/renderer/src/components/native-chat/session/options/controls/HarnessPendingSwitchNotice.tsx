@@ -3,7 +3,7 @@ import { useTranslate, type Translate } from '@/i18n/use-translate'
 import { structuredAgentLabel } from '@/lib/agent-session/launch/structured-agent-session-launch-label'
 import type { NativeChatHarnessSwitchControl } from '../structured/use-native-chat-harness-switch'
 
-/** "Switches to GPT-6.3 Astra for your next message", naming the command line when the stage came from it. */
+/** A pending selection on a non-Orch harness. */
 export function pendingSwitchWords(
   t: Translate,
   harnessSwitch: Pick<NativeChatHarnessSwitchControl, 'targetModelLabel'> & {
@@ -12,8 +12,8 @@ export function pendingSwitchWords(
 ): string {
   const { pendingSwitch, targetModelLabel } = harnessSwitch
   const words = t(
-    'components.native-chat.harnessSwitch.pendingNextTurn',
-    'Switches to {{agent}} for your next message',
+    'components.native-chat.harnessSwitch.pendingModelSelection',
+    'Pending switch to {{agent}}',
     { agent: targetModelLabel ?? structuredAgentLabel(pendingSwitch.agent) }
   )
   return pendingSwitch.changedVia === 'cli'
@@ -21,7 +21,7 @@ export function pendingSwitchWords(
     : words
 }
 
-/** The switcher's footer while another agent is picked for the next message, with its Cancel. */
+/** The switcher's footer while a selection is pending, with its Cancel. */
 export function HarnessPendingSwitchNotice({
   harnessSwitch,
   onNotePick

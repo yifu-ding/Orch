@@ -174,6 +174,10 @@ export function useNativeChatContextMenu({
   const keybindings = useAppStoreKey('keybindings')
   const shortcutLabel = formatOptionalPrimaryShortcutLabel('terminal.toggleNativeChat', keybindings)
   const { image, target } = state
+  const orchShell =
+    typeof window !== 'undefined' &&
+    Boolean((window as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__)
+  const effectiveOnHandOff = orchShell ? undefined : onHandOff
   const hasSelection = state.selectedText.trim().length > 0
   const hasEditItems =
     image !== undefined ||
@@ -182,7 +186,8 @@ export function useNativeChatContextMenu({
     Boolean(target.quoteText ?? target.link ?? target.codeText ?? target.messageText) ||
     (target.rewindItemId !== null && rewind !== undefined) ||
     target.slackPostedItemId !== null
-  const hasSessionItems = onFind !== undefined || onHandOff !== undefined || showTerminalPaneActions
+  const hasSessionItems =
+    onFind !== undefined || effectiveOnHandOff !== undefined || showTerminalPaneActions
   const hasItems =
     hasEditItems || hasSessionItems || chatPane !== undefined || resolveOrcaSessionId !== undefined
 
@@ -302,8 +307,11 @@ export function useNativeChatContextMenu({
           {hasEditItems && hasSessionItems ? <DropdownMenuSeparator /> : null}
           {onFind ? <NativeChatFindMenuItem onSelect={() => onFind(state.returnFocusTo)} /> : null}
           {standaloneMenu.quickCommands}
-          {onHandOff ? (
-            <AgentSessionContinuationMenuItem disabled={handOffDisabled} onSelect={onHandOff} />
+          {effectiveOnHandOff ? (
+            <AgentSessionContinuationMenuItem
+              disabled={handOffDisabled}
+              onSelect={effectiveOnHandOff}
+            />
           ) : null}
           {standaloneMenu.sessionItems}
           {showTerminalPaneActions ? (
@@ -320,7 +328,7 @@ export function useNativeChatContextMenu({
                   ) : null}
                 </DropdownMenuItem>
               ) : null}
-              {actions.canContinueAgentSessionInNewSession ? (
+              {!orchShell && actions.canContinueAgentSessionInNewSession ? (
                 <AgentSessionContinuationMenuItem
                   onSelect={actions.onContinueAgentSessionInNewSession}
                 />

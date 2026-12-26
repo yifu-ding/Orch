@@ -250,6 +250,30 @@ def _agent_is_open(a: Mapping[str, Any]) -> bool:
     return lc == "open"
 
 
+def _choice_id(choice: Any) -> str:
+    if isinstance(choice, Mapping):
+        return str(choice.get("model_id") or choice.get("id") or choice.get("model") or "")
+    return choice if isinstance(choice, str) else ""
+
+
+def _running_job_ids(state: Mapping[str, Any]) -> Dict[str, List[str]]:
+    jobs = state.get("open_jobs")
+    if jobs is None:
+        jobs = state.get("jobs")
+    pairs = jobs.items() if isinstance(jobs, Mapping) else enumerate(jobs if isinstance(jobs, list) else [])
+    result: Dict[str, List[str]] = {}
+    for key, job in pairs:
+        if not isinstance(job, Mapping) or job.get("ended") or job.get("stopped_by_user"):
+            continue
+        if (job.get("state") or job.get("status")) in ("ended", "lost", "done", "failed", "stopped"):
+            continue
+        owner = job.get("agent") or job.get("owner")
+        jid = job.get("id") or job.get("job_id") or key
+        if owner and isinstance(jid, str):
+            result.setdefault(str(owner), []).append(jid)
+    return result
+
+
 def build_team_roster(state_dict: Mapping[str, Any]) -> List[Dict[str, Any]]:
     """Build deterministic Team Roster ordering (`v2-orca-preload-wire-api.md` §2):
       1. `group = "manager"`: `Role.MANAGER`
@@ -263,6 +287,13 @@ def build_team_roster(state_dict: Mapping[str, Any]) -> List[Dict[str, Any]]:
     inbox_by_agent = state_dict.get("inbox_by_agent")
     if not isinstance(inbox_by_agent, Mapping):
         inbox_by_agent = {}
+
+    jobs = _running_job_ids(state_dict)
+    turns = state_dict.get("turns") or {}
+    gates = state_dict.get("gates") or {}
+    questions = {g.get("agent") for g in gates.values()
+                 if isinstance(g, Mapping) and g.get("kind") == "question" and not g.get("closed")
+                 and not g.get("resolution") and g.get("answerer") != "manager"}
 
     open_agents: Dict[str, Mapping[str, Any]] = {}
     all_workers: List[str] = []
@@ -286,6 +317,15 @@ def build_team_roster(state_dict: Mapping[str, Any]) -> List[Dict[str, Any]]:
         tier = str(a.get("tier") or "deep").strip().lower() or "deep"
         status = str(a.get("status") or "idle").strip().lower() or "idle"
         unread = len(inbox_by_agent.get(aid) or ())
+        ids = list(dict.fromkeys(jobs.get(aid, []) + [
+            j for j in (a.get("open_job_ids") or a.get("jobs") or []) if isinstance(j, str) and j
+        ]))
+        choices = a.get("choices") or []
+        backups = a.get("backups") if a.get("backups") is not None else choices[1:]
+        tools = a.get("tools") or []
+        reply = (turns.get(aid) or {}).get("reply") or {}
+        summary = a.get("summary") or reply.get("split_summary") or {}
+        switch = a.get("switch") or {}
         return {
             "id": aid,
             "display": display,
@@ -299,6 +339,15 @@ def build_team_roster(state_dict: Mapping[str, Any]) -> List[Dict[str, Any]]:
             "effort": effort,
             "paired_with": paired_with,
             "unread": unread,
+            "waiting_for_job": bool(ids or status in ("waiting_job", "waiting_for_job")),
+            "open_job_ids": ids,
+            "backups": [mid for c in backups if (mid := _choice_id(c))],
+            "queued_model": _choice_id(a.get("queued_model") or switch.get("target")),
+            "active_tool": str(a.get("active_tool") or (tools[-1] if tools else "")),
+            "summary_phrase": str(a.get("summary_phrase") or
+                                  (summary.get("phrase") if isinstance(summary, Mapping) else "") or ""),
+            "pending_question": bool(a.get("pending_question") or aid in questions),
+            "stopped_by_user": bool(a.get("stopped_by_user")),
         }
 
     roster: List[Dict[str, Any]] = []
@@ -1297,6 +1346,16 @@ class ProjectSlot:
     run_dir: str = ""
 
 
+def _read_goal(workspace: Path) -> str:
+    path = workspace / ".orch" / "goal.md"
+    try:
+        if not path.parent.is_symlink() and not path.is_symlink() and path.is_file():
+            return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        pass
+    return ""
+
+
 class ProjectHub:
     """Manages multiple Projects/Workspaces behind one Python `aiohttp` Board server."""
 
@@ -1564,6 +1623,7 @@ class ProjectHub:
             "id": slot.id,
             "name": slot.name,
             "workspace": str(slot.workspace),
+            "goal": _read_goal(slot.workspace),
             "run_id": run_id,
             "run_dir": run_dir,
             "is_git": is_git,
@@ -1591,6 +1651,7 @@ class ProjectHub:
         *,
         name: str = "",
         proxy_url: str = "",
+        goal: str = "",
     ) -> Tuple[int, Dict[str, Any]]:
         path_str = (raw_path or "").strip()
         if not path_str or "\x00" in path_str:
@@ -1612,6 +1673,24 @@ class ProjectHub:
             validated_proxy = validate_loopback_proxy_url(proxy_url, protected_ports=self.protected_ports)
             if validated_proxy is None:
                 return 403, {"ok": False, "error": "Proxy URL must be a non-protected loopback HTTP server"}
+
+        if not isinstance(goal, str):
+            return 400, {"ok": False, "error": "Goal must be text"}
+        if goal.strip():
+            path = ws / ".orch" / "goal.md"
+            if path.parent.is_symlink() or path.is_symlink():
+                return 403, {"ok": False, "error": "Cannot write goal through a symbolic link"}
+            try:
+                path.parent.mkdir(exist_ok=True)
+                file = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
+                try:
+                    with file:
+                        file.write(goal)
+                    os.replace(file.name, path)
+                finally:
+                    Path(file.name).unlink(missing_ok=True)
+            except (OSError, UnicodeError):
+                return 400, {"ok": False, "error": "Could not save project goal"}
 
         with self._lock:
             # Idempotent: if already registered by resolved workspace path, return existing slot.
@@ -1762,6 +1841,7 @@ class ProjectHub:
                 str(body.get("path") or ""),
                 name=str(body.get("name") or ""),
                 proxy_url=str(body.get("proxy_url") or ""),
+                goal=body.get("goal", ""),
             )
         if action == "switch":
             return self.switch_workspace(str(body.get("project_id") or ""))

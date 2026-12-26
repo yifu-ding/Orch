@@ -1,8 +1,16 @@
 import type { OnboardingState } from '../../../../shared/onboarding/onboarding-state-types'
+import { ORCH_OPEN_ONBOARDING_EVENT } from '../../web/orch-ui/onboarding/orch-onboarding-store'
 
 const ONBOARDING_REOPENED_EVENT = 'orca:onboarding-reopened'
 
 export async function showOnboardingFromRenderer(): Promise<void> {
+  if (
+    typeof window !== 'undefined' &&
+    Boolean((window as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__)
+  ) {
+    window.dispatchEvent(new CustomEvent(ORCH_OPEN_ONBOARDING_EVENT))
+    return
+  }
   const nextOnboarding = await window.api.onboarding.update({
     closedAt: null,
     outcome: null,

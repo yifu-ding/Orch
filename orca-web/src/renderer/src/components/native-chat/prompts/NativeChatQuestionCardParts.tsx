@@ -38,6 +38,8 @@ export type NativeChatQuestionCardProps = {
   isCancelling?: boolean
   /** Deliver the chosen answer (per-question option indices + free text). */
   onAnswer: (selections: AskAnswerSelection[]) => void
+  /** Optional Orch GateAnswer(discuss: true) trigger moving the question into Discussion Mode. */
+  onDiscuss?: () => void
   allowOther?: boolean | readonly boolean[]
   freeTextInputs?: readonly (AgentJournalFreeTextInput | undefined)[]
   /** Dismiss the prompt (sends Escape to the agent). Without it (an item's question has nothing

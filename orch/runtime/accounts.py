@@ -23,6 +23,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from itertools import islice
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -947,6 +948,173 @@ def delete_channel(
     return 200, {"ok": True, "deleted": cid, "channels": list_channels(ws, cfg)}
 
 
+_DEFAULT_NAMING = {"backend": "qwen", "model": "qwen3.8-flash", "effort": ""}
+
+
+def _naming_choice(value: Any) -> Optional[Dict[str, str]]:
+    if not isinstance(value, Mapping):
+        return None
+    fields = {}
+    for key in _DEFAULT_NAMING:
+        raw = value.get(key, "")
+        if not isinstance(raw, str) or not re.fullmatch(r"[a-zA-Z0-9._:/@+-]{0,200}", raw.strip()):
+            return None
+        fields[key] = raw.strip()
+    if fields["backend"] not in SUPPORTED_BACKENDS or not fields["model"]:
+        return None
+    return fields
+
+
+def get_naming_model(workspace: Optional[Path], settings: Optional[Mapping[str, Any]] = None) -> Dict[str, str]:
+    # A just-saved workspace preference takes precedence over the running controller's settings.
+    local = _load_settings_yaml(workspace)
+    return (_naming_choice(local.get("naming_model")) or
+            _naming_choice((settings or {}).get("naming_model")) or _DEFAULT_NAMING.copy())
+
+
+def set_naming_model(workspace: Optional[Path], body: Mapping[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    if not workspace or not workspace.is_dir():
+        return 400, {"ok": False, "error": "Workspace required"}
+    choice = _naming_choice(body.get("naming_model", body))
+    if choice is None:
+        return 400, {"ok": False, "error": "Choose a backend, model and optional effort"}
+    path = _settings_file(workspace)
+    if path.parent.is_symlink() or path.is_symlink():
+        return 403, {"ok": False, "error": "Cannot save through a symbolic link"}
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
+        if data is None:
+            data = {}
+        if not isinstance(data, dict):
+            return 400, {"ok": False, "error": "Expected a settings mapping"}
+        data["naming_model"] = choice
+        _write_settings_yaml(workspace, data, has_secrets=True)
+    except (OSError, UnicodeError, yaml.YAMLError):
+        return 400, {"ok": False, "error": "Cannot read or write workspace settings"}
+    return 200, {"ok": True, "naming_model": choice}
+
+
+# Only project whitelisted labels and numeric counters. Never return or decode a token.
+_USAGE_FILES = {
+    "claude": (".claude", (".credentials.json", "account.json")),
+    "codex": (".codex", ("auth.json", "account.json")),
+    "qwen": (".qwen", ("oauth_creds.json", "settings.json")),
+    "agy": (".gemini/antigravity-cli", ("account.json", "user.json", "settings.json")),
+}
+
+
+def _usage_window(value: Any, minutes: int) -> Optional[Dict[str, Any]]:
+    if not isinstance(value, dict):
+        return None
+
+    def number(*keys: str) -> Optional[float]:
+        for key in keys:
+            n = value.get(key)
+            if type(n) in (int, float) and 0 <= n <= 10**15:
+                return n
+        return None
+
+    percent = number("used_percent", "usedPercent", "utilization", "percent_used")
+    used, limit = number("used", "requests_used"), number("limit", "total", "quota", "requests_limit")
+    if percent is None and limit and used is not None:
+        percent = 100 * used / limit
+    if percent is None and (fraction := number("remainingFraction", "remaining_fraction")) is not None:
+        percent = 100 * (1 - fraction)
+    if percent is None:
+        return None
+    reset = number("resets_at", "resetsAt", "reset_at")
+    return {
+        "used_percent": round(max(0, min(100, percent)), 2),
+        "window_minutes": number("window_minutes", "windowMinutes", "window_duration_mins") or minutes,
+        "resets_at": reset * 1000 if reset and reset < 10**11 else reset,
+    }
+
+
+def _codex_usage_tail(root: Path) -> Optional[Dict[str, Any]]:
+    """Codex caches rate_limits in token_count events. Bound both directory and tail reads."""
+    directory = root / "sessions"
+    try:
+        for length in (4, 2, 2):  # sessions/YYYY/MM/DD
+            with os.scandir(directory) as entries:
+                latest = max((e.name for e in islice(entries, 128)
+                              if len(e.name) == length and e.name.isdigit()
+                              and e.is_dir(follow_symlinks=False)), default="")
+            if not latest:
+                return None
+            directory /= latest
+        with os.scandir(directory) as entries:
+            latest = max((e.name for e in islice(entries, 512)
+                          if e.name.startswith("rollout-") and e.name.endswith(".jsonl")
+                          and e.is_file(follow_symlinks=False)), default="")
+        if not latest:
+            return None
+        with (directory / latest).open("rb") as file:
+            file.seek(max(0, file.seek(0, os.SEEK_END) - 262144))
+            lines = file.read(262144).splitlines()
+        for line in reversed(lines):
+            if b'"token_count"' not in line or b'"rate_limits"' not in line:
+                continue
+            try:
+                event = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(event, dict) or event.get("type") != "event_msg":
+                continue
+            payload = event.get("payload")
+            if isinstance(payload, dict) and payload.get("type") == "token_count":
+                limits = payload.get("rate_limits")
+                if isinstance(limits, dict):
+                    return limits
+    except OSError:
+        pass
+    return None
+
+
+def _cached_usage(home: Path, providers: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+    usage: Dict[str, Any] = {}
+    for provider in providers:
+        backend = provider["backend"]
+        if backend not in _USAGE_FILES:
+            continue
+        folder, metadata = _USAGE_FILES[backend]
+        root = home / folder
+        row: Dict[str, Any] = {"logged_in": provider["logged_in"], "plan": "", "tier": ""}
+        usage[backend] = row
+        files = [root / name for name in (*metadata, "quota.json", "usage-cache.json", "usage.json",
+                                          "rate-limits.json", "rate_limits.json")]
+        if backend == "claude":
+            files.insert(0, home / ".claude.json")
+        for path in files + ([None] if backend == "codex" else []):
+            if path is None:
+                if row.get("session") or row.get("weekly") or not provider["logged_in"]:
+                    continue
+                data = _codex_usage_tail(root)
+            else:
+                data = _read_json_safe(path)
+            if not data:
+                continue
+            for key in ("claudeAiOauth", "oauthAccount", "account", "subscription", "usage", "quota", "rate_limits", "rateLimits"):
+                if isinstance(data.get(key), dict):
+                    data.update(data[key])
+            for label, keys in (("plan", ("plan", "plan_label", "plan_type", "planType", "subscriptionType", "subscription_type")),
+                                ("tier", ("tier", "rateLimitTier", "rate_limit_tier", "auth_tier"))):
+                for key in keys:
+                    text = data.get(key)
+                    if isinstance(text, str) and re.fullmatch(r"[a-zA-Z0-9 _+.-]{1,64}", text):
+                        row[label] = text.strip()
+                        break
+            for window, keys, minutes in (
+                ("session", ("session", "primary", "five_hour"), 300),
+                ("weekly", ("weekly", "secondary", "seven_day"), 10080),
+                ("monthly", ("monthly", "thirty_day"), 43200),
+            ):
+                raw = next((data[k] for k in keys if k in data), data if window == "session" else None)
+                reading = _usage_window(raw, minutes)
+                if reading:
+                    row[window] = reading
+    return usage
+
+
 def get_accounts_payload(
     workspace: Optional[Path],
     *,
@@ -957,8 +1125,11 @@ def get_accounts_payload(
     env: Optional[Mapping[str, str]] = None,
 ) -> Dict[str, Any]:
     """Build the complete `GET /api/hub/accounts` response payload (strictly secret-free)."""
+    providers = discover_providers(home_dir=home_dir, which_fn=which_fn, run_fn=run_fn, env=env)
     return {
         "ok": True,
-        "providers": discover_providers(home_dir=home_dir, which_fn=which_fn, run_fn=run_fn, env=env),
+        "providers": providers,
+        "usage": _cached_usage(Path(home_dir).expanduser() if home_dir else Path.home(), providers),
+        "naming_model": get_naming_model(workspace, settings),
         "channels": list_channels(workspace, settings),
     }

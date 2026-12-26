@@ -1,3 +1,4 @@
+import { OrchCloseTabItems } from '../pane-actions/OrchCloseTabItems'
 import { CopyX, Pencil, Pin, PinOff, SquareTerminal, Timer, X } from 'lucide-react'
 import {
   ContextMenuItem,
@@ -169,6 +170,7 @@ export function SortableTabContextMenu({
         <CopyX className="size-3.5" />
         {t('auto.components.tab.bar.SortableTabContextMenu.8d16f9cd30', 'Close Others')}
       </ContextMenuItem>
+      <OrchCloseTabItems anchorId={unifiedTabId} />
       <CloseSplitPaneMenuItem menuKind="context" onCloseSplitPane={onCloseSplitPane} />
       <ContextMenuSeparator />
       {closable ? (

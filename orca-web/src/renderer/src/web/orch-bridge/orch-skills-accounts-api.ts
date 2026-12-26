@@ -8,14 +8,27 @@ import { noopUnsubscribe } from '../preload-api/web-storage'
 import { getOrchHubSnapshot, projectForWorktreePathOrId } from './orch-hub-store'
 import { orchFetchJson, sendOrchCommand } from './orch-url'
 
+export type OrchSkillSourceTag = 'user' | 'orch_builtin' | 'harness_builtin'
+
 export type OrchSkillEntry = {
   name: string
-  scope: 'project' | 'global' | 'native' | string
+  scope: 'project' | 'global' | 'orch_builtin' | 'native' | string
   source?: string
+  source_tag?: OrchSkillSourceTag | string
+  raw_source_tag?: string
   description?: string
   content?: string
   path?: string
   editable?: boolean
+}
+
+export function isOrchHarnessBuiltinSkill(
+  skill: Pick<OrchSkillEntry, 'scope' | 'source_tag' | 'editable'>
+): boolean {
+  if (skill.source_tag === 'harness_builtin') return true
+  if (skill.source_tag === 'user' || skill.source_tag === 'orch_builtin') return false
+  if (skill.scope === 'orch_builtin') return false
+  return skill.scope === 'native' || skill.editable === false
 }
 
 export type OrchCliAccountProfile = {
@@ -72,7 +85,10 @@ export type OrchModelsResponse = {
   backup_preview?: Record<string, string[]>
 }
 
-export async function fetchOrchSkills(projectId?: string): Promise<OrchSkillEntry[]> {
+export async function fetchOrchSkills(
+  projectId?: string,
+  options?: { includeHarnessBuiltins?: boolean }
+): Promise<OrchSkillEntry[]> {
   const pid = projectId ?? getOrchHubSnapshot().activeProjectId
   try {
     const res = await orchFetchJson<{
@@ -80,13 +96,37 @@ export async function fetchOrchSkills(projectId?: string): Promise<OrchSkillEntr
       global?: OrchSkillEntry[]
       project?: OrchSkillEntry[]
       native?: OrchSkillEntry[]
-    }>('skills', { project: pid })
-    if (Array.isArray(res.skills)) return res.skills
-    return [
-      ...(res.project ?? []).map((s) => ({ ...s, scope: 'project', editable: true })),
-      ...(res.global ?? []).map((s) => ({ ...s, scope: 'global', editable: true })),
-      ...(res.native ?? []).map((s) => ({ ...s, scope: 'native', editable: false }))
-    ]
+    }>('skills', {
+      project: pid,
+      ...(options?.includeHarnessBuiltins === false
+        ? { query: { include_harness_builtin: 0 } }
+        : {})
+    })
+    const items: OrchSkillEntry[] = Array.isArray(res.skills)
+      ? res.skills
+      : [
+          ...(res.project ?? []).map((s) => ({
+            ...s,
+            scope: 'project',
+            source_tag: s.source_tag ?? 'user',
+            editable: true
+          })),
+          ...(res.global ?? []).map((s) => ({
+            ...s,
+            scope: 'global',
+            source_tag: s.source_tag ?? 'user',
+            editable: true
+          })),
+          ...(res.native ?? []).map((s) => ({
+            ...s,
+            scope: 'native',
+            source_tag: s.source_tag ?? 'harness_builtin',
+            editable: false
+          }))
+        ]
+    return options?.includeHarnessBuiltins === false
+      ? items.filter((s) => !isOrchHarnessBuiltinSkill(s))
+      : items
   } catch {
     return []
   }
@@ -265,7 +305,7 @@ export function createOrchSkillsPreloadApi(): NonNullable<Partial<PreloadApi>['s
         id: string
         label: string
         path: string
-        sourceKind: 'repo' | 'home'
+        sourceKind: 'repo' | 'home' | 'bundled'
       }> = [
         {
           id: 'orch-project',
@@ -281,9 +321,9 @@ export function createOrchSkillsPreloadApi(): NonNullable<Partial<PreloadApi>['s
         },
         {
           id: 'orch-native',
-          label: 'Installed CLI Skills',
+          label: 'Harness Built-in Skills',
           path: nativeRoot,
-          sourceKind: 'home'
+          sourceKind: 'bundled'
         }
       ]
 
@@ -315,24 +355,39 @@ export function createOrchSkillsPreloadApi(): NonNullable<Partial<PreloadApi>['s
       })
 
       const skills: DiscoveredSkill[] = dedupedRaw.map((s) => {
-        const isProj = s.scope === 'project'
-        const isGlobal = s.scope === 'global'
-        const rootPath = isProj ? projectRoot : isGlobal ? globalRoot : nativeRoot
+        const isHarnessBuiltin = isOrchHarnessBuiltinSkill(s)
+        const isOrchBuiltin =
+          !isHarnessBuiltin && (s.source_tag === 'orch_builtin' || s.scope === 'orch_builtin')
+        const isProj = !isHarnessBuiltin && !isOrchBuiltin && s.scope === 'project'
+        const isGlobal = !isHarnessBuiltin && !isOrchBuiltin && s.scope === 'global'
+        const rootPath = isHarnessBuiltin
+          ? nativeRoot
+          : isProj
+            ? projectRoot
+            : globalRoot
         const directoryPath = s.path
           ? s.path.replace(/\/SKILL\.md$/i, '')
           : `${rootPath}/${s.name}`
         const skillFilePath = s.path || `${directoryPath}/SKILL.md`
         return {
-          id: `${s.scope}:${s.name}`,
+          id: isHarnessBuiltin
+            ? `native:${s.name}`
+            : isOrchBuiltin
+              ? `orch_builtin:${s.name}`
+              : `${s.scope}:${s.name}`,
           name: s.name,
           description: s.description ?? null,
           providers: ['claude', 'codex', 'agent-skills'],
-          sourceKind: isProj ? 'repo' : 'home',
-          sourceLabel: isProj
-            ? 'Project (.orch/skills)'
-            : isGlobal
-              ? 'Global (~/.orch/skills)'
-              : s.source || 'Harness Skill',
+          sourceKind: isHarnessBuiltin ? 'bundled' : isProj ? 'repo' : 'home',
+          sourceLabel: isHarnessBuiltin
+            ? s.source || 'Harness Built-in'
+            : isOrchBuiltin
+              ? s.source || 'Orch (Built-in)'
+              : isProj
+                ? 'Project (.orch/skills)'
+                : isGlobal
+                  ? 'Global (~/.orch/skills)'
+                  : s.source || 'Orch Skill',
           rootPath,
           rootPaths: [rootPath],
           directoryPath,

@@ -60,6 +60,16 @@ import type { SettingsHostScope } from '../host-scope/settings-host-scope'
 import { SettingsGroup } from '../section-layout/SettingsGroup'
 import { useTranslate } from '@/i18n/use-translate'
 import { AgentWorkspaceTrustSetting } from './behavior/AgentWorkspaceTrustSetting'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { OrchContextCompactionCard } from '../orch/OrchContextCompactionCard'
+
+function isOrchWebMode(): boolean {
+  return (
+    isWebClientLocation() ||
+    (typeof window !== 'undefined' &&
+      Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__))
+  )
+}
 
 type AgentSettingProps = {
   settings: GlobalSettings
@@ -88,6 +98,29 @@ export function AgentsPane({
   wslCapabilitiesLoading
 }: AgentsPaneProps): React.JSX.Element {
   const t = useTranslate()
+  const orchWebMode = isOrchWebMode()
+  if (orchWebMode) {
+    return (
+      <div className="space-y-10">
+        <OrchContextCompactionCard />
+        <AgentLaunchSettingsSection
+          settings={settings}
+          updateSettings={updateSettings}
+          hostScope={hostScope}
+          renderPermissions={renderAgentPermissions}
+        />
+        <SettingsGroup>
+          <CodexHistorySharingSetting
+            settings={settings}
+            updateSettings={updateSettings}
+            hostScope={hostScope}
+          />
+          <AgentGeneratedTabTitlesSetting settings={settings} updateSettings={updateSettings} />
+        </SettingsGroup>
+        <AgentCacheTimerSection settings={settings} updateSettings={updateSettings} />
+      </div>
+    )
+  }
   return (
     <div className="space-y-10">
       <AgentLaunchSettingsSection

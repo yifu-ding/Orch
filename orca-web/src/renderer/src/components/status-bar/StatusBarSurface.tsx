@@ -16,6 +16,8 @@ import { TOGGLE_FLOATING_TERMINAL_EVENT } from '@/store/workspaces/floating/floa
 import { FloatingTerminalIconContextMenu } from '@/components/floating-terminal/trigger/FloatingTerminalIconContextMenu'
 import { CLOSE_ALL_CONTEXT_MENUS_EVENT } from '@/lib/overlay-interaction/close-all-context-menus'
 import { useStatusBarController } from './composition/use-status-bar-controller'
+import { useOrchHubStore } from '@/web/orch-bridge/orch-hub-store'
+import { OrchSubscriptionUsage } from './OrchSubscriptionUsage'
 import { StatusBarUsageArea } from './StatusBarUsageArea'
 import { attachSidewaysWheel } from '../tab-bar/strip/tab-strip-scroll-metrics'
 import { isPairedWebClientWindow } from '@/app-shell/chrome/desktop-window-chrome'
@@ -87,6 +89,7 @@ export function StatusBarSurface({
   // Mounted from the first open on, so the menu keeps its close animation and focus return.
   const [menuMounted, setMenuMounted] = useState(false)
   // Each right-click retries a menu whose load failed.
+  const { activeProject, groupedRoster } = useOrchHubStore()
   const [menuRequest, setMenuRequest] = useState(0)
   if (!controller) {
     return null
@@ -129,7 +132,9 @@ export function StatusBarSurface({
       }}
     >
       {!isPairedWebClientWindow() ? <PluginStatusBarItems alignment="left" /> : null}
-      <StatusBarUsageArea controller={controller} />
+      {activeProject
+        ? <OrchSubscriptionUsage key={activeProject.id} backend={groupedRoster.manager[0]?.backend} />
+        : <StatusBarUsageArea controller={controller} />}
 
       {/* Why: attention segments shrink only after usage reaches its minimum, then scroll instead of
           compressing; the row's padding keeps edge badges and focus rings inside the scroll box. */}

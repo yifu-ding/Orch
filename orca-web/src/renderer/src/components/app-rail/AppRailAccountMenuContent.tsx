@@ -1,5 +1,5 @@
 import React from 'react'
-import { Globe, Loader2, LogIn, LogOut, MessageSquareText, Settings } from 'lucide-react'
+import { Globe, Loader2, LogIn, LogOut, MessageSquareText, School, Settings } from 'lucide-react'
 import { appStoreActions } from '@/store/actions'
 import { useAppStore } from '@/store/index'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
@@ -66,7 +66,11 @@ export function AppRailAccountMenuContent({
   )
   const settingsShortcut = useOptionalShortcutLabel('app.settings')
   // Orca Account is a desktop-only Settings section; keep the identity row static on paired Web.
-  const canOpenOrcaAccount = !isWebClientLocation()
+  const orchWebMode =
+    isWebClientLocation() ||
+    (typeof window !== 'undefined' &&
+      Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__))
+  const canOpenOrcaAccount = !orchWebMode
 
   const openOrcaAccount = (): void => {
     appStoreActions.openSettingsTarget({ pane: 'orca-account', repoId: null })
@@ -157,19 +161,30 @@ export function AppRailAccountMenuContent({
         {settingsLabel}
         {settingsShortcut ? <DropdownMenuShortcut>{settingsShortcut}</DropdownMenuShortcut> : null}
       </DropdownMenuItem>
-      <DropdownMenuItem onSelect={help.itemProps.onOpenFeedback}>
-        <MessageSquareText className="size-3.5" />
-        {t('auto.components.sidebar.SidebarSettingsHelpMenu.4cf5b868d7', 'Send Feedback')}
-      </DropdownMenuItem>
-      <DropdownMenuSub>
-        <DropdownMenuSubTrigger>
-          <Globe className="size-3.5" />
-          {t('appRail.resources', 'Resources')}
-        </DropdownMenuSubTrigger>
-        <DropdownMenuSubContent scrollable className="min-w-44 whitespace-nowrap">
-          <HelpExternalMenuItems />
-        </DropdownMenuSubContent>
-      </DropdownMenuSub>
+      {orchWebMode ? (
+        <DropdownMenuItem
+          onSelect={() => window.dispatchEvent(new CustomEvent('orch:open-onboarding'))}
+        >
+          <School className="size-3.5" />
+          {t('orch.help.gettingStarted', 'Getting Started / Orch Guide')}
+        </DropdownMenuItem>
+      ) : (
+        <>
+          <DropdownMenuItem onSelect={help.itemProps.onOpenFeedback}>
+            <MessageSquareText className="size-3.5" />
+            {t('auto.components.sidebar.SidebarSettingsHelpMenu.4cf5b868d7', 'Send Feedback')}
+          </DropdownMenuItem>
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>
+              <Globe className="size-3.5" />
+              {t('appRail.resources', 'Resources')}
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent scrollable className="min-w-44 whitespace-nowrap">
+              <HelpExternalMenuItems />
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        </>
+      )}
       {account ? (
         <DropdownMenuItem onSelect={onRequestSignOut}>
           <LogOut className="size-3.5" />

@@ -9,6 +9,7 @@ import {
   DialogTitle
 } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
+import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
 import {
   addOrchHubProject,
@@ -26,6 +27,7 @@ export function OrchAddProjectModal(): React.JSX.Element {
   const [currentPath, setCurrentPath] = useState('')
   const [parentPath, setParentPath] = useState('')
   const [pathInput, setPathInput] = useState('')
+  const [goal, setGoal] = useState('')
   const [projectName, setProjectName] = useState('')
   const [entries, setEntries] = useState<OrchBrowseDirEntry[]>([])
   const [browsing, setBrowsing] = useState(false)
@@ -52,6 +54,7 @@ export function OrchAddProjectModal(): React.JSX.Element {
     const onOpenRequest = () => {
       setOpen(true)
       setProjectName('')
+      setGoal('')
       setError(null)
       void loadDirectory(currentPath || undefined)
     }
@@ -69,7 +72,7 @@ export function OrchAddProjectModal(): React.JSX.Element {
     setAdding(true)
     setError(null)
     try {
-      const added = await addOrchHubProject(target, projectName.trim() || undefined)
+      const added = await addOrchHubProject(target, projectName.trim() || undefined, goal)
       await switchOrchHubProject(added.id)
       const firstMember = added.roster[0]
       if (firstMember) {
@@ -85,7 +88,7 @@ export function OrchAddProjectModal(): React.JSX.Element {
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogContent className="sm:max-w-[540px]">
+      <DialogContent scrollable className="sm:max-w-[540px]">
         <DialogHeader>
           <DialogTitle>Add Project Workspace</DialogTitle>
           <DialogDescription>
@@ -212,6 +215,13 @@ export function OrchAddProjectModal(): React.JSX.Element {
               className="text-xs"
             />
           </div>
+
+          <label className="grid gap-1.5 text-sm font-medium">
+            Project Goal
+            <Textarea rows={3} value={goal} disabled={adding}
+              onChange={(event) => setGoal(event.target.value)}
+              placeholder="What should this project achieve? (optional)" />
+          </label>
 
           {error ? (
             <div className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">

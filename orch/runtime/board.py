@@ -886,15 +886,19 @@ class Board:
             scope = "project"
         elif entry.source_tag == rt_skills.SOURCE_ORCH_GLOBAL:
             scope = "global"
+        elif entry.source_tag == rt_skills.SOURCE_ORCH_BUILTIN:
+            scope = "orch_builtin"
         else:
             scope = "native"
+        source_category = rt_skills.classify_skill_source(entry)
         item: Dict[str, Any] = {
             "id": entry.id,
             "name": entry.name,
             "slug": entry.slug,
             "scope": scope,
             "source": entry.source_label,
-            "source_tag": entry.source_tag,
+            "source_tag": source_category,
+            "raw_source_tag": entry.source_tag,
             "description": entry.description,
             "path": entry.skill_file,
             "editable": bool(entry.editable),
@@ -907,10 +911,32 @@ class Board:
                 item["content"] = ""
         return item
 
-    def list_skills(self) -> Dict[str, Any]:
+    def list_skills(self, *, include_harness_builtin: bool = True) -> Dict[str, Any]:
         ws = self._workspace_dir()
         entries = rt_skills.discover_skills(workspace=ws, home_dir=self.home_dir, refresh=True)
-        return {"skills": [self._format_skill(e) for e in entries]}
+        items = [self._format_skill(e) for e in entries]
+        if not include_harness_builtin:
+            items = [item for item in items if item.get("source_tag") != rt_skills.SOURCE_CATEGORY_HARNESS_BUILTIN]
+        return {"skills": items}
+
+    def update_check(self) -> Dict[str, Any]:
+        """Check origin/main update availability for Orch safely using `orch.update.check`."""
+        from .. import __version__, update as orch_update
+
+        run_status = ""
+        try:
+            dash = self.dashboard_state()
+            run_info = dash.get("run") if isinstance(dash, dict) else None
+            if isinstance(run_info, dict):
+                run_status = str(run_info.get("status") or ("paused" if run_info.get("paused") else ""))
+        except Exception:
+            run_status = ""
+        result = dict(orch_update.check(run_status))
+        result.setdefault("version", __version__)
+        status_info = orch_update.read_status(self.run_dir)
+        if status_info:
+            result["status"] = status_info
+        return result
 
     def save_skill(self, body: Any) -> Tuple[int, Dict[str, Any]]:
         if not isinstance(body, dict):
@@ -1331,9 +1357,14 @@ class Board:
         if _is_secret_path(rel_parts):
             return None, "", None, 403, "forbidden"
 
-        # Restrict `.orch/` inside workspace: allow only `.orch/golden.md` (already matched above)
-        # and read-only `.orch/skills/**` (block settings.yaml, agents/*, runs/*).
+        # Restrict `.orch/` inside workspace: allow `.orch/golden.md` (already matched above),
+        # `.orch/artifacts.json` (#29), `.orch/goal.md` (#11), and read-only `.orch/skills/**`
+        # (continue blocking settings.yaml, agents/*, runs/*).
         if rel_parts and rel_parts[0] == ".orch":
+            if len(rel_parts) == 2 and rel_parts[1] in ("artifacts.json", "goal.md"):
+                if for_write and cand.is_symlink() and not _is_inside(resolved, ws):
+                    return None, "", None, 403, "forbidden"
+                return resolved, rel.as_posix(), None, 0, ""
             if len(rel_parts) >= 3 and rel_parts[1] == "skills":
                 if for_write:
                     return None, "", None, 403, "Use /api/skills to modify Orch skills"
@@ -1426,6 +1457,15 @@ class Board:
             return err_code, {"ok": False, "error": err_msg}
         assert resolved is not None
         if not resolved.is_file():
+            if disp == ".orch/artifacts.json":
+                return 200, {
+                    "path": disp,
+                    "kind": "text",
+                    "content": "[]\n",
+                    "sha256": "",
+                    "size": 0,
+                    "mtime": 0.0,
+                }
             return 404, {"ok": False, "error": "not found"}
         try:
             st = resolved.stat()
@@ -1672,7 +1712,7 @@ class Board:
         def one(k: str, default: str = "") -> str:
             return (q.get(k) or [default])[0]
 
-        action = one("action").strip().lower()
+        action = (one("action") or one("op")).strip().lower()
         ws = self._workspace_dir()
         if action == "readdir":
             show_hidden = one("show_hidden", "0") in ("1", "true", "yes")
@@ -1706,7 +1746,7 @@ class Board:
         def one(k: str, default: str = "") -> str:
             return (q.get(k) or [default])[0]
 
-        action = one("action").strip().lower()
+        action = (one("action") or one("op")).strip().lower()
         ws = self._workspace_dir()
         if action == "status":
             return rt_hub.git_status(ws)
@@ -1751,6 +1791,15 @@ class Board:
                 self._sync_runtime_settings_from_disk()
                 self.invalidate_state()
             return status, payload
+        if action == "set_naming_model":
+            setter = getattr(rt_accounts, "set_naming_model", None)
+            if callable(setter):
+                status, payload = setter(ws, body)
+                if status == 200:
+                    self._sync_runtime_settings_from_disk()
+                    self.invalidate_state()
+                return status, payload
+            return 501, {"ok": False, "error": "set_naming_model is not implemented"}
         return 400, {"ok": False, "error": f"Unknown accounts action: {action!r}"}
 
     def _sync_runtime_settings_from_disk(self) -> None:
@@ -1764,8 +1813,11 @@ class Board:
         try:
             import yaml
             loaded = yaml.safe_load(cfg.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict) and isinstance(loaded.get("models"), dict):
-                rt_settings["models"] = loaded["models"]
+            if isinstance(loaded, dict):
+                if isinstance(loaded.get("models"), dict):
+                    rt_settings["models"] = loaded["models"]
+                if "naming_model" in loaded:
+                    rt_settings["naming_model"] = loaded["naming_model"]
         except Exception:
             pass
 
@@ -2741,6 +2793,8 @@ def _build_app(
     def _resolve_project(request: web.Request) -> Tuple[Optional[rt_hub.ProjectSlot], Optional[web.Response]]:
         pid = _project_id_from_request(request)
         slot = hub.resolve_slot(pid)
+        if slot is None and pid == "default":
+            slot = hub.resolve_slot("")
         if slot is None:
             return None, _json_response({"ok": False, "error": f"Unknown project: {pid}"}, 404)
         return slot, None
@@ -3434,7 +3488,12 @@ def _build_app(
                 )
                 return _json_response(payload)
             if api == "skills":
-                return _json_response(target_board.list_skills())
+                inc_raw = one("include_harness_builtin").strip().lower()
+                include_harness_builtin = inc_raw not in ("0", "false", "no")
+                return _json_response(target_board.list_skills(include_harness_builtin=include_harness_builtin))
+            if api == "update-check":
+                payload = await asyncio.to_thread(target_board.update_check)
+                return _json_response(payload, 200)
             if api == "files":
                 return _json_response(target_board.list_files(one("q")))
             if api == "file":

@@ -10,6 +10,7 @@ import { useTranslate } from '@/i18n/use-translate'
 import { useAppStore } from '@/store'
 import { WorkspaceBoardMovedHint } from './WorkspaceBoardMovedHint'
 import { useWorkspaceBoardMovedHint } from './use-workspace-board-moved-hint'
+import { openOrchCenterViewTab } from '@/web/orch-ui/orch-tab-actions'
 
 type WorkspaceBoardButtonProps = {
   workspaceBoardOpen: boolean
@@ -90,6 +91,7 @@ function WorkspaceBoardToolbarButton({
 
   const handleWorkspaceBoardClick = (): void => {
     movedHint.hide()
+    openOrchCenterViewTab('board')
     onWorkspaceBoardToggle()
   }
 
@@ -127,7 +129,7 @@ function WorkspaceBoardToolbarButton({
             variant={workspaceBoardOpen || workspaceBoardDragPreviewOpen ? 'secondary' : 'ghost'}
             size="icon-xs"
             type="button"
-            aria-label={t('auto.components.sidebar.SidebarToolbar.49f62c5665', 'Workspace board')}
+            aria-label={t('orch.assignmentBoard.title', 'Assignment Board')}
             aria-pressed={workspaceBoardOpen}
             data-workspace-board-trigger=""
             data-workspace-board-preview={workspaceBoardDragPreviewOpen ? 'true' : undefined}
@@ -141,9 +143,7 @@ function WorkspaceBoardToolbarButton({
         </TooltipTrigger>
         {boardLabelSuppressed ? null : (
           <TooltipContent side="top" sideOffset={4}>
-            {workspaceBoardOpen
-              ? t('auto.components.sidebar.SidebarToolbar.a30e34eb5c', 'Close workspace board')
-              : t('auto.components.sidebar.SidebarToolbar.49f62c5665', 'Workspace board')}
+            {t('orch.assignmentBoard.title', 'Assignment Board')}
           </TooltipContent>
         )}
       </Tooltip>

@@ -79,8 +79,12 @@ export function useNativeChatHandOff({
   const chatNaming = useStructuredChatTabNaming(chatTab)
   const currentAttempt = attempt === active.current && attempt?.key === intentKey ? attempt : null
   const request = currentAttempt?.phase === 'prepared' ? currentAttempt.request : null
+  const orchShell =
+    typeof window !== 'undefined' &&
+    Boolean((window as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__)
   // The dialog launches in the chat's workspace, so it must be the same host the chat runs on.
   const available = Boolean(
+    !orchShell &&
     pane.isVisible &&
     epoch &&
     directory &&

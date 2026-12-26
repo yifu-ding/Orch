@@ -14,6 +14,16 @@ export type SkillsFilterState = {
   sourceKind: SkillSourceKind | 'all'
   /** Owning agent id, or 'all'. Resolved from the root a skill was found in. */
   agent: string
+  /** When false (default), non-editable harness built-in skills are hidden. */
+  showHarnessBuiltins?: boolean
+}
+
+export function isHarnessBuiltinDiscoveredSkill(skill: DiscoveredSkill): boolean {
+  return (
+    skill.id.startsWith('native:') ||
+    skill.rootPath === '~/.orch/native-skills' ||
+    skill.sourceKind === 'bundled'
+  )
 }
 
 export const SKILLS_FILTER_QUERY_MAX_BYTES = 2 * 1024
@@ -54,6 +64,9 @@ export function filterSkills(
   // Why: macOS can store a skill folder's name decomposed (NFD) while typed text is composed (NFC).
   const { composed: composedQuery } = toComposedSearchQuery(query)
   return skills.filter((skill) => {
+    if (filters.showHarnessBuiltins !== true && isHarnessBuiltinDiscoveredSkill(skill)) {
+      return false
+    }
     if (filters.sourceKind !== 'all' && skill.sourceKind !== filters.sourceKind) {
       return false
     }

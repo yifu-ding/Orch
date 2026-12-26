@@ -1,7 +1,14 @@
+import { useSyncExternalStore } from 'react'
 import { toast } from 'sonner'
 import type { PreloadApi } from '../../../../preload/api-types'
 import { MANAGED_RUNTIME_INSTALL_RUNTIME_CAPABILITY } from '../../../../shared/agent-launch/installation/managed-runtime-install'
 import { AGENT_SESSION_COHERENT_MODEL_CATALOG_CAPABILITY } from '../../../../shared/agent-session/capabilities/structured-agent-session-surface-capabilities'
+import {
+  decodeAgentSessionQuestionAnswers
+} from '../../../../shared/agent-session/requests/prompts/agent-session-question-answer'
+import {
+  decodeQuestionOptionId
+} from '../../../../shared/agent-session/requests/prompts/question-option-id'
 import type {
   AgentSessionAgentsResult,
   AgentSessionRegisteredAgent
@@ -116,8 +123,15 @@ type SessionState = {
   epoch: string
   fence: number
   latestSeq: number
+  wireLatestSeq: number
   isWorking: boolean
+  isShown: boolean
   hasOlder: boolean
+  hasOlderWs: boolean
+  hasOlderLive: boolean
+  oldestLineIndex: number | null
+  liveTailLoaded: boolean
+  liveTailPromise: Promise<void> | null
   itemsById: Map<string, AgentJournalRenderItem>
   localEchoItems: Map<string, AgentJournalRenderItem>
   submissions: AgentJournalSubmission[]
@@ -147,6 +161,392 @@ type ProjectWsHub = {
 const projectHubs = new Map<string, ProjectWsHub>()
 const statusSubscribers = new Set<(ev: AgentSessionStatusEvent) => void>()
 let nextLocalSubToken = 1
+
+const SEQUENCE_BASE_OFFSET = 1_000_000
+const CHAT_SEEN_STORAGE_KEY = 'orch.v2.chatSeen.v1'
+
+export type OrchChatSeenEntry = {
+  seenUnreadBaseline: number
+  seenSeq: number
+  seenAt: number
+}
+
+type OrchOptimisticProjectState = {
+  closedGateIds: readonly string[]
+  clearedDiscussionRevByAgent: Readonly<Record<string, number>>
+}
+
+const EMPTY_OPTIMISTIC_PROJECT_STATE: OrchOptimisticProjectState = {
+  closedGateIds: [],
+  clearedDiscussionRevByAgent: {}
+}
+
+const optimisticStateByProject = new Map<string, OrchOptimisticProjectState>()
+const optimisticListeners = new Set<() => void>()
+
+function emitOptimisticGateState(): void {
+  for (const listener of optimisticListeners) {
+    listener()
+  }
+}
+
+export function subscribeOrchOptimisticGateState(listener: () => void): () => void {
+  optimisticListeners.add(listener)
+  return () => optimisticListeners.delete(listener)
+}
+
+export function getOrchOptimisticGateState(projectId?: string): OrchOptimisticProjectState {
+  if (!projectId) return EMPTY_OPTIMISTIC_PROJECT_STATE
+  return optimisticStateByProject.get(projectId) ?? EMPTY_OPTIMISTIC_PROJECT_STATE
+}
+
+export function useOrchOptimisticGateState(projectId?: string): OrchOptimisticProjectState {
+  return useSyncExternalStore(
+    subscribeOrchOptimisticGateState,
+    () => getOrchOptimisticGateState(projectId),
+    () => getOrchOptimisticGateState(projectId)
+  )
+}
+
+export function isOrchGateOptimisticallyClosed(projectId: string, gateId: string): boolean {
+  if (!projectId || !gateId) return false
+  return getOrchOptimisticGateState(projectId).closedGateIds.includes(gateId)
+}
+
+export function isOrchDiscussionOptimisticallyCleared(
+  projectId: string,
+  agentId: string,
+  currentSnapRev?: number
+): boolean {
+  if (!projectId || !agentId) return false
+  const clearedRev = getOrchOptimisticGateState(projectId).clearedDiscussionRevByAgent[agentId]
+  if (clearedRev === undefined) return false
+  if (typeof currentSnapRev === 'number' && currentSnapRev > clearedRev) {
+    return false
+  }
+  return true
+}
+
+function resolveSessionQuestionItemsForGates(projectId: string, gateIds: readonly string[]): void {
+  const hub = projectHubs.get(projectId)
+  if (!hub || gateIds.length === 0) return
+  for (const session of hub.sessionsByAgent.values()) {
+    const updatedItems: AgentJournalRenderItem[] = []
+    for (const gateId of gateIds) {
+      if (!gateId) continue
+      const itemId = `question:${gateId}`
+      const existing = session.itemsById.get(itemId)
+      if (!existing || existing.body.kind !== 'question') continue
+      if (existing.body.resolution.state === 'resolved') continue
+      const updated: AgentJournalRenderItem = {
+        ...existing,
+        revision: existing.revision + 1,
+        body: {
+          ...existing.body,
+          resolution: {
+            state: 'resolved',
+            selectedOptionId: '0',
+            resolvedBy: 'user',
+            resolvedAt: Date.now(),
+            delivered: true
+          }
+        }
+      }
+      session.itemsById.set(itemId, updated)
+      updatedItems.push(updated)
+    }
+    if (updatedItems.length > 0) {
+      emitBatchToSession(session, updatedItems)
+    }
+  }
+}
+
+export function markOrchGatesOptimisticallyClosed(
+  projectId: string,
+  gateIds: readonly string[]
+): void {
+  if (!projectId) return
+  const cleanIds = gateIds.map((g) => g.trim()).filter(Boolean)
+  if (cleanIds.length === 0) return
+  const current = getOrchOptimisticGateState(projectId)
+  const merged = Array.from(new Set([...current.closedGateIds, ...cleanIds]))
+  optimisticStateByProject.set(projectId, {
+    ...current,
+    closedGateIds: merged
+  })
+  resolveSessionQuestionItemsForGates(projectId, cleanIds)
+  emitOptimisticGateState()
+}
+
+export function markOrchDiscussionOptimisticallyCleared(
+  projectId: string,
+  agentId: string,
+  gateIds: readonly string[] = []
+): void {
+  if (!projectId || !agentId) return
+  const rawSnap = getOrchHubSnapshot().stateSnapshotsByProject[projectId]
+  const currentRev = typeof rawSnap?.rev === 'number' ? rawSnap.rev : 0
+  const current = getOrchOptimisticGateState(projectId)
+  const cleanGateIds = gateIds.map((g) => g.trim()).filter(Boolean)
+  const mergedGates = Array.from(new Set([...current.closedGateIds, ...cleanGateIds]))
+  optimisticStateByProject.set(projectId, {
+    closedGateIds: mergedGates,
+    clearedDiscussionRevByAgent: {
+      ...current.clearedDiscussionRevByAgent,
+      [agentId]: currentRev
+    }
+  })
+  if (cleanGateIds.length > 0) {
+    resolveSessionQuestionItemsForGates(projectId, cleanGateIds)
+  }
+  emitOptimisticGateState()
+}
+
+export function clearOrchDiscussionOptimisticOverride(projectId: string, agentId: string): void {
+  if (!projectId || !agentId) return
+  const current = optimisticStateByProject.get(projectId)
+  if (!current || !(agentId in current.clearedDiscussionRevByAgent)) return
+  const nextCleared = { ...current.clearedDiscussionRevByAgent }
+  delete nextCleared[agentId]
+  optimisticStateByProject.set(projectId, {
+    ...current,
+    clearedDiscussionRevByAgent: nextCleared
+  })
+  emitOptimisticGateState()
+}
+
+function reconcileOptimisticGateStateWithStore(): void {
+  const snap = getOrchHubSnapshot()
+  if (snap.loading) {
+    if (optimisticStateByProject.size > 0) {
+      optimisticStateByProject.clear()
+      emitOptimisticGateState()
+    }
+    return
+  }
+  let changed = false
+  for (const [projectId, opt] of Array.from(optimisticStateByProject.entries())) {
+    const rawState = snap.stateSnapshotsByProject[projectId]
+    if (!rawState) continue
+    const gates =
+      rawState.gates && typeof rawState.gates === 'object'
+        ? (rawState.gates as Record<string, Record<string, unknown>>)
+        : {}
+    const discussions =
+      rawState.discussions && typeof rawState.discussions === 'object'
+        ? (rawState.discussions as Record<string, Record<string, unknown>>)
+        : {}
+
+    // Retire gate IDs once server snapshot confirms they are closed or removed
+    const nextClosedGates = opt.closedGateIds.filter((gid) => {
+      const g = gates[gid]
+      if (!g) return false
+      const serverClosed =
+        Boolean(g.closed) || (typeof g.resolution === 'string' && g.resolution.trim().length > 0)
+      return !serverClosed
+    })
+
+    // Retire discussion overrides once server snapshot confirms discussion is no longer open
+    const nextClearedDisc: Record<string, number> = {}
+    let discChanged = false
+    for (const [agentId, clearedRev] of Object.entries(opt.clearedDiscussionRevByAgent)) {
+      const d = discussions[agentId]
+      const stillOpenOnServer = Boolean(d && d.phase === 'open')
+      const currentRev = typeof rawState.rev === 'number' ? rawState.rev : 0
+      if (stillOpenOnServer && currentRev <= clearedRev) {
+        nextClearedDisc[agentId] = clearedRev
+      } else {
+        discChanged = true
+      }
+    }
+
+    if (nextClosedGates.length !== opt.closedGateIds.length || discChanged) {
+      changed = true
+      if (nextClosedGates.length === 0 && Object.keys(nextClearedDisc).length === 0) {
+        optimisticStateByProject.delete(projectId)
+      } else {
+        optimisticStateByProject.set(projectId, {
+          closedGateIds: nextClosedGates,
+          clearedDiscussionRevByAgent: nextClearedDisc
+        })
+      }
+    }
+  }
+  if (changed) {
+    emitOptimisticGateState()
+  }
+}
+
+export function resetOrchOptimisticGateStateForTests(): void {
+  optimisticStateByProject.clear()
+  emitOptimisticGateState()
+}
+
+function readSeenMap(): Record<string, OrchChatSeenEntry> {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return {}
+    const raw = window.localStorage.getItem(CHAT_SEEN_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    return parsed as Record<string, OrchChatSeenEntry>
+  } catch {
+    return {}
+  }
+}
+
+function writeSeenMap(next: Record<string, OrchChatSeenEntry>): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return
+    window.localStorage.setItem(CHAT_SEEN_STORAGE_KEY, JSON.stringify(next))
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function seenStorageKey(projectId: string, agentId: string): string {
+  return `${projectId}:${agentId}`
+}
+
+function readRawBackendUnread(projectId: string, agentId: string, fallback = 0): number {
+  const snap = getOrchHubSnapshot()
+  const rawState = snap.stateSnapshotsByProject[projectId]
+  const agents = (rawState?.agents ?? {}) as Record<string, Record<string, unknown>>
+  const rawAgent = agents[agentId]
+  if (rawAgent && typeof rawAgent.unread === 'number') {
+    return Math.max(0, rawAgent.unread)
+  }
+  const proj = snap.projects.find((p) => p.id === projectId)
+  const member = proj?.roster.find((m) => m.id === agentId)
+  return Math.max(0, member?.unread ?? fallback)
+}
+
+export function getOrchAgentSeenRecord(
+  projectId: string,
+  agentId: string
+): OrchChatSeenEntry | null {
+  return readSeenMap()[seenStorageKey(projectId, agentId)] ?? null
+}
+
+export function clearOrchAgentSeenStorageForTests(): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(CHAT_SEEN_STORAGE_KEY)
+    }
+  } catch {
+    // ignore
+  }
+}
+
+let reconcilingUnread = false
+
+export function markOrchAgentChatSeen(
+  projectId: string,
+  agentId: string,
+  opts?: { seq?: number; rawUnreadOverride?: number }
+): void {
+  if (!projectId || !agentId) return
+  const map = readSeenMap()
+  const key = seenStorageKey(projectId, agentId)
+  const prev = map[key]
+  const rawUnread =
+    opts?.rawUnreadOverride !== undefined
+      ? Math.max(0, opts.rawUnreadOverride)
+      : readRawBackendUnread(projectId, agentId, prev?.seenUnreadBaseline ?? 0)
+  const hub = projectHubs.get(projectId)
+  const session = hub?.sessionsByAgent.get(agentId)
+  const nextSeq = Math.max(prev?.seenSeq ?? 0, opts?.seq ?? session?.wireLatestSeq ?? 0)
+  map[key] = {
+    seenUnreadBaseline: rawUnread,
+    seenSeq: nextSeq,
+    seenAt: Date.now()
+  }
+  writeSeenMap(map)
+
+  const snap = getOrchHubSnapshot()
+  const proj = snap.projects.find((p) => p.id === projectId)
+  const member = proj?.roster.find((m) => m.id === agentId)
+  if (member && (member.unread ?? 0) > 0 && !reconcilingUnread) {
+    reconcilingUnread = true
+    try {
+      applyLiveAgentStatusDiff(projectId, { agent: agentId, unread: 0 })
+    } finally {
+      reconcilingUnread = false
+    }
+  }
+}
+
+function computeEffectiveAgentUnread(
+  projectId: string,
+  agentId: string,
+  rawUnread: number
+): number {
+  const cleanRaw = Math.max(0, rawUnread)
+  const hub = projectHubs.get(projectId)
+  const session = hub?.sessionsByAgent.get(agentId)
+  if (session && session.subscribers.size > 0 && session.isShown) {
+    const map = readSeenMap()
+    const key = seenStorageKey(projectId, agentId)
+    const prev = map[key]
+    if (!prev || prev.seenUnreadBaseline !== cleanRaw) {
+      map[key] = {
+        seenUnreadBaseline: cleanRaw,
+        seenSeq: Math.max(prev?.seenSeq ?? 0, session.wireLatestSeq),
+        seenAt: Date.now()
+      }
+      writeSeenMap(map)
+    }
+    return 0
+  }
+  const map = readSeenMap()
+  const key = seenStorageKey(projectId, agentId)
+  const entry = map[key]
+  if (!entry) return cleanRaw
+  if (cleanRaw < entry.seenUnreadBaseline) {
+    map[key] = {
+      ...entry,
+      seenUnreadBaseline: cleanRaw,
+      seenAt: Date.now()
+    }
+    writeSeenMap(map)
+    return 0
+  }
+  return Math.max(0, cleanRaw - entry.seenUnreadBaseline)
+}
+
+function reconcileSeenUnreadBadgesInStore(): void {
+  if (reconcilingUnread) return
+  const snap = getOrchHubSnapshot()
+  if (snap.projects.length === 0) return
+  const seenMap = readSeenMap()
+  const hasAnySeenOrActive =
+    Object.keys(seenMap).length > 0 ||
+    Array.from(projectHubs.values()).some((h) =>
+      Array.from(h.sessionsByAgent.values()).some((s) => s.subscribers.size > 0 && s.isShown)
+    )
+  if (!hasAnySeenOrActive) return
+
+  reconcilingUnread = true
+  try {
+    for (const project of snap.projects) {
+      const rawState = snap.stateSnapshotsByProject[project.id]
+      const rawAgents = (rawState?.agents ?? {}) as Record<string, Record<string, unknown>>
+      for (const member of project.roster) {
+        const rawAgent = rawAgents[member.id]
+        const rawUnread =
+          rawAgent && typeof rawAgent.unread === 'number'
+            ? rawAgent.unread
+            : (member.unread ?? 0)
+        const effective = computeEffectiveAgentUnread(project.id, member.id, rawUnread)
+        if ((member.unread ?? 0) !== effective) {
+          applyLiveAgentStatusDiff(project.id, { agent: member.id, unread: effective })
+        }
+      }
+    }
+  } finally {
+    reconcilingUnread = false
+  }
+}
 
 function makeClientId(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(8))
@@ -221,7 +621,15 @@ function connectProjectWs(hub: ProjectWsHub): void {
     }
     if (kind === 'status') {
       const event = (msg.event ?? msg) as Record<string, unknown>
-      applyLiveAgentStatusDiff(hub.projectId, event as never)
+      const statusAgent = typeof event.agent === 'string' ? event.agent : ''
+      const patchedEvent =
+        statusAgent && typeof event.unread === 'number'
+          ? {
+              ...event,
+              unread: computeEffectiveAgentUnread(hub.projectId, statusAgent, event.unread)
+            }
+          : event
+      applyLiveAgentStatusDiff(hub.projectId, patchedEvent as never)
       broadcastProjectedStatuses()
       return
     }
@@ -253,7 +661,9 @@ function connectProjectWs(hub: ProjectWsHub): void {
 function subscribeAgentOnWs(hub: ProjectWsHub, session: SessionState): void {
   session.wsSubId = hub.nextSubId++
   const cursor =
-    session.latestSeq > 0 ? { epoch: Number(session.epoch) || 1, seq: session.latestSeq } : undefined
+    session.wireLatestSeq > 0
+      ? { epoch: Number(session.epoch) || 1, seq: session.wireLatestSeq }
+      : undefined
   sendWs(hub, {
     type: 'subscribe',
     agent: session.agentId,
@@ -263,7 +673,11 @@ function subscribeAgentOnWs(hub: ProjectWsHub, session: SessionState): void {
       agent: session.agentId
     },
     ...(cursor ? { cursor } : {}),
-    viewer: { viewerId: `${hub.clientId}:${session.agentId}`, shown: true, seq: session.latestSeq },
+    viewer: {
+      viewerId: `${hub.clientId}:${session.agentId}`,
+      shown: true,
+      seq: session.wireLatestSeq
+    },
     limit: 75,
     mobile: false
   })
@@ -282,9 +696,16 @@ function getOrCreateSessionState(sessionId: string): SessionState {
       agentId,
       epoch: '1',
       fence: 1,
-      latestSeq: 0,
+      latestSeq: SEQUENCE_BASE_OFFSET,
+      wireLatestSeq: 0,
       isWorking: false,
+      isShown: false,
       hasOlder: false,
+      hasOlderWs: false,
+      hasOlderLive: false,
+      oldestLineIndex: null,
+      liveTailLoaded: false,
+      liveTailPromise: null,
       itemsById: new Map(),
       localEchoItems: new Map(),
       submissions: [],
@@ -302,6 +723,243 @@ function getOrCreateSessionState(sessionId: string): SessionState {
   return session
 }
 
+type OrchLiveApiResponse = {
+  items?: Array<Record<string, unknown>>
+  next?: number
+  more?: boolean
+}
+
+function isGateClosedInSnapshotOrOptimistic(projectId: string, gateId: string): boolean {
+  if (!gateId) return false
+  if (isOrchGateOptimisticallyClosed(projectId, gateId)) return true
+  const rawState = getOrchHubSnapshot().stateSnapshotsByProject[projectId]
+  const gates = (rawState?.gates ?? {}) as Record<string, Record<string, unknown>>
+  const rawGate = gates[gateId]
+  return Boolean(rawGate && (rawGate.closed || rawGate.resolution))
+}
+
+function convertLiveApiItemsToRenderItems(
+  session: SessionState,
+  rawItems: Array<Record<string, unknown>>,
+  idPrefix: 'live:tail' | 'live:before',
+  startSequence: number
+): { items: AgentJournalRenderItem[]; minLineIndex: number | null } {
+  let minLineIndex: number | null = null
+  const out: AgentJournalRenderItem[] = []
+  let seqCursor = startSequence
+
+  for (let idx = 0; idx < rawItems.length; idx++) {
+    const raw = rawItems[idx]
+    if (!raw || typeof raw !== 'object') continue
+    const lineIdx = typeof raw.n === 'number' && Number.isFinite(raw.n) ? Math.max(0, Math.trunc(raw.n)) : null
+    if (lineIdx !== null) {
+      minLineIndex = minLineIndex === null ? lineIdx : Math.min(minLineIndex, lineIdx)
+    }
+    const rowKey = lineIdx !== null ? String(lineIdx) : `${idx}`
+    const rawAt = typeof raw.at === 'number' ? raw.at : undefined
+    const observedAt =
+      typeof rawAt === 'number' && rawAt > 0
+        ? rawAt > 1e12
+          ? rawAt
+          : Math.round(rawAt * 1000)
+        : Date.now()
+    const turnKey =
+      typeof raw.turn === 'string'
+        ? raw.turn
+        : typeof raw.turn_id === 'string'
+          ? raw.turn_id
+          : ''
+    const turnScope = turnKey
+      ? ({ kind: 'turn', turnItemId: `turn:${turnKey}` } as const)
+      : ({ kind: 'thread' } as const)
+
+    const k = typeof raw.k === 'string' ? raw.k : ''
+    const kind = typeof raw.kind === 'string' ? raw.kind : typeof raw.type === 'string' ? raw.type : ''
+
+    if (k === 'tool' || kind === 'tool_start' || kind === 'tool_output' || kind === 'tool_end' || kind === 'tool_call') {
+      const toolName =
+        (typeof raw.tool === 'string' && raw.tool) ||
+        (typeof raw.name === 'string' && raw.name) ||
+        (typeof raw.s === 'string' && raw.s) ||
+        (typeof raw.label === 'string' && raw.label) ||
+        'command'
+      const callStr =
+        (typeof raw.output_head === 'string' && raw.output_head) ||
+        (typeof raw.call === 'string' && raw.call) ||
+        (typeof raw.text === 'string' && raw.text) ||
+        ''
+      const callId =
+        (typeof raw.tool_id === 'string' && raw.tool_id) ||
+        (typeof raw.call_id === 'string' && raw.call_id) ||
+        `live-tool-${rowKey}`
+      const itemId = `${idPrefix}:tool:${rowKey}`
+      const seq = seqCursor++
+      const item: AgentJournalRenderItem = {
+        itemId,
+        revision: 1,
+        sequence: seq,
+        observedAt,
+        turnScope,
+        body: {
+          kind: 'tool-call',
+          name: toolName,
+          input:
+            raw.input ??
+            (typeof raw.s === 'string' && raw.s
+              ? { command: raw.s }
+              : typeof raw.label === 'string' && raw.label
+                ? { command: raw.label }
+                : {}),
+          callId,
+          state: raw.status === 'failed' || raw.status === 'error' ? 'failed' : 'completed',
+          ...(callStr
+            ? {
+                output: {
+                  head: callStr,
+                  byteLength: callStr.length,
+                  digest: `inline-live-${rowKey}`,
+                  truncated: false
+                }
+              }
+            : {})
+        }
+      }
+      out.push(item)
+      continue
+    }
+
+    const isUser =
+      kind === 'turn_input' ||
+      kind === 'user_input' ||
+      (kind === 'message' && (raw.role === 'user' || raw.sender === 'user'))
+    const text =
+      (typeof raw.s === 'string' ? raw.s : undefined) ??
+      (typeof raw.text === 'string' ? raw.text : undefined) ??
+      (typeof raw.body === 'string' ? raw.body : undefined) ??
+      ''
+    const trimmed = text.trim()
+    if (!trimmed) continue
+
+    const itemId = `${idPrefix}:msg:${rowKey}`
+    const seq = seqCursor++
+    const item: AgentJournalRenderItem = {
+      itemId,
+      revision: 1,
+      sequence: seq,
+      observedAt,
+      turnScope,
+      body: {
+        kind: 'message',
+        role: isUser ? 'user' : kind === 'thinking' || kind === 'reasoning' ? 'reasoning' : 'assistant',
+        blocks: [{ type: 'text', text: isUser ? trimmed : text }],
+        state: 'completed',
+        completedAt: observedAt
+      }
+    }
+    out.push(item)
+  }
+
+  return { items: out, minLineIndex }
+}
+
+async function ensureSessionLiveTailLoaded(session: SessionState): Promise<boolean> {
+  if (session.liveTailLoaded) return false
+  if (session.liveTailPromise) {
+    await session.liveTailPromise
+    return false
+  }
+  let changed = false
+  session.liveTailPromise = (async () => {
+    try {
+      const res = await orchFetchJson<OrchLiveApiResponse>('live', {
+        project: session.projectId,
+        query: { agent: session.agentId, tail: 500 }
+      })
+      const rawItems = Array.isArray(res.items) ? res.items : []
+      // Convert with sequences immediately below SEQUENCE_BASE_OFFSET so WS events (SEQUENCE_BASE_OFFSET + seq) sort after older live rows
+      const startSeq = Math.max(1, SEQUENCE_BASE_OFFSET - Math.max(rawItems.length, 1))
+      const { items, minLineIndex } = convertLiveApiItemsToRenderItems(
+        session,
+        rawItems,
+        'live:tail',
+        startSeq
+      )
+      session.oldestLineIndex = minLineIndex ?? 0
+      session.hasOlderLive = Boolean(res.more) && (session.oldestLineIndex ?? 0) > 0
+      const nextHasOlder = Boolean(session.hasOlderWs || session.hasOlderLive)
+      if (nextHasOlder !== session.hasOlder) {
+        session.hasOlder = nextHasOlder
+        changed = true
+      }
+      // Populate initial tail items only if WS has not already populated transcript rows
+      const hasWsTranscriptRows = Array.from(session.itemsById.keys()).some(
+        (id) =>
+          !id.startsWith('question:') &&
+          !id.startsWith('msg:user:local:') &&
+          !id.startsWith('status:paused:local:') &&
+          !id.startsWith('live:')
+      )
+      if (!hasWsTranscriptRows && items.length > 0) {
+        for (const it of items) {
+          session.itemsById.set(it.itemId, it)
+        }
+        changed = true
+      }
+      session.liveTailLoaded = true
+    } catch {
+      // /api/live may not exist on minimal unit mocks; leave WS stream intact
+      session.liveTailLoaded = true
+    } finally {
+      session.liveTailPromise = null
+    }
+  })()
+  await session.liveTailPromise
+  return changed
+}
+
+async function fetchOlderSessionLivePage(session: SessionState): Promise<boolean> {
+  if (!session.liveTailLoaded) {
+    await ensureSessionLiveTailLoaded(session)
+  }
+  if (!session.hasOlderLive || session.oldestLineIndex === null || session.oldestLineIndex <= 0) {
+    return false
+  }
+  const beforeCursor = session.oldestLineIndex
+  const res = await orchFetchJson<OrchLiveApiResponse>('live', {
+    project: session.projectId,
+    query: {
+      agent: session.agentId,
+      tail: 500,
+      before: beforeCursor
+    }
+  })
+  const rawItems = Array.isArray(res.items) ? res.items : []
+  if (rawItems.length === 0) {
+    session.oldestLineIndex = 0
+    session.hasOlderLive = false
+    session.hasOlder = Boolean(session.hasOlderWs)
+    return false
+  }
+  const existingSorted = sortedSessionItems(session)
+  const currentOldestSeq = existingSorted[0]?.sequence ?? SEQUENCE_BASE_OFFSET
+  const startSeq = Math.max(1, currentOldestSeq - rawItems.length - 1)
+  const { items, minLineIndex } = convertLiveApiItemsToRenderItems(
+    session,
+    rawItems,
+    'live:before',
+    startSeq
+  )
+  const nextOldest =
+    minLineIndex !== null ? Math.min(beforeCursor - 1, minLineIndex) : Math.max(0, beforeCursor - rawItems.length)
+  session.oldestLineIndex = Math.max(0, nextOldest)
+  session.hasOlderLive = Boolean(res.more) && session.oldestLineIndex > 0
+  session.hasOlder = Boolean(session.hasOlderWs || session.hasOlderLive)
+  for (const it of items) {
+    session.itemsById.set(it.itemId, it)
+  }
+  return items.length > 0
+}
+
 function convertOrchEventsToRenderItems(
   session: SessionState,
   events: OrchWireEvent[]
@@ -309,7 +967,14 @@ function convertOrchEventsToRenderItems(
   const produced: AgentJournalRenderItem[] = []
   for (const ev of events) {
     const kind = ev.kind ?? ev.type ?? 'writing'
-    const seq = Math.max(1, Number(ev.cursor?.seq ?? ev.seq ?? ++session.latestSeq))
+    const rawWireSeq = Number(ev.cursor?.seq ?? ev.seq ?? 0)
+    if (rawWireSeq > session.wireLatestSeq) {
+      session.wireLatestSeq = rawWireSeq
+    }
+    const seq =
+      rawWireSeq > 0
+        ? SEQUENCE_BASE_OFFSET + rawWireSeq
+        : Math.max(SEQUENCE_BASE_OFFSET + 1, ++session.latestSeq)
     if (seq > session.latestSeq) {
       session.latestSeq = seq
     }
@@ -493,6 +1158,9 @@ function convertOrchEventsToRenderItems(
         id: String(idx),
         label
       }))
+      const alreadyResolved =
+        (prev?.body.kind === 'question' && prev.body.resolution.state === 'resolved') ||
+        isGateClosedInSnapshotOrOptimistic(session.projectId, gateId)
       const item: AgentJournalRenderItem = {
         itemId: id,
         revision: (prev?.revision ?? 0) + 1,
@@ -505,12 +1173,22 @@ function convertOrchEventsToRenderItems(
           options: opts,
           freeTextQuestionId: gateId,
           freeTextInput: { allowEmpty: false, placeholder: 'Type an answer…' },
-          resolution: {
-            state: 'pending',
-            selectedOptionId: null,
-            resolvedBy: null,
-            resolvedAt: null
-          }
+          resolution: alreadyResolved
+            ? prev?.body.kind === 'question' && prev.body.resolution.state === 'resolved'
+              ? prev.body.resolution
+              : {
+                  state: 'resolved',
+                  selectedOptionId: '0',
+                  resolvedBy: 'user',
+                  resolvedAt: Date.now(),
+                  delivered: true
+                }
+            : {
+                state: 'pending',
+                selectedOptionId: null,
+                resolvedBy: null,
+                resolvedAt: null
+              }
         }
       }
       session.itemsById.set(id, item)
@@ -562,7 +1240,9 @@ function syncOpenGatesIntoSessions(projectId: string): void {
     const gateId = String(gate.id ?? '')
     if (!gateId) continue
     const itemId = `question:${gateId}`
-    const isClosed = Boolean(gate.closed || gate.resolution)
+    const isClosed =
+      Boolean(gate.closed || gate.resolution) ||
+      isOrchGateOptimisticallyClosed(projectId, gateId)
     const prev = session.itemsById.get(itemId)
     if (isClosed && !prev) continue
     const seq = prev?.sequence ?? ++session.latestSeq
@@ -715,21 +1395,44 @@ function handleAgentStreamFrame(
     session.isWorking = msg.working
   }
   if (typeof msg.hasOlder === 'boolean') {
-    session.hasOlder = msg.hasOlder
+    session.hasOlderWs = msg.hasOlder
+    session.hasOlder = Boolean(session.hasOlderWs || session.hasOlderLive)
   }
   const cursor = msg.cursor as OrchWireCursor | undefined
   if (cursor?.epoch !== undefined) {
     session.epoch = String(cursor.epoch)
   }
-  if (typeof cursor?.seq === 'number' && cursor.seq > session.latestSeq) {
-    session.latestSeq = cursor.seq
+  if (typeof cursor?.seq === 'number') {
+    if (cursor.seq > session.wireLatestSeq) {
+      session.wireLatestSeq = cursor.seq
+    }
+    const mappedSeq = SEQUENCE_BASE_OFFSET + cursor.seq
+    if (mappedSeq > session.latestSeq) {
+      session.latestSeq = mappedSeq
+    }
   }
   if (kind === 'reset') {
     session.itemsById.clear()
     session.localEchoItems.clear()
+    session.oldestLineIndex = null
+    session.hasOlderWs = false
+    session.hasOlderLive = false
+    session.hasOlder = false
+    session.liveTailLoaded = false
     session.fence += 1
   }
+  if (kind === 'snapshot' && events.length > 0) {
+    // Drop synthetic initial /api/live tail rows once authoritative WS snapshot rows arrive, keeping older paged rows
+    for (const key of Array.from(session.itemsById.keys())) {
+      if (key.startsWith('live:tail:')) {
+        session.itemsById.delete(key)
+      }
+    }
+  }
   const changed = convertOrchEventsToRenderItems(session, events)
+  if (session.subscribers.size > 0 && session.isShown && session.wireLatestSeq > 0) {
+    markOrchAgentChatSeen(session.projectId, session.agentId, { seq: session.wireLatestSeq })
+  }
   // Preserve locally echoed paused/user items across WS snapshots & state refreshes
   if (session.localEchoItems.size > 0) {
     const serverUserTexts = new Set<string>()
@@ -848,6 +1551,8 @@ function broadcastProjectedStatuses(): void {
 }
 
 subscribeOrchHubStore(() => {
+  reconcileOptimisticGateStateWithStore()
+  reconcileSeenUnreadBadgesInStore()
   broadcastProjectedStatuses()
 })
 
@@ -960,6 +1665,8 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         const session = getOrCreateSessionState(p.sessionId ?? 'manager')
         const hub = getOrCreateProjectHub(session.projectId)
         const token = nextLocalSubToken++
+        session.isShown = true
+        markOrchAgentChatSeen(session.projectId, session.agentId, { seq: session.wireLatestSeq })
         session.subscribers.set(token, (frame) => {
           callback(okRpc(frame))
         })
@@ -977,12 +1684,25 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           }
           callback(okRpc(initial))
           void loadAndPublishSessionCommands(session)
+          void ensureSessionLiveTailLoaded(session).then((didLoad) => {
+            if (!didLoad || !session.subscribers.has(token)) return
+            const tailFrame: AgentSessionSubscribeEvent = {
+              type: 'snapshot',
+              sessionId: session.sessionId,
+              page: buildHistoryPage(session, 'tail'),
+              fence: session.fence,
+              queuedMessages: session.queuedMessages.map(({ rawText: _r, skillNames: _s, ...q }) => q),
+              commands: session.commands
+            }
+            callback(okRpc(tailFrame))
+          })
         })
         return {
           sendBinary: () => {},
           unsubscribe: () => {
             session.subscribers.delete(token)
             if (session.subscribers.size === 0) {
+              session.isShown = false
               sendWs(hub, {
                 type: 'unsubscribe',
                 fence: {
@@ -992,6 +1712,29 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
                 }
               })
             }
+          }
+        }
+      }
+
+      if (method === 'managedRuntime.subscribe') {
+        let active = true
+        queueMicrotask(() => {
+          if (!active) return
+          callback(
+            okRpc({
+              type: 'state' as const,
+              state: {
+                source: 'system' as const,
+                version: 'managed',
+                operation: null
+              }
+            })
+          )
+        })
+        return {
+          sendBinary: () => {},
+          unsubscribe: () => {
+            active = false
           }
         }
       }
@@ -1274,6 +2017,13 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         const sid = typeof p.sessionId === 'string' ? p.sessionId : 'manager'
         const session = getOrCreateSessionState(sid)
         const hub = getOrCreateProjectHub(session.projectId)
+        const isShown = p.shown !== false
+        session.isShown = isShown
+        if (isShown) {
+          markOrchAgentChatSeen(session.projectId, session.agentId, {
+            seq: typeof p.seq === 'number' ? p.seq : session.wireLatestSeq
+          })
+        }
         sendWs(hub, {
           type: 'liveTextShown',
           fence: {
@@ -1282,8 +2032,8 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
             agent: session.agentId
           },
           viewerId: p.viewerId ?? `${hub.clientId}:${session.agentId}`,
-          shown: p.shown !== false,
-          seq: typeof p.seq === 'number' ? p.seq : session.latestSeq
+          shown: isShown,
+          seq: typeof p.seq === 'number' ? p.seq : session.wireLatestSeq
         })
         return okRpc({ ok: true })
       }
@@ -1291,6 +2041,7 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
       if (method === 'agentSession.ensure' || method === 'agentSession.create') {
         const sid = typeof p.sessionId === 'string' ? p.sessionId : 'manager'
         const session = getOrCreateSessionState(sid)
+        await ensureSessionLiveTailLoaded(session)
         return okRpc({
           sessionId: session.sessionId,
           fence: session.fence,
@@ -1303,30 +2054,54 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         const sid = typeof p.sessionId === 'string' ? p.sessionId : 'manager'
         const direction = (p.direction as 'tail' | 'before' | 'after' | undefined) ?? 'tail'
         const session = getOrCreateSessionState(sid)
-        if (direction === 'before' && session.hasOlder) {
-          const hub = getOrCreateProjectHub(session.projectId)
-          const items = sortedSessionItems(session)
-          const oldestSeq = items[0]?.sequence ?? 1
-          if (hub.ws?.readyState === WebSocket.OPEN && oldestSeq > 1) {
-            const page = await new Promise<AgentSessionHistoryPage>((resolve) => {
-              const timer = setTimeout(() => resolve(buildHistoryPage(session, 'before')), 1500)
-              session.pendingBeforeResolvers.push((res) => {
-                clearTimeout(timer)
-                resolve(res)
+        if (direction === 'tail') {
+          await ensureSessionLiveTailLoaded(session)
+          return okRpc({
+            ok: true,
+            page: buildHistoryPage(session, 'tail')
+          } satisfies AgentSessionHistoryResult)
+        }
+        if (direction === 'before') {
+          if (!session.liveTailLoaded) {
+            await ensureSessionLiveTailLoaded(session)
+          }
+          if (session.hasOlderLive && session.oldestLineIndex !== null && session.oldestLineIndex > 0) {
+            try {
+              await fetchOlderSessionLivePage(session)
+              return okRpc({
+                ok: true,
+                page: buildHistoryPage(session, 'before')
+              } satisfies AgentSessionHistoryResult)
+            } catch {
+              // Fall through to WS before fallback if /api/live fails
+            }
+          }
+          if (session.hasOlderWs) {
+            const hub = getOrCreateProjectHub(session.projectId)
+            const items = sortedSessionItems(session)
+            const oldestRenderSeq = items[0]?.sequence ?? SEQUENCE_BASE_OFFSET + 1
+            const oldestWireSeq = Math.max(1, oldestRenderSeq - SEQUENCE_BASE_OFFSET)
+            if (hub.ws?.readyState === WebSocket.OPEN && oldestWireSeq > 1) {
+              const page = await new Promise<AgentSessionHistoryPage>((resolve) => {
+                const timer = setTimeout(() => resolve(buildHistoryPage(session, 'before')), 1500)
+                session.pendingBeforeResolvers.push((res) => {
+                  clearTimeout(timer)
+                  resolve(res)
+                })
+                sendWs(hub, {
+                  type: 'before',
+                  agent: session.agentId,
+                  fence: {
+                    clientId: hub.clientId,
+                    subscriptionId: session.wsSubId,
+                    agent: session.agentId
+                  },
+                  before: { epoch: Number(session.epoch) || 1, seq: oldestWireSeq },
+                  limit: 200
+                })
               })
-              sendWs(hub, {
-                type: 'before',
-                agent: session.agentId,
-                fence: {
-                  clientId: hub.clientId,
-                  subscriptionId: session.wsSubId,
-                  agent: session.agentId
-                },
-                before: { epoch: Number(session.epoch) || 1, seq: oldestSeq },
-                limit: 200
-              })
-            })
-            return okRpc({ ok: true, page } satisfies AgentSessionHistoryResult)
+              return okRpc({ ok: true, page } satisfies AgentSessionHistoryResult)
+            }
           }
         }
         return okRpc({
@@ -1554,7 +2329,7 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
             : backendModels[0]) ?? backendModels[0]
         const resolvedModelId = sel.options?.model || pickedModelEntry?.id || ''
         const resolvedEffort = sel.options?.effort || pickedModelEntry?.default_effort || ''
-        session.stagedTargetSelection = {
+        const stagedSelection = {
           agent: sel.agent,
           options: {
             ...(sel.options ?? {}),
@@ -1564,8 +2339,9 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           ...(pickedModelEntry?.label ? { modelLabel: pickedModelEntry.label } : {}),
           ...(sel.permissionMode ? { permissionMode: sel.permissionMode } : {})
         }
+        session.stagedTargetSelection = stagedSelection
         if (resolvedModelId) {
-          await sendOrchCommand(
+          const switchReply = await sendOrchCommand(
             'SwitchModel',
             {
               agent: session.agentId,
@@ -1574,6 +2350,19 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
             },
             session.projectId
           )
+          const replyRecord = switchReply as Record<string, unknown>
+          const replyData =
+            replyRecord.data && typeof replyRecord.data === 'object'
+              ? (replyRecord.data as Record<string, unknown>)
+              : null
+          const isQueuedBusySwitch =
+            replyRecord.queued === true ||
+            replyData?.queued === true ||
+            Boolean(replyData?.queued_model) ||
+            (typeof switchReply.shown === 'string' &&
+              /\bqueued\b|after current turn/i.test(switchReply.shown))
+          // Clear stagedTargetSelection once SwitchModel is applied immediately so Orca never shows a stale "for your next message" badge
+          session.stagedTargetSelection = isQueuedBusySwitch ? stagedSelection : null
           void refreshOrchProjectState(session.projectId)
         }
         return okRpc(okMutation(session, { stagedTargetSelection: session.stagedTargetSelection }))
@@ -1629,31 +2418,112 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         return okRpc(okMutation(session, { stopped: true }))
       }
 
-      if (method === 'agentSession.respondToQuestion' || method === 'agentSession.respondToApproval') {
+      if (
+        method === 'agentSession.respondPrompt' ||
+        method === 'agentSession.respondToQuestion' ||
+        method === 'agentSession.respondToApproval'
+      ) {
         const env = (p.envelope ?? {}) as { sessionId?: string }
-        const session = getOrCreateSessionState(env.sessionId ?? 'manager')
-        const itemId = String(p.itemId ?? '')
-        const gateId = itemId.startsWith('question:') ? itemId.slice('question:'.length) : itemId
-        const optionId = typeof p.optionId === 'string' ? p.optionId : undefined
-        const answers = Array.isArray(p.answers)
-          ? (p.answers as Array<{ selectedOptionIds?: string[]; freeText?: string }>)
-          : []
+        const sid =
+          env.sessionId ?? (typeof p.sessionId === 'string' ? p.sessionId : 'manager')
+        const session = getOrCreateSessionState(sid)
+        const nestedResponse =
+          p.response && typeof p.response === 'object' && !Array.isArray(p.response)
+            ? (p.response as Record<string, unknown>)
+            : null
+        const rawTargetId = String(
+          p.gate_id ?? p.gateId ?? p.promptId ?? p.requestId ?? p.itemId ?? ''
+        )
+        const gateId = rawTargetId.startsWith('question:')
+          ? rawTargetId.slice('question:'.length)
+          : rawTargetId.startsWith('approval:')
+            ? rawTargetId.slice('approval:'.length)
+            : rawTargetId.startsWith('gate:')
+              ? rawTargetId.slice('gate:'.length)
+              : rawTargetId
+        const itemId =
+          rawTargetId && session.itemsById.has(rawTargetId)
+            ? rawTargetId
+            : `question:${gateId}`
+
+        const rawOptionId =
+          typeof p.optionId === 'string'
+            ? p.optionId
+            : typeof nestedResponse?.optionId === 'string'
+              ? nestedResponse.optionId
+              : undefined
+        const discuss =
+          p.discuss === true ||
+          nestedResponse?.discuss === true ||
+          p.action === 'discuss' ||
+          rawOptionId === 'discuss'
+
+        type NormalizedAnswerEntry = {
+          optionIds?: string[]
+          selectedOptionIds?: string[]
+          other?: string
+          freeText?: string
+        }
+        let answers: NormalizedAnswerEntry[] = Array.isArray(p.answers)
+          ? (p.answers as NormalizedAnswerEntry[])
+          : Array.isArray(nestedResponse?.answers)
+            ? (nestedResponse.answers as NormalizedAnswerEntry[])
+            : []
+
+        if (answers.length === 0 && rawOptionId) {
+          const decodedGroup = decodeAgentSessionQuestionAnswers(rawOptionId)
+          if (decodedGroup && decodedGroup.length > 0) {
+            answers = decodedGroup
+          }
+        }
+
         const firstAns = answers[0]
-        const freeText =
-          firstAns?.freeText?.trim() || (typeof p.feedback === 'string' ? p.feedback.trim() : '')
-        const pickedOpt = optionId ?? firstAns?.selectedOptionIds?.[0]
+        const decodedSingle =
+          rawOptionId && !/^\d+$/.test(rawOptionId) && rawOptionId !== 'discuss'
+            ? decodeQuestionOptionId(rawOptionId)
+            : null
+
+        const freeText = (
+          (typeof p.text === 'string' ? p.text : '') ||
+          firstAns?.other ||
+          firstAns?.freeText ||
+          decodedSingle?.answer ||
+          (typeof p.feedback === 'string' ? p.feedback : '') ||
+          (typeof nestedResponse?.feedback === 'string' ? nestedResponse.feedback : '')
+        ).trim()
+
+        const directOpt =
+          typeof p.option === 'number' && Number.isInteger(p.option) ? p.option : undefined
+        const pickedOpt =
+          directOpt !== undefined
+            ? String(directOpt)
+            : (firstAns?.optionIds?.[0] ??
+              firstAns?.selectedOptionIds?.[0] ??
+              (rawOptionId && /^\d+$/.test(rawOptionId) ? rawOptionId : undefined))
         const optNum =
-          pickedOpt !== undefined && /^\d+$/.test(pickedOpt) ? Number(pickedOpt) : undefined
+          directOpt !== undefined
+            ? directOpt
+            : pickedOpt !== undefined && /^\d+$/.test(pickedOpt)
+              ? Number(pickedOpt)
+              : undefined
 
         await sendOrchCommand(
           'GateAnswer',
           {
             gate_id: gateId,
-            ...(optNum !== undefined ? { option: optNum } : {}),
-            ...(freeText ? { text: freeText } : {})
+            ...(discuss
+              ? { discuss: true }
+              : {
+                  ...(optNum !== undefined ? { option: optNum } : {}),
+                  ...(freeText ? { text: freeText } : {})
+                })
           },
           session.projectId
         )
+        markOrchGatesOptimisticallyClosed(session.projectId, [gateId])
+        if (discuss) {
+          clearOrchDiscussionOptimisticOverride(session.projectId, session.agentId)
+        }
         const existing = session.itemsById.get(itemId)
         const resolution = {
           state: 'resolved' as const,
@@ -1662,7 +2532,7 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           resolvedAt: Date.now(),
           delivered: true as const
         }
-        if (existing && existing.body.kind === 'question') {
+        if (existing && (existing.body.kind === 'question' || existing.body.kind === 'approval')) {
           const updated: AgentJournalRenderItem = {
             ...existing,
             revision: existing.revision + 1,
@@ -1671,9 +2541,12 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           session.itemsById.set(itemId, updated)
           emitBatchToSession(session, [updated])
         }
+        await refreshOrchProjectState(session.projectId)
+        syncOpenGatesIntoSessions(session.projectId)
         return okRpc(
           okMutation(session, {
             itemId,
+            gateId,
             revision: (existing?.revision ?? 1) + 1,
             resolution
           })
@@ -1699,6 +2572,14 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           .trim()
         const skillNames = (body.skills ?? []).map((s) => s.name)
         const options = (p.options ?? {}) as Record<string, string>
+
+        const snapBeforeSend = getOrchHubSnapshot()
+        const projectBeforeSend =
+          snapBeforeSend.projects.find((pr) => pr.id === session.projectId) ??
+          snapBeforeSend.activeProject
+        const rawSnapBeforeSend = snapBeforeSend.stateSnapshotsByProject[session.projectId]
+        const isProjectPaused =
+          Boolean(projectBeforeSend?.paused) || rawSnapBeforeSend?.paused === true
 
         // Handle inline /reset, /compact, /model, /effort slash commands cleanly
         if (text === '/reset' || text === '/clear') {
@@ -1751,9 +2632,9 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
             }
           }
 
-          if (p.delivery === 'queue-if-active' && session.isWorking) {
+          if (!isProjectPaused && p.delivery === 'queue-if-active' && session.isWorking) {
             const queuedId = `q_${Date.now()}`
-          const draft: AgentJournalQueuedDraft = {
+            const draft: AgentJournalQueuedDraft = {
               messageId: queuedId,
               position: session.queuedMessages.length,
               state: 'waiting',
@@ -1794,7 +2675,7 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
             {
               agent: session.agentId,
               text,
-              delivery: 'steer',
+              delivery: isProjectPaused ? 'send_next' : 'steer',
               ...(skillNames.length > 0 ? { skills: skillNames } : {})
             },
             session.projectId
@@ -1826,10 +2707,14 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         const sendProject =
           snapAfterSend.projects.find((pr) => pr.id === session.projectId) ??
           snapAfterSend.activeProject
-        if (sendProject?.paused) {
-          const member = sendProject.roster.find((m) => m.id === session.agentId)
+        const isPausedAfterSend =
+          isProjectPaused ||
+          Boolean(sendProject?.paused) ||
+          snapAfterSend.stateSnapshotsByProject[session.projectId]?.paused === true
+        if (isPausedAfterSend) {
+          const member = sendProject?.roster.find((m) => m.id === session.agentId)
           const agentLabel = member?.display || session.agentId
-          const noticeText = `Project is paused — message queued for ${agentLabel} until the run resumes.`
+          const noticeText = `Run is paused — active turns finish normally; your message is queued and will dispatch when the run resumes (Project is paused — message queued for ${agentLabel}).`
           const noticeSeq = ++session.latestSeq
           const noticeId = `status:paused:local:${clientMessageId}`
           const noticeItem: AgentJournalRenderItem = {
@@ -1938,6 +2823,16 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
             { agent: 'qwen-code', installed: true, authenticated: true },
             { agent: 'qoder', installed: true, authenticated: true }
           ]
+        })
+      }
+
+      if (method === 'managedRuntime.get' || method === 'managedRuntime.status') {
+        return okRpc({
+          state: {
+            source: 'system' as const,
+            version: 'managed',
+            operation: null
+          }
         })
       }
 

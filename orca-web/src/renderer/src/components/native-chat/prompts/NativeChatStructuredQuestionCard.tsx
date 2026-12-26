@@ -19,6 +19,7 @@ type Props = {
   /** This prompt's occurrence in its chat, so a half-made answer survives a released view. */
   memoryKey?: string
   onAnswer: (response: AgentSessionPromptResponse) => void
+  onDiscuss?: () => void
   onCancel: () => void
   onCollapse?: () => void
   isSubmitting?: boolean
@@ -58,6 +59,7 @@ function StructuredQuestionCardWithFiles(
 function StructuredQuestionCard({
   questions,
   onAnswer,
+  onDiscuss,
   onCancel,
   onCollapse,
   isSubmitting,
@@ -80,6 +82,7 @@ function StructuredQuestionCard({
           onAnswer({ kind: 'answers', answers })
         }
       }}
+      onDiscuss={onDiscuss}
       onCancel={onCancel}
       onCollapse={onCollapse}
       isSubmitting={isSubmitting}

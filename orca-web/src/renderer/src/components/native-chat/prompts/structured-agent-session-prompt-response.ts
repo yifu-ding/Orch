@@ -10,6 +10,12 @@ import type { AgentSessionPromptResult } from '../../../../../shared/agent-sessi
 import type { StructuredPromptItem } from '../../../../../shared/agent-session/view/structured-agent-session-message-projection'
 import type { StructuredAgentSessionAction } from '../session/structured/writes/use-structured-agent-session-mutate'
 
+function isOrchWebShellActive(): boolean {
+  if (typeof window === 'undefined') return false
+  const w = window as { __ORCH_WEB_SHELL__?: boolean; __ORCA_WEB_CLIENT__?: boolean }
+  return Boolean(w.__ORCH_WEB_SHELL__ || w.__ORCA_WEB_CLIENT__)
+}
+
 export async function respondToStructuredAgentSessionPrompt({
   item,
   response,
@@ -33,6 +39,7 @@ export async function respondToStructuredAgentSessionPrompt({
       ...(response.feedback !== undefined ? { feedback: response.feedback } : {})
     }
   } else if (
+    isOrchWebShellActive() ||
     // Files were offered only by a host that takes them, so a failed probe must not drop them.
     answers.some((answer) => answer.attachments?.length) ||
     (await supportsStructuredAgentSessionQuestionAnswers(action.target))

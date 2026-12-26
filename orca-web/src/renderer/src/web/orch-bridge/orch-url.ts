@@ -78,6 +78,12 @@ export function getOrchBasePath(pathnameOverride?: string): string {
   return base.endsWith('/') ? base : `${base}/`
 }
 
+function normalizeProjectParam(project: string | null | undefined): string | null {
+  const trimmed = project?.trim() || ''
+  if (!trimmed || trimmed === 'default') return null
+  return trimmed
+}
+
 export function orchApiUrl(
   subpath: string,
   query?: Record<string, OrchQueryValue>,
@@ -86,12 +92,13 @@ export function orchApiUrl(
   const base = getOrchBasePath(options?.pathnameOverride)
   const cleanSubpath = subpath.replace(/^\/+/, '').replace(/^api\/+/, '')
   const params = new URLSearchParams()
-  const project =
+  const rawProject =
     options?.omitProject === true
       ? null
       : options?.project !== undefined
         ? options.project
         : activeProjectId
+  const project = normalizeProjectParam(rawProject)
   if (project) {
     params.set('project', project)
   }
@@ -120,7 +127,9 @@ export function orchWsUrl(
   const base = getOrchBasePath(parsedLoc.pathname)
   const url = new URL(`${base}api/${subpath}`, parsedLoc.href)
   url.protocol = parsedLoc.protocol === 'https:' ? 'wss:' : 'ws:'
-  const project = options?.project !== undefined ? options.project : activeProjectId
+  const project = normalizeProjectParam(
+    options?.project !== undefined ? options.project : activeProjectId
+  )
   if (project) {
     url.searchParams.set('project', project)
   }
@@ -163,12 +172,13 @@ export async function orchFetchJson<T>(
   }
 ): Promise<T> {
   const method = init?.method ?? (init?.body !== undefined ? 'POST' : 'GET')
-  const project =
+  const rawProject =
     init?.omitProject === true
       ? null
       : init?.project !== undefined
         ? init.project
         : activeProjectId
+  const project = normalizeProjectParam(rawProject)
   const url = orchApiUrl(subpath, init?.query, {
     project,
     omitProject: init?.omitProject

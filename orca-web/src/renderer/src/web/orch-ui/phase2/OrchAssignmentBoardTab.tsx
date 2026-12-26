@@ -13,9 +13,10 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
+import { useIntlLocale } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
 import { refreshOrchProjectState, useOrchHubStore } from '../../orch-bridge/orch-hub-store'
-import { orchFetchJson, OrchHttpError } from '../../orch-bridge/orch-url'
+import { orchFetchJson, OrchHttpError, sendOrchCommand } from '../../orch-bridge/orch-url'
 import { dependencies, moveStage, stages, type Assignment, type MoveMode } from './assignment-dag'
 
 export type OrchAssignmentBoardTabProps = {
@@ -130,6 +131,8 @@ function ProjectBoard({
   onOpenFile,
   onOpenAgentChat
 }: OrchAssignmentBoardTabProps & { projectId: string; snapshot?: Record<string, unknown> }) {
+  const title = useIntlLocale().startsWith('zh') ? '任务板' : 'Assignment Board'
+  const [notifyManager, setNotifyManager] = useState(false)
   const [moving, setMoving] = useState<Move>()
   const [preview, setPreview] = useState<{ revision: string; graph: Graph }>()
   const [draft, setDraft] = useState<Draft>()
@@ -168,6 +171,7 @@ function ProjectBoard({
   const graph = preview?.revision === revision ? preview.graph : { ids, after }
 
   function edit(item?: Assignment) {
+    setNotifyManager(false)
     setMoving(undefined)
     setError('')
     setDraft({
@@ -218,6 +222,16 @@ function ProjectBoard({
       }
       await orchFetchJson('assignments', { method: 'POST', project: projectId, body })
       setDraft(undefined)
+      if (body.action === 'upsert' && !body.id && notifyManager) {
+        try {
+          await sendOrchCommand('Chat', {
+            agent: 'manager',
+            text: 'New assignment created on Assignment Board: ' + body.title
+          }, projectId)
+        } catch (error) {
+          setError('Assignment saved. Could not notify Manager. ' + String(error))
+        }
+      }
       if ((await refreshOrchProjectState(projectId)) === null) {
         setError('Saved. Could not refresh the board. Reload to continue.')
       }
@@ -248,10 +262,11 @@ function ProjectBoard({
   return (
     <section
       className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground"
-      aria-label="Assignment board"
+      aria-label={title}
       aria-busy={busy}
     >
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b bg-muted/20 px-3 py-2">
+        <h2 className="text-sm font-semibold">{title}</h2>
         <Button size="sm" disabled={busy} onClick={() => edit()}>
           <Plus /> New assignment
         </Button>
@@ -299,6 +314,13 @@ function ProjectBoard({
                   onChange={(event) => setDraft({ ...draft, description: event.target.value })}
                 />
               </label>
+              {!draft.id && (
+                <label className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={notifyManager} disabled={busy}
+                    onChange={(event) => setNotifyManager(event.target.checked)} />
+                  Notify Manager
+                </label>
+              )}
               {alert}
               <DialogFooter>
                 <Button type="button" variant="outline" disabled={busy} onClick={closeEditor}>

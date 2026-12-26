@@ -29,6 +29,18 @@
   --panel-border-color: var(--border);
 }
 
+.orch-rubric-fullscreen .orch-rubric-mind {
+  height: max(320px, calc(100dvh - 230px));
+}
+
+.orch-rubric-mind me-tpc,
+.orch-rubric-mind .map-container #input-box {
+  min-width: 120px;
+  max-width: 420px !important;
+  white-space: normal !important;
+  overflow-wrap: break-word;
+}
+
 .orch-rubric-mind me-root > me-tpc {
   font-size: 13px !important;
   font-weight: 600 !important;
@@ -37,8 +49,6 @@
   border-radius: 8px !important;
   background: var(--primary) !important;
   color: var(--primary-foreground) !important;
-  max-width: 240px !important;
-  white-space: normal !important;
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
 }
 
@@ -51,8 +61,6 @@
   border: 1px solid var(--border) !important;
   background: var(--secondary) !important;
   color: var(--foreground) !important;
-  max-width: 240px !important;
-  white-space: normal !important;
 }
 
 .orch-rubric-mind .map-container .selected {

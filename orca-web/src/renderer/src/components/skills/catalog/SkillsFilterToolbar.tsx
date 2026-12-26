@@ -1,6 +1,7 @@
 import { useRef } from 'react'
 import { Search } from 'lucide-react'
 import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -38,6 +39,7 @@ export function SkillsFilterToolbar({
   sourceCounts,
   totalCount,
   resultCount,
+  harnessBuiltinCount = 0,
   linkCount,
   linkCountKnown,
   onOpenSharedLinks,
@@ -50,6 +52,7 @@ export function SkillsFilterToolbar({
   sourceCounts: Record<SkillSourceKind, number>
   totalCount: number | null
   resultCount: number
+  harnessBuiltinCount?: number
   linkCount: number
   linkCountKnown: boolean
   onOpenSharedLinks: () => void
@@ -99,6 +102,28 @@ export function SkillsFilterToolbar({
         }
         end={
           <>
+            {!sharedView ? (
+              <label className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border border-border/60 bg-background px-2 py-1 text-xs text-muted-foreground hover:text-foreground">
+                <Switch
+                  checked={filters.showHarnessBuiltins === true}
+                  aria-label={t(
+                    'orch.skills.showHarnessBuiltins',
+                    'Show harness built-in skills'
+                  )}
+                  onCheckedChange={(checked) =>
+                    onFiltersChange({ ...filters, showHarnessBuiltins: checked })
+                  }
+                />
+                <span>
+                  {t('orch.skills.showHarnessBuiltins', 'Show harness built-in skills')}
+                </span>
+                {harnessBuiltinCount > 0 ? (
+                  <span className="tabular-nums text-[11px] text-muted-foreground">
+                    ({harnessBuiltinCount})
+                  </span>
+                ) : null}
+              </label>
+            ) : null}
             {!sharedView ? (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>

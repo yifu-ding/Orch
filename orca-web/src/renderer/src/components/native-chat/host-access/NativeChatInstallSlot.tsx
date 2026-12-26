@@ -38,6 +38,12 @@ export type NativeChatInstallSlotInstall = Extract<NativeChatInstallSlotState, {
 const NONE: NativeChatInstallSlotState = { kind: 'none' }
 const RESERVED: NativeChatInstallSlotState = { kind: 'reserved' }
 
+function isOrchWebShellActive(): boolean {
+  if (typeof window === 'undefined') return false
+  const w = window as { __ORCH_WEB_SHELL__?: boolean; __ORCA_WEB_CLIENT__?: boolean }
+  return Boolean(w.__ORCH_WEB_SHELL__ || w.__ORCA_WEB_CLIENT__)
+}
+
 /** Reserve unknown readiness with an editable composer and held sends; missing runtimes show installation, while read failures leave it alone. */
 export function useNativeChatInstallSlot(
   props: Pick<NativeChatStructuredViewProps, 'target' | 'agent' | 'isVisible' | 'sessionId'>,
@@ -57,21 +63,41 @@ export function useNativeChatInstallSlot(
   antigravityAuth: NativeChatAntigravityAuthTarget | null
 } {
   const t = useTranslate()
+  const webBypass = isOrchWebShellActive()
   const ownLogin = useStructuredAgentSessionOwnLogin(props.sessionId, props.target)
   const installAgent = harnessSwitch?.pendingSwitch?.agent ?? props.agent
   const agentLabel = structuredAgentLabel(installAgent)
-  const observation = useManagedRuntimeInstall(props.target, installAgent, props.isVisible)
-  const slot = nativeChatInstallSlotState(observation, layout)
+  const observation = useManagedRuntimeInstall(
+    props.target,
+    installAgent,
+    webBypass ? false : props.isVisible
+  )
+  const slot = webBypass ? NONE : nativeChatInstallSlotState(observation, layout)
   // The chat's own Antigravity keeps its auth chip and recovery rows while another agent is picked.
   const antigravity =
-    (props.agent === 'antigravity' || installAgent === 'antigravity') && props.isVisible
+    !webBypass &&
+    (props.agent === 'antigravity' || installAgent === 'antigravity') &&
+    props.isVisible
   // Advisory, as the host's other verdicts: a login agy gets elsewhere isn't seen at once.
   const signIn = useAntigravityChatSignInStrip(
-    installAgent === 'antigravity' && props.isVisible && slot.kind === 'none' ? props.target : null,
+    !webBypass && installAgent === 'antigravity' && props.isVisible && slot.kind === 'none'
+      ? props.target
+      : null,
     installAgent,
     // The running session is the chat's own agent; it doesn't vouch for a picked one.
     sessionActive && installAgent === props.agent
   )
+  if (webBypass) {
+    return {
+      agent: installAgent,
+      agentLabel,
+      slot: NONE,
+      signIn: null,
+      sendBlockedReason: null,
+      unavailableHint: undefined,
+      antigravityAuth: null
+    }
+  }
   const unavailableHint =
     slot.kind === 'install'
       ? managedRuntimeInstallCard(slot.state, agentLabel, slot.layout, undefined, t).title
@@ -96,6 +122,9 @@ export function nativeChatInstallSlotState(
   observation: ManagedRuntimeInstallObservation,
   layout: ManagedRuntimeInstallLayout
 ): NativeChatInstallSlotState {
+  if (isOrchWebShellActive()) {
+    return NONE
+  }
   if (observation.kind === 'inactive') {
     return NONE
   }

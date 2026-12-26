@@ -4,6 +4,7 @@ import { createBareOrShiftOnlyKeybindingMatcher } from '@/hooks/app-commands/glo
 import { handleTerminalWorkspaceKeyDown } from './terminal-workspace-keydown'
 import type { TerminalActivationController } from '../tab-lifecycle/use-terminal-activation-actions'
 import { addAppKeyListener, removeAppKeyListener } from '@/lib/keyboard/app-keyboard-router'
+import { isReservedNativeBrowserShortcut } from '@/lib/keyboard/shortcut-platform'
 import { useAppStore } from '@/store'
 import type { AppState } from '@/store/types'
 import { selectWorktreeCreationSurfaceShown } from '@/lib/workspace/creation/worktree-creation-surface'
@@ -43,7 +44,10 @@ export function useTerminalKeyboardShortcuts(controller: TerminalActivationContr
       TAB_AND_EDITOR_ACTION_IDS
     )
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (canSkipPlainKeystroke(event, keybindings, NO_PLUGIN_COMMANDS)) {
+      if (
+        isReservedNativeBrowserShortcut(event) ||
+        canSkipPlainKeystroke(event, keybindings, NO_PLUGIN_COMMANDS)
+      ) {
         return
       }
       // The workbench stays mounted behind other pages; do not act on tabs the user cannot see.

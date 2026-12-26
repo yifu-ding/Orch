@@ -40,6 +40,7 @@ import {
   readJson,
   writeJson
 } from '../web-storage'
+import { isWebBrowserShellMode } from '@/lib/keyboard/shortcut-platform'
 import { isPlainRecord } from '../../../../../shared/validation/plain-record'
 
 export type WebKeybindingsApi = NonNullable<PreloadApi['keybindings']>
@@ -70,8 +71,52 @@ function migrateWebSearchKeybindings(): void {
   window.localStorage.setItem(storageKey, legacySearchDefaults ? 'legacy' : 'done')
 }
 
+function isBrowserReservedChordString(binding: string): boolean {
+  const clean = binding.trim().toLowerCase()
+  // Never bind Mod/Cmd/Ctrl + R (reload) or Mod/Cmd/Ctrl + 1..9 (browser tab switch) in Web mode
+  if (/^(?:mod|cmd|meta|ctrl|control)\+(?:shift\+)?r$/.test(clean)) {
+    return true
+  }
+  if (/^(?:mod|cmd|meta|ctrl|control)\+[1-9]$/.test(clean)) {
+    return true
+  }
+  return false
+}
+
+function stripWebReservedBrowserChords(overrides: KeybindingOverrides): KeybindingOverrides {
+  if (!isWebBrowserShellMode()) {
+    return overrides
+  }
+  const cleaned: KeybindingOverrides = { ...overrides }
+  for (const [actionId, bindings] of Object.entries(cleaned) as Array<
+    [KeybindingActionId, string[] | undefined]
+  >) {
+    if (!Array.isArray(bindings)) continue
+    if (actionId === 'browser.reload' || actionId === 'browser.hardReload') continue
+    const filtered = bindings.filter((b) => !isBrowserReservedChordString(b))
+    if (filtered.length !== bindings.length) {
+      cleaned[actionId] = filtered
+    }
+  }
+  if (!cleaned['tab.rename']) {
+    cleaned['tab.rename'] = []
+  }
+  if (!cleaned['workspace.selectByIndex']) {
+    cleaned['workspace.selectByIndex'] = []
+  }
+  return cleaned
+}
+
 function getWebDefaultOverrides(): KeybindingOverrides {
-  return legacySearchDefaults ? getLegacySearchBindings(getWebKeybindingPlatform()) : {}
+  const base = legacySearchDefaults ? getLegacySearchBindings(getWebKeybindingPlatform()) : {}
+  if (!isWebBrowserShellMode()) {
+    return base
+  }
+  return {
+    ...base,
+    'tab.rename': [],
+    'workspace.selectByIndex': []
+  }
 }
 
 export function createEmptyWebKeybindingDocument(): WebKeybindingDocument {
@@ -117,16 +162,18 @@ export function getWebKeybindingSnapshot(): KeybindingFileSnapshot {
     diagnostics
   )
   const platformOverrides = normalizeWebPlatformOverrides(document.platforms, diagnostics)
-  const overrides = removeConflictingWebOverrides(
-    platform,
-    resolveKeybindingOverrides(
+  const overrides = stripWebReservedBrowserChords(
+    removeConflictingWebOverrides(
       platform,
-      { ...commonOverrides, ...platformOverrides[platform] },
-      getWebDefaultOverrides(),
+      resolveKeybindingOverrides(
+        platform,
+        { ...commonOverrides, ...platformOverrides[platform] },
+        getWebDefaultOverrides(),
+        WEB_INACTIVE_ACTION_IDS
+      ),
+      diagnostics,
       WEB_INACTIVE_ACTION_IDS
-    ),
-    diagnostics,
-    WEB_INACTIVE_ACTION_IDS
+    )
   )
   webSnapshotGeneration += 1
 

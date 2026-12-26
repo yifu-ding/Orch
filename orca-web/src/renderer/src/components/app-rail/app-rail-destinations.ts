@@ -66,6 +66,9 @@ export function isRailDestinationShown(
   s: Pick<AppState, 'settings'> & Partial<Pick<AppState, 'appRailPreview'>>,
   id: AppRailDestinationId
 ): boolean {
+  if (id === 'artifacts') {
+    return s.appRailPreview?.preferences.showArtifactsButton ?? true
+  }
   if (id !== 'skills') {
     return false
   }

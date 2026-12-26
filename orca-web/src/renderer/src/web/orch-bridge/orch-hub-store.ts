@@ -18,6 +18,7 @@ export type OrchHubProject = {
   id: string
   name: string
   workspace: string
+  goal?: string
   run_id: string
   run_dir: string
   is_git: boolean
@@ -363,7 +364,8 @@ export async function switchOrchHubProject(projectId: string): Promise<OrchHubPr
 
 export async function addOrchHubProject(
   workspacePath: string,
-  name?: string
+  name?: string,
+  goal = ''
 ): Promise<OrchHubProject> {
   const reply = await orchFetchJson<{
     ok: boolean
@@ -375,6 +377,7 @@ export async function addOrchHubProject(
     omitProject: true,
     body: {
       action: 'add',
+      goal,
       path: workspacePath.trim(),
       ...(name?.trim() ? { name: name.trim() } : {})
     }
@@ -383,9 +386,16 @@ export async function addOrchHubProject(
   const added =
     reply.project ??
     storeState.projects.find((p) => p.workspace === workspacePath.trim()) ??
-    storeState.activeProject
+    storeState.projects.find((p) => p.id === reply.active_project_id)
   if (!added) {
     throw new Error('Failed to register project workspace')
+  }
+  if (goal.trim()) {
+    await orchFetchJson('file-save', {
+      method: 'POST',
+      project: added.id,
+      body: { path: '.orch/goal.md', content: goal }
+    })
   }
   return added
 }

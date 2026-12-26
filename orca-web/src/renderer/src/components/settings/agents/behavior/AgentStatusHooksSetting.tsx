@@ -4,6 +4,7 @@ import { AgentIcon } from '@/components/agent/icons/AgentIcon'
 import { editAgentHooks, setAllAgentHooks } from '@/components/agent-hooks/AgentHookNotices'
 import { Switch } from '@/components/ui/switch'
 import { isPairedWebClientWindow } from '@/app-shell/chrome/desktop-window-chrome'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
 import { useTranslate } from '@/i18n/use-translate'
 import { appStoreActions } from '@/store/actions'
 import { useAppStoreEntry } from '@/store/use-app-store-keys'
@@ -27,8 +28,15 @@ export function AgentStatusHooksSetting({
 }: {
   settings: GlobalSettings
   updateSettings: (updates: Partial<GlobalSettings>) => void | Promise<void>
-}): React.JSX.Element {
+}): React.JSX.Element | null {
   const t = useTranslate()
+  const isOrchWeb =
+    isWebClientLocation() ||
+    (typeof window !== 'undefined' &&
+      Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__))
+  if (isOrchWeb) {
+    return null
+  }
   const enabled = settings.agentStatusHooksEnabled !== false
   // Only a profile born on this desktop edits hooks per agent; every other profile keeps main's one switch.
   const perAgent = readAgentHookAdmission(settings) !== undefined && !isPairedWebClientWindow()

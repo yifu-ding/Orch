@@ -1,4 +1,5 @@
 import { Globe } from 'lucide-react'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
 import { translate } from '@/i18n/i18n'
 import type { Translate } from '@/i18n/use-translate'
 import {
@@ -15,6 +16,13 @@ export function buildCmdJBrowserNavigationAction(
   query: string,
   t: Translate = translate
 ): CmdJQuickAction | null {
+  if (
+    isWebClientLocation() ||
+    (typeof window !== 'undefined' &&
+      Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__))
+  ) {
+    return null
+  }
   const input = query.trim()
   if (!input || isCmdJPaletteQueryTooLarge(input)) {
     return null

@@ -14,6 +14,23 @@ import {
   withBotHomeFirstTabIds,
   type HomeBotLookup
 } from '@/components/tab-bar/model/pinned-home-tab'
+import {
+  isReservedNativeBrowserShortcut,
+  isWebBrowserShellMode,
+  type NativeBrowserShortcutCheckInput
+} from './shortcut-platform'
+
+export function shouldBypassBrowserTabNumberShortcut(
+  event?: NativeBrowserShortcutCheckInput | null
+): boolean {
+  if (!isWebBrowserShellMode()) {
+    return false
+  }
+  if (!event) {
+    return false
+  }
+  return isReservedNativeBrowserShortcut(event)
+}
 
 type TabNumberShortcutState = Pick<
   AppState,
@@ -68,7 +85,14 @@ export function resolveTabNumberShortcutTarget(
   return tabById.get(orderedIds[index] ?? '') ?? null
 }
 
-export function activateTabNumberShortcut(index: number, workspaceId?: string): boolean {
+export function activateTabNumberShortcut(
+  index: number,
+  workspaceId?: string,
+  triggerEvent?: NativeBrowserShortcutCheckInput | null
+): boolean {
+  if (shouldBypassBrowserTabNumberShortcut(triggerEvent)) {
+    return false
+  }
   const store = useAppStore.getState()
   const target = resolveTabNumberShortcutTarget(store, index, undefined, workspaceId)
   if (!target) {

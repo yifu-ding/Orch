@@ -1,3 +1,4 @@
+import { OrchCloseTabItems } from '../pane-actions/OrchCloseTabItems'
 import { Copy, CopyX, ExternalLink, Eye, ListX, Pencil, Pin, PinOff, X } from 'lucide-react'
 import {
   ContextMenuItem,
@@ -154,6 +155,7 @@ export function EditorFileTabContextMenu({
         {t('auto.components.tab.bar.EditorFileTabContextMenu.ba1369dd24', 'Close All Editor Tabs')}
         {closeAllShortcut ? <ContextMenuShortcut>{closeAllShortcut}</ContextMenuShortcut> : null}
       </ContextMenuItem>
+      <OrchCloseTabItems anchorId={unifiedTabId} />
       <CloseSplitPaneMenuItem menuKind="context" onCloseSplitPane={onCloseSplitPane} />
       {isVirtualEditorFile(file) ? null : <ContextMenuSeparator />}
       {canShowMarkdownPreview ? (

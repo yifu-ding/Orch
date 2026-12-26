@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { ArrowRight, Mail, Search } from 'lucide-react'
+import { WorkspaceMarkdown } from '@/components/artifacts/WorkspaceMarkdown'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -41,6 +42,8 @@ export function OrchMessageLogTab(props: OrchMessageLogTabProps): React.JSX.Elem
 
 function Log({ projectId, agents, rev, initialAgentFilter, onOpenAgentChat }:
   OrchMessageLogTabProps & { projectId: string; agents: string[]; rev: unknown }) {
+  const [raw, setRaw] = useState(false)
+  const [overrides, setOverrides] = useState<Record<number, boolean>>({})
   const [agent, choose] = useState(initialAgentFilter ?? '')
   const [q, search] = useState('')
   return (
@@ -59,14 +62,22 @@ function Log({ projectId, agents, rev, initialAgentFilter, onOpenAgentChat }:
             ))}
           </SelectContent>
         </Select>
+        <Button size="xs" variant="outline" title="Change format for all messages"
+          onClick={() => { setRaw(!raw); setOverrides({}) }}>
+          {raw ? 'Markdown' : 'Raw'}
+        </Button>
       </header>
       <Messages key={JSON.stringify([agent, q])} project={projectId} agent={agent}
+        rawFor={(seq) => overrides[seq] ?? raw}
+        toggle={(seq) => setOverrides((prev) => ({ ...prev, [seq]: !(prev[seq] ?? raw) }))}
         q={q} agents={agents} rev={rev} open={onOpenAgentChat} />
     </div>
   )
 }
 
-function Messages({ project, agent, q, agents, rev, open }: {
+function Messages({ project, agent, q, agents, rev, open, rawFor, toggle }: {
+  rawFor: (seq: number) => boolean
+  toggle: (seq: number) => void
   project: string
   agent: string
   q: string
@@ -135,9 +146,17 @@ function Messages({ project, agent, q, agents, rev, open }: {
             <small className="ml-auto font-normal text-muted-foreground tabular-nums">
               #{m.seq} · {new Date(m.created * 1000).toLocaleString()}
             </small>
+            <Button size="xs" variant="ghost" onClick={() => toggle(m.seq)}
+              aria-label={(rawFor(m.seq) ? 'Markdown' : 'Raw') + ' message ' + m.seq}>
+              {rawFor(m.seq) ? 'Markdown' : 'Raw'}
+            </Button>
           </div>
-          <pre className={cn('scrollbar-sleek max-h-72 overflow-auto rounded-md p-2 font-mono text-xs whitespace-pre-wrap break-words',
-            m.body ? 'bg-muted/40' : 'text-muted-foreground')}>{m.body || '(empty)'}</pre>
+          {rawFor(m.seq) ? <pre className={cn('scrollbar-sleek max-h-72 overflow-auto rounded-md p-2 font-mono text-xs whitespace-pre-wrap break-words',
+            m.body ? 'bg-muted/40' : 'text-muted-foreground')}>{m.body || '(empty)'}</pre> : (
+            <div className="scrollbar-sleek max-h-72 overflow-auto p-2">
+              <WorkspaceMarkdown text={m.body || '(empty)'} />
+            </div>
+          )}
         </Card>
       ))}
       {error ? (

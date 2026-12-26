@@ -1,3 +1,4 @@
+import { isReservedNativeBrowserShortcut } from '@/lib/keyboard/shortcut-platform'
 import { reopenClosedWorkspaceTab } from '../tab-lifecycle/reopen-closed-workspace-tab'
 import { dispatchWorkspaceTabCommand } from '@/lib/workspace/tabs/workspace-tab-commands'
 import { keybindingMatchesAction } from '../../../../../shared/keybindings/matching'
@@ -32,6 +33,9 @@ export function handleTerminalWorkspaceKeyDown(
   controller: TerminalActivationController,
   shortcutPlatform: NodeJS.Platform
 ): void {
+  if (isReservedNativeBrowserShortcut(event)) {
+    return
+  }
   const {
     activeWorktreeId,
     handleCloseAllFiles,

@@ -14,6 +14,8 @@ import {
   hasEditorFrameFlush,
   hasPendingEditorBufferChange
 } from '@/store/slices/editor/buffers/editor-pending-flush'
+import { ArtifactMark } from '../artifacts/ArtifactMark'
+import { isArtifactPath } from '@/web/orch-bridge/orch-artifacts-api'
 import { EditorRevealFlash } from './editor-reveal/EditorRevealFlash'
 import { PaneCard } from './panel/PaneCard'
 import { useUnparkedEditorSlotPresence } from '../terminal/workbench/unparked-editor-slot-presence'
@@ -158,6 +160,12 @@ export function TabGroupEditorSlot({
     ['openFiles'],
     (state) => firstOpenFileById(state.openFiles, activeFileId)?.isDirty === true,
     false
+  )
+  const relativePath = useAppStoreFieldsWhen(
+    isVisible && !activeFileId.startsWith(ORCH_VIEW_ENTITY_PREFIX),
+    ['openFiles'],
+    (state) => firstOpenFileById(state.openFiles, activeFileId)?.relativePath,
+    undefined
   )
   const trackMonaco = shouldTrackParking && !isDirty && !hasDiffCommentDraft
   const subscribeWarmScope = useCallback(
@@ -306,6 +314,8 @@ export function TabGroupEditorSlot({
     )
   }
 
+  const artifactProject = isArtifactPath(relativePath) ? projectForWorktreePathOrId(worktreeId) : null
+
   // Why: capture the drop before Monaco so the file opens as a tab here.
   return (
     <div
@@ -314,6 +324,10 @@ export function TabGroupEditorSlot({
       className={isVisible ? 'absolute inset-0 flex min-h-0 min-w-0' : 'hidden'}
     >
       <PaneCard surfaceClassName="bg-editor-surface">
+        {artifactProject && relativePath && (
+          <ArtifactMark key={JSON.stringify([artifactProject.id, relativePath])}
+            project={artifactProject.id} path={relativePath} />
+        )}
         <Suspense
           fallback={
             <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">

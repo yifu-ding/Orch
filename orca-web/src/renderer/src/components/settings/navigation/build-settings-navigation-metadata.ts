@@ -141,7 +141,10 @@ export function buildSettingsNavigationMetadata(
     'voice',
     'orchestration',
     'share-skills',
-    'updates'
+    'updates',
+    ...(isWebClient
+      ? ['developer-permissions', 'workspace-cleanup', 'floating-workspace', 'privacy']
+      : [])
   ])
 
   return [

@@ -21,7 +21,7 @@ export function buildSearchRows(
   results: SearchResult | null,
   collapsedFiles: ReadonlySet<string>
 ): SearchRow[] {
-  if (!results) {
+  if (!results || !Array.isArray(results.files)) {
     return []
   }
 
@@ -29,11 +29,14 @@ export function buildSearchRows(
   const rows: SearchRow[] = []
 
   for (const fileResult of results.files) {
+    if (!fileResult) {
+      continue
+    }
     const collapsed = collapsedFiles.has(fileResult.filePath)
     rows.push({ type: 'file', fileResult, collapsed })
 
     // Flatten for virtualization; mounting every ripgrep match at once froze the renderer.
-    if (collapsed) {
+    if (collapsed || !Array.isArray(fileResult.matches)) {
       continue
     }
 

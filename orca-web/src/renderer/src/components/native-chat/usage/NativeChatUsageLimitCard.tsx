@@ -201,8 +201,11 @@ export function NativeChatUsageLimitCard({
   const autoSwitchButton = canAutoSwitch && actions?.showAutoSwitchLabel === true
   const showResumeMenu = canAutoSwitch && !autoSwitchButton
 
+  const orchShell =
+    typeof window !== 'undefined' &&
+    Boolean((window as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__)
   const moreItems: UsageLimitMoreItem[] = [
-    ...(actions?.handOff
+    ...(!orchShell && actions?.handOff
       ? [
           {
             key: 'handOff',

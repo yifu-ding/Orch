@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useContext, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent } from '@/components/ui/popover'
 import { useTranslate } from '@/i18n/use-translate'
@@ -37,7 +37,9 @@ import {
 } from './native-chat-harness-switcher-options'
 import type { NativeChatHarnessSwitchControl } from '../structured/use-native-chat-harness-switch'
 import { isAgentSessionProviderSwitchReleased } from '../../../../../../../shared/agent-session/lifecycle/provider-switch/agent-session-provider-switch-release'
-import { useNativeChatViewGuard } from '../../../pane/ownership/native-chat-view-memory'
+import { OrchSwitchModelDialog } from '@/web/orch-ui/OrchAgentControls'
+import { useOrchHubStore } from '@/web/orch-bridge/orch-hub-store'
+import { NativeChatViewTabContext, useNativeChatViewGuard } from '../../../pane/ownership/native-chat-view-memory'
 import { useNativeChatShownChat } from '../../../pane/ownership/use-native-chat-shown-chat'
 
 export type NativeChatSessionOptionPickersProps = {
@@ -358,6 +360,31 @@ function SessionOptionPopover(props: {
   )
 }
 
+// Use the owning chat, including in split panes where the focused tab can be a different agent.
+function OrchSessionPicker({ projectId, agentId, request, isWorking }: {
+  projectId: string
+  agentId: string
+  request?: NativeChatOptionPickerRequest | null
+  isWorking: boolean
+}) {
+  const { projects } = useOrchHubStore()
+  const member = projects.find((p) => p.id === projectId)?.roster.find((m) => m.id === agentId)
+  const [open, setOpen] = useState(false)
+  useEffect(() => { if (request) setOpen(true) }, [request])
+  if (!member) return null
+  return (
+    <>
+      <Button size="xs" variant="ghost" className="min-w-0 max-w-60" title="Switch Model & Backups"
+        aria-label="Switch Model & Backups" onClick={() => setOpen(true)}>
+        <span className="truncate">{[member.model, member.effort].filter(Boolean).join(' · ')}</span>
+        {member.queued_model && <span className="truncate text-muted-foreground">Queued · {member.queued_model}</span>}
+      </Button>
+      {open && <OrchSwitchModelDialog projectId={projectId} member={member}
+        isWorking={isWorking} onClose={() => setOpen(false)} />}
+    </>
+  )
+}
+
 function NativeChatSessionOptionPickersInner({
   surface,
   snapshot,
@@ -372,6 +399,12 @@ function NativeChatSessionOptionPickersInner({
   const shownChat = useNativeChatShownChat()
   // Consume requests even without a usable picker so composer remounts cannot reopen them.
   useEffect(() => pickerRequest?.consume(), [pickerRequest])
+  const conversation = useContext(NativeChatViewTabContext)?.conversation
+  const orch = /(?:^|:)orch:([^:]+):([^:]+)$/.exec(conversation ?? '')
+  if (orch) {
+    return <OrchSessionPicker key={conversation} projectId={orch[1]!} agentId={orch[2]!}
+      request={pickerRequest} isWorking={isWorking} />
+  }
   const reportedModel = snapshot.find((descriptor) => descriptor.category === 'model')
   if (!surface || !reportedModel) {
     return null

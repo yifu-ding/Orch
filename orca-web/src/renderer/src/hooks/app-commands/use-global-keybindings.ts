@@ -41,6 +41,7 @@ import { shortcutDispatchInputFromKeyDown } from './shortcut-dispatch-input'
 import type { AppChromeLayout } from '../../app-shell/chrome/use-app-chrome-layout'
 import type { FloatingWorkspacePanelState } from '../../components/floating-terminal/workspace/use-floating-workspace-panel'
 import { addAppKeyListener, removeAppKeyListener } from '@/lib/keyboard/app-keyboard-router'
+import { isReservedNativeBrowserShortcut } from '@/lib/keyboard/shortcut-platform'
 import { selectFloatingWorkspaceShortcutsActive } from '@/store/slices/keybindings/floating-workspace-shortcuts-selector'
 import { isAgentTerminalPreviewTarget } from '../../components/dashboard/terminal-preview/agent-terminal-preview-target'
 import { isModalBackdropShown } from '@/lib/overlay-interaction/visible-overlay'
@@ -142,6 +143,7 @@ export function useGlobalKeybindings(args: {
         input.defaultPrevented ||
         input.isComposing ||
         input.key === 'Process' ||
+        isReservedNativeBrowserShortcut(input) ||
         canSkipPlainKeystroke(input, keybindings, pluginCommands)
       ) {
         return

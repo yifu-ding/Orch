@@ -13,7 +13,8 @@ import {
 import { cn } from '@/lib/class-names'
 import { useAppStore } from '@/store'
 import { useOrchHubStore } from '../orch-bridge/orch-hub-store'
-import type { OrchRosterMember } from '../orch-bridge/orch-roster'
+import { OrchAgentControls, OrchNamingCard, OrchTeamActions } from './OrchAgentControls'
+import { agentIsBusy, openJobIds, waitingForJob, type OrchRosterMember } from '../orch-bridge/orch-roster'
 import {
   getFocusedOrchAgentId,
   getFocusedOrchCenterViewKind,
@@ -42,7 +43,10 @@ function shortModelLabel(model: string, effort?: string): string {
 }
 
 function StatusPip({ member }: { member: OrchRosterMember }): React.JSX.Element {
-  const working = member.status === 'working' || member.status === 'running'
+  if (waitingForJob(member)) {
+    return <span aria-hidden className="size-2 shrink-0 animate-pulse rounded-full bg-orange-500" />
+  }
+  const working = agentIsBusy(member)
   const needsYou = member.pending_question === true || member.status === 'needs_you'
   if (working) {
     return <Loader2 className="size-3 shrink-0 animate-spin text-emerald-500" aria-label="Working" />
@@ -68,11 +72,13 @@ function StatusPip({ member }: { member: OrchRosterMember }): React.JSX.Element 
 
 function RosterAgentButton({
   member,
+  projectId,
   selected,
   nested = false,
   onSelect
 }: {
   member: OrchRosterMember
+  projectId: string
   selected: boolean
   nested?: boolean
   onSelect: () => void
@@ -80,70 +86,83 @@ function RosterAgentButton({
   const tierLabel =
     member.role === 'worker' ? (member.tier?.toLowerCase() === 'deep' ? 'Deep' : 'Fast') : null
   const modelText = shortModelLabel(member.model, member.effort)
-  const activityNote = member.active_tool
-    ? `Tool: ${member.active_tool}`
-    : member.summary_phrase || ''
+  const activityNote = member.stopped_by_user
+    ? 'Stopped'
+    : member.active_tool ? `Tool: ${member.active_tool}` : member.summary_phrase || ''
 
   return (
-    <button
-      type="button"
-      onClick={onSelect}
-      data-testid={`orch-roster-agent-${member.id}`}
-      data-agent-role={member.role}
-      data-agent-group={member.group}
-      aria-current={selected ? 'true' : undefined}
-      className={cn(
-        'group flex w-full flex-col gap-0.5 rounded-md px-2 py-1.5 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-        nested && 'pl-3',
-        selected
-          ? 'bg-worktree-sidebar-active text-worktree-sidebar-foreground ring-1 ring-worktree-sidebar-active-border'
-          : 'text-worktree-sidebar-foreground/85 hover:bg-worktree-sidebar-foreground/6'
-      )}
-    >
-      <div className="flex min-w-0 items-center justify-between gap-1.5">
-        <div className="flex min-w-0 items-center gap-1.5">
-          {nested ? (
-            <CornerDownRight className="size-3 shrink-0 text-worktree-sidebar-foreground/45" />
-          ) : null}
-          <StatusPip member={member} />
-          <span className="truncate text-[13px] font-medium tracking-tight">
-            {member.role === 'manager' ? 'Manager' : member.display || member.id}
+    <OrchAgentControls member={member} projectId={projectId}>
+      <button
+        type="button"
+        onClick={onSelect}
+        data-testid={`orch-roster-agent-${member.id}`}
+        data-agent-role={member.role}
+        data-agent-group={member.group}
+        aria-current={selected ? 'true' : undefined}
+        className={cn(
+          'group flex min-w-0 flex-1 flex-col gap-0.5 rounded-md px-2 py-1.5 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+          nested && 'pl-3',
+          selected
+            ? 'bg-worktree-sidebar-active text-worktree-sidebar-foreground ring-1 ring-worktree-sidebar-active-border'
+            : 'text-worktree-sidebar-foreground/85 hover:bg-worktree-sidebar-foreground/6'
+        )}
+      >
+        <div className="flex min-w-0 items-center justify-between gap-1.5">
+          <div className="flex min-w-0 items-center gap-1.5">
+            {nested ? (
+              <CornerDownRight className="size-3 shrink-0 text-worktree-sidebar-foreground/45" />
+            ) : null}
+            <StatusPip member={member} />
+            <span className="truncate text-[13px] font-medium tracking-tight">
+              {member.role === 'manager' ? 'Manager' : member.display || member.id}
+            </span>
+            {tierLabel ? (
+              <span
+                className={cn(
+                  'rounded px-1 py-px text-[10px] font-medium',
+                  tierLabel === 'Deep'
+                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-worktree-sidebar-foreground/10 text-worktree-sidebar-foreground/75'
+                )}
+              >
+                {tierLabel}
+              </span>
+            ) : null}
+            {member.role === 'critic' ? (
+              <span className="rounded bg-sky-500/12 px-1 py-px text-[10px] font-medium text-sky-700 dark:text-sky-300">
+                Critic
+              </span>
+            ) : null}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            {member.unread > 0 ? (
+              <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-emerald-600 px-1 text-[10px] font-semibold text-white tabular-nums">
+                {member.unread}
+              </span>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="flex min-w-0 items-center justify-between gap-2 pl-3.5 text-[11px] text-worktree-sidebar-foreground/55">
+          {activityNote ? <span className="truncate">{activityNote}</span> : null}
+          <span className={cn('truncate font-mono text-[10px] opacity-80', activityNote ? 'shrink-0' : '')}>
+            {modelText}
           </span>
-          {tierLabel ? (
-            <span
-              className={cn(
-                'rounded px-1 py-px text-[10px] font-medium',
-                tierLabel === 'Deep'
-                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                  : 'bg-worktree-sidebar-foreground/10 text-worktree-sidebar-foreground/75'
-              )}
-            >
-              {tierLabel}
-            </span>
-          ) : null}
-          {member.role === 'critic' ? (
-            <span className="rounded bg-sky-500/12 px-1 py-px text-[10px] font-medium text-sky-700 dark:text-sky-300">
-              Critic
-            </span>
-          ) : null}
         </div>
-
-        <div className="flex shrink-0 items-center gap-1">
-          {member.unread > 0 ? (
-            <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-emerald-600 px-1 text-[10px] font-semibold text-white tabular-nums">
-              {member.unread}
-            </span>
-          ) : null}
-        </div>
-      </div>
-
-      <div className="flex min-w-0 items-center justify-between gap-2 pl-3.5 text-[11px] text-worktree-sidebar-foreground/55">
-        {activityNote ? <span className="truncate">{activityNote}</span> : null}
-        <span className={cn('truncate font-mono text-[10px] opacity-80', activityNote ? 'shrink-0' : '')}>
-          {modelText}
-        </span>
-      </div>
-    </button>
+        {member.queued_model && (
+          <span className="max-w-full truncate pl-3.5 text-[11px] text-muted-foreground">
+            Queued · {member.queued_model}
+          </span>
+        )}
+        {waitingForJob(member) && (
+          <span className="ml-3.5 self-start rounded-full bg-orange-500/15 px-2 py-0.5 text-[10px] font-medium text-orange-700 dark:text-orange-300"
+            title={`Open jobs: ${openJobIds(member).join(', ') || 'pending'}. This agent wakes automatically when the job finishes.`}>
+            Waiting · Job
+          </span>
+        )}
+      </button>
+    </OrchAgentControls>
   )
 }
 
@@ -153,12 +172,13 @@ export function OrchTeamRosterSection(): React.JSX.Element | null {
   const focusedAgentId = useAppStore(() => getFocusedOrchAgentId(activeProject))
   const focusedViewKind = useAppStore(() => getFocusedOrchCenterViewKind(activeProject))
 
-  if (!activeProject || (groupedRoster.ordered.length === 0 && !activeProject.has_orch_run)) {
+  if (!activeProject) {
     return null
   }
 
   return (
     <section
+      key={activeProject.id}
       aria-label="Team Roster"
       data-testid="orch-team-roster"
       className="flex flex-col gap-2 border-b border-worktree-sidebar-border/70 px-2 py-2.5"
@@ -211,6 +231,8 @@ export function OrchTeamRosterSection(): React.JSX.Element | null {
         </span>
       </div>
 
+      <OrchTeamActions projectId={activeProject.id} />
+
       {/* 1. Manager */}
       {groupedRoster.manager.length > 0 ? (
         <div className="flex flex-col gap-1" data-roster-section="manager">
@@ -219,7 +241,7 @@ export function OrchTeamRosterSection(): React.JSX.Element | null {
               key={manager.id}
               className="rounded-lg border border-worktree-sidebar-border/70 bg-worktree-sidebar-foreground/[0.03] p-0.5"
             >
-              <RosterAgentButton
+              <RosterAgentButton projectId={activeProject.id}
                 member={manager}
                 selected={focusedAgentId === manager.id}
                 onSelect={() => openOrchAgentChatTab(activeProject, manager)}
@@ -245,7 +267,7 @@ export function OrchTeamRosterSection(): React.JSX.Element | null {
                 className="flex flex-col rounded-lg border border-worktree-sidebar-border/75 bg-worktree-sidebar-foreground/[0.025] p-0.5"
               >
                 {pair.worker ? (
-                  <RosterAgentButton
+                  <RosterAgentButton projectId={activeProject.id}
                     member={pair.worker}
                     selected={focusedAgentId === pair.worker.id}
                     onSelect={() => openOrchAgentChatTab(activeProject, pair.worker!)}
@@ -255,7 +277,7 @@ export function OrchTeamRosterSection(): React.JSX.Element | null {
                   <div className="mx-2 my-0.5 border-t border-worktree-sidebar-border/60" />
                 ) : null}
                 {pair.critic ? (
-                  <RosterAgentButton
+                  <RosterAgentButton projectId={activeProject.id}
                     member={pair.critic}
                     nested={Boolean(pair.worker)}
                     selected={focusedAgentId === pair.critic.id}
@@ -269,15 +291,15 @@ export function OrchTeamRosterSection(): React.JSX.Element | null {
       ) : null}
 
       {/* 3. Support roles (Monitor, Fixer, Auditor) in dedicated bottom group */}
-      {groupedRoster.support.length > 0 ? (
-        <div className="flex flex-col gap-1 pt-0.5" data-roster-section="support">
-          <div className="flex items-center gap-1 px-1 text-[10px] font-semibold tracking-wider text-worktree-sidebar-foreground/45 uppercase">
-            <ShieldCheck className="size-3" />
-            <span>Support</span>
-          </div>
+      <div className="flex flex-col gap-1 pt-0.5" data-roster-section="support">
+        <div className="flex items-center gap-1 px-1 text-[10px] font-semibold tracking-wider text-worktree-sidebar-foreground/45 uppercase">
+          <ShieldCheck className="size-3" />
+          <span>Support</span>
+        </div>
+        {groupedRoster.support.length > 0 && (
           <div className="flex flex-col gap-0.5 rounded-lg border border-worktree-sidebar-border/60 bg-worktree-sidebar-foreground/[0.02] p-0.5">
             {groupedRoster.support.map((sup) => (
-              <RosterAgentButton
+              <RosterAgentButton projectId={activeProject.id}
                 key={sup.id}
                 member={sup}
                 selected={focusedAgentId === sup.id}
@@ -285,8 +307,9 @@ export function OrchTeamRosterSection(): React.JSX.Element | null {
               />
             ))}
           </div>
-        </div>
-      ) : null}
+        )}
+        <OrchNamingCard projectId={activeProject.id} />
+      </div>
     </section>
   )
 }

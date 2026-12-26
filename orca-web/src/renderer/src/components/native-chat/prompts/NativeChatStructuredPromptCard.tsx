@@ -78,6 +78,16 @@ export function NativeChatStructuredPromptCard({
   }
   if (prompt?.body.kind === 'question') {
     const questions = agentSessionPromptQuestions(prompt.body)
+    const orchDiscuss =
+      typeof window !== 'undefined' &&
+      Boolean((window as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__) &&
+      prompt.itemId.startsWith('question:')
+        ? () => {
+            if (!awaitingAuthority) {
+              void promptResponse.respond(prompt, { kind: 'option', optionId: 'discuss' })
+            }
+          }
+        : undefined
     // Collapsing only frees transcript room; the composer stays away while the agent waits on the answer.
     return (
       <>
@@ -93,6 +103,7 @@ export function NativeChatStructuredPromptCard({
             onAnswer={(response) =>
               awaitingAuthority || void promptResponse.respond(prompt, response)
             }
+            onDiscuss={orchDiscuss}
             isSubmitting={awaitingAuthority || promptResponse.holds(prompt)}
             onCancel={awaitingAuthority ? () => {} : onCancel}
             onCollapse={() => setCollapsed(true)}

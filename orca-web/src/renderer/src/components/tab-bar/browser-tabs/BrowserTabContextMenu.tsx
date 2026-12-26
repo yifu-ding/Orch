@@ -1,3 +1,4 @@
+import { OrchCloseTabItems } from '../pane-actions/OrchCloseTabItems'
 import { CopyX, Files, Pin, PinOff, Volume2, VolumeX, X } from 'lucide-react'
 import {
   ContextMenuContent,
@@ -108,6 +109,7 @@ export function BrowserTabContextMenu({
         <CopyX className="size-3.5" />
         {t('components.tab.bar.BrowserTab.closeOthers', 'Close others')}
       </ContextMenuItem>
+      <OrchCloseTabItems anchorId={unifiedTabId} />
     </ContextMenuContent>
   )
 }

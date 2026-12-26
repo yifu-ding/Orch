@@ -7,6 +7,8 @@ import {
   GitCompare,
   History,
   ListTree,
+  Maximize2,
+  Minimize2,
   Moon,
   Network,
   Plus,
@@ -24,6 +26,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
 import {
   Select,
@@ -36,7 +39,7 @@ import { Separator } from '@/components/ui/separator'
 import { ShortcutKeyCombo } from '@/components/ui/ShortcutKeyCombo'
 import { cn } from '@/lib/class-names'
 import { refreshOrchProjectState, useOrchHubStore } from '../../orch-bridge/orch-hub-store'
-import { orchFetchJson, OrchHttpError } from '../../orch-bridge/orch-url'
+import { orchFetchJson, OrchHttpError, sendOrchCommand } from '../../orch-bridge/orch-url'
 import MindElixir, { type MindElixirInstance, type NodeObj } from './vendor/mind-elixir/dist/MindElixir.js'
 import './vendor/mind-elixir/dist/MindElixir.css'
 import './vendor/mind-elixir/orch-mind-theme.css'
@@ -389,12 +392,10 @@ export function OrchRubricMindMap({
     void inst.beginEdit(topicEl)
   }
 
-  const handleHostKeyUp = (event: React.KeyboardEvent<HTMLDivElement>): void => {
-    const inst = mindRef.current
-    if (!editable || !inst) return
-    if ((event.ctrlKey || event.metaKey) && (event.key.toLowerCase() === 'z' || event.key.toLowerCase() === 'y')) {
-      changedRef.current(inst.getData().nodeData)
-    }
+  // The vendor cancels almost every keydown. Leave browser shortcuts and native
+  // text editing intact by keeping modified keys out of its bubble listeners.
+  function guardShortcut(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (event.metaKey || event.ctrlKey || event.altKey) event.stopPropagation()
   }
 
   return (
@@ -500,7 +501,8 @@ export function OrchRubricMindMap({
         className="orch-rubric-mind"
         data-testid="orch-rubric-mind-canvas"
         onDoubleClick={handleHostDoubleClick}
-        onKeyUp={handleHostKeyUp}
+        onKeyDownCapture={guardShortcut}
+        onKeyUpCapture={guardShortcut}
       />
     </div>
   )
@@ -515,6 +517,32 @@ export function OrchRubricTab({
   const pid = projectId || activeProjectId
   const rawSnap = pid ? stateSnapshotsByProject[pid] : undefined
   const snap = rawSnap as OrchRubricSnapshot | undefined
+
+  const [fullscreen, setFullscreen] = useState(false)
+  const [switching, setSwitching] = useState(false)
+  const [modeError, setModeError] = useState('')
+  useEffect(() => {
+    if (!fullscreen) return
+    function exit(event: KeyboardEvent) {
+      if (event.metaKey || event.ctrlKey || event.altKey) return
+      if (event.key === 'Escape') setFullscreen(false)
+    }
+    window.addEventListener('keydown', exit, true)
+    return () => window.removeEventListener('keydown', exit, true)
+  }, [fullscreen])
+
+  async function changeMode(night: boolean) {
+    setSwitching(true)
+    setModeError('')
+    try {
+      await sendOrchCommand('ConfigureRun', { night }, pid)
+      if (await refreshOrchProjectState(pid) === null) setModeError('Mode changed. Refresh to see it.')
+    } catch (error) {
+      setModeError(String(error))
+    } finally {
+      setSwitching(false)
+    }
+  }
 
   const [selectedAssignmentId, setSelectedAssignmentId] = useState<string>(
     initialAssignmentId ?? ''
@@ -552,76 +580,48 @@ export function OrchRubricTab({
 
   const isNight = snap?.settings?.night === true
 
-  if (!activeCard) {
-    return (
-      <div
-        className="flex h-full min-h-0 flex-1 flex-col items-center justify-center gap-3 bg-background p-6 text-center"
-        data-testid="orch-rubric-empty"
-      >
-        <Network className="size-7 text-muted-foreground/60" aria-hidden="true" />
-        <div className="space-y-1">
-          <p className="text-sm font-medium text-foreground">No assignments yet</p>
-          <p className="text-xs text-muted-foreground">
-            Create an assignment on the Assignment Board to author or review rubric criteria.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          {onOpenAssignmentBoard ? (
-            <Button type="button" variant="outline" size="sm" onClick={onOpenAssignmentBoard}>
-              Open Assignment Board
-            </Button>
-          ) : null}
-          <Button
-            type="button"
-            variant="ghost-muted"
-            size="sm"
-            aria-label="Refresh project state"
-            onClick={() => void refreshOrchProjectState(pid)}
-          >
-            <RefreshCw className="size-3.5" />
-            Refresh
-          </Button>
-        </div>
-      </div>
-    )
-  }
-
-  const rubric = findRubricForAssignment(snap, activeCard)
-
   return (
     <div
-      className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground tabular-nums"
+      className={cn('flex h-full min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground tabular-nums',
+        fullscreen && 'fixed inset-0 z-40 orch-rubric-fullscreen')}
       data-testid="orch-rubric-tab"
     >
       <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-muted/20 px-3 py-2">
-        <span className="text-2xs font-semibold tracking-wider text-muted-foreground uppercase">
-          Assignment
-        </span>
-        <Select
-          value={activeCard.id}
-          onValueChange={(nextId) => setSelectedAssignmentId(nextId)}
-        >
-          <SelectTrigger
-            size="xs"
-            density="compact"
-            aria-label="Assignment rubric"
-            className="min-w-44 flex-1 sm:max-w-md"
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {cards.map((card) => (
-              <SelectItem key={card.id} value={card.id}>
-                {card.title || card.id}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        {activeCard && (
+          <>
+            <span className="text-2xs font-semibold tracking-wider text-muted-foreground uppercase">
+              Assignment
+            </span>
+            <Select
+              value={activeCard.id}
+              onValueChange={(nextId) => setSelectedAssignmentId(nextId)}
+            >
+              <SelectTrigger
+                size="xs"
+                density="compact"
+                aria-label="Assignment rubric"
+                className="min-w-44 flex-1 sm:max-w-md"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {cards.map((card) => (
+                  <SelectItem key={card.id} value={card.id}>
+                    {card.title || card.id}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </>
+        )}
 
-        <Badge variant={isNight ? 'warning' : 'compactOutline'} className="gap-1">
+        <Button size="xs" variant="outline" disabled={!snap || switching} aria-pressed={isNight}
+          title={isNight ? 'Switch to Day Mode' : 'Switch to Night Mode'}
+          onClick={() => void changeMode(!isNight)}>
           {isNight ? <Moon className="size-3" /> : <Sun className="size-3" />}
           {isNight ? 'Night Mode' : 'Day Mode'}
-        </Badge>
+        </Button>
+        {modeError && <span role="alert" className="text-xs text-destructive">{modeError}</span>}
 
         <div className="ml-auto flex items-center gap-1.5">
           {onOpenAssignmentBoard ? (
@@ -631,7 +631,7 @@ export function OrchRubricTab({
               size="xs"
               onClick={onOpenAssignmentBoard}
             >
-              Assignment Board
+              {activeCard ? 'Assignment Board' : 'Open Assignment Board'}
             </Button>
           ) : null}
           <Button
@@ -643,17 +643,34 @@ export function OrchRubricTab({
           >
             <RefreshCw className="size-3.5" />
           </Button>
+          <Button size="icon-xs" variant="ghost-muted" aria-pressed={fullscreen}
+            title={fullscreen ? 'Exit fullscreen (Esc)' : 'Fullscreen'}
+            aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+            onClick={() => setFullscreen(!fullscreen)}>
+            {fullscreen ? <Minimize2 /> : <Maximize2 />}
+          </Button>
         </div>
       </header>
 
-      <RubricEditor
-        key={`${pid}:${activeCard.id}`}
-        projectId={pid}
-        assignmentId={activeCard.id}
-        assignmentTitle={activeCard.title || activeCard.id}
-        rubric={rubric}
-        night={isNight}
-      />
+      {activeCard ? (
+        <RubricEditor
+          key={`${pid}:${activeCard.id}`}
+          projectId={pid}
+          assignmentId={activeCard.id}
+          assignmentTitle={activeCard.title || activeCard.id}
+          rubric={findRubricForAssignment(snap, activeCard)}
+          night={isNight}
+        />
+      ) : (
+        <div data-testid="orch-rubric-empty"
+          className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
+          <Network className="size-7 text-muted-foreground" aria-hidden />
+          <p className="text-sm font-medium">No assignments yet</p>
+          <p className="text-xs text-muted-foreground">
+            Create an assignment on the Assignment Board to author or review rubric criteria.
+          </p>
+        </div>
+      )}
     </div>
   )
 }
@@ -759,9 +776,21 @@ function RubricEditor({
     (nextNodes: OrchRubricNodes) => {
       setErrorMessage(null)
       setStatusNotice(null)
-      setDraft({ base: number, nodes: nextNodes })
+      // Preserve whitespace during typing, even though the audit diff trims it.
+      const base = version?.nodes ?? {}
+      const next = Object.values(nextNodes)
+      const changed = next.length !== Object.keys(base).length || next.some((node) => {
+        const old = base[node.id]
+        return !old || old.text !== node.text || old.parent !== node.parent || old.order !== node.order
+      })
+      if (changed) {
+        setDraft({ base: number, nodes: nextNodes })
+      } else {
+        setDraft(undefined)
+        setReason('')
+      }
     },
-    [number]
+    [number, version]
   )
 
   const addOutlineCriterion = (parent: string): void => {
@@ -842,12 +871,13 @@ function RubricEditor({
     return parent.children.map((child) => (
       <div
         key={child.id}
-        className="mt-2 space-y-1.5 border-l-2 border-border pl-3"
+        className="mt-2 min-w-0 space-y-1.5 border-l-2 border-border pl-2 sm:pl-3"
         data-testid={`orch-rubric-outline-node-${child.id}`}
       >
-        <div className="flex items-center gap-1.5">
-          <Input
-            density="compact"
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Textarea
+            rows={1}
+            className="min-h-10 flex-[1_1_24rem] field-sizing-content [overflow-wrap:anywhere]"
             aria-label={`Criterion ${child.id}`}
             readOnly={!editable}
             value={child.topic}
@@ -1120,7 +1150,7 @@ function RubricEditor({
         {outline ? (
           <Card
             size="sm"
-            className="space-y-2 p-3"
+            className="w-full min-w-0 space-y-2 p-3 [overflow-wrap:anywhere]"
             data-testid="orch-rubric-outline-panel"
           >
             <div className="flex items-center justify-between gap-2">
@@ -1267,26 +1297,26 @@ function RubricEditor({
       </div>
 
       {/* Footer Co-Edit & Day-Mode Approval Bar */}
-      <footer className="shrink-0 space-y-2 border-t border-border bg-muted/25 px-3 py-2.5">
-        <Input
-          density="compact"
-          aria-label="Reason"
-          placeholder={
-            night
-              ? 'Reason for Night Mode revision (required to save)'
-              : 'Reason for co-edit or review note'
-          }
-          value={reason}
-          onChange={(e) => setReason(e.target.value)}
-        />
+      {(draft || showPendingDayApproval) && (
+        <footer className="shrink-0 space-y-2 border-t border-border bg-muted/25 px-3 py-2.5">
+          <Input
+            density="compact"
+            aria-label="Reason"
+            placeholder={
+              night
+                ? 'Reason for Night Mode revision (required to save)'
+                : 'Reason for co-edit or review note'
+            }
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+          />
 
-        {hasEmptyCriterion && draft ? (
-          <p className="text-2xs text-destructive">
-            Every criterion must have non-empty text before saving.
-          </p>
-        ) : null}
+          {hasEmptyCriterion && draft ? (
+            <p className="text-2xs text-destructive">
+              Every criterion must have non-empty text before saving.
+            </p>
+          ) : null}
 
-        {draft || showPendingDayApproval ? (
           <div className="flex flex-wrap items-center justify-between gap-2">
             {showPendingDayApproval && !draft ? (
               <>
@@ -1353,8 +1383,8 @@ function RubricEditor({
               </>
             ) : null}
           </div>
-        ) : null}
-      </footer>
+        </footer>
+      )}
     </div>
   )
 }

@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
 import type { Worktree } from '../../../../shared/worktree/types'
 import { useBotPaletteSource } from '@/components/bots/bot-palette-source'
 import { useBotTemplatePaletteSource } from '@/components/bots/templates/bot-template-palette-source'
@@ -19,15 +20,25 @@ export function usePaletteExtraSources({
   /** Workspaces any source lists as itself; stable while the sources' own predicates are. */
   hidesWorkspace: ((worktree: Worktree) => boolean) | null
 } {
-  const bots = useBotPaletteSource({ query, visible })
-  const templates = useBotTemplatePaletteSource({ query, visible: visible && !scoped })
+  const orchWebMode =
+    isWebClientLocation() ||
+    (typeof window !== 'undefined' &&
+      Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__))
+  const bots = useBotPaletteSource({ query, visible: visible && !orchWebMode })
+  const templates = useBotTemplatePaletteSource({
+    query,
+    visible: visible && !scoped && !orchWebMode
+  })
   const sources = useMemo(
-    () => [bots, templates].filter((source): source is PaletteExtraSource => source !== null),
-    [bots, templates]
+    () =>
+      orchWebMode
+        ? []
+        : [bots, templates].filter((source): source is PaletteExtraSource => source !== null),
+    [bots, orchWebMode, templates]
   )
   // Keyed by the predicates, not the results, so a keystroke that only changes bot rows keeps it.
-  const botHides = bots?.hidesWorkspace
-  const templateHides = templates?.hidesWorkspace
+  const botHides = orchWebMode ? undefined : bots?.hidesWorkspace
+  const templateHides = orchWebMode ? undefined : templates?.hidesWorkspace
   const hidesWorkspace = useMemo(() => {
     const predicates = [botHides, templateHides].filter(
       (predicate): predicate is (worktree: Worktree) => boolean => predicate !== undefined

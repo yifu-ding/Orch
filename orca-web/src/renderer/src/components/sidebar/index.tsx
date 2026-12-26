@@ -57,6 +57,7 @@ import { isWorkspaceBoardAvailable } from '../../../../shared/settings/workspace
 import { appStoreActions } from '@/store/actions'
 import { sidebarSectionOrder } from '../../../../shared/sidebar-section-order'
 import { OrchTeamRosterSection } from '@/web/orch-ui/OrchTeamRosterSection'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
 
 type SidebarProps = {
   worktreeScrollOffsetRef: React.MutableRefObject<number>
@@ -358,9 +359,15 @@ function Sidebar({
                           <OrchTeamRosterSection />
                         </>
                       )}
-                      {sectionOrder.map((section) =>
-                        rowsMounted || section === 'threads' ? sections[section] : null
-                      )}
+                      {isWebClientLocation() ||
+                      (typeof window !== 'undefined' &&
+                        Boolean(
+                          (window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__
+                        ))
+                        ? null
+                        : sectionOrder.map((section) =>
+                            rowsMounted || section === 'threads' ? sections[section] : null
+                          )}
                     </>
                   )}
                 </SidebarContentViewport>

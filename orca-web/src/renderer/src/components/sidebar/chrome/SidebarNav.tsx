@@ -21,9 +21,22 @@ import { useCurrentWindowProjectClaim } from '@/lib/workspace/ownership/window-o
 import { findProjectWindowRepo } from '@/lib/workspace/creation/project-window-create-target'
 import { appStoreActions } from '@/store/actions'
 
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+
+function isOrchWebMode(): boolean {
+  return (
+    isWebClientLocation() ||
+    (typeof window !== 'undefined' &&
+      Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__))
+  )
+}
+
 export function shouldShowMobileButton(
   settings: Partial<Pick<GlobalSettings, 'showMobileButton'>> | null | undefined
 ): boolean {
+  if (isOrchWebMode()) {
+    return false
+  }
   // Default-off: existing profiles without a choice were migrated to an explicit true on load.
   return settings?.showMobileButton === true
 }
@@ -31,12 +44,18 @@ export function shouldShowMobileButton(
 export function shouldShowAutomationsButton(
   settings: Partial<Pick<GlobalSettings, 'showAutomationsButton'>> | null | undefined
 ): boolean {
+  if (isOrchWebMode()) {
+    return false
+  }
   return settings?.showAutomationsButton !== false
 }
 
 export function shouldShowArtifactsButton(
   settings: Partial<Pick<GlobalSettings, 'showArtifactsButton'>> | null | undefined
 ): boolean {
+  if (isOrchWebMode()) {
+    return true
+  }
   return settings?.showArtifactsButton === true
 }
 
@@ -182,6 +201,36 @@ const SidebarNav = React.memo(function SidebarNav({
       </div>
       {projectScoped ? null : (
         <>
+          {showArtifactsButton && !appRailVisible ? (
+            <ContextMenu>
+              <ContextMenuTrigger asChild>
+                <button
+                  type="button"
+                  data-workspace-board-dismiss=""
+                  onClick={openArtifactsPage}
+                  aria-current={artifactsActive ? 'page' : undefined}
+                  className={cn(
+                    'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] font-medium tracking-tight transition-colors',
+                    artifactsActive
+                      ? 'bg-worktree-sidebar-accent text-worktree-sidebar-accent-foreground'
+                      : 'text-worktree-sidebar-foreground/60 hover:bg-worktree-sidebar-foreground/8'
+                  )}
+                >
+                  <Files
+                    className={cn(
+                      'size-4 shrink-0',
+                      !artifactsActive && SIDEBAR_NAV_DIMMED_ICON_CLASS_NAME
+                    )}
+                    strokeWidth={artifactsActive ? 2.25 : 1.75}
+                  />
+                  <span className="flex-1">
+                    {t('auto.components.sidebar.SidebarNav.artifacts', 'Artifacts')}
+                  </span>
+                </button>
+              </ContextMenuTrigger>
+              <HideSidebarMenu onHide={hideArtifactsButton} />
+            </ContextMenu>
+          ) : null}
           {showSkillsButton && !appRailVisible ? (
             <ContextMenu>
               <ContextMenuTrigger asChild>
