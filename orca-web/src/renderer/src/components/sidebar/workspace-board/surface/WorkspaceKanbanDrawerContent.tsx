@@ -360,7 +360,7 @@ function OrchProjectDrawer({ project, ...props }: WorkspaceKanbanDrawerProps & {
           const id = status.id
           if (!showDone && id === 'done') return null
           return (
-            <div key={id} className="h-full shrink-0" style={{ width: resize.columnWidth }}>
+            <div key={id} className="h-full min-w-[14.5rem] flex-1" style={{ maxWidth: resize.columnWidth }}>
               <WorkspaceKanbanLaneFrame {...resize} status={status} statusLabel={status.label}
                 count={lanes[id].length} isDragTarget={target === id}
                 onDragOver={event => {

@@ -138,6 +138,8 @@ it('uses native drawer lanes with live updates, status posts, done filter and ru
   const view = render(drawer())
   await screen.findByText('Not Started', {}, { timeout: 15000 })
   const lane = (name: string) => screen.getByRole('region', { name })
+  expect(lane('Done').parentElement?.className).toContain('flex-1')
+  expect(lane('Done').parentElement?.className).toContain('min-w-[14.5rem]')
   within(lane('Not Started')).getByText('Draft')
   within(lane('Done')).getByText('Approved')
   click('a → In Progress')
