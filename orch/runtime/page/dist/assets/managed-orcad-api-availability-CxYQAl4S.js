@@ -1,1 +1,0 @@
-import{dmt as e}from"./index-GVRCK9Qs.js";function t(){return e()?void 0:window.api.runtimeEnvironments.managedOrcad}export{t};

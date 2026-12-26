@@ -1,1 +1,0 @@
-import"./index-GVRCK9Qs.js";var e=`no-home`;export{e as t};

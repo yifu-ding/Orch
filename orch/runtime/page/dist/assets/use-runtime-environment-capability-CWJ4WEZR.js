@@ -1,3 +1,0 @@
-import{o as e}from"./rolldown-runtime-CRPlNszT.js";import{EWt as t,KDt as n,TWt as r}from"./index-GVRCK9Qs.js";import{r as i}from"./runtime-host-contact-regained-BSnG7DM2.js";var a=r(),o=e(t(),1);function s(e,t){let r=a.c(8),[s,l]=o.useState(0),u=e?`${e}
-${t}
-${s}`:null,[d,f]=o.useState(null),p,m,h,g;return r[0]===e?(p=r[1],m=r[2]):(p=()=>{if(e)return i(e,()=>l(c))},m=[e],r[0]=e,r[1]=p,r[2]=m),o.useEffect(p,m),r[3]!==t||r[4]!==e||r[5]!==u?(h=()=>{if(!e||!u)return;let r=!1;return n(e,t).then(e=>{r||f({key:u,supported:e})}).catch(()=>{r||f({key:u,supported:!1})}),()=>{r=!0}},g=[e,t,u],r[3]=t,r[4]=e,r[5]=u,r[6]=h,r[7]=g):(h=r[6],g=r[7]),o.useEffect(h,g),d?.key===u&&d.supported}function c(e){return e+1}export{s as t};

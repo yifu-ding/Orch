@@ -1,1 +1,0 @@
-import{RBt as e,aVt as t}from"./index-GVRCK9Qs.js";function n(e){return e===`disconnected`}function r(e){return!!(e?.checkedAt&&e.transport!==`ready`&&e.verification!==`verified`)}function i(n){return new e({id:n,ok:!1,error:{code:`remote_runtime_unavailable`,message:`${t}.`}})}export{r as n,i as r,n as t};

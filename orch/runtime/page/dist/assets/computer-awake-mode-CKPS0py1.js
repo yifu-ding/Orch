@@ -1,1 +1,0 @@
-var e=[`on`,`off`,`auto`];function t(t,n){let r=e.includes(t)?t:null;return r?typeof n==`boolean`&&n!==(r!==`off`)?n?`auto`:`off`:r:n===!0?`auto`:`off`}function n(e){return{computerAwakeMode:e,keepComputerAwakeWhileAgentsRun:e!==`off`}}export{t as n,n as t};

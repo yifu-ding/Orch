@@ -1,1 +1,0 @@
-function e(e,t){if(!(e instanceof Error))return t;let n=e.message.match(/Error invoking remote method '[^']*': (?:Error: )?(.+)/);return n?n[1]:e.message}export{e as t};

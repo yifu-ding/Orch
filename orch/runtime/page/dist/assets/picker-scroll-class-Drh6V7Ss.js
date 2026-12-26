@@ -1,1 +1,0 @@
-var e=`scrollbar-sleek overflow-y-auto pb-6 [mask-image:linear-gradient(to_bottom,#000_calc(100%-1.5rem),transparent)]`,t=`w-[calc(100cqw-1.25rem)]`;export{e as n,t};

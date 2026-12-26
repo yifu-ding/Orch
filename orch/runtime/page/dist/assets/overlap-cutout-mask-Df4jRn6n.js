@@ -1,1 +1,0 @@
-function e(e,t,n,r){let i=e=>r?`calc(${e} * ${r})`:`${e}px`,a=t.map(t=>{let a=t.size/2+n,o=t.x+t.size/2-e.x,s=t.y+t.size/2-e.y,c=r?`calc(${a} * ${r} + 0.5px)`:`${a+.5}px`;return`radial-gradient(circle at ${i(o)} ${i(s)}, transparent ${i(a)}, #000 ${c})`});return{maskImage:a.length>0?a.join(`, `):void 0,maskComposite:a.length>1?`intersect`:void 0}}export{e as t};

@@ -1,1 +1,0 @@
-var e=`orcad_not_started_as_wsl_host`;function t(e){return`${e} (WSL)`}export{t as n,e as t};

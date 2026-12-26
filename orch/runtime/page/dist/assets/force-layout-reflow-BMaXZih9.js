@@ -1,1 +1,0 @@
-function e(e){return e?.offsetWidth}export{e as t};

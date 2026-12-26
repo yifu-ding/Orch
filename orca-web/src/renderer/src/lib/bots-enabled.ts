@@ -9,6 +9,12 @@ import {
 export function selectBotsEnabled(
   state: Pick<AppState, 'settings' | 'orcaProfileAuthStatus'>
 ): boolean {
+  if (
+    typeof window !== 'undefined' &&
+    (window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__ === true
+  ) {
+    return false
+  }
   return (
     state.settings?.botsEnabled !== false &&
     !isOrcaCloudTeamFeatureBlocked(state.orcaProfileAuthStatus, ORCA_CLOUD_TEAM_POLICY_FLAGS.bots)

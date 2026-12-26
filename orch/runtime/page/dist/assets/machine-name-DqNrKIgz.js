@@ -1,1 +1,0 @@
-function e(e){return typeof e==`string`?e.trim().slice(0,255):``}export{e as t};

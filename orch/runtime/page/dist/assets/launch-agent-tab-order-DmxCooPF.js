@@ -1,1 +1,0 @@
-import{HT as e,ki as t,r3 as n}from"./index-GVRCK9Qs.js";function r(r,i){let a=t.getState(),o=(a.tabsByWorktree[r]??[]).map(e=>e.id),s=n(a.openFiles,a.unifiedTabsByWorktree[r]).map(e=>e.id),c=(a.browserTabsByWorktree?.[r]??[]).map(e=>e.id),l=e(a.tabBarOrderByWorktree[r],o,s,c).filter(e=>e!==i);l.push(i),a.setTabBarOrder(r,l)}export{r as t};

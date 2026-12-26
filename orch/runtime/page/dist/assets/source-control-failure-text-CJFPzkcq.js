@@ -1,3 +1,0 @@
-var e=/(?:\u2716 \d+ problems? \(|Found \d+ warnings? and )[1-9]\d* errors?\b|ESLint found too many warnings\b|Exceeded maximum number of warnings\b/;function t(e){let t=[],n=0;for(let r=0;r<=e.length;r+=1){if(r<e.length&&e.charCodeAt(r)!==10)continue;let i=e.slice(n,r).trim();i.length>0&&t.push(i),n=r+1}return t}function n(e,t){if(e.length<=t)return e;let n=e.length-t,r=Math.floor(t*.35),i=t-r;return[e.slice(0,r),`
-[...${n} characters omitted...]
-`,e.slice(e.length-i)].join(``)}export{t as n,n as r,e as t};

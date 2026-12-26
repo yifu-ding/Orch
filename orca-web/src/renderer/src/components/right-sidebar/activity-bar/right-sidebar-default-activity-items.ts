@@ -6,6 +6,7 @@ import {
   ListChecks,
   MessagesSquare,
   Plug,
+  SlidersHorizontal,
   Users,
   Workflow
 } from 'lucide-react'
@@ -53,6 +54,12 @@ export function getDefaultRightSidebarActivityItems({
       icon: GitBranch,
       title: t('auto.components.right.sidebar.index.0314901467', 'Git Changes'),
       shortcut: sourceControlShortcut === 'Unassigned' ? '' : sourceControlShortcut
+    },
+    {
+      id: 'orch-inspector',
+      icon: SlidersHorizontal,
+      title: t('orch.rightSidebar.inspector', 'Inspector'),
+      shortcut: ''
     }
   ]
 }

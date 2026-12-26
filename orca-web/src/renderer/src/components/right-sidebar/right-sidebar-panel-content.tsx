@@ -7,6 +7,12 @@ import type { ActiveRightSidebarTab } from '../../../../shared/ui-chrome/ui-chro
 import { physicalWorkspaceOf } from '../../../../shared/workspace/identity/person-workspace-key'
 import { FileExplorer, rightSidebarPanelLoaders } from './right-sidebar-panel-loaders'
 import { RightSidebarPanelLoadingState } from './RightSidebarPanelLoadingState'
+import { OrchInspectorPanel } from '@/web/orch-ui/phase2/OrchInspectorPanel'
+import {
+  openOrchAgentChatById,
+  openOrchCenterViewTab,
+  openOrchWorkspaceFileTab
+} from '@/web/orch-ui/orch-tab-actions'
 
 const LinkedFolderList = lazy(() => import('./file-explorer/panel/LinkedFolderList'))
 const FolderWorkspaceSourceControl = lazy(rightSidebarPanelLoaders.folderSourceControl)
@@ -106,6 +112,15 @@ export function RightSidebarPanelContent({
         ) : (
           <SourceControl.WithFallback {...loading} />
         ))}
+      {effectiveTab === 'orch-inspector' && (
+        <OrchInspectorPanel
+          onOpenCenterView={(kind, targetId) => {
+            openOrchCenterViewTab(kind, { targetId })
+          }}
+          onOpenFile={(relPath) => openOrchWorkspaceFileTab(relPath)}
+          onOpenAgentChat={(agentId) => openOrchAgentChatById(agentId)}
+        />
+      )}
       {effectiveTab === 'checks' && <ChecksPanel.WithFallback {...loading} />}
       {/* SSH forwarding needs raw ports.detect data absent from the workspace-scoped status popover. */}
       {effectiveTab === 'ports' && (

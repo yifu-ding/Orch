@@ -1,0 +1,130 @@
+export type Assignment = {
+  id: string
+  title: string
+  order: number
+  description?: string
+  status?: string
+  kind?: string
+  flow_after?: string[] | null
+  artifacts?: string[]
+  assignees?: string[]
+}
+
+export type Edges = Record<string, string[]>
+export type MoveMode = 'before' | 'parallel' | 'after'
+
+// Older runs may leave predecessors implicit. An explicit [] always starts a new root.
+export function dependencies(items: readonly Pick<Assignment, 'id' | 'kind' | 'status' | 'flow_after'>[]): Edges {
+  const after: Edges = Object.create(null)
+  let active: string[] = []
+  let previous: string[] = []
+  let peer = ''
+  for (const item of items) {
+    if (item.status === 'dropped') continue
+    let inherited = previous
+    if (item.kind === 'parallel' && peer) {
+      if (!active.length) active = [peer]
+      inherited = after[peer]
+      active.push(item.id)
+    } else if (item.status === 'current') {
+      active.push(item.id)
+    } else {
+      inherited = active.length ? active : previous
+      previous = [item.id]
+      active = []
+    }
+    after[item.id] = [...(item.flow_after ?? inherited)]
+    peer = item.id
+  }
+  return after
+}
+
+// Longest predecessor path determines the column. Keep presentation order within it.
+export function stages(ids: string[], after: Edges): string[][] {
+  const children = new Map(ids.map((id) => [id, [] as string[]]))
+  if (children.size !== ids.length || Object.keys(after).length !== ids.length) {
+    throw new Error('Include each live assignment exactly once.')
+  }
+  const pending = new Map<string, number>()
+  const queue: string[] = []
+  for (const id of ids) {
+    const parents = after[id]
+    if (!Array.isArray(parents) || new Set(parents).size !== parents.length) {
+      throw new Error('Missing or duplicate dependencies for ' + id)
+    }
+    for (const parent of parents) {
+      const next = children.get(parent)
+      if (!next) throw new Error('Missing dependency ' + parent + ' for ' + id)
+      next.push(id)
+    }
+    pending.set(id, parents.length)
+    if (!parents.length) queue.push(id)
+  }
+
+  const levels = new Map<string, number>()
+  for (const id of queue) {
+    const level = after[id].reduce((n, p) => Math.max(n, levels.get(p)! + 1), 0)
+    levels.set(id, level)
+    for (const child of children.get(id)!) {
+      const count = pending.get(child)! - 1
+      pending.set(child, count)
+      if (!count) queue.push(child)
+    }
+  }
+  if (levels.size !== ids.length) throw new Error('Circular flow. Remove a dependency.')
+  const groups: string[][] = []
+  for (const id of ids) {
+    const level = levels.get(id)!
+    ;(groups[level] ??= []).push(id)
+  }
+  return groups
+}
+
+export function moveStage(
+  ids: string[],
+  after: Edges,
+  source: string,
+  target: string,
+  mode: MoveMode
+): { ids: string[]; after: Edges } {
+  const peers = stages(ids, after).find((group) => group.includes(target))
+  if (!peers || !ids.includes(source)) throw new Error('Assignment removed. Reload the board.')
+  if (source === target) return { ids, after }
+
+  const parallel = mode === 'parallel'
+  const reorderPeers = parallel && peers.includes(source)
+  const edges = Object.fromEntries(ids.map((id) => [id, [...after[id]]]))
+  if (!reorderPeers) {
+    // Bypass the source only at its children. Other lanes in the same column
+    // may have entirely different parents (see orch.boards.move_stage).
+    for (const id of ids) {
+      if (!edges[id].includes(source)) continue
+      const rest = edges[id].filter((p) => p !== source)
+      const inherited = edges[source].filter(
+        (p) => !rest.some((r) => r === p || edges[r].includes(p))
+      )
+      edges[id] = [...rest, ...inherited]
+    }
+    if (mode === 'before') {
+      edges[source] = edges[target]
+      edges[target] = [source]
+    } else {
+      edges[source] = parallel ? [...edges[target]] : [target]
+      for (const id of ids) {
+        if (id === source || !edges[id].includes(target)) continue
+        edges[id] = edges[id].flatMap((p) =>
+          p !== target ? [p] : parallel ? [target, source] : [source]
+        )
+      }
+    }
+  }
+
+  const slots = reorderPeers ? peers : ids
+  const selected = new Set(slots)
+  const rows = slots.filter((id) => id !== source)
+  rows.splice(rows.indexOf(target) + Number(mode !== 'before'), 0, source)
+  let next = 0
+  const order = ids.map((id) => (selected.has(id) ? rows[next++] : id))
+  stages(order, edges)
+  return { ids: order, after: edges }
+}

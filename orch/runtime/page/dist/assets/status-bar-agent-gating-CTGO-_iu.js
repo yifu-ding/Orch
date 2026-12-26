@@ -1,1 +1,0 @@
-import{o as e}from"./status-bar-provider-visibility-BxW5qX7X.js";var t=new Set([`claude`,`codex`,`gemini`,`antigravity`,`kimi`,`grok`,`zcode`,`muse`]);function n(e,n){return!t.has(e)||n===null||n.includes(e)}function r(t,r,i,a){return a===!0||i?.runtime===`wsl`||e(r)||n(`antigravity`,t)}function i(e,t){return t===!0||n(`zcode`,e)}export{n,i as r,r as t};

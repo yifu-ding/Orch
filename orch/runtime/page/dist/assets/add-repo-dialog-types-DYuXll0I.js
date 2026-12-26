@@ -1,1 +1,0 @@
-function e(e){return e.replace(/[\\/]+$/g,``).split(/[\\/]/).findLast(Boolean)??e}function t(){return`nested-repo-scan-${Date.now()}-${Math.random().toString(36).slice(2)}`}export{e as n,t};

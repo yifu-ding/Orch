@@ -1,1 +1,0 @@
-function e(e){return{defaultTuiAgent:e,newWorkspaceSetupOnly:!1}}export{e as t};

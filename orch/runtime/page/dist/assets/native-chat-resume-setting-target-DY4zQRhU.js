@@ -1,1 +1,0 @@
-var e=`chat-resume-on-restart`;export{e as t};

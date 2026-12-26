@@ -1,1 +1,0 @@
-import{$Ht as e}from"./index-GVRCK9Qs.js";function t(t=e){return t(`auto.components.settings.keep.local.main.up.to.date.setting.f4c23aee76`,`Update the local base branch`)}var n=`git-keep-local-main-up-to-date`;export{t as n,n as t};

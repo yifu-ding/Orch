@@ -1,10 +1,38 @@
 import React from 'react'
-import { CornerDownRight, Loader2, ShieldCheck, Sparkles, TerminalSquare, Wrench } from 'lucide-react'
+import {
+  Columns2,
+  CornerDownRight,
+  Kanban,
+  Loader2,
+  Network,
+  ScrollText,
+  ShieldCheck,
+  TerminalSquare,
+  type LucideIcon
+} from 'lucide-react'
 import { cn } from '@/lib/class-names'
 import { useAppStore } from '@/store'
 import { useOrchHubStore } from '../orch-bridge/orch-hub-store'
 import type { OrchRosterMember } from '../orch-bridge/orch-roster'
-import { getFocusedOrchAgentId, openOrchAgentChatTab } from './orch-tab-actions'
+import {
+  getFocusedOrchAgentId,
+  getFocusedOrchCenterViewKind,
+  openOrchAgentChatTab,
+  openOrchCenterViewTab,
+  type OrchCenterViewKind
+} from './orch-tab-actions'
+
+const WORKBENCH_LAUNCH_ITEMS: ReadonlyArray<{
+  kind: OrchCenterViewKind
+  label: string
+  title: string
+  icon: LucideIcon
+}> = [
+  { kind: 'board', label: 'Board', title: 'Open Assignment Board', icon: Kanban },
+  { kind: 'rubrics', label: 'Rubrics', title: 'Open Rubrics Mind Map', icon: Network },
+  { kind: 'mirror', label: 'Mirror', title: 'Open Mirror Comparison', icon: Columns2 },
+  { kind: 'log', label: 'Log', title: 'Open Message Log', icon: ScrollText }
+]
 
 function shortModelLabel(model: string, effort?: string): string {
   const clean = model
@@ -121,10 +149,11 @@ function RosterAgentButton({
 
 export function OrchTeamRosterSection(): React.JSX.Element | null {
   const { activeProject, groupedRoster } = useOrchHubStore()
-  // Subscribe to tab focus changes so active agent highlight updates immediately
+  // Subscribe to tab focus changes so active agent/view highlight updates immediately
   const focusedAgentId = useAppStore(() => getFocusedOrchAgentId(activeProject))
+  const focusedViewKind = useAppStore(() => getFocusedOrchCenterViewKind(activeProject))
 
-  if (!activeProject || groupedRoster.ordered.length === 0) {
+  if (!activeProject || (groupedRoster.ordered.length === 0 && !activeProject.has_orch_run)) {
     return null
   }
 
@@ -134,6 +163,38 @@ export function OrchTeamRosterSection(): React.JSX.Element | null {
       data-testid="orch-team-roster"
       className="flex flex-col gap-2 border-b border-worktree-sidebar-border/70 px-2 py-2.5"
     >
+      {/* Sleek compact 4-button Orch workbench launch bar */}
+      <div
+        role="toolbar"
+        aria-label="Orch Views"
+        data-testid="orch-workbench-launch-bar"
+        className="grid grid-cols-4 gap-0.5 rounded-lg border border-worktree-sidebar-border/70 bg-worktree-sidebar-foreground/[0.025] p-0.5"
+      >
+        {WORKBENCH_LAUNCH_ITEMS.map(({ kind, label, title, icon: Icon }) => {
+          const active = focusedViewKind === kind
+          return (
+            <button
+              key={kind}
+              type="button"
+              title={title}
+              aria-label={title}
+              aria-pressed={active}
+              data-testid={`orch-launch-${kind}`}
+              onClick={() => openOrchCenterViewTab(kind, { project: activeProject })}
+              className={cn(
+                'flex h-7 min-w-0 items-center justify-center gap-1 rounded-md px-1 text-[10.5px] font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                active
+                  ? 'bg-worktree-sidebar-active text-worktree-sidebar-foreground ring-1 ring-worktree-sidebar-active-border'
+                  : 'text-worktree-sidebar-foreground/75 hover:bg-worktree-sidebar-foreground/8 hover:text-worktree-sidebar-foreground'
+              )}
+            >
+              <Icon className="size-2.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">{label}</span>
+            </button>
+          )
+        })}
+      </div>
+
       <div className="flex items-center justify-between px-1">
         <span className="text-[11px] font-semibold tracking-wider text-worktree-sidebar-foreground/55 uppercase">
           Team Roster

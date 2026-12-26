@@ -24,6 +24,13 @@ import { orchPanePtyId } from '../src/renderer/src/web/orch-bridge/orch-pty-api'
 import { MANAGED_RUNTIME_INSTALL_RUNTIME_CAPABILITY } from '../src/shared/agent-launch/installation/managed-runtime-install'
 import { AGENT_SESSION_COHERENT_MODEL_CATALOG_CAPABILITY } from '../src/shared/agent-session/capabilities/structured-agent-session-surface-capabilities'
 import { refreshOrchHubWorkspaces } from '../src/renderer/src/web/orch-bridge/orch-hub-store'
+import {
+  buildOrchCenterViewEntityId,
+  parseOrchCenterViewEntityId
+} from '../src/renderer/src/web/orch-ui/orch-tab-actions'
+import { isVirtualEditorFile } from '../src/renderer/src/store/slices/editor/tabs/editor-tab-content-type'
+import { getDefaultRightSidebarActivityItems } from '../src/renderer/src/components/right-sidebar/activity-bar/right-sidebar-default-activity-items'
+import { OrchTeamRosterSection } from '../src/renderer/src/web/orch-ui/OrchTeamRosterSection'
 
 describe('orch-url subpath reverse-proxy safety', () => {
   beforeEach(() => {
@@ -696,5 +703,67 @@ describe('orch-preload-api & NativeChat slash commands', () => {
     } finally {
       globalThis.fetch = origFetch
     }
+  })
+
+  it('wires Phase 2 orch-view::* center tab entities as virtual non-disk editor tabs, exposes Right-Sidebar Inspector, and renders the 4-button workbench launch bar', async () => {
+    expect(buildOrchCenterViewEntityId('board')).toBe('orch-view::board')
+    expect(buildOrchCenterViewEntityId('rubrics', 'a1')).toBe('orch-view::rubrics:a1')
+    expect(buildOrchCenterViewEntityId('mirror', 'worker-1', 'a1')).toBe(
+      'orch-view::mirror:worker-1?assignment=a1'
+    )
+    expect(buildOrchCenterViewEntityId('log', 'manager')).toBe('orch-view::log:manager')
+
+    expect(parseOrchCenterViewEntityId('orch-view::board')).toMatchObject({
+      kind: 'board',
+      title: 'Assignment Board',
+      language: 'orch-view-board'
+    })
+    expect(parseOrchCenterViewEntityId('orch-view::rubrics:a1')).toMatchObject({
+      kind: 'rubrics',
+      targetId: 'a1',
+      title: 'Rubrics',
+      language: 'orch-view-rubrics'
+    })
+    expect(parseOrchCenterViewEntityId('orch-view::mirror:worker-1?assignment=a1')).toMatchObject({
+      kind: 'mirror',
+      targetId: 'worker-1',
+      assignmentId: 'a1',
+      title: 'Mirror',
+      language: 'orch-view-mirror'
+    })
+    expect(parseOrchCenterViewEntityId('orch-view::log:manager')).toMatchObject({
+      kind: 'log',
+      targetId: 'manager',
+      title: 'Message Log',
+      language: 'orch-view-log'
+    })
+    expect(parseOrchCenterViewEntityId('README.md')).toBeNull()
+
+    // Virtual file guard keeps orch-view::* out of disk file watches and git status lookups
+    expect(isVirtualEditorFile({ mode: 'edit', filePath: 'orch-view::board' })).toBe(true)
+    expect(isVirtualEditorFile({ mode: 'edit', filePath: '/ws/README.md' })).toBe(false)
+
+    // Right-sidebar default activity items include Explorer, Git Changes, and Inspector
+    const activityItems = getDefaultRightSidebarActivityItems({
+      t: ((_k: string, fallback?: string) => fallback ?? '') as never,
+      explorerShortcut: '',
+      sourceControlShortcut: '',
+      checksShortcut: '',
+      portsShortcut: ''
+    })
+    expect(activityItems.map((it) => it.id)).toEqual([
+      'explorer',
+      'source-control',
+      'orch-inspector'
+    ])
+
+    // OrchTeamRosterSection renders the 4-button workbench launch bar at top
+    const { unmount } = render(<OrchTeamRosterSection />)
+    expect(screen.getByTestId('orch-workbench-launch-bar')).toBeTruthy()
+    expect(screen.getByTestId('orch-launch-board').textContent).toContain('Board')
+    expect(screen.getByTestId('orch-launch-rubrics').textContent).toContain('Rubrics')
+    expect(screen.getByTestId('orch-launch-mirror').textContent).toContain('Mirror')
+    expect(screen.getByTestId('orch-launch-log').textContent).toContain('Log')
+    unmount()
   })
 })

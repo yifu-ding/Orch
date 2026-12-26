@@ -1,0 +1,581 @@
+import { createContext, useContext, useEffect, useState } from 'react'
+import { Award, FileText, GitBranch, Minus, type LucideIcon } from 'lucide-react'
+import { Button as OrcaButton } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { cn } from '@/lib/class-names'
+import { refreshOrchProjectState, useOrchHubStore } from '../../orch-bridge/orch-hub-store'
+import { sendOrchCommand } from '../../orch-bridge/orch-url'
+import { fetchOrchModels, type OrchModelEntry } from '../../orch-bridge/orch-skills-accounts-api'
+
+export type OrchMirrorTabProps = {
+  projectId?: string
+  initialWorkerId?: string
+  initialAssignmentId?: string
+  onOpenFile?: (relPath: string) => void
+  onOpenAgentChat?: (agentId: string) => void
+}
+
+type Model = OrchModelEntry & { effort?: string }
+type Agent = { id: string; role: string; detached?: boolean; lifecycle?: string; status?: string }
+type Assignment = { id: string; title: string; order: number; status: string; assignees?: string[] }
+type Snapshot = {
+  agents: Record<string, Agent>
+  work_board?: { items?: Record<string, Assignment> }
+  mirror_groups?: Record<string, MirrorGroup>
+}
+
+type MirrorCandidate = {
+  worker_id:string; critic_id:string; model:string; effort:string
+  branch:string; worktree:string; worktree_rel:string; base_commit:string; head_commit:string
+  changed_files:string[]; diff_stat:string; worker_output:string; critic_output:string
+  status:'armed'|'running'|'reviewing'|'completed'|'failed'|'selected'|'retired'|'deleted'
+  started_at:number; completed_at:number; deleted_at:number
+}
+type MirrorGroup = {
+  id:string; base_worker:string; assignment_id:string; task_ref:string
+  worker_ids:string[]; critic_ids:string[]; review_enabled:boolean
+  status:'armed'|'running'|'awaiting_selection'|'selected'|'cancelled'
+  rounds_remaining:number; instruction:string; critic_instructions:string
+  candidates:Record<string,MirrorCandidate>; winner_id:string; selection_reason:string; selected_by:string
+  created_at:number; started_at:number; completed_at:number; selected_at:number
+}
+
+const UI = createContext<OrchMirrorTabProps & { projectId: string }>({ projectId: '' })
+
+function useTask() {
+  const { projectId } = useContext(UI)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  async function command(type: 'MirrorActivate' | 'MirrorCancel' | 'MirrorDeleteCandidate',
+    fields: Record<string, unknown>, done?: () => void) {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await sendOrchCommand(type, fields, projectId)
+      done?.()
+      await refreshOrchProjectState(projectId)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return { busy, error, command }
+}
+
+function Button({ label, word, icon: Icon, ...props }: React.ComponentProps<typeof OrcaButton> & {
+  label: string
+  word?: string
+  icon?: LucideIcon
+}) {
+  return (
+    <OrcaButton {...props} title={label} aria-label={label}>
+      {Icon ? <Icon aria-hidden /> : word}
+    </OrcaButton>
+  )
+}
+
+function Choice({ label, value, options, change }: {
+  label: string
+  value: string
+  options: [string, string][]
+  change: (value: string) => void
+}) {
+  // Radix reserves the empty string for clearing the control.
+  return (
+    <Select value={'v:' + value} onValueChange={(v) => change(v.slice(2))}>
+      <SelectTrigger density="compact" aria-label={label} className="w-full min-w-0">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {options.map(([id, name]) => <SelectItem key={id} value={'v:' + id}>{name}</SelectItem>)}
+      </SelectContent>
+    </Select>
+  )
+}
+
+export function OrchMirrorTab(props: OrchMirrorTabProps): React.JSX.Element {
+  const { activeProjectId, stateSnapshotsByProject } = useOrchHubStore()
+  const pid = props.projectId ?? activeProjectId
+  const snapshot = stateSnapshotsByProject[pid]
+  useEffect(() => {
+    if (pid && !snapshot) void refreshOrchProjectState(pid)
+  }, [pid, snapshot])
+  if (!pid || !snapshot) return <p className="p-4 text-muted-foreground">Waiting for project state…</p>
+  const snap = { agents: {}, ...snapshot } as Snapshot
+  const groups = Object.values(snap.mirror_groups ?? {}).sort(
+    (a, b) => Number(activeMirror(b)) - Number(activeMirror(a)) || b.created_at - a.created_at
+  )
+  return (
+    <UI.Provider value={{ ...props, projectId: pid }}>
+      <div key={JSON.stringify([pid, props.initialWorkerId, props.initialAssignmentId])}
+        className="scrollbar-sleek h-full min-w-0 flex-1 space-y-3 overflow-auto bg-background p-4 text-foreground">
+        <header className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold">Mirror comparisons</h2>
+          <Mirror snap={snap} worker={props.initialWorkerId} assignment={props.initialAssignmentId}
+            label="Configure Mirror" />
+        </header>
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          Only you can activate a round. The Manager selects a winner for integration.
+          Losing branches and worktrees are preserved until you delete them.
+          No automatic merge, cherry-pick or artifact copy.
+        </p>
+        {!groups.length && <p className="py-10 text-center text-sm text-muted-foreground">No Mirror rounds yet</p>}
+        {groups.map((g) => <Audit key={g.id} g={g} snap={snap} />)}
+      </div>
+    </UI.Provider>
+  )
+}
+
+const activeMirror = (g: MirrorGroup) =>
+  g.status !== 'selected' && g.status !== 'cancelled'
+
+function canMirror(a: Agent, snap: Snapshot) {
+  return (
+    a.role === 'worker' &&
+    !a.detached &&
+    (!a.lifecycle || a.lifecycle === 'open') &&
+    !['closed', 'deleted', 'retired'].includes(a.status ?? '') &&
+    !Object.values(snap.mirror_groups ?? {}).some((g) => {
+      if (activeMirror(g)) return g.worker_ids.includes(a.id)
+      if (g.status === 'cancelled' && a.id === g.base_worker) return false
+      return ['deleted', 'retired'].includes(g.candidates[a.id]?.status)
+    })
+  )
+}
+
+type Setup = {
+  snap: Snapshot
+  worker?: string
+  assignment?: string
+  review?: boolean
+  label: string
+}
+
+function Mirror(props: Setup) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <Button
+        word="Mirror"
+        label={props.label}
+        variant="outline"
+        size="xs"
+        onClick={() => setOpen(true)}
+      />
+      {open && <Configuration {...props} close={() => setOpen(false)} />}
+    </>
+  )
+}
+
+function candidate(m: Model) {
+  return { model: m.id, effort: m.default_effort || m.effort || '' }
+}
+
+function Configuration({
+  snap,
+  worker,
+  assignment,
+  review,
+  close
+}: Setup & { close(): void }) {
+  const { projectId } = useContext(UI)
+  const { busy, error: commandError, command } = useTask()
+  const workers = Object.values(snap.agents).filter((a) => canMirror(a, snap))
+  const cards = Object.values(snap.work_board?.items ?? {})
+    .filter((a) => a.status !== 'dropped').sort((a, b) => a.order - b.order)
+  const linked = cards.find((c) => c.id === assignment)
+  const [base, setBase] = useState(
+    () =>
+      workers.find((a) => a.id === worker)?.id ??
+      workers.find((a) => linked?.assignees?.includes(a.id))?.id ??
+      workers[0]?.id ??
+      ''
+  )
+  const [link, setLink] = useState(linked?.id ?? '')
+  const [paired, setPaired] = useState(review ?? false)
+  const [models, setModels] = useState<Model[]>()
+  const [rows, setRows] = useState<ReturnType<typeof candidate>[]>([])
+  const [error, warn] = useState('')
+
+  useEffect(() => {
+    let live = true
+    fetchOrchModels(projectId)
+      .then(({ models }) => {
+        if (!live) return
+        const available = models.filter((m) => m.available !== false)
+        setModels(available)
+        if (available.length)
+          setRows([candidate(available[0]), candidate(available[1] ?? available[0])])
+        else warn('No models are available.')
+      })
+      .catch((e) => {
+        if (live) warn(e.message)
+      })
+    return () => {
+      live = false
+    }
+  }, [projectId])
+
+  const valid = workers.some((a) => a.id === base) && (!link || cards.some((c) => c.id === link))
+
+  function activate() {
+    void command('MirrorActivate', {
+      base_worker: base,
+      ...(link && { assignment_id: link }),
+      review_enabled: paired,
+      candidates: rows.map(({ model, effort }) => ({ model, ...(effort && { effort }) }))
+    }, close)
+  }
+
+  return (
+    <Dialog open onOpenChange={(v) => !v && !busy && close()}>
+      <DialogContent scrollable phoneSheet busy={busy}>
+        <DialogHeader>
+          <DialogTitle>Mirror · One round</DialogTitle>
+        </DialogHeader>
+
+        <div className="scrollbar-sleek flex-1 space-y-4">
+          <DialogDescription>
+            The next Manager dispatch runs identical instructions in isolated branches. The first
+            candidate starts a fresh session on the base Worker; its previous session is archived.
+          </DialogDescription>
+
+          <fieldset disabled={busy} className="space-y-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="space-y-1.5 text-xs font-medium text-foreground">
+                <span>Base Worker</span>
+                <Choice label="Base Worker" value={base} change={setBase}
+                  options={workers.map((a) => [a.id, a.id])} />
+              </label>
+
+              <label className="space-y-1.5 text-xs font-medium text-foreground">
+                <span>Linked assignment</span>
+                <Choice label="Linked assignment" value={link} change={setLink}
+                  options={[['', 'None'], ...cards.map((c): [string, string] => [c.id, c.id + ' · ' + c.title])]} />
+              </label>
+            </div>
+
+            <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-border bg-muted/30 px-3 py-2.5 text-[13px] font-medium text-foreground">
+              <Checkbox checked={paired} onCheckedChange={(v) => setPaired(v === true)} />
+              <span>Paired Critic review</span>
+            </label>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  Candidates · 2–4
+                </h2>
+                <Button
+                  word="Add"
+                  label="Add candidate"
+                  variant="outline"
+                  size="xs"
+                  disabled={!models?.length || rows.length >= 4}
+                  onClick={() =>
+                    setRows([...rows, candidate(models![rows.length % models!.length])])
+                  }
+                />
+              </div>
+
+              {!models && !error && (
+                <div className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+                  <small>Loading models…</small>
+                </div>
+              )}
+
+              {models && (
+                <div className="space-y-2">
+                  {rows.map((row, i) => {
+                    const model = models.find((m) => m.id === row.model)!
+                    const update = (next: typeof row) => setRows(rows.with(i, next))
+                    return (
+                      <div
+                        key={i}
+                        className="grid grid-cols-[22px_minmax(0,1fr)_minmax(72px,30%)_28px] items-center gap-2 rounded-lg border border-border bg-card p-2"
+                      >
+                        <span className="inline-flex size-5 items-center justify-center rounded-full bg-secondary text-2xs font-semibold tabular-nums text-foreground">
+                          {i + 1}
+                        </span>
+                        <Choice label={'Model ' + (i + 1)} value={row.model}
+                          options={models.map((m) => [m.id, m.id])}
+                          change={(id) => update(candidate(models.find((m) => m.id === id)!))} />
+                        <Choice label={'Effort ' + (i + 1)} value={row.effort}
+                          options={[...new Set(['', row.effort, ...(model.efforts ?? [])])]
+                            .map((v) => [v, v || 'Default'])}
+                          change={(effort) => update({ ...row, effort })} />
+                        <Button
+                          icon={Minus}
+                          label={'Remove candidate ' + (i + 1)}
+                          variant="ghost-muted"
+                          size="icon-xs"
+                          disabled={rows.length <= 2}
+                          onClick={() => setRows(rows.filter((_, j) => j !== i))}
+                        />
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          </fieldset>
+
+          {!valid && (
+            <p
+              role="alert"
+              className="rounded-md border border-status-warning-border bg-status-warning-background px-3 py-2 text-xs text-status-warning-text"
+            >
+              Choose an available open Worker and a current assignment or None.
+            </p>
+          )}
+          {(commandError || error) && (
+            <p
+              role="alert"
+              className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+            >
+              {commandError || error}
+            </p>
+          )}
+        </div>
+
+        <DialogFooter className="justify-between">
+          <small className="text-xs text-muted-foreground">
+            The Manager selects the winner. The winning Worker handles integration.
+          </small>
+          <Button
+            word="Activate"
+            label="Activate Mirror"
+            variant="default"
+            size="sm"
+            disabled={!valid || busy || rows.length < 2 || rows.length > 4}
+            onClick={activate}
+          />
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function mirrorBadgeTone(status: string): React.ComponentProps<typeof Badge>['variant'] {
+  if (status === 'selected' || status === 'completed') return 'success'
+  if (status === 'running' || status === 'reviewing') return 'default'
+  if (status === 'awaiting_selection' || status === 'armed') return 'warning'
+  if (status === 'failed') return 'destructive'
+  return 'compactMuted'
+}
+
+function Evidence({ title, text }: { title: string; text: string }) {
+  return (
+    <div className="space-y-1 border-t border-border p-3">
+      <small className="block text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
+        {title}
+      </small>
+      <pre className="scrollbar-sleek max-h-44 overflow-auto rounded-md border border-chat-code-border bg-chat-code-surface px-2.5 py-2 font-mono text-xs text-chat-code-foreground whitespace-pre-wrap break-words">
+        {text ? text.slice(0, 600) + (text.length > 600 ? '…' : '') : '—'}
+      </pre>
+    </div>
+  )
+}
+
+function Candidate({
+  group: g,
+  c,
+  busy,
+  remove
+}: {
+  group: MirrorGroup
+  c: MirrorCandidate
+  busy: boolean
+  remove(): void
+}) {
+  const ui = useContext(UI)
+  const id = c.worker_id
+  const winner = id === g.winner_id
+
+  return (
+    <section
+      className={cn('min-w-0 rounded-lg border bg-card break-words', winner ? 'border-status-success' : 'border-border')}
+      data-winner={winner}
+      aria-label={id + ' comparison'}
+    >
+      <div className="space-y-1.5 p-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <strong className="text-[13px] font-semibold text-foreground">{id}</strong>
+          <Badge variant={mirrorBadgeTone(c.status)}>{c.status}</Badge>
+          {winner && <Badge variant="success">Winner</Badge>}
+          <div className="ml-auto flex items-center gap-1">
+            {c.status !== 'deleted' && (
+              <Button
+                word="Talk"
+                label={'Open Talk for ' + id}
+                variant="outline"
+                size="xs"
+                onClick={() => ui.onOpenAgentChat?.(id)}
+              />
+            )}
+            {g.status === 'selected' && g.winner_id && !winner && c.status === 'retired' && (
+              <Button
+                word="Delete"
+                label={'Delete retired candidate ' + id}
+                variant="ghost-destructive"
+                size="xs"
+                disabled={busy}
+                onClick={remove}
+              />
+            )}
+          </div>
+        </div>
+        <b className="block font-mono text-xs text-primary">
+          {c.model} · {c.effort || 'default'}
+        </b>
+        <div className="flex items-center gap-1 font-mono text-2xs text-muted-foreground">
+          <GitBranch className="size-3 shrink-0" aria-hidden="true" />
+          <pre className="truncate font-mono text-2xs">{c.branch}</pre>
+        </div>
+        {c.head_commit && (
+          <small className="block font-mono text-2xs text-muted-foreground">
+            {c.base_commit?.slice(0, 8)} → {c.head_commit.slice(0, 8)}
+          </small>
+        )}
+      </div>
+
+      <div className="space-y-1.5 border-t border-border p-3">
+        <pre className="font-mono text-2xs text-muted-foreground whitespace-pre-wrap">
+          {c.diff_stat || 'No diff recorded'}
+        </pre>
+        {(c.changed_files ?? []).map((file) => (
+          <div className="flex items-center gap-1.5 font-mono text-xs text-foreground" key={file}>
+            {c.status !== 'deleted' && c.worktree_rel && (
+              <Button
+                icon={FileText}
+                label={'Preview ' + file + ' in ' + id}
+                variant="ghost-muted"
+                size="icon-xs"
+                onClick={() => ui.onOpenFile?.(c.worktree_rel + '/' + file)}
+              />
+            )}
+            <span className="truncate">{file}</span>
+          </div>
+        ))}
+      </div>
+
+      <Evidence title="Worker output" text={c.worker_output} />
+      <Evidence
+        title={'Critic review' + (c.critic_id ? ' · ' + c.critic_id : '')}
+        text={c.critic_output}
+      />
+    </section>
+  )
+}
+
+function Audit({ g, snap }: { g: MirrorGroup; snap: Snapshot }) {
+  const { busy, error, command } = useTask()
+  return (
+    <section
+      id={g.id}
+      aria-label={'Mirror ' + g.id}
+      className="rounded-xl border border-border bg-muted/25 p-3.5 shadow-2xs space-y-2.5"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <strong className="text-sm font-semibold text-foreground">{g.id}</strong>
+        <Badge variant={mirrorBadgeTone(g.status)}>{g.status}</Badge>
+        <small className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
+          {[g.assignment_id || g.task_ref, g.base_worker].filter(Boolean).join(' · ')}
+        </small>
+        {g.status === 'armed' && (
+          <Button
+            word="Cancel"
+            label={'Cancel ' + g.id}
+            variant="ghost"
+            size="xs"
+            disabled={busy}
+            onClick={() => command('MirrorCancel', { mirror_id: g.id })}
+          />
+        )}
+        {!activeMirror(g) && (
+          <Mirror
+            snap={snap}
+            worker={g.winner_id || g.base_worker}
+            assignment={g.assignment_id}
+            review={g.review_enabled}
+            label={'Configure another Mirror after ' + g.id}
+          />
+        )}
+      </div>
+
+      {g.status === 'awaiting_selection' && (
+        <p className="rounded-md border border-status-warning-border bg-status-warning-background px-3 py-1.5 text-xs font-medium text-status-warning-text">
+          Waiting for the Manager to select a winner.
+        </p>
+      )}
+
+      {g.winner_id && (
+        <div className="rounded-lg border border-status-success-border bg-status-success-background px-3 py-2.5 space-y-1">
+          <div className="flex items-center gap-1.5 text-xs text-foreground">
+            <Award className="size-3.5 text-primary" aria-hidden="true" />
+            <b className="font-semibold text-primary">Winner · {g.winner_id}</b>
+            <span className="text-muted-foreground">
+              · Selected by {g.selected_by || 'Manager'}
+            </span>
+          </div>
+          {g.selection_reason && (
+            <p className="text-xs leading-relaxed text-foreground whitespace-pre-wrap">
+              {g.selection_reason}
+            </p>
+          )}
+          <small className="block text-2xs text-muted-foreground">
+            The winning Worker handles integration. No automatic merge or artifact copy.
+          </small>
+        </div>
+      )}
+
+      {g.instruction && (
+        <div className="space-y-1 text-xs text-muted-foreground">Round instructions
+          <div className="space-y-1.5">
+            <pre className="scrollbar-sleek max-h-36 overflow-auto rounded-md border border-chat-code-border bg-chat-code-surface px-2.5 py-2 font-mono text-xs text-chat-code-foreground whitespace-pre-wrap">
+              {g.instruction}
+            </pre>
+            {g.critic_instructions && (
+              <pre className="scrollbar-sleek max-h-28 overflow-auto rounded-md border border-chat-code-border bg-chat-code-surface px-2.5 py-2 font-mono text-xs text-chat-code-foreground whitespace-pre-wrap">
+                Critic · {g.critic_instructions}
+              </pre>
+            )}
+          </div>
+        </div>
+      )}
+
+      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      <div className="scrollbar-sleek grid auto-cols-[minmax(17rem,1fr)] grid-flow-col gap-2 overflow-x-auto pb-1">
+        {g.worker_ids.map((id) => {
+          const c = g.candidates[id]
+          return (
+            c && (
+              <Candidate
+                key={id}
+                c={c}
+                group={g}
+                busy={busy}
+                remove={() => {
+                  if (
+                    window.confirm(
+                      'Delete ' +
+                        id +
+                        ', its paired Critic, worktree and branch ' +
+                        c.branch +
+                        '? The comparison record will remain.'
+                    )
+                  )
+                    void command('MirrorDeleteCandidate', { mirror_id: g.id, worker_id: id })
+                }}
+              />
+            )
+          )
+        })}
+      </div>
+    </section>
+  )
+}

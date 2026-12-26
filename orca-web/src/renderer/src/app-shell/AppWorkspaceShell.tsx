@@ -27,6 +27,21 @@ import { TitlebarMainStrip } from './chrome/TitlebarMainStrip'
 import type { AppChromeLayout } from './chrome/use-app-chrome-layout'
 import type { LeftSidebarStyleVariables } from './appearance/left-sidebar-appearance'
 import type { FloatingWorkspacePanelState } from '../components/floating-terminal/workspace/use-floating-workspace-panel'
+import { cn } from '@/lib/class-names'
+import { useAppStore } from '@/store/index'
+import { useOrchHubStore } from '@/web/orch-bridge/orch-hub-store'
+import {
+  collapseMobileSidebarsIfNarrow,
+  focusOrOpenOrchPrimaryChatTab,
+  getFocusedOrchCenterViewKind,
+  isMobileShellViewport,
+  openOrchAgentChatById,
+  openOrchCenterViewTab,
+  openOrchInspectorSidebar,
+  openOrchTerminalTab
+} from '@/web/orch-ui/orch-tab-actions'
+import { OrchNeedsYouBar } from '@/web/orch-ui/phase2/OrchNeedsYouBar'
+import { OrchMobileNav, type OrchMobileNavProps } from '@/web/orch-ui/phase2/OrchMobileNav'
 
 // Skips the shell render each workspace switch causes; its props only change on toggle.
 const MemoFloatingTerminalToggleButton = memo(FloatingTerminalToggleButton)
@@ -185,6 +200,61 @@ export function AppWorkspaceShell(props: {
   const shouldMountRightSidebar =
     layout.showRightSidebarControls && (layout.rightSidebarOpen || hasOpenedRightSidebar)
 
+  const { activeProject } = useOrchHubStore()
+  const focusedCenterView = useAppStore(() => getFocusedOrchCenterViewKind(activeProject))
+  const activeFileId = useAppStore((s) =>
+    s.activeWorktreeId ? (s.activeFileIdByWorktree[s.activeWorktreeId] ?? null) : null
+  )
+  const mobileBootCollapsedRef = useRef(false)
+  const prevMobileFileIdRef = useRef<string | null>(activeFileId)
+
+  // On <= 768px mobile viewports, start on the full-width center surface so sidebars don't squeeze chat.
+  useEffect(() => {
+    if (mobileBootCollapsedRef.current) return
+    mobileBootCollapsedRef.current = true
+    if (isMobileShellViewport()) {
+      collapseMobileSidebarsIfNarrow()
+    }
+  }, [])
+
+  // When a file is opened from the mobile Files sidebar, close the mobile right sidebar to reveal the file.
+  useEffect(() => {
+    const prev = prevMobileFileIdRef.current
+    prevMobileFileIdRef.current = activeFileId
+    if (
+      activeFileId &&
+      activeFileId !== prev &&
+      isMobileShellViewport() &&
+      layout.rightSidebarOpen &&
+      layout.rightSidebarTab === 'explorer'
+    ) {
+      appStoreActions.setRightSidebarOpen(false)
+    }
+  }, [activeFileId, layout.rightSidebarOpen, layout.rightSidebarTab])
+
+  // Listen for `orch:mobile-focus-chat` dispatched by OrchMobileNav's Chat button.
+  useEffect(() => {
+    const handleFocusChat = (): void => {
+      focusOrOpenOrchPrimaryChatTab()
+    }
+    window.addEventListener('orch:mobile-focus-chat', handleFocusChat)
+    return () => window.removeEventListener('orch:mobile-focus-chat', handleFocusChat)
+  }, [])
+
+  const mobileActiveSurface: NonNullable<OrchMobileNavProps['activeSurface']> = leftListOpen
+    ? 'roster'
+    : layout.rightSidebarOpen
+      ? layout.rightSidebarTab === 'explorer'
+        ? 'files'
+        : 'more'
+      : layout.activeView !== 'terminal'
+        ? 'more'
+        : focusedCenterView === 'board'
+          ? 'board'
+          : focusedCenterView !== null
+            ? 'more'
+            : 'chat'
+
   return (
     // Avoid active-worktree reset keys that remount whole surfaces during wake.
     <RecoverableRenderErrorBoundary
@@ -197,17 +267,27 @@ export function AppWorkspaceShell(props: {
         'The app is still running. Retry the shell or use the menu to report the crash details.'
       )}
     >
+      <OrchNeedsYouBar
+        projectId={activeProject?.id}
+        onOpenAgentChat={(agentId) => openOrchAgentChatById(agentId, activeProject)}
+        onOpenInspector={() => openOrchInspectorSidebar()}
+      />
       {/* With or without the rail, the frame draws one card around the panes (main.css [data-shell-card]) so tabs
           and sidebar look the same either way; the content column paints nothing of its own. */}
       <div
-        className="app-shell-frame flex flex-row flex-1 min-h-0 overflow-hidden"
+        className="app-shell-frame relative flex flex-row flex-1 min-h-0 overflow-hidden"
         data-shell-card=""
         data-shell-card-no-status-bar={layout.statusBarShown === false ? '' : undefined}
         data-workspace-window={layout.workspaceWindowMode ? '' : undefined}
         data-bot-window={layout.botWindowMode ? '' : undefined}
       >
         {/* Keep the non-workspace titlebar from spanning the right sidebar. */}
-        <div className="flex flex-col flex-1 min-w-0 min-h-0">
+        <div
+          className={cn(
+            'flex flex-col flex-1 min-w-0 min-h-0',
+            layout.rightSidebarOpen && 'max-md:hidden'
+          )}
+        >
           {/* Workspace tab groups reach the top; other pages retain the titlebar. */}
           {!layout.leftTitlebarChromeLayout.shouldMount ? (
             <div className="titlebar">
@@ -238,7 +318,13 @@ export function AppWorkspaceShell(props: {
               list={<WorktreeSidebar layout={layout} scrollRefs={sidebarScrollRefs} />}
             />
             {/* Keeps the card's frame-colored shadow off the sidebar (main.css). */}
-            <div className="flex flex-1 min-w-0 min-h-0 overflow-clip" data-shell-card-slot="">
+            <div
+              className={cn(
+                'flex flex-1 min-w-0 min-h-0 overflow-clip',
+                leftListOpen && 'max-md:hidden'
+              )}
+              data-shell-card-slot=""
+            >
               <div
                 className="flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden"
                 data-workspace-shell-content=""
@@ -255,11 +341,11 @@ export function AppWorkspaceShell(props: {
                 ) : null}
                 {/* Why: overflow-clip (not hidden) so focus or scrollIntoView can't scroll the frame and expose a strip below the page. */}
                 <div className="relative flex flex-1 min-w-0 min-h-0 overflow-clip">
-                  {/* Use the window edge and account for the open header's bottom border. */}
+                  {/* Use the frame edge below any top banner and hide on <=768px where OrchMobileNav owns Files/Inspector. */}
                   {showsFloatingRightSidebarToggle(layout) && (
                     <div
                       data-window-controls-inset=""
-                      className="fixed top-0 right-(--window-controls-width) z-10 flex h-(--app-header-height) items-center pb-px right-sidebar-header-no-drag"
+                      className="absolute top-0 right-(--window-controls-width) z-10 hidden h-(--app-header-height) items-center pb-px right-sidebar-header-no-drag md:flex"
                     >
                       <RightSidebarToggle />
                     </div>
@@ -341,12 +427,55 @@ export function AppWorkspaceShell(props: {
         {floatingWorkspace.showToggleButton &&
         !capturingPluginShot &&
         (layout.activeView !== 'settings' || floatingWorkspace.open) ? (
-          <MemoFloatingTerminalToggleButton
-            open={floatingWorkspace.open}
-            onToggle={toggleFloatingWorkspace}
-          />
+          <div className="hidden md:contents">
+            <MemoFloatingTerminalToggleButton
+              open={floatingWorkspace.open}
+              onToggle={toggleFloatingWorkspace}
+            />
+          </div>
         ) : null}
       </div>
+      <OrchMobileNav
+        projectId={activeProject?.id}
+        activeSurface={mobileActiveSurface}
+        onOpenCenterView={(kind) => {
+          openOrchCenterViewTab(kind, { project: activeProject })
+        }}
+        onOpenTerminal={() => openOrchTerminalTab(activeProject)}
+        onOpenSettings={() => {
+          collapseMobileSidebarsIfNarrow()
+          appStoreActions.openSettingsPage()
+        }}
+        onToggleRoster={() => {
+          const s = useAppStore.getState()
+          if (s.activeView !== 'terminal') {
+            s.setActiveView('terminal')
+          }
+          if (s.rightSidebarOpen) {
+            s.setRightSidebarOpen(false)
+          }
+          useAppStore.setState({ sidebarOpen: !leftListOpen })
+        }}
+        onToggleRightSidebar={(tab = 'explorer') => {
+          const s = useAppStore.getState()
+          if (s.activeView !== 'terminal') {
+            s.setActiveView('terminal')
+          }
+          if (s.sidebarOpen) {
+            useAppStore.setState({ sidebarOpen: false })
+          }
+          if (s.rightSidebarOpen && s.rightSidebarTab === tab) {
+            s.setRightSidebarOpen(false)
+            return
+          }
+          if (tab === 'explorer') {
+            s.showRightSidebarFiles()
+          } else {
+            s.setRightSidebarOpen(true)
+            s.setRightSidebarTab(tab)
+          }
+        }}
+      />
     </RecoverableRenderErrorBoundary>
   )
 }

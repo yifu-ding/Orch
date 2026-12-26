@@ -1,1 +1,0 @@
-var e=`orca:worktree-file-change`,t=new WeakSet;function n(e){return t.add(e),e}function r(e){return t.has(e)}export{r as n,n as r,e as t};

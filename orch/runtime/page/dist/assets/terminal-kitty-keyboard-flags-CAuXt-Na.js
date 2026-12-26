@@ -1,1 +1,0 @@
-function e(e){return!!(e&8)}function t(e){return typeof e==`number`&&Number.isSafeInteger(e)&&e>=0?e:void 0}export{t as n,e as t};

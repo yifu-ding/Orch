@@ -26,6 +26,7 @@ import {
   hasRequestedBackgroundTerminalWorktreeMount,
   subscribeBackgroundTerminalWorktreeMountRequests
 } from '../../components/terminal/workspace-mounting/background-terminal-worktree-mount'
+import { useWindowWidth } from '@/components/right-sidebar/layout/use-window-width'
 
 export type AppChromeLayout = ReturnType<typeof useAppChromeLayout>
 
@@ -60,10 +61,12 @@ export function useAppChromeLayout() {
       leftSidebarTintOpacity: s.settings?.leftSidebarTintOpacity
     }))
   )
-  const appRailVisible = useAppStore(selectAppRailVisible) && !workspaceWindowMode
-  // Zero while the rail auto-hides: it floats over the content instead of taking a column.
+  const windowWidth = useWindowWidth()
+  const isMobileViewport = typeof windowWidth === 'number' && windowWidth <= 768
+  const appRailVisible = useAppStore(selectAppRailVisible) && !workspaceWindowMode && !isMobileViewport
+  // Zero while the rail auto-hides or on <= 768px mobile where OrchMobileNav owns bottom navigation.
   const rawAppRailWidth = useAppStore(selectAppRailWidth)
-  const appRailWidth = workspaceWindowMode ? 0 : rawAppRailWidth
+  const appRailWidth = workspaceWindowMode || isMobileViewport ? 0 : rawAppRailWidth
   const activePendingCreationId = useAppStoreKey('activePendingCreationId')
   const startupSessionHydrated = useAppStoreKey('startupSessionHydrated')
   // Booleans only: App owns this hook, and raw active ids would re-render the whole app on every workspace switch.

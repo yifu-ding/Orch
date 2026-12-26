@@ -1,1 +1,0 @@
-import"./rolldown-runtime-CRPlNszT.js";import{EWt as e}from"./index-GVRCK9Qs.js";e();function t(e){return e.replace(/^refs\/heads\//,``)}export{t};

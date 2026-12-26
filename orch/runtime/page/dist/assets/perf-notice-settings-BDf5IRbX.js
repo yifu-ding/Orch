@@ -1,1 +1,0 @@
-function e(e){return e?.orcaChatHistoryNoticeEligible===!0&&e.deleteOrcaChatsWithWorkspace!==!0}function t(e,t){return Array.isArray(e?.perfNoticesOff)&&e.perfNoticesOff.includes(t)}export{t as n,e as t};

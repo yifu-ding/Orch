@@ -1,1 +1,0 @@
-import{CH as e}from"./index-GVRCK9Qs.js";var t=`Refusing to delete worktree because it contains another registered worktree:`;function n(n){return e(n).includes(t)}export{n as t};

@@ -1,1 +1,0 @@
-var e=null,t=0;function n(t){return e=t,()=>{e===t&&(e=null)}}function r(n){return n.length===0||!e?Promise.resolve({type:`blank`}):new Promise(r=>{e?.({id:`markdown-template-${t}`,templates:n,resolve:function(e){let t=!1;return(...n)=>{t||(t=!0,e(...n))}}(r)}),t+=1})}export{n,r as t};

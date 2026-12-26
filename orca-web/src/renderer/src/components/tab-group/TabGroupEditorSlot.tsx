@@ -17,8 +17,36 @@ import {
 import { EditorRevealFlash } from './editor-reveal/EditorRevealFlash'
 import { PaneCard } from './panel/PaneCard'
 import { useUnparkedEditorSlotPresence } from '../terminal/workbench/unparked-editor-slot-presence'
+import { projectForWorktreePathOrId } from '@/web/orch-bridge/orch-hub-store'
+import {
+  openOrchAgentChatById,
+  openOrchCenterViewTab,
+  openOrchWorkspaceFileTab,
+  ORCH_VIEW_ENTITY_PREFIX,
+  parseOrchCenterViewEntityId
+} from '@/web/orch-ui/orch-tab-actions'
 
 const EditorPanel = lazy(() => import('../editor/EditorPanel'))
+const OrchAssignmentBoardTab = lazy(() =>
+  import('@/web/orch-ui/phase2/OrchAssignmentBoardTab').then((m) => ({
+    default: m.OrchAssignmentBoardTab
+  }))
+)
+const OrchRubricTab = lazy(() =>
+  import('@/web/orch-ui/phase2/OrchRubricTab').then((m) => ({
+    default: m.OrchRubricTab
+  }))
+)
+const OrchMirrorTab = lazy(() =>
+  import('@/web/orch-ui/phase2/OrchMirrorTab').then((m) => ({
+    default: m.OrchMirrorTab
+  }))
+)
+const OrchMessageLogTab = lazy(() =>
+  import('@/web/orch-ui/phase2/OrchMessageLogTab').then((m) => ({
+    default: m.OrchMessageLogTab
+  }))
+)
 
 // Park overflow background Monaco code/diff editors quickly (15s) to bound renderer memory.
 const HIDDEN_EDITOR_PARK_DELAY_MS = 15_000
@@ -197,15 +225,85 @@ export function TabGroupEditorSlot({
     }
   }, [activeFileId, activeViewStateId, hasDiffCommentDraft, isDirty, isWarmMru, shouldTrackParking])
 
+  const orchCenterView = activeFileId.startsWith(ORCH_VIEW_ENTITY_PREFIX)
+    ? parseOrchCenterViewEntityId(activeFileId)
+    : null
+
   useEffect(() => {
     if (isVisible || !parked || !hasMountedEditorRef.current) {
       return
     }
+    if (orchCenterView) {
+      setDisposalSettled(true)
+      return
+    }
     return scheduleParkedEditorModelDisposal(activeFileId, () => setDisposalSettled(true))
-  }, [activeFileId, isVisible, parked])
+  }, [activeFileId, isVisible, orchCenterView, parked])
 
   if (!isVisible && parked) {
     return null
+  }
+
+  if (orchCenterView) {
+    const project = projectForWorktreePathOrId(worktreeId)
+    return (
+      <div
+        ref={attachSlotNode}
+        {...{ [EDITOR_PARK_SCOPE_ATTR]: activeViewStateId }}
+        data-orch-center-view={orchCenterView.kind}
+        className={isVisible ? 'absolute inset-0 flex min-h-0 min-w-0' : 'hidden'}
+      >
+        <PaneCard surfaceClassName="bg-background">
+          <Suspense
+            fallback={
+              <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
+                {t('auto.components.tab.group.TabGroupPanel.814fb04c43', 'Loading view...')}
+              </div>
+            }
+          >
+            {orchCenterView.kind === 'board' ? (
+              <OrchAssignmentBoardTab
+                projectId={project?.id}
+                onOpenRubric={(assignmentId) => {
+                  openOrchCenterViewTab('rubrics', { project, targetId: assignmentId })
+                }}
+                onOpenMirror={(opts) => {
+                  openOrchCenterViewTab('mirror', {
+                    project,
+                    targetId: opts?.workerId,
+                    assignmentId: opts?.assignmentId
+                  })
+                }}
+                onOpenFile={(relPath) => openOrchWorkspaceFileTab(relPath, { project })}
+                onOpenAgentChat={(agentId) => openOrchAgentChatById(agentId, project)}
+              />
+            ) : orchCenterView.kind === 'rubrics' ? (
+              <OrchRubricTab
+                projectId={project?.id}
+                initialAssignmentId={orchCenterView.targetId}
+                onOpenAssignmentBoard={() => {
+                  openOrchCenterViewTab('board', { project })
+                }}
+              />
+            ) : orchCenterView.kind === 'mirror' ? (
+              <OrchMirrorTab
+                projectId={project?.id}
+                initialWorkerId={orchCenterView.targetId}
+                initialAssignmentId={orchCenterView.assignmentId}
+                onOpenFile={(relPath) => openOrchWorkspaceFileTab(relPath, { project })}
+                onOpenAgentChat={(agentId) => openOrchAgentChatById(agentId, project)}
+              />
+            ) : (
+              <OrchMessageLogTab
+                projectId={project?.id}
+                initialAgentFilter={orchCenterView.targetId}
+                onOpenAgentChat={(agentId) => openOrchAgentChatById(agentId, project)}
+              />
+            )}
+          </Suspense>
+        </PaneCard>
+      </div>
+    )
   }
 
   // Why: capture the drop before Monaco so the file opens as a tab here.

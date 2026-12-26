@@ -1,1 +1,0 @@
-async function e(e,t){try{let n=await e;return t()?{status:`cancelled`}:{status:`completed`,value:n}}catch(e){if(t())return{status:`cancelled`};throw e}}export{e as t};

@@ -1,1 +1,0 @@
-import{SWt as e,TWt as t}from"./index-GVRCK9Qs.js";var n=t(),r=e();function i(){let e=n.c(1),t;return e[0]===Symbol.for(`react.memo_cache_sentinel`)?(t=r.jsx(`span`,{"aria-hidden":!0,className:`size-1.5 shrink-0 rounded-full bg-status-warning`}),e[0]=t):t=e[0],t}export{i as t};

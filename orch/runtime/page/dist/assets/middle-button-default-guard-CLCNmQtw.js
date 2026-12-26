@@ -1,1 +1,0 @@
-function e(e){e.button===1&&e.preventDefault()}export{e as t};

@@ -15,9 +15,14 @@ export function useRightSidebarPanelWidth(): { maxWidth: number; renderedWidth: 
   const savedWidth = useAppStoreKey('rightSidebarWidth')
   // `orca plugin shot --width` sizes the panel for one capture, so it may cover the left column.
   const captureWidth = usePluginViewCaptureStore((s) => s.panelWidth)
+  const activityBarWidth = useAppStore(selectRightSidebarActivityBarWidth)
   const occupiedWidth = useAppStore(
     captureWidth === null ? selectRightSidebarOccupiedWidth : selectRightSidebarActivityBarWidth
   )
+  if (typeof windowWidth === 'number' && windowWidth <= 768 && captureWidth === null) {
+    const mobileFullWidth = Math.max(220, windowWidth - activityBarWidth)
+    return { maxWidth: mobileFullWidth, renderedWidth: mobileFullWidth }
+  }
   return {
     maxWidth: computeMaxRightSidebarPanelWidth(windowWidth, occupiedWidth),
     renderedWidth: clampRightSidebarPanelWidth(

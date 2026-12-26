@@ -1,1 +1,0 @@
-import{$x as e,Xx as t,wDt as n}from"./index-GVRCK9Qs.js";async function r(r,i,{wakeWslDistro:a,access:o,...s}={}){let c=e(r,i);return c?n(c.target,`files.readDir`,{worktree:c.worktreeSelector,relativePath:c.relativePath,...s},{timeoutMs:15e3}):(t(r),window.api.fs.readDir({dirPath:i,connectionId:r.connectionId,...s,...a?{wakeWslDistro:a}:{},...o?{access:o}:{}}))}export{r as t};

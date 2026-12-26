@@ -1,9 +1,13 @@
 import {
+  Columns2,
   Eye,
   GitCompareArrows,
   GitGraph,
   GitPullRequest,
+  Kanban,
   ListChecks,
+  Network,
+  ScrollText,
   ShieldAlert,
   Smartphone,
   type LucideIcon
@@ -28,5 +32,13 @@ export function getEditorFileTabModeIcon(
               ? Eye
               : file.language === 'simulator'
                 ? Smartphone
-                : null
+                : file.language === 'orch-view-board'
+                  ? Kanban
+                  : file.language === 'orch-view-rubrics'
+                    ? Network
+                    : file.language === 'orch-view-mirror'
+                      ? Columns2
+                      : file.language === 'orch-view-log'
+                        ? ScrollText
+                        : null
 }

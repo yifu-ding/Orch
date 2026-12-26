@@ -1,1 +1,0 @@
-import{hCt as e}from"./index-GVRCK9Qs.js";function t(t,n){let r=e(t.visibleWorkspaceHostIds,t.workspaceHostScope);r&&!r.includes(n)&&t.setVisibleWorkspaceHostIds([...r,n])}export{t};

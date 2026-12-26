@@ -1,1 +1,0 @@
-import{$Ht as e}from"./index-GVRCK9Qs.js";function t(t,n){return n?t.threads?.find(e=>e.id===n)?.title??e(`bots.groups.newThreadTab`,`New thread`):t.name}export{t};

@@ -1,1 +1,0 @@
-function e(e,t){let n=e=>{t()&&e.target instanceof HTMLElement&&e.target.blur()};return e.addEventListener(`focusin`,n),()=>e.removeEventListener(`focusin`,n)}function t(e){let t=document.activeElement;t instanceof HTMLElement&&e.contains(t)&&(t.blur(),window.focus())}export{e as n,t};

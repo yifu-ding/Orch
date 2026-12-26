@@ -65,7 +65,41 @@ export default defineConfig({
     rollupOptions: {
       input: resolve('src/renderer/index.html'),
       onwarn: ignoreIneffectiveDynamicImport,
-      output: { charset: 'ascii' }
+      output: {
+        charset: 'ascii',
+        manualChunks(id) {
+          if (id.includes('monaco-editor')) return 'vendor-monaco'
+          if (id.includes('@xterm')) return 'vendor-xterm'
+          if (id.includes('pdfjs-dist')) return 'vendor-pdf'
+          if (
+            id.includes('mermaid') ||
+            id.includes('cytoscape') ||
+            id.includes('elkjs') ||
+            id.includes('dagre') ||
+            id.includes('khroma')
+          ) {
+            return 'vendor-diagrams'
+          }
+          if (
+            id.includes('katex') ||
+            id.includes('shiki') ||
+            id.includes('@pierre') ||
+            id.includes('@tiptap') ||
+            id.includes('prosemirror')
+          ) {
+            return 'vendor-docs'
+          }
+          if (id.includes('node_modules')) return 'vendor'
+          if (id.includes('/orch-ui/phase2/')) return 'orch-phase2'
+          if (id.includes('/components/settings/') || id.includes('/components/skills/')) {
+            return 'app-settings'
+          }
+          if (id.includes('/components/editor/') || id.includes('/components/diff-comments/')) {
+            return 'app-editor'
+          }
+          return 'app'
+        }
+      }
     }
   },
   worker: {

@@ -1,1 +1,0 @@
-import"./index-GVRCK9Qs.js";var e=`ownership:createdElsewhere`;export{e as t};

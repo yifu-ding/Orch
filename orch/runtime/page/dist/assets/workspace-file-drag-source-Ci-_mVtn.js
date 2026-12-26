@@ -1,1 +1,0 @@
-import{CHt as e,GCt as t,ewt as n,ki as r,ri as i,xHt as a}from"./index-GVRCK9Qs.js";function o(o,s){let c=r.getState(),l=n(c,{workspaceId:s});if(l.kind===`ambiguous`)return;let u=t(c,s),d=l.environmentId,f=u===`local`&&d?e(d):u;i(o,s,f,a(u)?.kind===`ssh`?d:void 0)}export{o as t};

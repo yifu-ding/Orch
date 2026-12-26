@@ -1,1 +1,0 @@
-import{KDt as e,x9 as t}from"./index-GVRCK9Qs.js";async function n(n,r){return n.kind===`environment`?await e(n.environmentId,r).catch(()=>!1):(await t())?.includes(r)===!0}export{n as t};

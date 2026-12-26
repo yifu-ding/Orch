@@ -2,6 +2,7 @@ import { useLayoutEffect } from 'react'
 import { useSidebarResize } from '@/hooks/useSidebarResize'
 import { appStoreActions } from '@/store/actions'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
+import { useWindowWidth } from '@/components/right-sidebar/layout/use-window-width'
 import { observeSidebarLiveWidth } from './sidebar-live-width'
 
 const MIN_WIDTH = 220
@@ -12,11 +13,16 @@ export function useWorkspaceSidebarResize(
   isOpen: boolean
 ): ReturnType<typeof useSidebarResize<HTMLDivElement>> {
   const sidebarWidth = useAppStoreKey('sidebarWidth')
+  const windowWidth = useWindowWidth()
+  const isMobile = typeof windowWidth === 'number' && windowWidth <= 768
+  const effectiveWidth = isMobile
+    ? Math.max(MIN_WIDTH, windowWidth)
+    : sidebarWidth
   const resize = useSidebarResize<HTMLDivElement>({
     isOpen,
-    width: sidebarWidth,
+    width: effectiveWidth,
     minWidth: MIN_WIDTH,
-    maxWidth: MAX_WIDTH,
+    maxWidth: isMobile ? Math.max(MAX_WIDTH, effectiveWidth) : MAX_WIDTH,
     deltaSign: 1,
     setWidth: appStoreActions.setSidebarWidth,
     measureStartSize: (shell) => Math.round(shell.getBoundingClientRect().width),

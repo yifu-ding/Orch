@@ -10,7 +10,11 @@ import {
   FolderPlus,
   Globe,
   Columns2,
+  Kanban,
+  Network,
   Play,
+  ScrollText,
+  SlidersHorizontal,
   SquareTerminal,
   Trash2
 } from 'lucide-react'
@@ -26,6 +30,7 @@ import { createLocalizedCatalog } from '@/i18n/localized-catalog'
 import { getAppQuickActions } from './app-quick-actions'
 import { getNativeChatSplitQuickActions } from './native-chat-split-quick-actions'
 import { getEditorReloadQuickAction } from './editor-reload-quick-action'
+import { openOrchCenterViewTab, openOrchInspectorSidebar } from '@/web/orch-ui/orch-tab-actions'
 
 export type CmdJQuickActionRunResult =
   | { status: 'ok' }
@@ -268,6 +273,71 @@ export const getCmdJQuickActions = createLocalizedCatalog((): CmdJQuickAction[] 
     isAvailable: () => ({ available: true }),
     run: async (ctx) => {
       ctx.openAddQuickCommand()
+      return { status: 'ok' }
+    }
+  },
+  {
+    id: 'orch-open-assignment-board',
+    kind: 'action',
+    title: 'Open Assignment Board',
+    description: 'Open the Orch Assignment DAG Board in a center tab.',
+    icon: Kanban,
+    verbKeywords: ['assignment board', 'board', 'dag', 'assignments', 'orch board'],
+    isAvailable: workspaceActionAvailability,
+    run: async (ctx) => {
+      openOrchCenterViewTab('board', { targetGroupId: ctx.activeGroupId ?? undefined })
+      return { status: 'ok' }
+    }
+  },
+  {
+    id: 'orch-open-rubrics',
+    kind: 'action',
+    title: 'Open Rubrics',
+    description: 'Open the Orch Rubric mind-map co-editor in a center tab.',
+    icon: Network,
+    verbKeywords: ['rubrics', 'rubric', 'mind map', 'criteria', 'orch rubrics'],
+    isAvailable: workspaceActionAvailability,
+    run: async (ctx) => {
+      openOrchCenterViewTab('rubrics', { targetGroupId: ctx.activeGroupId ?? undefined })
+      return { status: 'ok' }
+    }
+  },
+  {
+    id: 'orch-open-mirror',
+    kind: 'action',
+    title: 'Open Mirror Comparison',
+    description: 'Open the Orch Mirror single-round candidate matrix in a center tab.',
+    icon: Columns2,
+    verbKeywords: ['mirror', 'compare', 'candidates', 'worktree mirror', 'orch mirror'],
+    isAvailable: workspaceActionAvailability,
+    run: async (ctx) => {
+      openOrchCenterViewTab('mirror', { targetGroupId: ctx.activeGroupId ?? undefined })
+      return { status: 'ok' }
+    }
+  },
+  {
+    id: 'orch-open-message-log',
+    kind: 'action',
+    title: 'Open Message Log',
+    description: 'Open the Orch global agent Message Log in a center tab.',
+    icon: ScrollText,
+    verbKeywords: ['message log', 'audit log', 'messages', 'orch log'],
+    isAvailable: workspaceActionAvailability,
+    run: async (ctx) => {
+      openOrchCenterViewTab('log', { targetGroupId: ctx.activeGroupId ?? undefined })
+      return { status: 'ok' }
+    }
+  },
+  {
+    id: 'orch-open-inspector',
+    kind: 'action',
+    title: 'Open Orch Inspector',
+    description: 'Open the Right Sidebar Orch Inspector for run controls, progress, and milestones.',
+    icon: SlidersHorizontal,
+    verbKeywords: ['inspector', 'orch inspector', 'milestones', 'progress', 'discussion'],
+    isAvailable: () => ({ available: true }),
+    run: async () => {
+      openOrchInspectorSidebar()
       return { status: 'ok' }
     }
   },

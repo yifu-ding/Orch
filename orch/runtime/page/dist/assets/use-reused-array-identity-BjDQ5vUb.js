@@ -1,1 +1,0 @@
-import{o as e}from"./rolldown-runtime-CRPlNszT.js";import{EWt as t}from"./index-GVRCK9Qs.js";import{n}from"./worktree-agent-row-selectors-CLuX-9-y.js";var r=e(t(),1);function i(e){let t=r.useRef(e),i=function(e,t){return e===t?e:n(e,t)}(t.current,e);return r.useEffect(()=>{t.current=i},[i]),i}export{i as t};

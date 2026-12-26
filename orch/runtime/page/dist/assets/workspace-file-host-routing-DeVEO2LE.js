@@ -1,1 +1,0 @@
-import{Hl as e,cn as t,ki as n,ln as r,tS as i}from"./index-GVRCK9Qs.js";function a(r,i,a){return{target:e(n.getState(),r,a),worktreeId:r||null,worktreePath:i,connectionId:t(r||null)??void 0}}function o(e,t,n,i){return{...a(e,t,i),connectionId:r(e||null,n)??void 0}}function s(e){return!e.connectionId&&!i(e)}export{o as n,s as r,a as t};

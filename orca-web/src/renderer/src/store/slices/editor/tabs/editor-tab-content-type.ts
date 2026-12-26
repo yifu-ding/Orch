@@ -22,8 +22,16 @@ export function isEditorTabContentType(
 }
 
 /** Editor tabs with no file behind them: their path is a synthetic id, never a workspace path. */
-export function isVirtualEditorFile(file: Pick<OpenFile, 'mode'>): boolean {
-  return file.mode === 'check-details' || file.mode === 'git-graph' || file.mode === 'pull-request'
+export function isVirtualEditorFile(
+  file: Pick<OpenFile, 'mode'> & { filePath?: string; language?: string }
+): boolean {
+  return (
+    file.mode === 'check-details' ||
+    file.mode === 'git-graph' ||
+    file.mode === 'pull-request' ||
+    file.filePath?.startsWith('orch-view::') === true ||
+    file.language?.startsWith('orch-view-') === true
+  )
 }
 
 export function editorTabContentTypeForMode(mode: OpenFile['mode']): EditorTabContentType {

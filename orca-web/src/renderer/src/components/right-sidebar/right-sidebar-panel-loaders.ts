@@ -62,6 +62,7 @@ export function preloadRightSidebarPanel(
     case 'bot-people':
       void rightSidebarPanelLoaders.botPeople().catch(ignore)
       break
+    case 'orch-inspector':
     case 'bot-automations':
     default:
       break

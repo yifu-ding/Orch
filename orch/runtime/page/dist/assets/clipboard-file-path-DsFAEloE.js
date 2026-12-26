@@ -1,1 +1,0 @@
-import{GTt as e,dmt as t,qM as n}from"./index-GVRCK9Qs.js";import{i as r}from"./local-path-open-guard-CIsGu2sD.js";function i(i,a){return n()!==`win32`||t()||r(a)||!e(i)?i:i.replace(/\//g,`\\`)}export{i as t};

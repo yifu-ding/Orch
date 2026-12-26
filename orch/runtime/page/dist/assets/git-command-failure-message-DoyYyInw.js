@@ -1,2 +1,0 @@
-import{got as e,hot as t}from"./index-GVRCK9Qs.js";var n=/^(?:fatal|error):/i;function r(r){let i=e(r),a;if(!i?.startsWith(`Command failed:`))return i;for(let e of(t(r)??``).split(`
-`).slice(1)){let t=e.trim();if(n.test(t))return t;a||=t}return a||i}export{r as t};

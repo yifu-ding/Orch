@@ -1,1 +1,0 @@
-import{$w as e,ki as t}from"./index-GVRCK9Qs.js";var n=()=>t(r);function r(t){return e(t)}export{n as t};

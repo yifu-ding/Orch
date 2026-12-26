@@ -12,6 +12,8 @@ export function getRightSidebarTabLabel(
       return t('auto.components.right.sidebar.index.explorer', 'Explorer')
     case 'source-control':
       return t('auto.components.right.sidebar.index.sourceControl', 'Source Control')
+    case 'orch-inspector':
+      return t('orch.rightSidebar.inspector', 'Inspector')
     case 'checks':
       return t('auto.components.right.sidebar.index.checks', 'Checks')
     case 'ports':

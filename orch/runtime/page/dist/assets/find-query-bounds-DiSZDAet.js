@@ -1,1 +1,0 @@
-import{qPt as e}from"./index-GVRCK9Qs.js";var t=2048;function n(n,r=t){return e(n,r)}function r(e){return n(e)?null:e}export{n,r as t};

@@ -136,16 +136,18 @@ export const AppRootSurfaces = memo(function AppRootSurfaces({
         </Suspense>
       ) : null}
       {statusBarVisible && supportsStatusBar ? (
-        <Suspense fallback={<div className="h-6 min-h-[24px] shrink-0 bg-shell-frame" />}>
-          <OverlayBoundary
-            boundaryId="overlay.status-bar"
-            resetKey={activeView}
-            title={t('auto.App.2e8ff36f94', 'The status bar hit an error.')}
-            description={t('auto.App.8a023cea1f', 'Retry the status bar to remount its controls.')}
-          >
-            <StatusBar floatingTerminalOpen={floatingWorkspace.open} />
-          </OverlayBoundary>
-        </Suspense>
+        <div className="hidden md:contents">
+          <Suspense fallback={<div className="h-6 min-h-[24px] shrink-0 bg-shell-frame" />}>
+            <OverlayBoundary
+              boundaryId="overlay.status-bar"
+              resetKey={activeView}
+              title={t('auto.App.2e8ff36f94', 'The status bar hit an error.')}
+              description={t('auto.App.8a023cea1f', 'Retry the status bar to remount its controls.')}
+            >
+              <StatusBar floatingTerminalOpen={floatingWorkspace.open} />
+            </OverlayBoundary>
+          </Suspense>
+        </div>
       ) : null}
       {activeModal === 'new-workspace-composer' ? (
         <ModalBoundary boundaryId="modal.new-workspace-composer" resetKey>

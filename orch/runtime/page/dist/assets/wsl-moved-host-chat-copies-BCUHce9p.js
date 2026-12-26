@@ -1,1 +1,0 @@
-import{AR as e}from"./index-GVRCK9Qs.js";var t=new Set,n=new WeakMap;function r(e){if(!e?.length)return t;let r=n.get(e);return r||(r=new Set(e.flatMap(e=>e.localChatIds??[])),n.set(e,r)),r}function i(t,n){if(n.size===0)return t;let r=t.tabs.filter(e=>e.kind===`agent-session`&&n.has(e.entityId));return r.length>0?e(t,new Set(r.map(e=>e.id))):t}export{r as n,i as t};

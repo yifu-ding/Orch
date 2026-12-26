@@ -1,1 +1,0 @@
-import{$Ht as e}from"./index-GVRCK9Qs.js";function t(t,n=e){return n(`auto.components.task.project.source.combobox.hostCount`,`{{count}} hosts`,{count:t,defaultValue_one:`{{count}} host`})}export{t};

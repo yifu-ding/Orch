@@ -1,1 +1,0 @@
-function e(e,t){window.api.settings.setPerfNoticeOff({id:e,off:t}).catch(e=>{console.error(`Failed to update performance notice preference:`,e)})}export{e as t};

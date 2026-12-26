@@ -1,1 +1,0 @@
-var e=`orca:automations-changed`;function t(t={}){window.dispatchEvent(new CustomEvent(e,{detail:t}))}function n(e){let t=e.detail;return t&&typeof t==`object`?t:{}}export{n,t as r,e as t};

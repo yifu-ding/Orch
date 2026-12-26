@@ -1,1 +1,0 @@
-function e(e){return`repo-${e}-local-commands`}function t(e){return`repo-${e}-icon`}var n=`repo-source-control-ai-card`;function r(e){return`repo-${e}-source-control-ai`}function i(e){return`repo-${e}-source-control-ai-custom-command`}function a(e,t){return`repo-${e}-source-control-ai-${t}`}export{i as a,a as i,t as n,r as o,e as r,n as t};

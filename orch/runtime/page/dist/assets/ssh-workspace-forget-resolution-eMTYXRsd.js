@@ -1,1 +1,0 @@
-import{_Ht as e,xHt as t}from"./index-GVRCK9Qs.js";function n(n){let r=t(n.route?.executionHostId);return r?.kind!==`ssh`||n.route?.runtimeEnvironmentId||e(r.targetId)?{kind:`not-ssh`}:n.sshTargetLabels.has(r.targetId)?{kind:`saved`,targetId:r.targetId}:{kind:`ghost`,targetId:r.targetId}}export{n as t};

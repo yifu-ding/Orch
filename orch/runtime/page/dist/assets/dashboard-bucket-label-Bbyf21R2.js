@@ -1,1 +1,0 @@
-import{$Ht as e}from"./index-GVRCK9Qs.js";function t(t,n=e){switch(t){case`attention`:return n(`dashboardPopout.bucket.attention`,`Needs You`);case`working`:return n(`dashboardPopout.bucket.working`,`Working`);case`done`:return n(`dashboardPopout.bucket.done`,`Done`);case`idle`:return n(`dashboardPopout.bucket.idle`,`Idle`)}}export{t};

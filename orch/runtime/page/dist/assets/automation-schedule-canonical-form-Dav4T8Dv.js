@@ -1,1 +1,0 @@
-function e(e){return e.includes(`=`)?e.replace(/[a-z]+/g,e=>e.toUpperCase()):e}export{e as t};

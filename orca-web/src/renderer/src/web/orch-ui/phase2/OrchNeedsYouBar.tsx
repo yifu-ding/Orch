@@ -1,0 +1,389 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import { AlertTriangle, MessageSquare, SlidersHorizontal, X } from 'lucide-react'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
+import { cn } from '@/lib/class-names'
+import { refreshOrchProjectState, useOrchHubStore } from '../../orch-bridge/orch-hub-store'
+import { sendOrchCommand } from '../../orch-bridge/orch-url'
+
+export type OrchNeedsYouBarProps = {
+  projectId?: string
+  onOpenAgentChat?: (agentId: string) => void
+  onOpenInspector?: () => void
+}
+
+type OpenQuestionGate = {
+  id: string
+  agent: string
+  text: string
+  options: string[]
+  recommended: number | null
+}
+
+const RECOMMENDED_SUFFIX = /\s*\((?:recommended)\)\s*$/i
+
+function parseQuestionOptionLabel(label: string): { shown: string; recommended: boolean } {
+  const shown = label.replace(RECOMMENDED_SUFFIX, '')
+  return shown.length > 0 && shown !== label
+    ? { shown, recommended: true }
+    : { shown: label, recommended: false }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function extractOpenUserQuestions(snap: Record<string, unknown>): OpenQuestionGate[] {
+  if (!isRecord(snap.gates)) return []
+
+  const agentRoles: Record<string, string> = {}
+  if (isRecord(snap.agents)) {
+    for (const [id, raw] of Object.entries(snap.agents)) {
+      if (isRecord(raw) && typeof raw.role === 'string') {
+        agentRoles[id] = raw.role
+      }
+    }
+  }
+  const hasAgentsMap = Object.keys(agentRoles).length > 0
+
+  const result: OpenQuestionGate[] = []
+  for (const [id, raw] of Object.entries(snap.gates)) {
+    if (!isRecord(raw)) continue
+    if (raw.kind !== 'question') continue
+    if (raw.closed) continue
+    if (typeof raw.resolution === 'string' && raw.resolution.trim().length > 0) continue
+    const answerer = typeof raw.answerer === 'string' ? raw.answerer : ''
+    if (answerer === 'manager') continue
+    const agent = typeof raw.agent === 'string' && raw.agent ? raw.agent : 'manager'
+    const isForUser =
+      answerer === 'user' ||
+      agent === 'manager' ||
+      agentRoles[agent] === 'manager' ||
+      !hasAgentsMap
+    if (!isForUser) continue
+
+    const options = Array.isArray(raw.options)
+      ? raw.options.filter((opt): opt is string => typeof opt === 'string')
+      : []
+    const recommended = typeof raw.recommended === 'number' ? raw.recommended : null
+
+    result.push({
+      id: typeof raw.id === 'string' && raw.id ? raw.id : id,
+      agent,
+      text: typeof raw.text === 'string' ? raw.text : '',
+      options,
+      recommended
+    })
+  }
+  return result
+}
+
+function NeedsYouGateCard({
+  gate,
+  projectId,
+  onOpenChat,
+  onAnswered
+}: {
+  gate: OpenQuestionGate
+  projectId: string
+  onOpenChat?: () => void
+  onAnswered?: () => void
+}): React.JSX.Element {
+  const [selectedOption, setSelectedOption] = useState<number | undefined>(undefined)
+  const [freeText, setFreeText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const submitAnswer = useCallback(
+    async (discuss = false) => {
+      if (busy) return
+      const trimmed = freeText.trim()
+      if (!discuss && selectedOption === undefined && !trimmed) return
+      setBusy(true)
+      setError(null)
+      try {
+        await sendOrchCommand(
+          'GateAnswer',
+          {
+            gate_id: gate.id,
+            ...(discuss
+              ? { discuss: true }
+              : {
+                  ...(selectedOption !== undefined ? { option: selectedOption } : {}),
+                  ...(trimmed ? { text: trimmed } : {})
+                })
+          },
+          projectId
+        )
+        await refreshOrchProjectState(projectId)
+        setSelectedOption(undefined)
+        setFreeText('')
+        if (discuss) {
+          onOpenChat?.()
+        } else {
+          onAnswered?.()
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err))
+      } finally {
+        setBusy(false)
+      }
+    },
+    [busy, freeText, selectedOption, gate.id, projectId, onOpenChat, onAnswered]
+  )
+
+  return (
+    <section
+      role="group"
+      aria-label={gate.text || `Question from ${gate.agent}`}
+      data-testid={`orch-needs-you-gate-${gate.id}`}
+      className="overflow-hidden rounded-xl border border-status-warning-border/80 bg-card text-card-foreground shadow-xs"
+    >
+      <div className="space-y-2 p-2.5">
+        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+          <span className="inline-flex items-center gap-1.5 font-medium text-status-warning-text">
+            <span className="size-1.5 rounded-full bg-status-warning" aria-hidden="true" />
+            <span>Question · {gate.agent}</span>
+          </span>
+          {onOpenChat ? (
+            <Button
+              type="button"
+              variant="ghost-muted"
+              size="xs"
+              data-testid={`orch-gate-open-chat-${gate.id}`}
+              onClick={onOpenChat}
+            >
+              <MessageSquare className="size-3" />
+              <span>Chat</span>
+            </Button>
+          ) : null}
+        </div>
+
+        <p className="text-[13px] leading-snug font-semibold text-foreground">{gate.text}</p>
+
+        {gate.options.length > 0 ? (
+          <RadioGroup
+            aria-label={`Choices for ${gate.id}`}
+            value={selectedOption !== undefined ? String(selectedOption) : ''}
+            onValueChange={(value) => {
+              const parsedIdx = Number(value)
+              if (Number.isInteger(parsedIdx)) {
+                setSelectedOption(parsedIdx)
+                setFreeText('')
+              }
+            }}
+            className="gap-1.5"
+          >
+            {gate.options.map((rawLabel, idx) => {
+              const { shown, recommended } = parseQuestionOptionLabel(rawLabel)
+              const isRecommended = recommended || gate.recommended === idx
+              const isSelected = selectedOption === idx
+              const optionId = `orch-gate-${gate.id}-opt-${idx}`
+              return (
+                <label
+                  key={optionId}
+                  htmlFor={optionId}
+                  data-testid={`orch-gate-option-${gate.id}-${idx}`}
+                  className={cn(
+                    'flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition-colors',
+                    isSelected
+                      ? 'border-foreground/40 bg-accent/80 text-foreground'
+                      : 'border-border bg-background/70 text-foreground hover:bg-accent/40'
+                  )}
+                >
+                  <RadioGroupItem id={optionId} value={String(idx)} />
+                  <span className="min-w-0 flex-1 leading-snug">{shown}</span>
+                  {isRecommended ? (
+                    <Badge variant="success" className="shrink-0 px-1.5 py-0 text-[10px]">
+                      Recommended
+                    </Badge>
+                  ) : null}
+                </label>
+              )
+            })}
+          </RadioGroup>
+        ) : null}
+
+        <Input
+          density="compact"
+          aria-label="Free text answer"
+          data-testid={`orch-gate-input-${gate.id}`}
+          placeholder="Or type your answer…"
+          value={freeText}
+          disabled={busy}
+          onChange={(e) => {
+            setFreeText(e.target.value)
+            if (e.target.value.length > 0) {
+              setSelectedOption(undefined)
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && freeText.trim() && !busy) {
+              e.preventDefault()
+              void submitAnswer(false)
+            }
+          }}
+        />
+
+        {error ? (
+          <div
+            role="alert"
+            className="rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1 text-[11px] text-destructive"
+          >
+            {error}
+          </div>
+        ) : null}
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/30 px-2.5 py-1.5">
+        <Button
+          type="button"
+          variant="ghost"
+          size="toolbar"
+          data-testid={`orch-gate-discuss-${gate.id}`}
+          disabled={busy}
+          onClick={() => void submitAnswer(true)}
+        >
+          Discuss
+        </Button>
+        <Button
+          type="button"
+          variant="default"
+          size="toolbar"
+          data-testid={`orch-gate-submit-${gate.id}`}
+          disabled={busy || (selectedOption === undefined && !freeText.trim())}
+          onClick={() => void submitAnswer(false)}
+        >
+          Answer
+        </Button>
+      </div>
+    </section>
+  )
+}
+
+export function OrchNeedsYouBar({
+  projectId,
+  onOpenAgentChat,
+  onOpenInspector
+}: OrchNeedsYouBarProps): React.JSX.Element | null {
+  const { activeProjectId, stateSnapshotsByProject } = useOrchHubStore()
+  const pid = projectId ?? activeProjectId
+  const snap = (pid ? stateSnapshotsByProject[pid] : undefined) ?? {}
+
+  const [open, setOpen] = useState(false)
+
+  useEffect(() => {
+    if (pid && !stateSnapshotsByProject[pid]) {
+      void refreshOrchProjectState(pid)
+    }
+  }, [pid, stateSnapshotsByProject])
+
+  const openGates = useMemo(
+    () => extractOpenUserQuestions(snap as Record<string, unknown>),
+    [snap]
+  )
+
+  if (openGates.length === 0) {
+    return null
+  }
+
+  const firstGate = openGates[0]!
+
+  return (
+    <div
+      role="region"
+      aria-label="Needs your input"
+      data-testid="orch-needs-you-bar"
+      className="flex shrink-0 items-center justify-between gap-2 border-b border-status-warning-border bg-status-warning-background px-3 py-1.5 text-xs text-status-warning-text"
+    >
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        <AlertTriangle className="size-3.5 shrink-0 text-status-warning-text" aria-hidden="true" />
+        <Badge
+          variant="warning"
+          className="shrink-0 px-1.5 py-0 text-[11px] font-semibold tabular-nums"
+        >
+          Needs you · {openGates.length}
+        </Badge>
+        <span className="min-w-0 truncate text-xs font-medium text-foreground/90">
+          {firstGate.text}
+        </span>
+      </div>
+
+      <div className="flex shrink-0 items-center gap-1.5">
+        {onOpenInspector ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            data-testid="orch-needs-you-open-inspector"
+            className="text-status-warning-text hover:bg-status-warning/15"
+            onClick={onOpenInspector}
+          >
+            <SlidersHorizontal className="size-3" />
+            <span className="hidden sm:inline">Inspector</span>
+          </Button>
+        ) : null}
+
+        <Popover open={open} onOpenChange={setOpen}>
+          <PopoverTrigger asChild>
+            <Button
+              type="button"
+              variant="warning-chip"
+              size="xs"
+              data-testid="orch-needs-you-trigger"
+              aria-label={`Needs you (${openGates.length})`}
+            >
+              <span>Answer</span>
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent
+            tone="panel"
+            align="end"
+            sideOffset={8}
+            collisionPadding={12}
+            className="scrollbar-sleek max-h-[75vh] w-[min(420px,92vw)] space-y-2.5 overflow-y-auto p-3"
+          >
+            <div className="flex items-center justify-between gap-2 px-0.5">
+              <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                Needs your input ({openGates.length})
+              </span>
+              <Button
+                type="button"
+                variant="ghost-muted"
+                size="icon-xs"
+                aria-label="Close questions popover"
+                onClick={() => setOpen(false)}
+              >
+                <X className="size-3.5" />
+              </Button>
+            </div>
+
+            {openGates.map((gate) => (
+              <NeedsYouGateCard
+                key={gate.id}
+                gate={gate}
+                projectId={pid}
+                onOpenChat={
+                  onOpenAgentChat
+                    ? () => {
+                        setOpen(false)
+                        onOpenAgentChat(gate.agent)
+                      }
+                    : undefined
+                }
+                onAnswered={() => {
+                  if (openGates.length <= 1) {
+                    setOpen(false)
+                  }
+                }}
+              />
+            ))}
+          </PopoverContent>
+        </Popover>
+      </div>
+    </div>
+  )
+}

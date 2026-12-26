@@ -1,1 +1,0 @@
-function e(e){return function(e){let t=e[0];return e.length>=2&&(t===`'`||t===`"`)&&e.at(-1)===t?e.slice(1,-1):e}(e.trim()).trim().toLowerCase().normalize(`NFC`)}export{e as t};

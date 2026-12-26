@@ -1,1 +1,0 @@
-function e(e){return e?.terminalLinkClickBehavior===`open`?`open`:e?.terminalLinkClickBehavior===`none`||e?.terminalLinkActionPopoverEnabled===!1?`none`:`actions`}export{e as t};

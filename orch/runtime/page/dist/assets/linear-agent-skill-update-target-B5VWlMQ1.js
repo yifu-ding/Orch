@@ -1,1 +1,0 @@
-import{Gs as e,Ws as t,lc as n,sc as r}from"./App-BsBmpCA4.js";function i(i,a){let o=e(i,n,{sourceKinds:t}),s=e(i,r,{sourceKinds:t});return{skillName:!a||o||!s?n:r}}export{i as t};

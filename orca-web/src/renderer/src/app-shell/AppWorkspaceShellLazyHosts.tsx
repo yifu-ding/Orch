@@ -129,9 +129,14 @@ export function RightSidebarLoadingFallback({
   const leftColumnWidth =
     layout.appRailWidth + (layout.showSidebar && layout.sidebarOpen ? layout.sidebarWidth : 0)
   const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : null
+  const isMobileViewport = typeof viewportWidth === 'number' && viewportWidth <= 768
   const reservedWidth = activityBarWidth + leftColumnWidth
-  const maxWidth = computeMaxRightSidebarPanelWidth(viewportWidth, reservedWidth)
-  const panelWidth = clampRightSidebarPanelWidth(savedWidth, viewportWidth, reservedWidth)
+  const maxWidth = isMobileViewport
+    ? Math.max(RIGHT_SIDEBAR_MIN_WIDTH, viewportWidth - activityBarWidth)
+    : computeMaxRightSidebarPanelWidth(viewportWidth, reservedWidth)
+  const panelWidth = isMobileViewport
+    ? maxWidth
+    : clampRightSidebarPanelWidth(savedWidth, viewportWidth, reservedWidth)
   const resizeHandleRef = useRef<HTMLDivElement | null>(null)
   const announceDraftWidth = useWidthReadout(resizeHandleRef)
   const { containerRef, isResizing, onResizeStart } = useSidebarResize<HTMLDivElement>({

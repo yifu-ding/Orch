@@ -1,1 +1,0 @@
-function e(e){return`'${e.replace(/'/g,`'\\''`)}'`}function t(t){return function(e){return/^[a-zA-Z0-9_./@:-]+$/.test(e)}(t)?t:e(t)}function n(t){return/^[A-Za-z0-9_./:-]+$/.test(t)?t:e(t)}function r(e){return`'${e.replaceAll(`'`,`'"'"'`)}'`}function i(e){return`"${e.replace(/"/g,`""`)}"`}export{n as a,t as i,e as n,r,i as t};
