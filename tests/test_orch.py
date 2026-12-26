@@ -295,8 +295,8 @@ class TestProjectFolder(unittest.TestCase):
         self.assertEqual([(a.name, a.role) for a in mon.agents], [("manager", "manager"), ("critic", "verifier"), ("worker", "worker"),
                                                                 ("auditor", "auditor"), ("monitor", "monitor")])
         mo = mon.agent("monitor")  # B5: a small read-only watcher; reports only to the critic
-        self.assertEqual((mo.backend, mo.backend_options["model"]), ("opencode", "alibaba-token-plan-cn/qwen3.8-flash"))
-        self.assertEqual([f["backend_options"]["model"] for f in mo.fallback], ["zenmux/deepseek/deepseek-v4.1-flash"])
+        self.assertEqual((mo.backend, mo.backend_options["model"]), ("qwen", "qwen3.8-flash"))
+        self.assertEqual([f["backend_options"]["model"] for f in mo.fallback], ["deepseek-v4.1-flash-1214"])
         self.assertIn("Edit", mo.backend_options["disallowed_tools"])
         self.assertIn("You check for me how a worker's run is going", mo.current_system_prompt())
         self.assertNotRegex(mo.current_system_prompt().lower().replace("`.orch/`", ""), r"manager|orch\b")
