@@ -58,7 +58,8 @@ class TestPageFiles(unittest.TestCase):
     NO_CONTROL = {"SendToCritic", "StopOrch"}
 
     def test_UI_3_every_user_command_has_a_control(self):
-        js = read("app.js") + read("logic.js")
+        dist_js = "\n".join(p.read_text(encoding="utf-8") for p in sorted((PAGE / "dist" / "assets").glob("*.js")))
+        js = read("app.js") + read("logic.js") + "\n" + dist_js
         for name in user_commands():
             if name in self.CLI_ONLY or name in self.NO_CONTROL:
                 continue

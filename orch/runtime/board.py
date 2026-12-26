@@ -1,16 +1,24 @@
-"""The dashboard server (UI-1 to UI-6): it reads snapshots, sends the user's commands and serves the page.
+"""The dashboard server (UI-1 to UI-6 and Orch v2 HTTP + multiplexed WebSocket API).
 
-It decides nothing. The API is the one at the end of contracts.py. Standard library only.
+Runs HTTP, static compiled React/Vite assets (`orch/runtime/page/dist/`), legacy API routes,
+v2 REST endpoints, multiplexed conversation/status WebSocket (`/api/ws`), and workspace shell
+PTY WebSocket (`/api/ws/terminal`) on the exact same port using `aiohttp.web` (zero hand-rolled
+WebSocket framing).
 
     board = Board(runtime, run_dir, words=lambda ref: ..., runs_root=...)
     server, url = serve(board, host="127.0.0.1", port=8765)
 
-Safety: a non-loopback bind is the user's choice (as before: no password); only files of the page folder and a few
-known files of the run folder are ever read; nothing that holds an environment or a key is put into a reply; a
-request is small, a client that is slow or gone only ends its own thread.
+Safety:
+- Host and Origin header validation (`_host_ok`, plus optional VS Code proxy host on loopback bind).
+- Strict path-traversal, symlink-escape, and secret-file (`.env*`, keys, `.orch/settings.yaml`,
+  `.orch/agents/*`, `.git/*`) guards on all static and workspace file endpoints.
+- `.html` previews on `/api/file-raw` are served with `Content-Security-Policy: sandbox allow-scripts`
+  and `X-Content-Type-Options: nosniff`.
 """
 from __future__ import annotations
 
+import asyncio
+from contextlib import nullcontext
 import hashlib
 import ipaddress
 import json
@@ -18,35 +26,86 @@ import mimetypes
 import os
 import re
 import socket
+import subprocess
+import tempfile
 import threading
 import time
 from collections import deque
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
-from urllib.parse import parse_qs, urlparse
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
+from aiohttp import WSMsgType, web
+
+from .. import boards as B
 from ..boards import digest as text_digest
 from ..recorder import read_json
-from .contracts import (CONTRACT_VERSION, AgentStatus, Agent, CriticTell, Lifecycle, Message, MessageStatus, Role, RunInfo, SideChat,
-                        Snapshot, TextRef, UserCommand, from_dict, public_state, redact, reply_json, to_dict)
+from . import model_picker, skills as rt_skills
+from .contracts import (
+    CONTRACT_VERSION,
+    ORCH,
+    USER,
+    Agent,
+    AgentStatus,
+    Chat,
+    CriticTell,
+    EngineEvent,
+    GateKind,
+    Lifecycle,
+    Message,
+    MessageStatus,
+    ModelInfo,
+    Role,
+    RunInfo,
+    Send,
+    SideChat,
+    Snapshot,
+    StreamKind,
+    TextRef,
+    UserCommand,
+    from_dict,
+    new_id,
+    public_state,
+    redact,
+    to_dict,
+)
 from .golden import read_board
 from .milestones import read_checklist
+from .pty_host import PtyClosedError, PtyError, PtyHost
 from .store import read_reply, read_turns
 
 PAGE_DIR = Path(__file__).with_name("page")
-MAX_BODY = 1 << 20  # a command may carry a whole golden board or notes file
-MAX_FILE = 4 << 20  # largest file read for a reply
-MAX_SSE = 16  # open event streams
-SSE_MAX_AGE = 120.0  # the page reconnects; abandoned connections do not pile up
-STATE_TTL = 0.25  # seconds a state is reused between requests
-TICK = 0.4  # seconds between two looks at the state and the live files
+PAGE_DIST_DIR = PAGE_DIR / "dist"
+MAX_BODY = 1 << 20  # 1 MiB for /api/command
+MAX_FILE = 4 << 20  # 4 MiB for text/edit file reads and saves
+MAX_RAW_FILE = 16 << 20  # 16 MiB for binary/image/blob raw reads
+MAX_SSE = 16  # open legacy SSE event streams
+SSE_MAX_AGE = 120.0  # seconds before SSE sends `bye`
+STATE_TTL = 0.25  # seconds a state snapshot is reused between requests
+TICK = 0.4  # seconds between legacy SSE polls
+WS_TICK = 0.15  # seconds between WebSocket background status/stream polls
 LIVE_PAGE = 500  # most lines one /api/live answer holds
 MESSAGE_PAGE = 100
+
+SNAPSHOT_MAX_ITEMS = 75
+SNAPSHOT_MAX_BYTES = 1 << 20  # 1 MiB JSON
+BEFORE_MAX_ITEMS = 200
+BEFORE_MAX_BYTES = 2 << 20  # 2 MiB JSON
+DESKTOP_OUTPUT_HEAD_BYTES = 16 * 1024
+MOBILE_OUTPUT_HEAD_BYTES = 4 * 1024
+MAX_WS_MESSAGE_BYTES = 4 << 20
+FILES_WALK_LIMIT = 2000
+FILES_RESULT_LIMIT = 200
+
 _NAME = re.compile(r"^[\w][\w.-]{0,63}$")
+_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_NODE_ID_VALID = re.compile(r"^[\w.-]+$")
 _LOOPBACK = ("localhost", "127.0.0.1", "::1")
+_STREAM_KINDS = {k.value for k in StreamKind}
+
 _FLOW = {  # old runs: purpose -> (from role, to role) of the turn's output
     "plan": ("manager", "user"), "kickoff": ("manager", "critic"), "restart": ("manager", "critic"),
     "answer": ("manager", "critic"), "review": ("manager", "user"), "feedback": ("manager", "critic"),
@@ -55,6 +114,24 @@ _FLOW = {  # old runs: purpose -> (from role, to role) of the turn's output
     "par_assign": ("critic", "worker"), "par_review": ("critic", "worker"), "checkin": ("critic", "manager"),
     "ack": ("manager", "user"), "pause": ("manager", "user"),
 }
+
+_SECRET_BASENAMES = {
+    ".env", ".npmrc", ".netrc", ".pypirc", ".git-credentials",
+    "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
+    "credentials.json", "secrets.yaml", "secrets.yml", "secrets.json",
+}
+_SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".jks", ".keystore")
+_BLOCKED_DIRS = {".git", ".ssh", ".aws", ".gnupg"}
+_SKIP_WALK_DIRS = {".git", ".orch", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache"}
+
+_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico"}
+_HTML_EXTS = {".html", ".htm", ".xhtml"}
+_MD_EXTS = {".md", ".markdown"}
+_CSV_EXTS = {".csv", ".tsv"}
+_DIFF_EXTS = {".diff", ".patch"}
+
+
+# ------------------------------------------------------------------------------------------------------- helpers
 
 
 def _read(path: Path) -> str:
@@ -100,6 +177,168 @@ def _role(v: Any) -> Role:
         return Role(str(v or "worker"))
     except ValueError:
         return Role.WORKER
+
+
+def _is_secret_path(rel_parts: Sequence[str]) -> bool:
+    for part in rel_parts:
+        low = part.lower()
+        if low in _BLOCKED_DIRS:
+            return True
+    if not rel_parts:
+        return False
+    name = rel_parts[-1].lower()
+    if name in _SECRET_BASENAMES or name.startswith(".env."):
+        return True
+    if name.endswith(_SECRET_SUFFIXES):
+        return True
+    return False
+
+
+def _is_inside(child: Path, parent: Path) -> bool:
+    try:
+        rel = child.relative_to(parent)
+    except ValueError:
+        return False
+    return rel != Path(".") and ".." not in rel.parts
+
+
+def _file_kind(path: Path, raw: Optional[bytes] = None) -> str:
+    ext = path.suffix.lower()
+    if ext in _MD_EXTS:
+        return "markdown"
+    if ext in _HTML_EXTS:
+        return "html"
+    if ext in _IMAGE_EXTS:
+        return "image"
+    if ext in _CSV_EXTS:
+        return "csv"
+    if ext in _DIFF_EXTS:
+        return "diff"
+    if raw is not None:
+        sample = raw[:8192]
+        if b"\x00" in sample:
+            return "binary"
+        try:
+            sample.decode("utf-8")
+        except UnicodeDecodeError:
+            return "binary"
+    return "text"
+
+
+def _utf8_truncate_bytes(text: str, max_bytes: int) -> str:
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return text
+    return raw[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def _apply_viewport_limits(event: Dict[str, Any], *, mobile: bool = False) -> Dict[str, Any]:
+    """Enforce 16 KiB desktop / 4 KiB mobile inline `output_head` truncation while preserving `blob_sha256`."""
+    head = event.get("output_head")
+    if not isinstance(head, str) or not head:
+        return event
+    limit = MOBILE_OUTPUT_HEAD_BYTES if mobile else DESKTOP_OUTPUT_HEAD_BYTES
+    raw = head.encode("utf-8")
+    if len(raw) <= limit:
+        return event
+    out = dict(event)
+    out["output_head"] = raw[:limit].decode("utf-8", errors="ignore")
+    # Preserve blob_sha256 untouched so "Show full output" can hydrate from /api/blob/<sha256>.
+    return out
+
+
+def _fit_json_budget(events: List[Dict[str, Any]], max_items: int, max_bytes: int) -> Tuple[List[Dict[str, Any]], bool]:
+    """Take up to `max_items` newest events fitting within `max_bytes` of serialized JSON."""
+    if not events:
+        return [], False
+    window = events[-max_items:] if len(events) > max_items else events
+    kept_rev: List[Dict[str, Any]] = []
+    used = 2  # []
+    for ev in reversed(window):
+        size = len(json.dumps(ev, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) + (1 if kept_rev else 0)
+        if kept_rev and used + size > max_bytes:
+            break
+        kept_rev.append(ev)
+        used += size
+    kept_rev.reverse()
+    has_older = len(kept_rev) < len(events)
+    return kept_rev, has_older
+
+
+def _split_reminders(text: str) -> Tuple[str, List[str]]:
+    """Decompose trailing `<system-reminder>` blocks from raw turn input text."""
+    reminders: List[str] = []
+    body = text or ""
+    marker = "\n\n<system-reminder>\n"
+    while marker in body and body.rstrip().endswith("</system-reminder>"):
+        head, tail = body.rsplit(marker, 1)
+        inner = tail.rstrip()
+        if inner.endswith("</system-reminder>"):
+            inner = inner[:-len("</system-reminder>")].strip("\n")
+        if inner:
+            reminders.insert(0, redact(inner))
+        body = head
+    return body, reminders
+
+
+def _rubric_nodes_to_markdown(nodes: Dict[str, Any], previous_ids: Set[str]) -> str:
+    """Serialize Rubrics.tsx's flat `nodes` map into nested Markdown preserving `<!-- id:<node_id> -->` markers
+    for existing nodes so `boards.parse_rubric` retains stable IDs while assigning fresh IDs to new nodes."""
+    if not isinstance(nodes, dict):
+        raise ValueError("nodes must be an object mapping node_id to criterion")
+    if not nodes:
+        return ""
+    norm: Dict[str, Dict[str, Any]] = {}
+    for key, val in nodes.items():
+        if not isinstance(val, dict):
+            raise ValueError(f"Invalid rubric node {key!r}")
+        nid = str(val.get("id") or key)
+        if not nid:
+            raise ValueError("Rubric node id must not be empty")
+        text = " ".join(str(val.get("text") or "").splitlines()).strip()
+        if not text:
+            raise ValueError(f"Criterion {nid!r} text must not be empty")
+        parent = str(val.get("parent") or "")
+        try:
+            order = int(val.get("order") or 0)
+        except (TypeError, ValueError):
+            order = 0
+        norm[nid] = {"id": nid, "text": text, "parent": parent, "order": order}
+
+    children: Dict[str, List[str]] = {}
+    for nid, node in norm.items():
+        parent = node["parent"]
+        if parent not in norm or parent == nid:
+            parent = ""
+        children.setdefault(parent, []).append(nid)
+    for sibs in children.values():
+        sibs.sort(key=lambda k: (norm[k]["order"], k))
+
+    lines: List[str] = []
+    visited: Set[str] = set()
+    # Iterative DFS to handle arbitrary depth without Python recursion limits.
+    stack: List[Tuple[str, int]] = [(nid, 0) for nid in reversed(children.get("", []))]
+    while stack:
+        nid, depth = stack.pop()
+        if nid in visited:
+            continue
+        visited.add(nid)
+        node = norm[nid]
+        marker = f" <!-- id:{nid} -->" if (nid in previous_ids and _NODE_ID_VALID.fullmatch(nid)) else ""
+        lines.append(f"{'  ' * depth}- {node['text']}{marker}")
+        for child_id in reversed(children.get(nid, [])):
+            if child_id not in visited:
+                stack.append((child_id, depth + 1))
+
+    # Any nodes stuck in an accidental cycle are attached at root so nothing is silently lost.
+    for nid in sorted(norm, key=lambda k: (norm[k]["order"], k)):
+        if nid not in visited:
+            node = norm[nid]
+            marker = f" <!-- id:{nid} -->" if (nid in previous_ids and _NODE_ID_VALID.fullmatch(nid)) else ""
+            lines.append(f"- {node['text']}{marker}")
+            visited.add(nid)
+
+    return "\n".join(lines)
 
 
 def _live_lines(path: Path, start: int) -> Tuple[List[Dict[str, Any]], int, bool]:
@@ -187,24 +426,185 @@ def _orch_note(m: Message) -> bool:
     key = str(m.text.key) if m.text else ""
     return m.sender == "orch" and (key.startswith(("note_", "rem_")) or key in {
         "silence_check", "gate_answers", "direct_message_notice", "checklist_unreadable",
-        "job_wakeup", "job_lost", "job_no_progress", "monitor_check", "monitor_report", "fixer_check", "assignment_summary",
-        "nobody_watches", "review_rubric_missing",
+        "job_wakeup", "job_lost", "job_no_progress", "monitor_check", "monitor_report", "fixer_check",
+        "assignment_summary", "nobody_watches", "review_rubric_missing",
     })
+
+
+def _live_item(line: str) -> Optional[Dict[str, Any]]:
+    try:
+        d = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(d, dict) or d.get("k") not in ("text", "tool"):
+        return None
+    item = {"at": d.get("at", 0), "k": d["k"], "s": str(d.get("s", ""))}
+    for key in ("turn", "tool_id", "call", "block_id"):
+        if isinstance(d.get(key), str):
+            item[key] = d[key]
+    return item
+
+
+def _v2_stream_item(line: str, default_agent: str = "") -> Optional[Dict[str, Any]]:
+    try:
+        d = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(d, dict):
+        return None
+    kind = d.get("kind")
+    cursor = d.get("cursor")
+    if kind not in _STREAM_KINDS or not isinstance(cursor, dict):
+        return None
+    try:
+        epoch = int(cursor.get("epoch", 0))
+        seq = int(cursor.get("seq", 0))
+    except (TypeError, ValueError):
+        return None
+    if seq <= 0:
+        return None
+    d["cursor"] = {"epoch": epoch, "seq": seq}
+    if not d.get("agent") and default_agent:
+        d["agent"] = default_agent
+    return d
+
+
+def _old_snapshot(rd: Path, st: Dict[str, Any]) -> Snapshot:
+    """An old run (rounds/r*/t*.json) as a snapshot: its agents closed, one message per turn output (UI-6)."""
+    agents: Dict[str, Agent] = {}
+    messages: Dict[str, Message] = {}
+    turns = [t for t in (read_json(p) for p in sorted(rd.glob("rounds/r*/t*.json"))) if isinstance(t, dict)]
+    turns = sorted((t for t in turns if t.get("agent") and t.get("turn_id")),
+                   key=lambda t: _epoch(t.get("started_at")))  # by time, not by file name
+    for t in turns:
+        aid, role = str(t["agent"]), _role(t.get("role"))
+        a = agents.setdefault(aid, Agent(aid, role=role, display=aid, lifecycle=Lifecycle.CLOSED,
+                                         status=AgentStatus.CLOSED))
+        a.actual_model = str((t.get("meta") or {}).get("model") or a.actual_model)
+        src, dst = _FLOW.get(str(t.get("purpose")), (role.value, "user"))
+        messages[t["turn_id"]] = Message(
+            t["turn_id"], sender=aid, recipient=dst if src == role.value else src, body=str(t.get("output") or ""),
+            needs_answer=False, turn=t["turn_id"], created=_epoch(t.get("ended_at")) or _epoch(t.get("started_at")),
+            seq=0, status=MessageStatus.ANSWERED)
+    for c in _chat_rows(rd):  # the board chat, merged in by id
+        cid, peer = str(c.get("id") or ""), str(c.get("who") or c.get("with") or "")
+        if not cid or c.get("status") == "running" or c.get("role") not in ("human", "agent", "manager"):
+            continue
+        sender, recipient = ("user", peer) if c.get("role") == "human" else (peer, "user")
+        messages[cid] = Message(cid, sender=sender, recipient=recipient, body=str(c.get("text") or ""),
+                                needs_answer=False, turn="", created=_epoch(c.get("ts")), seq=0,
+                                status=MessageStatus.ANSWERED)
+    ordered = sorted(messages.values(), key=lambda m: m.created)  # the sort is stable: ties keep their order
+    messages = {m.id: replace(m, seq=i) for i, m in enumerate(ordered, 1)}
+    run = RunInfo(id=str(st.get("run_id") or rd.name), project=str(st.get("monitor") or ""),
+                  goal=str(st.get("goal") or ""), started=_epoch(st.get("started_at")))
+    return Snapshot(now=_epoch(st.get("updated_at")), run=run, agents=agents, messages=messages, finished=True)
+
+
+# ------------------------------------------------------------------------------------------------------- Board
 
 
 class Board:
     """What the server shows. `runtime`: the engine (state, submit; optionally message(id) for one full message).
     `words`: renders a TextRef. `runs_root`: folder of <project>/<run>/ folders (old runs, UI-6)."""
 
-    def __init__(self, runtime: Any, run_dir: Path, words: Optional[Callable[[TextRef], str]] = None,
-                 runs_root: Optional[Path] = None):
-        self.runtime, self.run_dir, self.words, self.runs_root = runtime, Path(run_dir), words, runs_root
+    def __init__(
+        self,
+        runtime: Any,
+        run_dir: Path,
+        words: Optional[Callable[[TextRef], str]] = None,
+        runs_root: Optional[Path] = None,
+        *,
+        home_dir: Optional[Path] = None,
+    ):
+        self.runtime = runtime
+        self.run_dir = Path(run_dir)
+        self.words = words
+        self.runs_root = runs_root
+        self.home_dir = Path(home_dir).expanduser().resolve() if home_dir else Path.home().resolve()
         self._lock = threading.Lock()
+        self._file_lock = threading.Lock()
         self._at, self._state, self._hash, self.rev = -1e9, None, "", 0
-        self._compact_cache = {}
-        self._side_views = {}
+        self._compact_cache: Dict[str, Any] = {}
+        self._side_views: Dict[str, Any] = {}
         self._finished_turns: Dict[str, Dict[str, Any]] = {}
         self.streams = threading.BoundedSemaphore(MAX_SSE)
+        self._pty_host: Optional[PtyHost] = None
+        self._wake_callbacks: List[Callable[[], None]] = []
+
+    def close(self) -> None:
+        """Close any workspace PTY sessions owned by this Board."""
+        with self._lock:
+            host = self._pty_host
+            self._pty_host = None
+        if host is not None:
+            host.close_all()
+
+    def register_wake(self, fn: Callable[[], None]) -> None:
+        with self._lock:
+            self._wake_callbacks.append(fn)
+
+    def unregister_wake(self, fn: Callable[[], None]) -> None:
+        with self._lock:
+            self._wake_callbacks = [cb for cb in self._wake_callbacks if cb is not fn]
+
+    def invalidate_state(self) -> None:
+        with self._lock:
+            self._at = -1e9
+            if self._compact_cache:
+                self._compact_cache["until"] = -1e9
+            callbacks = list(self._wake_callbacks)
+        for cb in callbacks:
+            try:
+                cb()
+            except Exception:
+                pass
+
+    def _runtime_lock(self):
+        return getattr(self.runtime, "_lock", None) or nullcontext()
+
+    def _store(self) -> Any:
+        st = getattr(self.runtime, "store", None)
+        if st is not None:
+            return st
+        return getattr(self.runtime, "_store", None)
+
+    def _workspace_dir(self) -> Optional[Path]:
+        st = self.dashboard_state()
+        ws = str((st.get("run") or {}).get("workspace") or "").strip()
+        return Path(ws).expanduser().resolve() if ws else None
+
+    def _settings_dict(self) -> Dict[str, Any]:
+        s = getattr(self.runtime, "settings", None)
+        if isinstance(s, dict):
+            return s
+        ws = self._workspace_dir()
+        if ws is not None:
+            cfg = ws / ".orch" / "settings.yaml"
+            if cfg.is_file():
+                try:
+                    import yaml
+                    loaded = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        return loaded
+                except Exception:
+                    pass
+        return {}
+
+    def get_pty_host(self) -> PtyHost:
+        with self._lock:
+            if self._pty_host is not None:
+                return self._pty_host
+        ws: Optional[Path] = None
+        try:
+            ws = self._workspace_dir()
+        except Exception:
+            ws = None
+        default_cwd = ws if (ws and ws.is_dir()) else self.run_dir
+        with self._lock:
+            if self._pty_host is None:
+                self._pty_host = PtyHost(default_cwd=default_cwd)
+            return self._pty_host
 
     # -- state
     def state(self) -> Dict[str, Any]:
@@ -267,6 +667,7 @@ class Board:
         except Exception:
             return ""
 
+    # -- commands
     def command(self, body: Any) -> Tuple[int, Dict[str, Any]]:
         try:
             cmd = from_dict(UserCommand, body)
@@ -280,9 +681,1010 @@ class Board:
             return 500, {"ok": False, "error": "the command failed"}
         if reply.get("text") and not reply.get("shown"):
             reply["shown"] = self._say(reply["text"])
+        if isinstance(cmd, Chat) and reply.get("ok"):
+            data = dict(reply.get("data") or {})
+            mid = data.get("message_id")
+            if mid and ("delivery_target" not in data or "receipt" not in data):
+                try:
+                    msg = self.runtime.message(mid)
+                except Exception:
+                    msg = None
+                if msg is not None:
+                    dt = getattr(msg, "delivery_target", "")
+                    rc = getattr(msg, "receipt", "")
+                    if dt:
+                        data.setdefault("delivery_target", dt)
+                    if rc:
+                        data.setdefault("receipt", rc)
+            if cmd.delivery and "delivery_target" not in data:
+                data["delivery_target"] = cmd.delivery
+            reply["data"] = data
+        self.invalidate_state()
         return 200, reply
 
-    # -- messages
+    # -- v2 blobs
+    def blob(self, sha256: str) -> Optional[bytes]:
+        if not _SHA256_RE.fullmatch(sha256 or ""):
+            return None
+        digest = sha256.lower()
+        root = self.run_dir.resolve()
+        candidates = (
+            self.run_dir / "blobs" / digest,
+            self.run_dir / "rounds" / "blobs" / f"{digest}.txt",
+            self.run_dir / "rounds" / "blobs" / digest,
+        )
+        for cand in candidates:
+            if not cand.exists() or cand.is_symlink():
+                continue
+            resolved = cand.resolve()
+            if not _is_inside(resolved, root) or not resolved.is_file():
+                continue
+            try:
+                if resolved.stat().st_size > MAX_RAW_FILE:
+                    return None
+                return resolved.read_bytes()
+            except OSError:
+                return None
+        return None
+
+    # -- v2 models
+    def models_catalog(self, agent_id: str = "") -> Dict[str, Any]:
+        st = self.dashboard_state()
+        settings = self._settings_dict()
+        listed: Dict[str, List[ModelInfo]] = {}
+        raw_catalog = st.get("catalog") or []
+        for entry in raw_catalog:
+            if not isinstance(entry, dict):
+                continue
+            try:
+                info = from_dict(ModelInfo, entry)
+            except Exception:
+                continue
+            if info.backend:
+                listed.setdefault(info.backend, []).append(info)
+
+        picker_models = model_picker.build_picker_catalog(settings, listed, include_discovered=False)
+        known_ids = {m.id for m in picker_models}
+        # Fallback for runtimes/tests that populate snap.catalog without settings.yaml.
+        for entry in raw_catalog:
+            if not isinstance(entry, dict):
+                continue
+            mid = str(entry.get("id") or "").strip()
+            if not mid or mid in known_ids:
+                continue
+            known_ids.add(mid)
+            backend = str(entry.get("backend") or "claude").strip().lower()
+            h_meta = model_picker.HARNESS_METADATA.get(backend, {"label": backend.title(), "aliases": ()})
+            m_name = str(entry.get("model") or mid)
+            picker_models.append(
+                model_picker.PickerModel(
+                    id=mid,
+                    backend=backend,
+                    harness_label=str(h_meta.get("label") or backend),
+                    provider=str(entry.get("provider") or ""),
+                    model=m_name,
+                    label=str(entry.get("label") or m_name),
+                    aliases=tuple(h_meta.get("aliases", ())),
+                    efforts=tuple(entry.get("efforts") or ()),
+                    default_effort=str(entry.get("default_effort") or ""),
+                    tier=model_picker.infer_model_tier(mid, m_name),
+                    available=True,
+                )
+            )
+
+        out_models: List[Dict[str, Any]] = []
+        for m in picker_models:
+            out_models.append({
+                "id": m.id,
+                "backend": m.backend,
+                "harness_label": m.harness_label,
+                "provider": m.provider,
+                "model": m.model,
+                "effort": m.default_effort,
+                "default_effort": m.default_effort,
+                "efforts": list(m.efforts),
+                "label": m.label,
+                "aliases": list(m.aliases),
+                "tier": m.tier,
+                "legacy": m.legacy,
+                "available": m.available,
+                "unavailable_reason": m.unavailable_reason,
+                "default_backup": list(m.default_backup),
+            })
+
+        # Compute OQ-6 backup_preview:
+        # - If ?agent=<id> is provided, compute the full coupled backup order for every candidate model for that agent.
+        # - Otherwise, populate agent-independent `default_backup` previews so Models.tsx's per-agent rotation
+        #   is preserved while configured default_backup overrides are still previewed directly from the backend.
+        backup_preview: Dict[str, List[str]] = {}
+        agents_map = st.get("agents") or {}
+        target_agent = agents_map.get(agent_id) if agent_id else None
+        unhealthy = {m.id for m in picker_models if not m.available}
+        if target_agent:
+            choice = target_agent.get("choice") or {}
+            old_primary = str(choice.get("model_id") or choice.get("model") or "")
+            raw_choices = target_agent.get("choices") or []
+            current_backups = [
+                str(c.get("model_id") or c.get("model") or "")
+                for c in raw_choices[1:]
+                if isinstance(c, dict)
+            ]
+            old_healthy = not bool(target_agent.get("failed_why")) and (old_primary not in unhealthy)
+            for m in picker_models:
+                plan = model_picker.compute_coupled_backups(
+                    m.id,
+                    old_primary=old_primary,
+                    current_backups=current_backups,
+                    default_backups=m.default_backup or None,
+                    settings=settings,
+                    old_primary_healthy=old_healthy,
+                    unhealthy_models=unhealthy,
+                )
+                backup_preview[m.id] = list(plan.backups)
+        else:
+            for m in picker_models:
+                if m.default_backup:
+                    plan = model_picker.compute_coupled_backups(
+                        m.id,
+                        default_backups=m.default_backup,
+                        settings=settings,
+                        unhealthy_models=unhealthy,
+                    )
+                    backup_preview[m.id] = list(plan.backups)
+
+        return {"models": out_models, "backup_preview": backup_preview}
+
+    # -- v2 skills
+    def _format_skill(self, entry: rt_skills.SkillEntry) -> Dict[str, Any]:
+        if entry.source_tag == rt_skills.SOURCE_ORCH_PROJECT:
+            scope = "project"
+        elif entry.source_tag == rt_skills.SOURCE_ORCH_GLOBAL:
+            scope = "global"
+        else:
+            scope = "native"
+        item: Dict[str, Any] = {
+            "id": entry.id,
+            "name": entry.name,
+            "slug": entry.slug,
+            "scope": scope,
+            "source": entry.source_label,
+            "source_tag": entry.source_tag,
+            "description": entry.description,
+            "path": entry.skill_file,
+            "editable": bool(entry.editable),
+            "shadowed": bool(entry.shadowed),
+        }
+        if entry.editable:
+            try:
+                item["content"] = Path(entry.skill_file).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                item["content"] = ""
+        return item
+
+    def list_skills(self) -> Dict[str, Any]:
+        ws = self._workspace_dir()
+        entries = rt_skills.discover_skills(workspace=ws, home_dir=self.home_dir, refresh=True)
+        return {"skills": [self._format_skill(e) for e in entries]}
+
+    def save_skill(self, body: Any) -> Tuple[int, Dict[str, Any]]:
+        if not isinstance(body, dict):
+            return 400, {"ok": False, "error": "Invalid skill payload"}
+        ws = self._workspace_dir()
+        scope = str(body.get("scope") or "").strip()
+        name = str(body.get("name") or "").strip()
+        description = str(body.get("description") or "")
+        content = body.get("content")
+        text_body = body.get("body")
+        overwrite = body.get("overwrite", True)
+        if content is not None and not isinstance(content, str):
+            return 400, {"ok": False, "error": "Skill content must be text"}
+        if text_body is not None and not isinstance(text_body, str):
+            return 400, {"ok": False, "error": "Skill body must be text"}
+        try:
+            has_frontmatter = isinstance(content, str) and bool(rt_skills._FRONTMATTER_RE.match(content.lstrip("\ufeff")))
+            if content is not None and not has_frontmatter:
+                entry = rt_skills.create_skill(
+                    name,
+                    scope=scope,
+                    description=description,
+                    body=content,
+                    content=None,
+                    overwrite=bool(overwrite),
+                    workspace=ws,
+                    home_dir=self.home_dir,
+                )
+            else:
+                entry = rt_skills.create_skill(
+                    name,
+                    scope=scope,
+                    description=description,
+                    body=text_body or "",
+                    content=content,
+                    overwrite=bool(overwrite),
+                    workspace=ws,
+                    home_dir=self.home_dir,
+                )
+        except rt_skills.SkillPermissionError as exc:
+            return 403, {"ok": False, "error": str(exc)}
+        except rt_skills.SkillConflictError as exc:
+            return 409, {"ok": False, "error": str(exc)}
+        except rt_skills.SkillValidationError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+        except rt_skills.SkillNotFoundError as exc:
+            return 404, {"ok": False, "error": str(exc)}
+        self.invalidate_state()
+        return 200, {"ok": True, "skill": self._format_skill(entry)}
+
+    def delete_skill(self, scope: str, name: str) -> Tuple[int, Dict[str, Any]]:
+        ws = self._workspace_dir()
+        try:
+            result = rt_skills.delete_skill(
+                name,
+                scope=scope or None,
+                workspace=ws,
+                home_dir=self.home_dir,
+            )
+        except rt_skills.SkillPermissionError as exc:
+            return 403, {"ok": False, "error": str(exc)}
+        except rt_skills.SkillValidationError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+        except rt_skills.SkillNotFoundError as exc:
+            return 404, {"ok": False, "error": str(exc)}
+        self.invalidate_state()
+        return 200, {"ok": True, **result}
+
+    # -- v2 assignments
+    def handle_assignments(self, body: Any) -> Tuple[int, Dict[str, Any]]:
+        if not isinstance(body, dict):
+            return 400, {"ok": False, "error": "Invalid assignment request"}
+        action = str(body.get("action") or "").strip().lower()
+        store = self._store()
+        if action == "upsert":
+            assignment_id = str(body.get("id") or body.get("assignment_id") or "")
+            allowed = {
+                "title", "kind", "status", "parent", "order", "description",
+                "milestone_id", "assignees", "flow_after", "artifacts",
+            }
+            patch: Dict[str, Any] = {}
+            for k in allowed:
+                if k in body:
+                    if body[k] is None and k != "flow_after":
+                        continue
+                    patch[k] = body[k]
+            if "flow_revision" in body and body["flow_revision"] is not None:
+                patch["base"] = body["flow_revision"]
+            elif "base" in body and body["base"] is not None:
+                patch["base"] = body["base"]
+            try:
+                with self._runtime_lock():
+                    if store is not None:
+                        item = store.upsert_assignment(assignment_id, **patch)
+                        wb = store.snapshot().work_board
+                    else:
+                        snap = self.runtime.snap
+                        old_wb = snap.work_board
+                        new_wb = B.upsert_assignment(old_wb, assignment_id, now=time.time(), **patch)
+                        snap.work_board = new_wb
+                        key = assignment_id or next(k for k in new_wb.items if k not in old_wb.items)
+                        item, wb = new_wb.items[key], new_wb
+            except ValueError as exc:
+                msg = str(exc)
+                code = 409 if "flow_revision" in msg.lower() or "stale" in msg.lower() else 400
+                return code, {"ok": False, "error": msg}
+            self.invalidate_state()
+            return 200, {"ok": True, "item": to_dict(item), "work_board": to_dict(wb)}
+
+        if action == "move":
+            source = str(body.get("id") or body.get("source") or "").strip()
+            target = str(body.get("target_id") or body.get("target") or "").strip()
+            mode = str(body.get("mode") or "").strip()
+            base = body.get("flow_revision")
+            if base is None:
+                base = body.get("base", "")
+            try:
+                with self._runtime_lock():
+                    if store is not None:
+                        wb = store.move_stage(source, target, mode, base)
+                    else:
+                        snap = self.runtime.snap
+                        edges = B.flow_dependencies(snap.work_board.items.values())
+                        ids, after = B.move_stage(list(snap.work_board.items), edges, source, target, mode)
+                        wb = B.update_flow(snap.work_board, ids, after, base)
+                        snap.work_board = wb
+            except ValueError as exc:
+                msg = str(exc)
+                code = 409 if "flow_revision" in msg.lower() or "stale" in msg.lower() else 400
+                return code, {"ok": False, "error": msg}
+            self.invalidate_state()
+            return 200, {"ok": True, "work_board": to_dict(wb)}
+
+        return 400, {"ok": False, "error": f"Unknown assignment action: {action!r}"}
+
+    # -- v2 rubrics
+    def handle_rubrics(self, body: Any) -> Tuple[int, Dict[str, Any]]:
+        if not isinstance(body, dict):
+            return 400, {"ok": False, "error": "Invalid rubric request"}
+        action = str(body.get("action") or "").strip().lower()
+        assignment_id = str(body.get("assignment_id") or "").strip()
+        if not assignment_id:
+            return 400, {"ok": False, "error": "assignment_id is required"}
+        store = self._store()
+
+        if action == "edit":
+            reason = str(body.get("reason") or "")
+            base_version = body.get("base_version")
+            if base_version is not None and type(base_version) is not int:
+                return 400, {"ok": False, "error": "base_version must be an integer"}
+            markdown = body.get("markdown")
+            nodes = body.get("nodes")
+            if markdown is None and nodes is None:
+                return 400, {"ok": False, "error": "Provide markdown or nodes for rubric edit"}
+            try:
+                with self._runtime_lock():
+                    if store is not None:
+                        snap = store.snapshot()
+                        card = snap.work_board.items.get(assignment_id)
+                        if not card:
+                            raise ValueError("Choose an existing assignment_id")
+                        rid = card.rubric_id or f"rubric-{assignment_id}"
+                        existing = snap.rubrics.get(rid)
+                        prev_ids = set(existing.versions[-1].nodes) if (existing and existing.versions) else set()
+                        md = markdown if isinstance(markdown, str) else _rubric_nodes_to_markdown(nodes, prev_ids)
+                        version = store.propose_rubric(
+                            assignment_id, md, reason, author=USER, base=base_version
+                        )
+                    else:
+                        snap = self.runtime.snap
+                        card = snap.work_board.items.get(assignment_id)
+                        if not card:
+                            raise ValueError("Choose an existing assignment_id")
+                        rid = card.rubric_id or f"rubric-{assignment_id}"
+                        existing = snap.rubrics.get(rid)
+                        prev_ids = set(existing.versions[-1].nodes) if (existing and existing.versions) else set()
+                        md = markdown if isinstance(markdown, str) else _rubric_nodes_to_markdown(nodes, prev_ids)
+                        from .contracts import MindMapRubric
+                        rubric = existing or MindMapRubric(rid, assignment_id)
+                        updated = B.propose_rubric(rubric, md, reason, author=USER, night=False,
+                                                   now=time.time(), base=base_version)
+                        snap.rubrics[rid] = updated
+                        snap.work_board.items[assignment_id] = replace(card, rubric_id=rid)
+                        version = updated.versions[-1]
+            except ValueError as exc:
+                msg = str(exc)
+                code = 409 if "changed" in msg.lower() or "reload" in msg.lower() else 400
+                return code, {"ok": False, "error": msg}
+            self.invalidate_state()
+            return 200, {"ok": True, "version": to_dict(version)}
+
+        if action == "approve":
+            ver = body.get("version")
+            if type(ver) is not int:
+                return 400, {"ok": False, "error": "version must be an integer"}
+            try:
+                with self._runtime_lock():
+                    if store is not None:
+                        version = store.approve_rubric(assignment_id, ver, actor=USER)
+                    else:
+                        snap = self.runtime.snap
+                        card = snap.work_board.items.get(assignment_id)
+                        if not card:
+                            raise ValueError("Choose an existing assignment_id")
+                        rid = card.rubric_id or f"rubric-{assignment_id}"
+                        rubric = snap.rubrics.get(rid)
+                        if not rubric:
+                            raise ValueError("Approve only the current pending rubric version")
+                        updated = B.approve_rubric(rubric, ver, time.time())
+                        snap.rubrics[rid] = updated
+                        version = updated.versions[-1]
+            except ValueError as exc:
+                msg = str(exc)
+                code = 409 if "pending" in msg.lower() else 400
+                return code, {"ok": False, "error": msg}
+            self.invalidate_state()
+            return 200, {"ok": True, "version": to_dict(version)}
+
+        if action == "reject":
+            ver = body.get("version")
+            if type(ver) is not int:
+                return 400, {"ok": False, "error": "version must be an integer"}
+            reason = str(body.get("reason") or "").strip()
+            try:
+                with self._runtime_lock():
+                    if store is not None:
+                        with store._mutex, store._change() as c:
+                            rubric = store._rubric(c, assignment_id)
+                            if not rubric.pending_version or ver != rubric.pending_version:
+                                raise ValueError("Reject only the current pending rubric version")
+                            updated = replace(rubric, pending_version=0, updated=c.now)
+                            c.s.rubrics = {**c.s.rubrics, rubric.id: updated}
+                            if c.s.manager:
+                                body_txt = f"{assignment_id} rubric v{ver} rejected by user."
+                                if reason:
+                                    body_txt += f" Reason: {reason}"
+                                mid = f"{rubric.id}-{ver}-rejected-{int(c.now * 1000)}"
+                                msg_obj = Message(
+                                    new_id("rubric", EngineEvent(uid=mid)),
+                                    ORCH,
+                                    c.s.manager.id,
+                                    body_txt,
+                                    urgent=True,
+                                )
+                                c.actions([Send(msg_obj)])
+                    else:
+                        snap = self.runtime.snap
+                        card = snap.work_board.items.get(assignment_id)
+                        if not card:
+                            raise ValueError("Choose an existing assignment_id")
+                        rid = card.rubric_id or f"rubric-{assignment_id}"
+                        rubric = snap.rubrics.get(rid)
+                        if not rubric or not rubric.pending_version or ver != rubric.pending_version:
+                            raise ValueError("Reject only the current pending rubric version")
+                        snap.rubrics[rid] = replace(rubric, pending_version=0, updated=time.time())
+                        mgr = snap.manager
+                        if mgr:
+                            body_txt = f"{assignment_id} rubric v{ver} rejected by user."
+                            if reason:
+                                body_txt += f" Reason: {reason}"
+                            seq = max((m.seq for m in snap.messages.values()), default=0) + 1
+                            mid = f"rej-{rid}-{ver}-{seq}"
+                            snap.messages[mid] = Message(mid, ORCH, mgr.id, body_txt, seq=seq, urgent=True)
+            except ValueError as exc:
+                msg = str(exc)
+                code = 409 if "pending" in msg.lower() else 400
+                return code, {"ok": False, "error": msg}
+            self.invalidate_state()
+            return 200, {"ok": True, "assignment_id": assignment_id, "rejected_version": ver, "pending_version": 0}
+
+        return 400, {"ok": False, "error": f"Unknown rubric action: {action!r}"}
+
+    # -- v2 workspace & special file viewer / editor
+    def _special_paths(self) -> Dict[str, Tuple[str, Path]]:
+        """Map special keys (`golden`, `task_board`, `milestones`) to `(display_path, resolved_path)`."""
+        st = self.dashboard_state()
+        ws_str = str((st.get("run") or {}).get("workspace") or "").strip()
+        ws = Path(ws_str).expanduser().resolve() if ws_str else None
+        out: Dict[str, Tuple[str, Path]] = {}
+
+        g_raw = str((st.get("golden") or {}).get("path") or "").strip()
+        if g_raw:
+            gp = Path(g_raw)
+            if not gp.is_absolute() and ws is not None:
+                gp = ws / gp
+            out["golden"] = (g_raw, gp)
+        elif ws is not None:
+            out["golden"] = (".orch/golden.md", ws / ".orch" / "golden.md")
+
+        tb_raw = str((st.get("task_board") or {}).get("path") or "").strip()
+        tb_path = Path(tb_raw) if tb_raw else (self.run_dir / "task-board.md")
+        out["task_board"] = ("task-board.md", tb_path)
+        out["milestones"] = ("milestones.md", self.run_dir / "milestones.md")
+        return out
+
+    def _resolve_safe_file(
+        self,
+        raw_path: str,
+        *,
+        for_write: bool = False,
+    ) -> Tuple[Optional[Path], str, Optional[str], int, str]:
+        """Resolve `raw_path` safely without `..`, symlink escapes, or secret exposure.
+        Returns `(path, display_path, special_tag, error_status, error_msg)`."""
+        raw = (raw_path or "").strip()
+        if not raw or "\x00" in raw:
+            return None, "", None, 400, "Invalid path"
+        raw_parts = re.split(r"[\\/]+", raw)
+        if any(p == ".." for p in raw_parts):
+            return None, "", None, 403, "forbidden"
+
+        rd = self.run_dir.resolve()
+        ws = self._workspace_dir()
+        specials = self._special_paths()
+
+        # 1. Exact special run/board files (`milestones.md`, `task-board.md`, `.orch/golden.md`, or configured golden/task_board path)
+        for tag, (disp, target) in specials.items():
+            # Reject symlinks on special targets that point outside their owning root.
+            own_root = rd if tag in ("milestones", "task_board") else (ws if ws is not None else target.parent.resolve())
+            try:
+                target_res = target.resolve()
+            except OSError:
+                continue
+            cand_matches = raw in (disp, str(target), str(target_res))
+            if not cand_matches and tag == "golden" and raw == ".orch/golden.md":
+                cand_matches = True
+            if not cand_matches and ws is not None:
+                try:
+                    if str(target_res.relative_to(ws)) == raw.lstrip("/"):
+                        cand_matches = True
+                except ValueError:
+                    pass
+            if cand_matches:
+                # Ensure golden path stays inside workspace (unless explicitly configured as absolute path on snap.golden)
+                if target.is_symlink() and not _is_inside(target_res, own_root):
+                    return None, "", None, 403, "forbidden"
+                return target_res, disp, tag, 0, ""
+
+        # 2. Read-only global skills (`~/.orch/skills/**/SKILL.md`) for Models.tsx fallback
+        global_skills_root = (self.home_dir / ".orch" / "skills").resolve()
+        if not for_write:
+            expanded = Path(raw).expanduser()
+            if expanded.is_absolute():
+                try:
+                    res = expanded.resolve()
+                except OSError:
+                    res = None
+                if res is not None and _is_inside(res, global_skills_root):
+                    rel_parts = res.relative_to(global_skills_root).parts
+                    if not _is_secret_path(rel_parts) and res.name == rt_skills.SKILL_FILENAME:
+                        return res, str(res), None, 0, ""
+
+        # 3. Workspace files
+        if ws is None:
+            return None, "", None, 403, "forbidden"
+        cand = Path(raw) if os.path.isabs(raw) else (ws / raw)
+        try:
+            resolved = cand.resolve()
+        except OSError:
+            return None, "", None, 403, "forbidden"
+        if not _is_inside(resolved, ws):
+            return None, "", None, 403, "forbidden"
+        rel = resolved.relative_to(ws)
+        rel_parts = rel.parts
+        if _is_secret_path(rel_parts):
+            return None, "", None, 403, "forbidden"
+
+        # Restrict `.orch/` inside workspace: allow only `.orch/golden.md` (already matched above)
+        # and read-only `.orch/skills/**` (block settings.yaml, agents/*, runs/*).
+        if rel_parts and rel_parts[0] == ".orch":
+            if len(rel_parts) >= 3 and rel_parts[1] == "skills":
+                if for_write:
+                    return None, "", None, 403, "Use /api/skills to modify Orch skills"
+                return resolved, rel.as_posix(), None, 0, ""
+            return None, "", None, 403, "forbidden"
+
+        # If writing, also ensure the lexical target itself is not a symlink escaping workspace.
+        if for_write and cand.is_symlink() and not _is_inside(resolved, ws):
+            return None, "", None, 403, "forbidden"
+        return resolved, rel.as_posix(), None, 0, ""
+
+    def list_files(self, query: str = "") -> Dict[str, Any]:
+        q = (query or "").strip().lower()
+        entries: List[Dict[str, Any]] = []
+        seen: Set[str] = set()
+
+        for tag, (disp, target) in self._special_paths().items():
+            if not target.is_file():
+                continue
+            if q and q not in disp.lower() and q not in tag:
+                continue
+            try:
+                st = target.stat()
+            except OSError:
+                continue
+            seen.add(disp)
+            entries.append({
+                "path": disp,
+                "kind": _file_kind(target),
+                "size": st.st_size,
+                "mtime": st.st_mtime,
+                "special": tag,
+            })
+
+        ws = self._workspace_dir()
+        if ws is not None and ws.is_dir():
+            walked = 0
+            ws_entries: List[Dict[str, Any]] = []
+            for dirpath, dirnames, filenames in os.walk(ws, followlinks=False):
+                dirnames[:] = sorted(
+                    d for d in dirnames
+                    if d not in _SKIP_WALK_DIRS and d not in _BLOCKED_DIRS and not d.startswith(".git")
+                )
+                for fname in sorted(filenames):
+                    walked += 1
+                    if walked > FILES_WALK_LIMIT:
+                        break
+                    fpath = Path(dirpath) / fname
+                    try:
+                        resolved = fpath.resolve()
+                    except OSError:
+                        continue
+                    if not _is_inside(resolved, ws) or not resolved.is_file():
+                        continue
+                    rel = resolved.relative_to(ws)
+                    if _is_secret_path(rel.parts):
+                        continue
+                    rel_str = rel.as_posix()
+                    if rel_str in seen:
+                        continue
+                    if q and q not in rel_str.lower():
+                        continue
+                    try:
+                        st = resolved.stat()
+                    except OSError:
+                        continue
+                    ws_entries.append({
+                        "path": rel_str,
+                        "kind": _file_kind(resolved),
+                        "size": st.st_size,
+                        "mtime": st.st_mtime,
+                    })
+                    if len(ws_entries) >= FILES_RESULT_LIMIT:
+                        break
+                if walked > FILES_WALK_LIMIT or len(ws_entries) >= FILES_RESULT_LIMIT:
+                    break
+            entries.extend(ws_entries)
+
+        return {"files": entries[:FILES_RESULT_LIMIT]}
+
+    def read_file(self, raw_path: str) -> Tuple[int, Dict[str, Any]]:
+        resolved, disp, _special, err_code, err_msg = self._resolve_safe_file(raw_path, for_write=False)
+        if err_code:
+            return err_code, {"ok": False, "error": err_msg}
+        assert resolved is not None
+        if not resolved.is_file():
+            return 404, {"ok": False, "error": "not found"}
+        try:
+            st = resolved.stat()
+        except OSError:
+            return 404, {"ok": False, "error": "not found"}
+
+        ext = resolved.suffix.lower()
+        if ext in _IMAGE_EXTS:
+            # Avoid reading giant images just to check text; still hash up to MAX_RAW_FILE.
+            if st.st_size > MAX_RAW_FILE:
+                return 413, {"ok": False, "error": "file too large"}
+            raw = resolved.read_bytes()
+            return 200, {
+                "path": disp,
+                "kind": "image",
+                "raw_url": f"/api/file-raw?path={quote(disp, safe='')}",
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "size": len(raw),
+                "mtime": st.st_mtime,
+            }
+
+        if st.st_size > MAX_FILE:
+            return 200, {
+                "path": disp,
+                "kind": "binary",
+                "raw_url": f"/api/file-raw?path={quote(disp, safe='')}",
+                "sha256": "",
+                "size": st.st_size,
+                "mtime": st.st_mtime,
+            }
+
+        try:
+            raw = resolved.read_bytes()
+        except OSError:
+            return 404, {"ok": False, "error": "not found"}
+        kind = _file_kind(resolved, raw)
+        sha = hashlib.sha256(raw).hexdigest()
+        out: Dict[str, Any] = {
+            "path": disp,
+            "kind": kind,
+            "sha256": sha,
+            "size": len(raw),
+            "mtime": st.st_mtime,
+        }
+        if kind == "binary":
+            out["raw_url"] = f"/api/file-raw?path={quote(disp, safe='')}"
+            return 200, out
+
+        out["content"] = raw.decode("utf-8", errors="replace")
+        if kind == "html":
+            out["raw_url"] = f"/api/file-raw?path={quote(disp, safe='')}"
+        diff = self._git_diff_for(resolved)
+        if diff:
+            out["diff"] = diff
+        return 200, out
+
+    def _git_diff_for(self, resolved: Path) -> str:
+        ws = self._workspace_dir()
+        if ws is None or not (ws / ".git").exists() or not _is_inside(resolved, ws):
+            return ""
+        rel = resolved.relative_to(ws).as_posix()
+        try:
+            proc = subprocess.run(
+                ["git", "diff", "--", rel],
+                cwd=str(ws),
+                capture_output=True,
+                text=True,
+                timeout=1.5,
+                check=False,
+            )
+            return proc.stdout if proc.returncode == 0 else ""
+        except Exception:
+            return ""
+
+    def read_file_raw(self, raw_path: str) -> Tuple[int, bytes, str, Dict[str, str]]:
+        resolved, _disp, _special, err_code, err_msg = self._resolve_safe_file(raw_path, for_write=False)
+        if err_code:
+            return err_code, json.dumps({"ok": False, "error": err_msg}).encode("utf-8"), "application/json", {}
+        assert resolved is not None
+        if not resolved.is_file():
+            return 404, json.dumps({"ok": False, "error": "not found"}).encode("utf-8"), "application/json", {}
+        try:
+            if resolved.stat().st_size > MAX_RAW_FILE:
+                return 413, json.dumps({"ok": False, "error": "file too large"}).encode("utf-8"), "application/json", {}
+            data = resolved.read_bytes()
+        except OSError:
+            return 404, json.dumps({"ok": False, "error": "not found"}).encode("utf-8"), "application/json", {}
+
+        ext = resolved.suffix.lower()
+        ctype = mimetypes.guess_type(resolved.name)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype.endswith(("javascript", "json", "xml")):
+            ctype = ctype + "; charset=utf-8"
+        extra_headers: Dict[str, str] = {
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        }
+        if ext in _HTML_EXTS or "html" in ctype.lower():
+            extra_headers["Content-Security-Policy"] = "sandbox allow-scripts"
+            extra_headers["Referrer-Policy"] = "no-referrer"
+        elif ext == ".svg":
+            extra_headers["Content-Security-Policy"] = "sandbox"
+        return 200, data, ctype, extra_headers
+
+    def save_file(self, body: Any) -> Tuple[int, Dict[str, Any]]:
+        if not isinstance(body, dict):
+            return 400, {"ok": False, "error": "Invalid file-save request"}
+        raw_path = body.get("path")
+        content = body.get("content")
+        expected_sha = body.get("expected_sha256")
+        if not isinstance(raw_path, str) or not isinstance(content, str):
+            return 400, {"ok": False, "error": "path and content must be strings"}
+        if expected_sha is not None and not isinstance(expected_sha, str):
+            return 400, {"ok": False, "error": "expected_sha256 must be a string"}
+        new_bytes = content.encode("utf-8")
+        if len(new_bytes) > MAX_FILE:
+            return 413, {"ok": False, "error": "file too large"}
+
+        resolved, _disp, special, err_code, err_msg = self._resolve_safe_file(raw_path, for_write=True)
+        if err_code:
+            return err_code, {"ok": False, "error": err_msg}
+        assert resolved is not None
+
+        with self._file_lock:
+            if resolved.exists():
+                if not resolved.is_file():
+                    return 400, {"ok": False, "error": "target is not a regular file"}
+                try:
+                    cur_bytes = resolved.read_bytes()
+                except OSError:
+                    return 500, {"ok": False, "error": "could not read target file"}
+                cur_sha = hashlib.sha256(cur_bytes).hexdigest()
+                if expected_sha != cur_sha:
+                    return 409, {
+                        "ok": False,
+                        "error": "FILE_CHANGED",
+                        "current_sha256": cur_sha,
+                        "current_content": cur_bytes.decode("utf-8", errors="replace"),
+                    }
+            else:
+                if expected_sha:
+                    return 409, {
+                        "ok": False,
+                        "error": "FILE_CHANGED",
+                        "current_sha256": "",
+                        "current_content": "",
+                    }
+                resolved.parent.mkdir(parents=True, exist_ok=True)
+
+            # Atomic write in target's parent directory.
+            fd, tmp_name = tempfile.mkstemp(dir=str(resolved.parent), prefix=f".{resolved.name}.")
+            try:
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(new_bytes)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp_name, resolved)
+            except BaseException:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                return 500, {"ok": False, "error": "could not save file"}
+
+        new_sha = hashlib.sha256(new_bytes).hexdigest()
+        if special in ("golden", "task_board", "milestones"):
+            store = self._store()
+            if store is not None and hasattr(store, "sync_boards"):
+                try:
+                    with self._runtime_lock():
+                        store.sync_boards()
+                except Exception:
+                    pass
+        self.invalidate_state()
+        return 200, {"ok": True, "sha256": new_sha}
+
+    # -- v2 StreamEvent reading & deterministic v1-to-v2 synthesis
+    def stream_events(self, agent: str) -> Tuple[int, List[Dict[str, Any]]]:
+        """Return `(current_epoch, events_for_current_epoch)` for `agent`.
+        Reads native v2 `StreamEvent` lines from `<run_dir>/live/<agent>.jsonl`. When a migrated v1
+        run has no v2 `StreamEvent` lines yet, deterministically synthesizes v2 `StreamEvent`s from
+        `read_turns(run_dir/rounds/r*)` and any uncovered legacy `live/<agent>.jsonl` lines."""
+        if not _NAME.match(agent or ""):
+            return 0, []
+        st = self.dashboard_state()
+        agent_pub = (st.get("agents") or {}).get(agent) or {}
+        state_epoch = int(agent_pub.get("stream_epoch") or 0)
+
+        live_path = self.run_dir / "live" / f"{agent}.jsonl"
+        v2_events: List[Dict[str, Any]] = []
+        legacy_items: List[Dict[str, Any]] = []
+        if live_path.is_file():
+            try:
+                with live_path.open("rb") as fh:
+                    for raw in fh:
+                        if not raw.endswith(b"\n"):
+                            break
+                        line = raw.decode("utf-8", errors="replace")
+                        ev = _v2_stream_item(line, default_agent=agent)
+                        if ev is not None:
+                            v2_events.append(ev)
+                        else:
+                            leg = _live_item(line)
+                            if leg is not None:
+                                legacy_items.append(leg)
+            except OSError:
+                pass
+
+        if v2_events:
+            max_ev_epoch = max(e["cursor"]["epoch"] for e in v2_events)
+            current_epoch = max(state_epoch, max_ev_epoch)
+            epoch_events = [e for e in v2_events if e["cursor"]["epoch"] == current_epoch]
+            epoch_events.sort(key=lambda e: e["cursor"]["seq"])
+            return current_epoch, epoch_events
+
+        # Deterministic v1-to-v2 synthesis when no v2 StreamEvent lines exist yet.
+        synthesized: List[Dict[str, Any]] = []
+        covered_turns: Set[str] = set()
+        rounds_dir = self.run_dir / "rounds"
+        if rounds_dir.is_dir():
+            round_turns: List[Tuple[float, str, str, Dict[str, Any]]] = []
+            for rdir in sorted(rounds_dir.glob("r*")):
+                if not rdir.is_dir():
+                    continue
+                for t in read_turns(rdir):
+                    if t.get("agent") != agent:
+                        continue
+                    tid = str(t.get("turn_id") or "")
+                    started = _epoch(t.get("started_at"))
+                    round_turns.append((started, rdir.name, tid, t))
+            round_turns.sort(key=lambda item: (item[0], item[1], item[2]))
+            for started, _rname, tid, t in round_turns:
+                if tid:
+                    covered_turns.add(tid)
+                ended = _epoch(t.get("ended_at")) or started
+                dur_s = t.get("duration_s")
+                if isinstance(dur_s, (int, float)):
+                    dur_ms = max(0, round(float(dur_s) * 1000))
+                else:
+                    dur_ms = max(0, round(max(0.0, ended - started) * 1000))
+
+                synthesized.append({
+                    "kind": StreamKind.TURN_START.value,
+                    "agent": agent,
+                    "turn": tid,
+                    "at": started,
+                    "text": "",
+                })
+                raw_in = str(t.get("input") or "")
+                if raw_in:
+                    clean_in, rems = _split_reminders(raw_in)
+                    synthesized.append({
+                        "kind": StreamKind.INPUT.value,
+                        "agent": agent,
+                        "turn": tid,
+                        "at": started,
+                        "text": redact(clean_in),
+                        "reminders": rems,
+                    })
+                raw_out = str(t.get("output") or "")
+                if raw_out:
+                    synthesized.append({
+                        "kind": StreamKind.TEXT.value,
+                        "agent": agent,
+                        "turn": tid,
+                        "at": ended,
+                        "text": redact(raw_out),
+                        "block_id": f"{tid}:out" if tid else "out",
+                    })
+                synthesized.append({
+                    "kind": StreamKind.TURN_END.value,
+                    "agent": agent,
+                    "turn": tid,
+                    "at": ended,
+                    "text": "",
+                    "status": str(t.get("status") or "ok"),
+                    "duration_ms": dur_ms,
+                })
+
+        for idx, item in enumerate(legacy_items):
+            tid = str(item.get("turn") or "")
+            if tid and tid in covered_turns:
+                continue
+            at = _epoch(item.get("at"))
+            if item["k"] == "text":
+                synthesized.append({
+                    "kind": StreamKind.TEXT.value,
+                    "agent": agent,
+                    "turn": tid,
+                    "at": at,
+                    "text": redact(str(item.get("s") or "")),
+                    "block_id": str(item.get("block_id") or ""),
+                })
+            elif item["k"] == "tool":
+                synthesized.append({
+                    "kind": StreamKind.TOOL_START.value,
+                    "agent": agent,
+                    "turn": tid,
+                    "at": at,
+                    "text": "",
+                    "tool_id": str(item.get("tool_id") or f"legacy-tool-{idx}"),
+                    "label": redact(str(item.get("s") or "")),
+                    "call": redact(str(item.get("call") or "")),
+                })
+
+        for seq_num, ev in enumerate(synthesized, 1):
+            ev["cursor"] = {"epoch": state_epoch, "seq": seq_num}
+        return state_epoch, synthesized
+
+    def agent_working(self, agent: str, st: Optional[Dict[str, Any]] = None) -> bool:
+        data = st if st is not None else self.dashboard_state()
+        a = (data.get("agents") or {}).get(agent) or {}
+        if a.get("status") == AgentStatus.WRITING.value:
+            return True
+        t = (data.get("turns") or {}).get(agent) or {}
+        return t.get("status") == "running"
+
+    def status_events(self, st: Optional[Dict[str, Any]] = None) -> Dict[str, Dict[str, Any]]:
+        """Build lightweight per-agent `AgentSessionStatusEvent` payloads for background WebSocket diffs."""
+        data = st if st is not None else self.dashboard_state()
+        now = float(data.get("now") or time.time())
+        agents = data.get("agents") or {}
+        turns = data.get("turns") or {}
+        inbox_by_agent = data.get("inbox_by_agent") or {}
+        open_q_agents: Set[str] = set()
+        for g in (data.get("gates") or {}).values():
+            if not isinstance(g, dict):
+                continue
+            if (g.get("kind") == GateKind.QUESTION.value and not g.get("closed")
+                    and not g.get("resolution") and g.get("answerer") != "manager"):
+                if g.get("agent"):
+                    open_q_agents.add(str(g["agent"]))
+
+        out: Dict[str, Dict[str, Any]] = {}
+        for aid, a in agents.items():
+            if not isinstance(a, dict):
+                continue
+            status = str(a.get("status") or "idle")
+            tools = a.get("tools") or []
+            active_tool = str(tools[-1]) if tools else ""
+            jobs = a.get("jobs") or []
+            job_id = str(jobs[0]) if jobs else ""
+            writing_since = float(a.get("writing_since") or 0.0)
+            elapsed = int(max(0.0, now - writing_since)) if (status == "writing" and writing_since > 0) else 0
+            unread = len(inbox_by_agent.get(aid) or ())
+            t = turns.get(aid) or {}
+            reply = t.get("reply") if isinstance(t, dict) else None
+            split_summary = reply.get("split_summary") if isinstance(reply, dict) else None
+            ev: Dict[str, Any] = {
+                "agent": aid,
+                "status": status,
+                "active_tool": active_tool,
+                "job_id": job_id,
+                "elapsed": elapsed,
+                "unread": unread,
+                "pending_question": aid in open_q_agents,
+            }
+            if isinstance(split_summary, dict) and (split_summary.get("phrase") or split_summary.get("sentence")):
+                ev["summary"] = {
+                    "phrase": str(split_summary.get("phrase") or ""),
+                    "sentence": str(split_summary.get("sentence") or ""),
+                }
+            out[aid] = ev
+        return out
+
+    # -- messages (legacy & v2 Message Log)
     def side_chat(self, agent: str, limit: str = "", opening: str = "") -> Tuple[int, Dict[str, Any]]:
         if Path(agent).name != agent or agent not in self.dashboard_state().get("agents", {}):
             return 404, {"error": "Unknown agent"}
@@ -346,7 +1748,7 @@ class Board:
         levels = set(one("levels", "you,critic,workers,monitor").split(",")) & supported
         notes = one("notes") != "0"
         discussions = one("discussions") != "0"
-        hidden = {x for x in one("off").split(",") if x}  # agents switched off; a line belongs to its writer
+        hidden = {x for x in one("off").split(",") if x}
         roles = {aid: a.get("role", "") for aid, a in (self.dashboard_state().get("agents") or {}).items()}
         matches = []
         cursor = 0
@@ -418,7 +1820,7 @@ class Board:
         match = re.fullmatch(r"(r[0-9]+)-(t[0-9]+-[A-Za-z0-9_-]+)", tid)
         if not match:
             return {}
-        folder, name = match.groups()
+        folder, _name = match.groups()
         t = next((t for t in read_turns(self.run_dir / "rounds" / folder) if t.get("turn_id") == tid), {})
         summary = {"model": t.get("model") or "", "input_chars": len(t.get("input") or ""),
                    "output_chars": len(t.get("output") or ""), "ended": _epoch(t.get("ended_at")),
@@ -438,27 +1840,26 @@ class Board:
             return None
         return self.shown(to_dict(m)) if m is not None else None
 
-    # -- files of the run
+    # -- files of the run (legacy endpoints)
     def turn(self, tid: str, run: str = "") -> Dict[str, Any]:
         rd = self._run_folder(run) if run else self.run_dir
         if not rd:
             return {"error": "not found"}
         rounds = rd / "rounds"
-        # The id names its round; the other rounds are looked at only for an id that does not follow the pattern.
         mine = rounds / tid.partition("-")[0]
         folders = [mine] + [p for p in sorted(rounds.glob("r*")) if p != mine] if rounds.is_dir() else []
         for rdir in folders:
             for t in read_turns(rdir):
                 if t.get("turn_id") == tid:
                     out = {k: t.get(k) for k in ("turn_id", "agent", "purpose", "status", "input", "output",
-                                                 "system_prompt", "stderr", "session_id", "duration_s", "ended_at", "model", "draft")}
+                                                 "system_prompt", "stderr", "session_id", "duration_s", "ended_at",
+                                                 "model", "draft")}
                     out["stderr"] = redact(str(out["stderr"] or ""))
                     return out
         return {"error": "not found"}
 
     def live(self, agent: str, start: int, tail: int = 0, before: Optional[int] = None) -> Dict[str, Any]:
-        """Lines from index `start` on of live/<agent>.jsonl, each with its index `n`. A file with fewer lines than
-        `start` was replaced or cut: it is read from 0 and the answer says "reset"."""
+        """Lines from index `start` on of live/<agent>.jsonl, each with its index `n`."""
         if not _NAME.match(agent):
             return {"items": [], "next": start}
         path = self.run_dir / "live" / f"{agent}.jsonl"
@@ -523,7 +1924,7 @@ class Board:
         reply = text.split("## Reply\n\n", 1)[1] if "## Reply\n\n" in text else ""
         reply = re.split(r"\n## stderr\n", reply, 1)[0].strip()
         running = bool((self.dashboard_state().get("run") or {}).get("audit_running"))
-        result = {"report": redact(reply)[:60000], "running": running}
+        result: Dict[str, Any] = {"report": redact(reply)[:60000], "running": running}
         if history and not record:
             records = []
             for p in files:
@@ -548,7 +1949,7 @@ class Board:
         if rd is None:
             return {"error": "not found"}
         st = read_json(rd / "state.json", {}) or {}
-        old = "runtime" not in st  # a run saved before the runtime: read from its turn files
+        old = "runtime" not in st
         try:
             snap = _old_snapshot(rd, st) if old else from_dict(Snapshot, st["runtime"]["snap"])
             archive = Board(self.runtime, rd)
@@ -583,7 +1984,10 @@ class Board:
         return found
 
     def _run_folder(self, key: str) -> Optional[Path]:
-        return self._run_folders().get(key)  # only folders found by listing: no path from the request is used
+        return self._run_folders().get(key)
+
+
+# ------------------------------------------------------------------------------------------------------- Viewer
 
 
 class Viewer:
@@ -611,7 +2015,7 @@ class Viewer:
                 st = read_json(f, {}) or {}
                 if "runtime" in st:
                     self._store = Store(self.run_dir, SystemClock(), readonly=True, read_checklist=read_checklist,
-                                        read_board=read_board)   # as the engine reads them
+                                        read_board=read_board)
                     self._snap = self._store.snapshot()
                 else:
                     self._store, self._snap = None, _old_snapshot(self.run_dir, st)
@@ -641,8 +2045,7 @@ class Viewer:
             return []
 
     def orch_running(self) -> bool:
-        """Whether an Orch holds this run: the pid its run lock names is alive. Read only, so it never takes the lock
-        from an Orch that is starting."""
+        """Whether an Orch holds this run: the pid its run lock names is alive."""
         info = read_json(self.run_dir / "locks" / "run.lock", {}) or {}
         try:
             pid = int(info.get("pid") or 0)
@@ -663,13 +2066,11 @@ class Viewer:
         if self._store is None:
             return {"ok": False, "error": "an old run: it can be read, not changed"}
         if not self.orch_running():
-            # never saved for later: a click here would otherwise act, maybe many times, when Orch next starts
             return {"ok": False, "shown": "No Orch is running this run, so nothing was done. To change it, start it: "
                                           "orch run <project> --resume --serve"}
         from ..cli import write_command
         write_command(self.run_dir, command)
         if isinstance(command, SideChat) and command.close:
-            # The panel can discard its private draft once the controller confirms the fork ended.
             deadline = time.monotonic() + 20
             while time.monotonic() < deadline and self.orch_running():
                 reply = read_reply(self.run_dir, command.id)
@@ -693,274 +2094,964 @@ class Viewer:
         return (ms[-limit:] if limit else ms), bool(limit) and len(ms) > limit
 
 
-def _live_item(line: str) -> Optional[Dict[str, Any]]:
-    try:
-        d = json.loads(line)
-    except ValueError:
-        return None
-    if not isinstance(d, dict) or d.get("k") not in ("text", "tool"):
-        return None
-    item = {"at": d.get("at", 0), "k": d["k"], "s": str(d.get("s", ""))}
-    for key in ("turn", "tool_id", "call", "block_id"):
-        if isinstance(d.get(key), str):
-            item[key] = d[key]
-    return item
+# ------------------------------------------------------------------------------------------------------- WebSocket state
 
 
-def _old_snapshot(rd: Path, st: Dict[str, Any]) -> Snapshot:
-    """An old run (rounds/r*/t*.json) as a snapshot: its agents closed, one message per turn output (UI-6)."""
-    agents: Dict[str, Agent] = {}
-    messages: Dict[str, Message] = {}
-    turns = [t for t in (read_json(p) for p in sorted(rd.glob("rounds/r*/t*.json"))) if isinstance(t, dict)]
-    turns = sorted((t for t in turns if t.get("agent") and t.get("turn_id")),
-                   key=lambda t: _epoch(t.get("started_at")))  # by time, not by file name
-    for t in turns:
-        aid, role = str(t["agent"]), _role(t.get("role"))
-        a = agents.setdefault(aid, Agent(aid, role=role, display=aid, lifecycle=Lifecycle.CLOSED,
-                                         status=AgentStatus.CLOSED))
-        a.actual_model = str((t.get("meta") or {}).get("model") or a.actual_model)
-        src, dst = _FLOW.get(str(t.get("purpose")), (role.value, "user"))
-        messages[t["turn_id"]] = Message(
-            t["turn_id"], sender=aid, recipient=dst if src == role.value else src, body=str(t.get("output") or ""),
-            needs_answer=False, turn=t["turn_id"], created=_epoch(t.get("ended_at")) or _epoch(t.get("started_at")), seq=0,
-            status=MessageStatus.ANSWERED)
-    for c in _chat_rows(rd):  # the board chat, merged in by id
-        cid, peer = str(c.get("id") or ""), str(c.get("who") or c.get("with") or "")
-        if not cid or c.get("status") == "running" or c.get("role") not in ("human", "agent", "manager"):
-            continue
-        sender, recipient = ("user", peer) if c.get("role") == "human" else (peer, "user")
-        messages[cid] = Message(cid, sender=sender, recipient=recipient, body=str(c.get("text") or ""),
-                                needs_answer=False, turn="", created=_epoch(c.get("ts")), seq=0,
-                                status=MessageStatus.ANSWERED)
-    ordered = sorted(messages.values(), key=lambda m: m.created)  # the sort is stable: ties keep their order
-    messages = {m.id: replace(m, seq=i) for i, m in enumerate(ordered, 1)}
-    run = RunInfo(id=str(st.get("run_id") or rd.name), project=str(st.get("monitor") or ""),
-                  goal=str(st.get("goal") or ""), started=_epoch(st.get("started_at")))
-    return Snapshot(now=_epoch(st.get("updated_at")), run=run, agents=agents, messages=messages, finished=True)
+@dataclass
+class _WsSub:
+    agent: str
+    fence: Dict[str, Any]
+    viewer_id: str = ""
+    shown: bool = True
+    viewer_seq: int = 0
+    mobile: bool = False
+    limit: int = SNAPSHOT_MAX_ITEMS
+    last_cursor: Optional[Tuple[int, int]] = None
+    last_working: Optional[bool] = None
 
 
-# ------------------------------------------------------------------------------------------------------- server
+@dataclass(eq=False)
+class _WsClient:
+    ws: web.WebSocketResponse
+    client_id: str = ""
+    sub: Optional[_WsSub] = None
+    last_rev: int = -1
+    last_status: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
-class _Server(ThreadingHTTPServer):
-    daemon_threads = True
-
-    def handle_error(self, request: Any, client_address: Any) -> None:
-        pass  # a client that went away mid-request; the details could hold anything
-
-
-def _handler(board: Board, preview_host: str = ""):
-    class H(BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.1"
-        timeout = 15  # a client that stops sending or reading ends its own thread
-
-        def log_message(self, *a: Any) -> None:
-            pass
-
-        def send(self, code: int, body: bytes, ctype: str) -> None:
-            self.send_response(code)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("X-Frame-Options", "DENY")
-            self.end_headers()
-            self.wfile.write(body)
-
-        def js(self, data: Any, code: int = 200) -> None:
-            self.send(code, json.dumps(data, ensure_ascii=False, default=str).encode("utf-8"), "application/json")
-
-        def allowed(self) -> bool:
-            """Accept local hosts and the configured preview host. Refuse requests from other origins."""
-            host = self.headers.get("Host") or ""
-            if not _host_ok(host) and not (preview_host and host.lower() == preview_host):
+    async def send_json(self, payload: Dict[str, Any]) -> bool:
+        if self.ws.closed:
+            return False
+        async with self.send_lock:
+            if self.ws.closed:
                 return False
-            origin = self.headers.get("Origin")
-            return not origin or urlparse(origin).netloc.lower() == host.lower()
-
-        def do_GET(self) -> None:
-            if not self.allowed():
-                return self.js({"error": "forbidden"}, 403)
-            u = urlparse(self.path)
-            q = parse_qs(u.query)
-
-            def one(k: str) -> str:
-                return (q.get(k) or [""])[0]
             try:
-                if not u.path.startswith("/api/"):
-                    return self.page_file(u.path)
-                api = u.path[5:]
-                if api == "state":
-                    self.js(board.dashboard_state() if one("view") == "board" else board.state())
-                elif api == "team-status":
-                    path = board.run_dir / "status.md"
-                    text = _read(path) if not path.is_symlink() else ""
-                    self.js({"text": text} if text else {"error": "not found"}, 200 if text else 404)
-                elif api == "side-chat":
-                    status, data = board.side_chat(one("agent"), one("limit"), one("opening"))
-                    self.js(data, status)
-                elif api == "messages":
-                    self.js(board.messages(q))
-                elif api == "message":
-                    m = board.message(one("id"))
-                    self.js({"message": m}, 200 if m else 404)
-                elif api == "turn":
-                    t = board.turn(one("id"), one("run"))
-                    self.js(t, 404 if "error" in t else 200)
-                elif api == "live":
-                    before = one("before")
-                    self.js(board.live(one("agent"), max(0, int(one("from") or 0)), max(0, int(one("tail") or 0)),
-                                       max(0, int(before)) if before else None))
-                elif api == "events":
-                    self.events()
-                elif api == "golden":
-                    self.js(board.golden())
-                elif api == "checklist":
-                    c = board.checklist(one("milestone"))
-                    self.js(c, 404 if c.get("error") == "not found" else 200)
-                elif api == "audit_notes":
-                    self.js(board.audit_notes())
-                elif api == "audit":
-                    audit = board.audit(one("id"), one("history") == "1")
-                    self.js(audit, 404 if "error" in audit else 200)
-                elif api == "runs":
-                    self.js(board.runs())
-                elif api == "run":
-                    r = board.run(one("id"), min(500, max(0, int(one("limit") or 0))), int(one("before") or 0))
-                    self.js(r, 404 if "error" in r else 200)
-                else:
-                    self.js({"error": "not found"}, 404)
-            except ValueError:
-                self.js({"error": "bad request"}, 400)
-            except (BrokenPipeError, ConnectionError, TimeoutError, OSError):
-                self.close_connection = True
+                await self.ws.send_str(json.dumps(payload, ensure_ascii=False, default=str))
+                return True
             except Exception:
-                self.js({"error": "failed"}, 500)  # never the exception's text
+                return False
 
-        def page_file(self, path: str) -> None:
-            """A file of the page folder: nothing outside it, nothing hidden."""
-            rel = path.lstrip("/") or "index.html"
-            root = PAGE_DIR.resolve()
-            f = (root / rel).resolve()
-            if root not in f.parents or any(p.startswith(".") for p in f.relative_to(root).parts) or not f.is_file():
-                return self.send(404, b"not found", "text/plain")
-            ctype = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
-            self.send(200, f.read_bytes(), ctype + ("; charset=utf-8" if ctype.startswith("text/")
-                                                    or ctype.endswith(("javascript", "json")) else ""))
 
-        def do_POST(self) -> None:
-            if not self.allowed():
-                return self.js({"error": "forbidden"}, 403)
-            if urlparse(self.path).path != "/api/command":
-                return self.js({"error": "not found"}, 404)
-            if not (self.headers.get("Content-Type") or "").lower().startswith("application/json"):
-                return self.js({"ok": False, "error": "send application/json"}, 415)
-            try:
-                n = int(self.headers.get("Content-Length") or "")
-            except ValueError:
-                return self.js({"ok": False, "error": "length required"}, 411)
-            if not 0 <= n <= MAX_BODY:
-                self.close_connection = True
-                return self.js({"ok": False, "error": "too large"}, 413)
-            try:
-                body = json.loads(self.rfile.read(n) or b"{}")
-            except (ValueError, UnicodeDecodeError):
-                return self.js({"ok": False, "error": "bad json"}, 400)
-            self.js(*board.command(body)[::-1])
+# ------------------------------------------------------------------------------------------------------- aiohttp server
 
-        def events(self) -> None:
-            """Server-sent events: `state` {"rev"} when the state changed, `live` for each new live line."""
-            if not board.streams.acquire(blocking=False):
-                return self.js({"error": "too many streams"}, 503)
+
+def _sse_live_lines(run_dir: Path, offsets: Dict[str, Any]) -> bytes:
+    """New complete lines of live/*.jsonl since the last look, each as a legacy SSE `live` event."""
+    first = "_" not in offsets
+    offsets.setdefault("_", True)
+    out = []
+    for f in sorted((run_dir / "live").glob("*.jsonl")):
+        try:
+            size = f.stat().st_size
+            if f.name not in offsets:
+                offsets[f.name] = (size, None) if first else (0, 0)
+            off, n = offsets[f.name]
+            if size < off:
+                off, n = 0, 0
+            if size > off:
+                with f.open("rb") as fh:
+                    fh.seek(off)
+                    chunk = fh.read(min(size - off, MAX_FILE))
+                cut = chunk.rfind(b"\n") + 1
+                if cut:
+                    if n is None:
+                        n = _count_lines(f, off)
+                    for ln in chunk[:cut].split(b"\n")[:-1]:
+                        item = _live_item(ln.decode("utf-8", "replace"))
+                        if item:
+                            out.append(b"event: live\ndata: " + json.dumps(
+                                {"agent": f.stem, "n": n, **item}, ensure_ascii=False).encode() + b"\n\n")
+                        n += 1
+                off += cut
+            offsets[f.name] = (off, n)
+        except OSError:
+            continue
+    return b"".join(out)
+
+
+def _security_headers() -> Dict[str, str]:
+    return {
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+    }
+
+
+def _json_response(data: Any, status: int = 200, *, force_close: bool = False) -> web.Response:
+    body = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
+    resp = web.Response(status=status, body=body, content_type="application/json", headers=_security_headers())
+    if force_close:
+        resp.force_close()
+    return resp
+
+
+def _allowed(request: web.Request, preview_host: str) -> bool:
+    host = request.headers.get("Host") or ""
+    if not _host_ok(host) and not (preview_host and host.lower() == preview_host):
+        return False
+    origin = request.headers.get("Origin")
+    return not origin or urlparse(origin).netloc.lower() == host.lower()
+
+
+async def _read_json_body(request: web.Request, max_bytes: int = MAX_BODY) -> Tuple[Optional[Any], Optional[web.Response]]:
+    ctype = (request.headers.get("Content-Type") or "").lower()
+    if not ctype.startswith("application/json"):
+        return None, _json_response({"ok": False, "error": "send application/json"}, 415)
+    cl_header = request.headers.get("Content-Length")
+    if cl_header is not None:
+        try:
+            length = int(cl_header)
+        except ValueError:
+            return None, _json_response({"ok": False, "error": "length required"}, 411)
+        if not 0 <= length <= max_bytes:
+            return None, _json_response({"ok": False, "error": "too large"}, 413, force_close=True)
+    try:
+        raw = await request.read()
+    except Exception:
+        return None, _json_response({"ok": False, "error": "bad request"}, 400)
+    if len(raw) > max_bytes:
+        return None, _json_response({"ok": False, "error": "too large"}, 413, force_close=True)
+    try:
+        body = json.loads(raw or b"{}")
+    except (ValueError, UnicodeDecodeError):
+        return None, _json_response({"ok": False, "error": "bad json"}, 400)
+    return body, None
+
+
+class _RawStreamResponse(web.StreamResponse):
+    """SSE StreamResponse with `Connection: close` and no chunked framing (for raw SSE readers)."""
+    _length_check = False
+
+
+def _build_app(board: Board, preview_host: str, shutdown_ev: asyncio.Event, wake_ev: asyncio.Event) -> web.Application:
+    clients: Set[_WsClient] = set()
+    active_ws: Set[web.WebSocketResponse] = set()
+    broadcaster_task: List[Optional[asyncio.Task[None]]] = [None]
+
+    def _guard(request: web.Request) -> Optional[web.Response]:
+        if not _allowed(request, preview_host):
+            return _json_response({"error": "forbidden"}, 403)
+        return None
+
+    async def _send_status_diffs(client: _WsClient, statuses: Dict[str, Dict[str, Any]]) -> None:
+        for aid, ev in statuses.items():
+            if client.last_status.get(aid) != ev:
+                if await client.send_json({"kind": "status", "event": ev}):
+                    client.last_status[aid] = dict(ev)
+
+    async def _deliver_sub_initial(client: _WsClient, sub: _WsSub, cursor_in: Any) -> None:
+        if not sub.shown or client.sub is not sub:
+            return
+        st = board.dashboard_state()
+        epoch, events = board.stream_events(sub.agent)
+        working = board.agent_working(sub.agent, st)
+        latest_seq = events[-1]["cursor"]["seq"] if events else 0
+
+        req_epoch: Optional[int] = None
+        req_seq: Optional[int] = None
+        if isinstance(cursor_in, dict) and "epoch" in cursor_in and "seq" in cursor_in:
             try:
-                self.send_response(200)
-                for k, v in (("Content-Type", "text/event-stream"), ("Cache-Control", "no-store"),
-                             ("X-Accel-Buffering", "no"), ("Connection", "close")):
-                    self.send_header(k, v)
-                self.end_headers()
-                self.close_connection = True
-                offsets: Dict[str, Any] = {}
-                rev, started, ping = -1, time.monotonic(), time.monotonic()
-                while time.monotonic() - started < SSE_MAX_AGE:
-                    out = b""
-                    try:
-                        now_rev = board.dashboard_state()["rev"]
-                    except Exception:
-                        now_rev = rev
-                    if now_rev != rev:
-                        rev, out = now_rev, b"event: state\ndata: " + json.dumps({"rev": rev}).encode() + b"\n\n"
-                    out += self.live_lines(offsets)
-                    if not out and time.monotonic() - ping > 15:
-                        out = b": ping\n\n"
-                    if out:
-                        ping = time.monotonic()
-                        self.wfile.write(out)
-                        self.wfile.flush()
-                    time.sleep(TICK)
-                # a planned end: the page opens a new stream at once and shows no lost connection
-                self.wfile.write(b"event: bye\ndata: {}\n\n")
-                self.wfile.flush()
-            except (BrokenPipeError, ConnectionError, TimeoutError, OSError):
+                req_epoch = int(cursor_in["epoch"])
+                req_seq = int(cursor_in["seq"])
+            except (TypeError, ValueError):
+                req_epoch, req_seq = None, None
+
+        if req_epoch is None or req_seq is None:
+            # Cold snapshot: newest `limit` (default 75) items <= 1 MiB JSON.
+            clipped = [_apply_viewport_limits(e, mobile=sub.mobile) for e in events]
+            selected, has_older = _fit_json_budget(clipped, sub.limit, SNAPSHOT_MAX_BYTES)
+            frame_cursor = selected[-1]["cursor"] if selected else {"epoch": epoch, "seq": 0}
+            frame = {
+                "kind": "snapshot",
+                "fence": sub.fence,
+                "cursor": frame_cursor,
+                "working": working,
+                "hasOlder": has_older,
+                "events": selected,
+            }
+        elif req_epoch != epoch or req_seq > latest_seq:
+            # Epoch bumped (/reset) or server stream truncated -> reset frame with bounded tail.
+            clipped = [_apply_viewport_limits(e, mobile=sub.mobile) for e in events]
+            selected, has_older = _fit_json_budget(clipped, sub.limit, SNAPSHOT_MAX_BYTES)
+            frame_cursor = selected[-1]["cursor"] if selected else {"epoch": epoch, "seq": 0}
+            frame = {
+                "kind": "reset",
+                "fence": sub.fence,
+                "cursor": frame_cursor,
+                "working": working,
+                "hasOlder": has_older,
+                "events": selected,
+            }
+        else:
+            # Incremental catch-up batch on matching epoch.
+            missed = [_apply_viewport_limits(e, mobile=sub.mobile) for e in events if e["cursor"]["seq"] > req_seq]
+            frame_cursor = {"epoch": epoch, "seq": latest_seq if missed else req_seq}
+            has_older = bool(events and events[0]["cursor"]["seq"] < (missed[0]["cursor"]["seq"] if missed else req_seq))
+            frame = {
+                "kind": "batch",
+                "fence": sub.fence,
+                "cursor": frame_cursor,
+                "working": working,
+                "hasOlder": has_older,
+                "events": missed,
+            }
+
+        if client.sub is not sub or not sub.shown:
+            return
+        if await client.send_json(frame):
+            sub.last_cursor = (int(frame["cursor"]["epoch"]), int(frame["cursor"]["seq"]))
+            sub.last_working = working
+
+    async def _deliver_sub_live(client: _WsClient, sub: _WsSub, st: Dict[str, Any]) -> None:
+        if not sub.shown or client.sub is not sub:
+            return
+        epoch, events = board.stream_events(sub.agent)
+        working = board.agent_working(sub.agent, st)
+        latest_seq = events[-1]["cursor"]["seq"] if events else 0
+
+        if sub.last_cursor is None:
+            await _deliver_sub_initial(client, sub, None)
+            return
+
+        last_epoch, last_seq = sub.last_cursor
+        if epoch != last_epoch or last_seq > latest_seq:
+            clipped = [_apply_viewport_limits(e, mobile=sub.mobile) for e in events]
+            selected, has_older = _fit_json_budget(clipped, sub.limit, SNAPSHOT_MAX_BYTES)
+            frame_cursor = selected[-1]["cursor"] if selected else {"epoch": epoch, "seq": 0}
+            frame = {
+                "kind": "reset",
+                "fence": sub.fence,
+                "cursor": frame_cursor,
+                "working": working,
+                "hasOlder": has_older,
+                "events": selected,
+            }
+            if client.sub is not sub or not sub.shown:
+                return
+            if await client.send_json(frame):
+                sub.last_cursor = (int(frame_cursor["epoch"]), int(frame_cursor["seq"]))
+                sub.last_working = working
+            return
+
+        new_events = [_apply_viewport_limits(e, mobile=sub.mobile) for e in events if e["cursor"]["seq"] > last_seq]
+        if not new_events and working == sub.last_working:
+            return
+        frame_cursor = {"epoch": epoch, "seq": new_events[-1]["cursor"]["seq"] if new_events else last_seq}
+        frame = {
+            "kind": "batch",
+            "fence": sub.fence,
+            "cursor": frame_cursor,
+            "working": working,
+            "hasOlder": bool(events and events[0]["cursor"]["seq"] > 1),
+            "events": new_events,
+        }
+        if client.sub is not sub or not sub.shown:
+            return
+        if await client.send_json(frame):
+            sub.last_cursor = (int(frame_cursor["epoch"]), int(frame_cursor["seq"]))
+            sub.last_working = working
+
+    async def _broadcast_loop() -> None:
+        while not shutdown_ev.is_set():
+            try:
+                if clients:
+                    st = board.dashboard_state()
+                    rev = int(st.get("rev") or 0)
+                    statuses = board.status_events(st)
+                    for client in list(clients):
+                        if client.ws.closed:
+                            clients.discard(client)
+                            continue
+                        if client.last_rev != rev:
+                            if await client.send_json({"kind": "state", "rev": rev}):
+                                client.last_rev = rev
+                        await _send_status_diffs(client, statuses)
+                        sub = client.sub
+                        if sub is not None and sub.shown:
+                            await _deliver_sub_live(client, sub, st)
+            except Exception:
                 pass
-            finally:
-                board.streams.release()
+            wake_ev.clear()
+            try:
+                await asyncio.wait_for(wake_ev.wait(), timeout=WS_TICK)
+            except asyncio.TimeoutError:
+                pass
 
-        def live_lines(self, offsets: Dict[str, Any]) -> bytes:
-            """New complete lines of live/*.jsonl since the last look, each as a `live` event with its index `n`.
-            The first look only notes each file's size (earlier lines come from /api/live). A file that became
-            shorter was replaced or cut: it is read again from 0. A file's line count is taken when its first new
-            line is read, by counting the newlines before it (in pieces, the text is not kept)."""
-            first = "_" not in offsets
-            offsets.setdefault("_", True)
-            out = []
-            for f in sorted((board.run_dir / "live").glob("*.jsonl")):
-                try:
-                    size = f.stat().st_size
-                    if f.name not in offsets:
-                        offsets[f.name] = (size, None) if first else (0, 0)
-                    off, n = offsets[f.name]
-                    if size < off:
-                        off, n = 0, 0
-                    if size > off:
-                        with f.open("rb") as fh:
-                            fh.seek(off)
-                            chunk = fh.read(min(size - off, MAX_FILE))
-                        cut = chunk.rfind(b"\n") + 1
-                        if cut:
-                            if n is None:
-                                n = _count_lines(f, off)
-                            for ln in chunk[:cut].split(b"\n")[:-1]:
-                                item = _live_item(ln.decode("utf-8", "replace"))
-                                if item:
-                                    out.append(b"event: live\ndata: " + json.dumps(
-                                        {"agent": f.stem, "n": n, **item}, ensure_ascii=False).encode() + b"\n\n")
-                                n += 1
-                        off += cut
-                    offsets[f.name] = (off, n)
-                except OSError:
+    # -- WebSocket: /api/ws
+    async def handle_ws(request: web.Request) -> web.StreamResponse:
+        denied = _guard(request)
+        if denied is not None:
+            return denied
+        ws = web.WebSocketResponse(heartbeat=25.0, max_msg_size=MAX_WS_MESSAGE_BYTES)
+        await ws.prepare(request)
+        active_ws.add(ws)
+        client = _WsClient(ws=ws)
+        try:
+            st = board.dashboard_state()
+            client.last_rev = int(st.get("rev") or 0)
+        except Exception:
+            client.last_rev = -1
+        clients.add(client)
+        try:
+            async for msg in ws:
+                if msg.type != WSMsgType.TEXT:
                     continue
-            return b"".join(out)
+                if len(msg.data) > MAX_WS_MESSAGE_BYTES:
+                    continue
+                try:
+                    data = json.loads(msg.data)
+                except ValueError:
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                mtype = data.get("type")
 
-    return H
+                if mtype == "hello":
+                    client.client_id = str(data.get("clientId") or "")
+                    try:
+                        await _send_status_diffs(client, board.status_events())
+                    except Exception:
+                        pass
+
+                elif mtype == "subscribe":
+                    agent = str(data.get("agent") or "")
+                    fence = data.get("fence")
+                    if not _NAME.match(agent) or not isinstance(fence, dict):
+                        continue
+                    viewer = data.get("viewer") if isinstance(data.get("viewer"), dict) else {}
+                    viewer_id = str(viewer.get("viewerId") or "")
+                    shown = bool(viewer.get("shown", True))
+                    try:
+                        viewer_seq = int(viewer.get("seq") or 0)
+                    except (TypeError, ValueError):
+                        viewer_seq = 0
+                    try:
+                        limit = max(1, min(int(data.get("limit") or SNAPSHOT_MAX_ITEMS), BEFORE_MAX_ITEMS))
+                    except (TypeError, ValueError):
+                        limit = SNAPSHOT_MAX_ITEMS
+                    mobile = bool(data.get("mobile", False))
+                    sub = _WsSub(
+                        agent=agent,
+                        fence=dict(fence),
+                        viewer_id=viewer_id,
+                        shown=shown,
+                        viewer_seq=viewer_seq,
+                        mobile=mobile,
+                        limit=limit,
+                    )
+                    # Remember requested cursor even if initially hidden so liveTextShown(True) catches up cleanly.
+                    cursor_in = data.get("cursor")
+                    if isinstance(cursor_in, dict) and "epoch" in cursor_in and "seq" in cursor_in:
+                        try:
+                            sub.last_cursor = (int(cursor_in["epoch"]), int(cursor_in["seq"]))
+                        except (TypeError, ValueError):
+                            sub.last_cursor = None
+                    client.sub = sub
+                    if sub.shown:
+                        await _deliver_sub_initial(client, sub, cursor_in)
+
+                elif mtype == "liveTextShown":
+                    sub = client.sub
+                    fence = data.get("fence")
+                    if sub is None or not isinstance(fence, dict):
+                        continue
+                    if (fence.get("subscriptionId") != sub.fence.get("subscriptionId")
+                            or fence.get("agent") != sub.agent):
+                        continue
+                    viewer_id = str(data.get("viewerId") or "")
+                    try:
+                        seq = int(data.get("seq") or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    if viewer_id and viewer_id == sub.viewer_id and seq < sub.viewer_seq:
+                        continue  # Drop stale out-of-order visibility toggle.
+                    was_shown = sub.shown
+                    sub.viewer_id = viewer_id or sub.viewer_id
+                    sub.viewer_seq = seq
+                    sub.shown = bool(data.get("shown", False))
+                    if sub.shown and not was_shown:
+                        cur = {"epoch": sub.last_cursor[0], "seq": sub.last_cursor[1]} if sub.last_cursor else None
+                        await _deliver_sub_initial(client, sub, cur)
+
+                elif mtype == "before":
+                    sub = client.sub
+                    fence = data.get("fence")
+                    before = data.get("before")
+                    agent = str(data.get("agent") or "")
+                    if (sub is None or not isinstance(fence, dict) or not isinstance(before, dict)
+                            or agent != sub.agent
+                            or fence.get("subscriptionId") != sub.fence.get("subscriptionId")):
+                        continue
+                    try:
+                        req_epoch = int(before["epoch"])
+                        req_seq = int(before["seq"])
+                        limit = max(1, min(int(data.get("limit") or BEFORE_MAX_ITEMS), BEFORE_MAX_ITEMS))
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    st = board.dashboard_state()
+                    epoch, events = board.stream_events(sub.agent)
+                    if req_epoch != epoch:
+                        older: List[Dict[str, Any]] = []
+                    else:
+                        older = [
+                            _apply_viewport_limits(e, mobile=sub.mobile)
+                            for e in events
+                            if e["cursor"]["seq"] < req_seq
+                        ]
+                    page, has_older = _fit_json_budget(older, limit, BEFORE_MAX_BYTES)
+                    frame_cursor = {"epoch": req_epoch, "seq": page[-1]["cursor"]["seq"] if page else 0}
+                    if client.sub is sub:
+                        await client.send_json({
+                            "kind": "before",
+                            "fence": sub.fence,
+                            "cursor": frame_cursor,
+                            "working": board.agent_working(sub.agent, st),
+                            "hasOlder": has_older,
+                            "events": page,
+                        })
+
+                elif mtype == "unsubscribe":
+                    fence = data.get("fence")
+                    if client.sub is not None and isinstance(fence, dict):
+                        if (fence.get("subscriptionId") == client.sub.fence.get("subscriptionId")
+                                and fence.get("agent") == client.sub.agent):
+                            client.sub = None
+        finally:
+            clients.discard(client)
+            active_ws.discard(ws)
+            client.sub = None
+        return ws
+
+    # -- WebSocket: /api/ws/terminal?session=<id>
+    async def handle_ws_terminal(request: web.Request) -> web.StreamResponse:
+        denied = _guard(request)
+        if denied is not None:
+            return denied
+        raw_sid = (request.query.get("session") or "").strip()
+        if raw_sid and not _SESSION_ID_RE.fullmatch(raw_sid):
+            return _json_response({"ok": False, "error": "invalid session id"}, 400)
+
+        ws_dir = board._workspace_dir()
+        cwd = ws_dir if (ws_dir is not None and ws_dir.is_dir()) else board.run_dir
+        pty_host = board.get_pty_host()
+        try:
+            pty_sess = pty_host.open_session(session_id=raw_sid or None, cwd=cwd)
+        except PtyError as exc:
+            return _json_response({"ok": False, "error": str(exc)}, 503)
+
+        ws = web.WebSocketResponse(heartbeat=25.0, max_msg_size=MAX_WS_MESSAGE_BYTES)
+        await ws.prepare(request)
+        active_ws.add(ws)
+
+        loop = asyncio.get_running_loop()
+        out_q: asyncio.Queue[Tuple[bytes, bool]] = asyncio.Queue()
+        send_lock = asyncio.Lock()
+
+        async def send_msg(payload: Dict[str, Any]) -> bool:
+            if ws.closed:
+                return False
+            async with send_lock:
+                if ws.closed:
+                    return False
+                try:
+                    await ws.send_str(json.dumps(payload, ensure_ascii=False))
+                    return True
+                except Exception:
+                    return False
+
+        def on_pty_data(chunk: bytes, _s: int, _e: int, is_eof: bool) -> None:
+            if not loop.is_closed():
+                try:
+                    loop.call_soon_threadsafe(out_q.put_nowait, (chunk, is_eof))
+                except RuntimeError:
+                    pass
+
+        sub_id, catch_up = pty_sess.subscribe(on_pty_data, since_offset=None)
+        pump_task: Optional[asyncio.Task[None]] = None
+
+        async def pump() -> None:
+            while not ws.closed and not shutdown_ev.is_set():
+                try:
+                    chunk, is_eof = await asyncio.wait_for(out_q.get(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    continue
+                if chunk:
+                    await send_msg({"type": "output", "data": chunk.decode("utf-8", errors="replace")})
+                if is_eof:
+                    code = pty_sess.exit_code
+                    await send_msg({"type": "exit", "code": 0 if code is None else int(code)})
+                    await ws.close()
+                    return
+
+        try:
+            await send_msg({
+                "type": "ready",
+                "session": pty_sess.session_id,
+                "cols": pty_sess.cols,
+                "rows": pty_sess.rows,
+            })
+            if catch_up.data:
+                await send_msg({"type": "output", "data": catch_up.data.decode("utf-8", errors="replace")})
+            if not pty_sess.alive:
+                code = pty_sess.exit_code
+                await send_msg({"type": "exit", "code": 0 if code is None else int(code)})
+                await ws.close()
+                return
+
+            pump_task = asyncio.create_task(pump())
+            async for msg in ws:
+                if msg.type != WSMsgType.TEXT:
+                    continue
+                try:
+                    data = json.loads(msg.data)
+                except ValueError:
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                mtype = data.get("type")
+                if mtype == "input":
+                    text = data.get("data")
+                    if isinstance(text, str) and text:
+                        try:
+                            pty_sess.write(text)
+                        except PtyClosedError:
+                            code = pty_sess.exit_code
+                            await send_msg({"type": "exit", "code": 0 if code is None else int(code)})
+                            break
+                elif mtype == "resize":
+                    try:
+                        cols = int(data.get("cols") or 0)
+                        rows = int(data.get("rows") or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    if cols > 0 and rows > 0:
+                        try:
+                            pty_sess.resize(cols, rows)
+                        except PtyClosedError:
+                            pass
+                elif mtype == "close":
+                    code = await asyncio.to_thread(pty_host.close_session, pty_sess.session_id)
+                    await send_msg({"type": "exit", "code": 0 if code is None else int(code)})
+                    await ws.close()
+                    break
+        finally:
+            pty_sess.unsubscribe(sub_id)
+            if pump_task is not None:
+                pump_task.cancel()
+                try:
+                    await pump_task
+                except BaseException:
+                    pass
+            active_ws.discard(ws)
+        return ws
+
+    # -- SSE: /api/events (legacy compatibility)
+    async def handle_events(request: web.Request) -> web.StreamResponse:
+        denied = _guard(request)
+        if denied is not None:
+            return denied
+        if not board.streams.acquire(blocking=False):
+            return _json_response({"error": "too many streams"}, 503)
+        try:
+            resp = _RawStreamResponse(
+                status=200,
+                headers={
+                    "Content-Type": "text/event-stream",
+                    "Cache-Control": "no-store",
+                    "X-Accel-Buffering": "no",
+                    "Connection": "close",
+                },
+            )
+            resp.force_close()
+            await resp.prepare(request)
+            offsets: Dict[str, Any] = {}
+            rev, started, ping = -1, time.monotonic(), time.monotonic()
+            while time.monotonic() - started < SSE_MAX_AGE and not shutdown_ev.is_set():
+                out = b""
+                try:
+                    now_rev = board.dashboard_state()["rev"]
+                except Exception:
+                    now_rev = rev
+                if now_rev != rev:
+                    rev = now_rev
+                    out = b"event: state\ndata: " + json.dumps({"rev": rev}).encode() + b"\n\n"
+                out += _sse_live_lines(board.run_dir, offsets)
+                if not out and time.monotonic() - ping > 15:
+                    out = b": ping\n\n"
+                if out:
+                    ping = time.monotonic()
+                    await resp.write(out)
+                try:
+                    await asyncio.wait_for(shutdown_ev.wait(), timeout=TICK)
+                    break
+                except asyncio.TimeoutError:
+                    pass
+            if not shutdown_ev.is_set():
+                await resp.write(b"event: bye\ndata: {}\n\n")
+            await resp.write_eof()
+            return resp
+        except (BrokenPipeError, ConnectionResetError, ConnectionError, asyncio.CancelledError, OSError):
+            return web.Response(status=200)
+        finally:
+            board.streams.release()
+
+    # -- GET /api/*
+    async def handle_api_get(request: web.Request) -> web.StreamResponse:
+        denied = _guard(request)
+        if denied is not None:
+            return denied
+        path = request.path
+        q = parse_qs(request.query_string)
+
+        def one(k: str) -> str:
+            return (q.get(k) or [""])[0]
+
+        try:
+            if path == "/api/events":
+                return await handle_events(request)
+            if path.startswith("/api/blob/"):
+                sha = path[len("/api/blob/"):]
+                data = board.blob(sha)
+                if data is None:
+                    return _json_response({"error": "not found"}, 404)
+                return web.Response(
+                    status=200,
+                    body=data,
+                    headers={
+                        "Content-Type": "text/plain; charset=utf-8",
+                        **_security_headers(),
+                    },
+                )
+            api = path[5:]
+            if api == "state":
+                view = one("view")
+                if view == "board":
+                    return _json_response(board.dashboard_state())
+                if view == "full":
+                    return _json_response(board.state())
+                dash = board.dashboard_state()
+                return _json_response(dash if dash.get("file_backed") else board.state())
+            if api == "models":
+                return _json_response(board.models_catalog(one("agent")))
+            if api == "skills":
+                return _json_response(board.list_skills())
+            if api == "files":
+                return _json_response(board.list_files(one("q")))
+            if api == "file":
+                status, payload = board.read_file(one("path"))
+                return _json_response(payload, status)
+            if api == "file-raw":
+                status, data, ctype, hdrs = board.read_file_raw(one("path"))
+                headers = {"Content-Type": ctype, **hdrs}
+                return web.Response(status=status, body=data, headers=headers)
+            if api == "team-status":
+                p = board.run_dir / "status.md"
+                text = _read(p) if not p.is_symlink() else ""
+                return _json_response({"text": text} if text else {"error": "not found"}, 200 if text else 404)
+            if api == "side-chat":
+                status, data = board.side_chat(one("agent"), one("limit"), one("opening"))
+                return _json_response(data, status)
+            if api == "messages":
+                return _json_response(board.messages(q))
+            if api == "message":
+                m = board.message(one("id"))
+                return _json_response({"message": m}, 200 if m else 404)
+            if api == "turn":
+                t = board.turn(one("id"), one("run"))
+                return _json_response(t, 404 if "error" in t else 200)
+            if api == "live":
+                before = one("before")
+                return _json_response(board.live(
+                    one("agent"),
+                    max(0, int(one("from") or 0)),
+                    max(0, int(one("tail") or 0)),
+                    max(0, int(before)) if before else None,
+                ))
+            if api == "golden":
+                return _json_response(board.golden())
+            if api == "checklist":
+                c = board.checklist(one("milestone"))
+                return _json_response(c, 404 if c.get("error") == "not found" else 200)
+            if api == "audit_notes":
+                return _json_response(board.audit_notes())
+            if api == "audit":
+                audit = board.audit(one("id"), one("history") == "1")
+                return _json_response(audit, 404 if "error" in audit else 200)
+            if api == "runs":
+                return _json_response(board.runs())
+            if api == "run":
+                r = board.run(one("id"), min(500, max(0, int(one("limit") or 0))), int(one("before") or 0))
+                return _json_response(r, 404 if "error" in r else 200)
+            return _json_response({"error": "not found"}, 404)
+        except ValueError:
+            return _json_response({"error": "bad request"}, 400)
+        except Exception:
+            return _json_response({"error": "failed"}, 500)
+
+    # -- POST /api/*
+    async def handle_api_post(request: web.Request) -> web.StreamResponse:
+        denied = _guard(request)
+        if denied is not None:
+            return denied
+        path = request.path
+        if path == "/api/command":
+            body, err = await _read_json_body(request, max_bytes=MAX_BODY)
+            if err is not None:
+                return err
+            status, payload = board.command(body)
+            return _json_response(payload, status)
+        if path == "/api/skills":
+            body, err = await _read_json_body(request, max_bytes=MAX_BODY)
+            if err is not None:
+                return err
+            status, payload = board.save_skill(body)
+            return _json_response(payload, status)
+        if path == "/api/assignments":
+            body, err = await _read_json_body(request, max_bytes=MAX_BODY)
+            if err is not None:
+                return err
+            status, payload = board.handle_assignments(body)
+            return _json_response(payload, status)
+        if path == "/api/rubrics":
+            body, err = await _read_json_body(request, max_bytes=MAX_BODY)
+            if err is not None:
+                return err
+            status, payload = board.handle_rubrics(body)
+            return _json_response(payload, status)
+        if path == "/api/file-save":
+            body, err = await _read_json_body(request, max_bytes=MAX_FILE + 65536)
+            if err is not None:
+                return err
+            status, payload = board.save_file(body)
+            return _json_response(payload, status)
+        return _json_response({"error": "not found"}, 404)
+
+    # -- DELETE /api/skills
+    async def handle_api_delete(request: web.Request) -> web.StreamResponse:
+        denied = _guard(request)
+        if denied is not None:
+            return denied
+        if request.path == "/api/skills":
+            scope = (request.query.get("scope") or "").strip()
+            name = (request.query.get("name") or "").strip()
+            status, payload = board.delete_skill(scope, name)
+            return _json_response(payload, status)
+        return _json_response({"error": "not found"}, 404)
+
+    # -- Static page files (`orch/runtime/page/dist/`, fallback `orch/runtime/page/`)
+    async def handle_page_file(request: web.Request) -> web.StreamResponse:
+        denied = _guard(request)
+        if denied is not None:
+            return denied
+        raw_path_only = request.raw_path.split("?", 1)[0]
+        decoded_raw = unquote(raw_path_only)
+        if "\x00" in decoded_raw or ".." in re.split(r"[\\/]+", decoded_raw):
+            return web.Response(status=404, body=b"not found", content_type="text/plain", headers=_security_headers())
+
+        rel = request.path.lstrip("/") or "index.html"
+        roots: List[Path] = []
+        if (PAGE_DIST_DIR / "index.html").is_file():
+            roots.append(PAGE_DIST_DIR.resolve())
+        roots.append(PAGE_DIR.resolve())
+
+        for root in roots:
+            f = (root / rel).resolve()
+            if root not in f.parents:
+                continue
+            parts = f.relative_to(root).parts
+            if any(p.startswith(".") for p in parts):
+                continue
+            if f.is_file():
+                ctype = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
+                if ctype.startswith("text/") or ctype.endswith(("javascript", "json", "svg+xml")):
+                    ctype = ctype + "; charset=utf-8"
+                return web.Response(
+                    status=200,
+                    body=f.read_bytes(),
+                    headers={"Content-Type": ctype, **_security_headers()},
+                )
+        return web.Response(status=404, body=b"not found", content_type="text/plain", headers=_security_headers())
+
+    async def on_startup(app: web.Application) -> None:
+        broadcaster_task[0] = asyncio.create_task(_broadcast_loop())
+
+    async def on_shutdown(app: web.Application) -> None:
+        shutdown_ev.set()
+        wake_ev.set()
+        task = broadcaster_task[0]
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except BaseException:
+                pass
+        for ws in list(active_ws):
+            try:
+                await ws.close()
+            except Exception:
+                pass
+
+    app = web.Application(client_max_size=max(MAX_BODY, MAX_FILE) + 131072)
+    app.on_startup.append(on_startup)
+    app.on_shutdown.append(on_shutdown)
+    app.router.add_get("/api/ws", handle_ws)
+    app.router.add_get("/api/ws/terminal", handle_ws_terminal)
+    app.router.add_get("/api/{tail:.*}", handle_api_get)
+    app.router.add_post("/api/{tail:.*}", handle_api_post)
+    app.router.add_delete("/api/{tail:.*}", handle_api_delete)
+    app.router.add_get("/{tail:.*}", handle_page_file)
+    return app
 
 
-def serve(board: Board, host: str = "127.0.0.1", port: int = 8765) -> Tuple[ThreadingHTTPServer, str]:
-    """Start the dashboard in a background thread; returns (server, url). Port 0: any free one; else the next free
-    one (up to 20 tries). `server.shutdown()` stops it."""
+class _AioServer:
+    """Thread-hosted `aiohttp.web` server exposing the same lifecycle interface as `ThreadingHTTPServer`."""
+
+    def __init__(self, board: Board, host: str, port: int, preview_host: str):
+        self._board = board
+        self._host = host
+        self._port = port
+        self._preview_host = preview_host
+        self._loop = asyncio.new_event_loop()
+        self._ready = threading.Event()
+        self._error: Optional[BaseException] = None
+        self._runner: Optional[web.AppRunner] = None
+        self._site: Optional[web.TCPSite] = None
+        self._shutdown_ev: Optional[asyncio.Event] = None
+        self._wake_ev: Optional[asyncio.Event] = None
+        self._closed = False
+        self._close_lock = threading.Lock()
+        self.server_address: Tuple[str, int] = (host, port)
+        self._wake_cb: Optional[Callable[[], None]] = None
+        self._thread = threading.Thread(target=self._run, name="orch-board-aio", daemon=True)
+        self._thread.start()
+        self._ready.wait(timeout=15.0)
+        if self._error is not None:
+            self.server_close()
+            raise self._error
+
+    def _run(self) -> None:
+        asyncio.set_event_loop(self._loop)
+        try:
+            self._loop.run_until_complete(self._start())
+        except BaseException as exc:
+            self._error = exc
+            self._ready.set()
+            return
+        self._ready.set()
+        try:
+            self._loop.run_forever()
+        finally:
+            try:
+                self._loop.run_until_complete(self._cleanup())
+            except Exception:
+                pass
+            try:
+                pending = asyncio.all_tasks(self._loop)
+                for t in pending:
+                    t.cancel()
+                if pending:
+                    self._loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+            except Exception:
+                pass
+
+    async def _start(self) -> None:
+        self._shutdown_ev = asyncio.Event()
+        self._wake_ev = asyncio.Event()
+        wake_ev = self._wake_ev
+        loop = self._loop
+
+        def wake() -> None:
+            if not loop.is_closed():
+                try:
+                    loop.call_soon_threadsafe(wake_ev.set)
+                except RuntimeError:
+                    pass
+
+        self._wake_cb = wake
+        self._board.register_wake(wake)
+        app = _build_app(self._board, self._preview_host, self._shutdown_ev, self._wake_ev)
+        runner = web.AppRunner(app, access_log=None, shutdown_timeout=2.0)
+        await runner.setup()
+
+        last_err: Optional[OSError] = None
+        site: Optional[web.TCPSite] = None
+        for p in ([0] if self._port == 0 else range(self._port, self._port + 20)):
+            try:
+                cand = web.TCPSite(runner, self._host, p)
+                await cand.start()
+                site = cand
+                break
+            except OSError as exc:
+                last_err = exc
+        if site is None:
+            await runner.cleanup()
+            raise OSError(f"no free port from {self._port}: {last_err}")
+
+        self._runner = runner
+        self._site = site
+        sockets = site._server.sockets if site._server else ()
+        if sockets:
+            sockname = sockets[0].getsockname()
+            self.server_address = (str(sockname[0]), int(sockname[1]))
+
+    async def _cleanup(self) -> None:
+        if self._shutdown_ev is not None:
+            self._shutdown_ev.set()
+        if self._wake_ev is not None:
+            self._wake_ev.set()
+        if self._site is not None:
+            try:
+                await self._site.stop()
+            except Exception:
+                pass
+            self._site = None
+        if self._runner is not None:
+            try:
+                await self._runner.cleanup()
+            except Exception:
+                pass
+            self._runner = None
+
+    def shutdown(self) -> None:
+        with self._close_lock:
+            if self._closed:
+                return
+            self._closed = True
+        if self._wake_cb is not None:
+            self._board.unregister_wake(self._wake_cb)
+        if not self._loop.is_closed():
+            def _stop() -> None:
+                if self._shutdown_ev is not None:
+                    self._shutdown_ev.set()
+                if self._wake_ev is not None:
+                    self._wake_ev.set()
+                self._loop.stop()
+            try:
+                self._loop.call_soon_threadsafe(_stop)
+            except RuntimeError:
+                pass
+        if self._thread.is_alive() and threading.current_thread() is not self._thread:
+            self._thread.join(timeout=5.0)
+        self._board.close()
+
+    def server_close(self) -> None:
+        self.shutdown()
+        if not self._loop.is_closed() and not self._thread.is_alive():
+            try:
+                self._loop.close()
+            except Exception:
+                pass
+
+
+def serve(board: Board, host: str = "127.0.0.1", port: int = 8765) -> Tuple[_AioServer, str]:
+    """Start the dashboard in a background thread; returns `(server_handle, url)`.
+    Port 0: any free port; else the next free one (up to 20 tries). `server.shutdown()` stops it."""
     preview_host = ""
     if host in _LOOPBACK:
         preview = urlparse(os.environ.get("VSCODE_PROXY_URI", ""))
         if preview.scheme in ("http", "https") and preview.hostname and preview.username is None:
             preview_host = preview.netloc.lower()
-    last: Optional[Exception] = None
-    for p in ([0] if port == 0 else range(port, port + 20)):
-        try:
-            srv = _Server((host, p), _handler(board, preview_host))
-            break
-        except OSError as e:
-            last = e
-    else:
-        raise OSError(f"no free port from {port}: {last}")
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    srv = _AioServer(board, host, port, preview_host)
     shown = host if host not in ("0.0.0.0", "::", "") else _lan_ip()
     return srv, f"http://{shown}:{srv.server_address[1]}/"
 
@@ -968,7 +3059,7 @@ def serve(board: Board, host: str = "127.0.0.1", port: int = 8765) -> Tuple[Thre
 def _lan_ip() -> str:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect(("10.255.255.255", 1))  # no packet is sent; this only picks the outgoing interface
+            s.connect(("10.255.255.255", 1))
             return s.getsockname()[0]
     except OSError:
         return "127.0.0.1"
