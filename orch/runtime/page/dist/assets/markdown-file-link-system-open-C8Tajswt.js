@@ -1,0 +1,1 @@
+import{eHt as e,qt as t}from"./index-GVRCK9Qs.js";async function n(n,r){if(await window.api.shell.openFileUri(n,`local`)!==`open-in-editor`)return;if(r){r();return}let i=null;try{i=t(new URL(n))}catch{return}i&&await window.api.shell.openInFileManager(i,e)}export{n as t};

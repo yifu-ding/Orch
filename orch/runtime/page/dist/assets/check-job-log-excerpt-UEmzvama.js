@@ -1,0 +1,2 @@
+import{a as e,i as t}from"./ansi-escape-sequences-BPprAgHV.js";import{Mkt as n,ZPt as r,tFt as i}from"./index-GVRCK9Qs.js";var a=16384;function o(o){let s=i(o,16384)?o:r(o,a).text;return n(e(s).replace(/\r\n?/g,`
+`).replace(t,``).replace(/[^\P{Cf}\u200c\u200d]/gu,``))}export{o as n,a as t};

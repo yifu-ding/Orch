@@ -38,7 +38,9 @@ type ActivePtySocket = {
 const MAX_REPLAY_CHARS = 65536
 
 export function orchPanePtyId(tabId: string, leafId: string): string {
-  return `pane_${tabId}_${leafId}`.replace(/[^a-zA-Z0-9_.-]/g, '_')
+  const cleanTab = tabId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 20) || 'tab'
+  const cleanLeaf = leafId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 20) || 'leaf'
+  return `pane_${cleanTab}_${cleanLeaf}`
 }
 
 function randomPtyId(): string {

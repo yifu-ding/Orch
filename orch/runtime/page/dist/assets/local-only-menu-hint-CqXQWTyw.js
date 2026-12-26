@@ -1,1 +1,0 @@
-import{gWt as e,nA as t,yWt as n}from"./index-CkzuWeqp.js";var r=n(),i=e();function a(){let e=r.c(4),n=t(),a,o;return e[0]===n?a=e[1]:(a=n(`auto.components.sidebar.WorktreeOpenInMenu.localOnly`,`Local only`),e[0]=n,e[1]=a),e[2]===a?o=e[3]:(o=i.jsx(`span`,{className:`ml-auto shrink-0 text-[11px] text-muted-foreground`,children:a}),e[2]=a,e[3]=o),o}export{a as t};

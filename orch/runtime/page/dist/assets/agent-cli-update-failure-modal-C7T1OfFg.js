@@ -1,0 +1,1 @@
+import{FIt as e,ki as t}from"./index-GVRCK9Qs.js";function n(e){t.getState().openModal(`agent-cli-update-failed`,e)}function r(t){let{hostKey:n,agent:r,tryAgain:i}=t;return typeof n==`string`&&typeof r==`string`&&e(r)&&function(e){return typeof e==`function`}(i)?{hostKey:n,agent:r,tryAgain:i}:null}export{r as n,n as t};

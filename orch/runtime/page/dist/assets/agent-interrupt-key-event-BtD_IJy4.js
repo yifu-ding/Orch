@@ -1,1 +1,0 @@
-import{i as e}from"./xterm-bypass-policy-8_Vq9ze5.js";function t(e){return e.key===`Escape`&&!e.repeat&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.shiftKey}function n(t){return!t.repeat&&e(t)}export{t as n,n as t};

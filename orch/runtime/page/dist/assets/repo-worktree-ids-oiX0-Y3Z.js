@@ -1,0 +1,1 @@
+import{Iwt as e,Pwt as t,wnt as n}from"./index-GVRCK9Qs.js";function r(r,i,a){let o=new Set;for(let t of e(r)[i]??[])(!a||n(t,a))&&o.add(t.id);for(let e of t(r)[i]?.worktrees??[])(!a||n(e,a))&&o.add(e.id);return[...o]}function i(e,t,n){let i=0;for(let a of r(e,t,n))for(let t of e.tabsByWorktree[a]??[])(e.ptyIdsByTabId[t.id]?.length??0)>0&&(i+=1);return i}export{r as n,i as t};

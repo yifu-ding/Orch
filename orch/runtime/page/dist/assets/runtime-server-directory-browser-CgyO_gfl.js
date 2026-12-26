@@ -1,1 +1,0 @@
-import{r as e}from"./file-name-sort-DuRP619L.js";import{vDt as t}from"./index-CkzuWeqp.js";async function n(n,r,i={}){let a=await t({kind:`environment`,environmentId:n},`files.browseServerDir`,{path:r},{timeoutMs:15e3,...i});return{...a,entries:e(a.entries)}}export{n as t};

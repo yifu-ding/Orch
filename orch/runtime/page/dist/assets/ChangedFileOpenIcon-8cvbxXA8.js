@@ -1,1 +1,0 @@
-import{gWt as e,yWt as t}from"./index-CkzuWeqp.js";import{t as n}from"./eye-mz0UF_u5.js";import{Kx as r,tS as i}from"./App-Cm4mYdCY.js";var a=t(),o=e();function s(e){let t=a.c(3),{target:s,className:c}=e,l=s===`orca-browser`?r:s===`editor`?i:n,u;return t[0]!==l||t[1]!==c?(u=o.jsx(l,{"aria-hidden":!0,className:c}),t[0]=l,t[1]=c,t[2]=u):u=t[2],u}export{s as t};

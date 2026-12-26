@@ -1,0 +1,1 @@
+import{ki as e,uI as t}from"./index-GVRCK9Qs.js";function n(n){let r=e.getState();return{groupId:r.activeGroupIdByWorktree[n]??r.groupsByWorktree[n]?.[0]?.id,focusIntent:t()}}export{n as t};

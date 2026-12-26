@@ -1,0 +1,1 @@
+import{Tv as e}from"./index-GVRCK9Qs.js";function t(e,t){return e}function n(n,r,i){let a=t(n.lastActivityAt,r);if(a<=n.lastActivityAt)return n;let o=e({isArchived:n.reasons.includes(`archived`),lastActivityAt:a},i),s=n.reasons.filter(e=>e!==`archived`&&e!==`inactive`||o.includes(e));return{...n,lastActivityAt:a,reasons:s}}export{n,t};

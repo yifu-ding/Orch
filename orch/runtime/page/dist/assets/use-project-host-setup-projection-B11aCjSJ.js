@@ -1,1 +1,0 @@
-import{Ci as e,qw as t}from"./index-CkzuWeqp.js";var n=()=>e(r);function r(e){return t(e)}export{n as t};

@@ -1,0 +1,1 @@
+import{Fyt as e,T9 as t,cF as n,dF as r,ki as i}from"./index-GVRCK9Qs.js";function a(){let{settings:a,pendingWorktreeCreations:o}=i.getState();n()&&e(a?.terminalWindowsShell)&&r()!==!0&&!Object.values(o).some(({status:e})=>e===`creating`)&&t()}export{a as t};

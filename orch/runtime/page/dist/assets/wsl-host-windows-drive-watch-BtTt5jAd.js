@@ -1,0 +1,1 @@
+import{mVt as e}from"./index-GVRCK9Qs.js";import{d as t,u as n}from"./wsl-host-user-start-DKsGDRfH.js";function r(t,n,r){return!!n&&!!r&&function(e){return/^\/mnt\/[A-Za-z](?:\/|$)/.test(e)}(r)&&t.runtimeEnvironments.some(t=>t.id===n&&e(t))}function i(e,r){return t(e,r)!==null||n(e,r)!==null}export{i as n,r as t};

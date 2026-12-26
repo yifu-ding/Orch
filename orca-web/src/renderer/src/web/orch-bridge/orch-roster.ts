@@ -50,6 +50,8 @@ export function expectedCriticIdForWorker(workerId: string): string {
 
 export function expectedWorkerIdForCritic(criticId: string): string {
   if (criticId === 'critic') return 'worker'
+  const namedMatch = /^critic-(worker(?:-\d+)?)$/.exec(criticId)
+  if (namedMatch) return namedMatch[1]!
   const match = /^critic-(\d+)$/.exec(criticId)
   if (match) return `worker-${match[1]}`
   return ''
@@ -102,12 +104,14 @@ export function groupAndSortOrchRoster(members: readonly OrchRosterMember[]): Or
 
   workers.forEach((worker, idx) => {
     const expectedCritic = expectedCriticIdForWorker(worker.id)
+    const namedCritic = `critic-${worker.id}`
     const pairedCritic =
       critics.find(
         (c) =>
           !claimedCriticIds.has(c.id) &&
           (c.paired_with === worker.id ||
             worker.paired_with === c.id ||
+            c.id === namedCritic ||
             c.id === expectedCritic ||
             (worker.id === 'worker-1' && c.id === 'critic' && !workers.some((w) => w.id === 'worker')))
       ) ?? null
@@ -229,21 +233,24 @@ export function buildRosterFromStateSnapshot(snapshot: Record<string, unknown>):
 }
 
 export function mapOrchBackendToOrcaAgent(backend: string | undefined): TuiAgent {
-  const clean = (backend ?? '').toLowerCase()
+  const clean = (backend ?? '').toLowerCase().trim()
   if (clean.includes('codex')) return 'codex'
   if (clean.includes('opencode')) return 'opencode'
   if (clean.includes('agy') || clean.includes('antigravity') || clean.includes('gemini')) {
     return 'antigravity'
   }
-  // Claude, Qwen, Qoder map cleanly to structured chat provider surface 'claude'
+  if (clean.includes('qwen')) return 'qwen-code'
+  if (clean.includes('qoder')) return 'qoder'
   return 'claude'
 }
 
 export function mapOrcaAgentToOrchBackend(agent: string | undefined): string {
-  const clean = (agent ?? '').toLowerCase()
-  if (clean === 'antigravity') return 'agy'
+  const clean = (agent ?? '').toLowerCase().trim()
+  if (clean === 'antigravity' || clean === 'agy') return 'agy'
   if (clean === 'codex') return 'codex'
-  if (clean === 'opencode') return 'opencode'
+  if (clean === 'opencode' || clean === 'opencode2') return 'opencode'
+  if (clean === 'qwen-code' || clean === 'qwen') return 'qwen'
+  if (clean === 'qoder' || clean === 'qoder-cn') return 'qoder'
   return 'claude'
 }
 

@@ -1,0 +1,1 @@
+import{_Ht as e,bCt as t,xHt as n}from"./index-GVRCK9Qs.js";function r(r,i){let a=n(i);if(a?.kind!==`runtime`)return null;let o=r.find(e=>e.id===a.environmentId),s=o?t(o):null;return s&&e(s)?s:null}export{r as t};

@@ -1,0 +1,1 @@
+import{$Ht as e}from"./index-GVRCK9Qs.js";function t(t,n,r=e){return!n?.hasUnpricedModels||n.estimatedCostUsd===null?t:`${t} ${r(`auto.components.stats.CodexUsagePane.costExcludesUnpricedModels`,`\u2022 excludes unpriced models`)}`}export{t};

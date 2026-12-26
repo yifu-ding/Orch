@@ -51,10 +51,10 @@ function RosterAgentButton({
 }): React.JSX.Element {
   const tierLabel =
     member.role === 'worker' ? (member.tier?.toLowerCase() === 'deep' ? 'Deep' : 'Fast') : null
-  const subtitle =
-    member.active_tool
-      ? `Tool: ${member.active_tool}`
-      : member.summary_phrase || shortModelLabel(member.model, member.effort)
+  const modelText = shortModelLabel(member.model, member.effort)
+  const activityNote = member.active_tool
+    ? `Tool: ${member.active_tool}`
+    : member.summary_phrase || ''
 
   return (
     <button
@@ -110,9 +110,9 @@ function RosterAgentButton({
       </div>
 
       <div className="flex min-w-0 items-center justify-between gap-2 pl-3.5 text-[11px] text-worktree-sidebar-foreground/55">
-        <span className="truncate">{subtitle}</span>
-        <span className="shrink-0 truncate font-mono text-[10px] opacity-80">
-          {shortModelLabel(member.model, member.effort)}
+        {activityNote ? <span className="truncate">{activityNote}</span> : null}
+        <span className={cn('truncate font-mono text-[10px] opacity-80', activityNote ? 'shrink-0' : '')}>
+          {modelText}
         </span>
       </div>
     </button>

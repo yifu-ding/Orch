@@ -1,0 +1,1 @@
+import{ki as e}from"./index-GVRCK9Qs.js";function t(){return{jiraIssueKeyCasing:e.getState().settings?.jiraIssueKeyCasing}}export{t};

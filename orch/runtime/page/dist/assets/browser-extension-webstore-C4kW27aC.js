@@ -1,1 +1,0 @@
-import{Uat as e}from"./index-CkzuWeqp.js";function t(t){e(`browser_extensions_banner_action`,{action:t})}function n(t){e(`browser_extensions_web_store_opened`,{source:t})}var r=`https://chromewebstore.google.com/`;export{t as n,n as r,r as t};

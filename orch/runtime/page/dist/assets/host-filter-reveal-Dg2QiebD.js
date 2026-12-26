@@ -1,1 +1,0 @@
-import{lCt as e}from"./index-CkzuWeqp.js";function t(t,n){let r=e(t.visibleWorkspaceHostIds,t.workspaceHostScope);r&&!r.includes(n)&&t.setVisibleWorkspaceHostIds([...r,n])}export{t};

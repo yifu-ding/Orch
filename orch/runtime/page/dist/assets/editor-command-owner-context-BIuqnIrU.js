@@ -1,0 +1,1 @@
+import{o as e}from"./rolldown-runtime-CRPlNszT.js";import{EWt as t,TWt as n}from"./index-GVRCK9Qs.js";var r=n(),i=e(t(),1),a=i.createContext(!1),o=i.createContext(!0);function s(){let e=r.c(3),t=i.useContext(o),n=i.useRef(t),a,s;return e[0]===t?(a=e[1],s=e[2]):(a=()=>{n.current=t},s=[t],e[0]=t,e[1]=a,e[2]=s),i.useLayoutEffect(a,s),n}export{a as n,s as r,o as t};

@@ -1,1 +1,0 @@
-import{Ci as e,kIt as t}from"./index-CkzuWeqp.js";function n(t){e.getState().openModal(`agent-cli-update-failed`,t)}function r(e){let{hostKey:n,agent:r,tryAgain:i}=e;return typeof n==`string`&&typeof r==`string`&&t(r)&&function(e){return typeof e==`function`}(i)?{hostKey:n,agent:r,tryAgain:i}:null}export{r as n,n as t};

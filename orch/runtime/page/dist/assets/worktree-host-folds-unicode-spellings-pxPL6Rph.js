@@ -1,0 +1,1 @@
+import{ki as e}from"./index-GVRCK9Qs.js";import{r as t}from"./runtime-status-owner-CqLUvH3r.js";import{Ii as n}from"./worktree-activation-CVN5vIGu.js";function r(r,i){if(!r||r.startsWith(`github-pr:`))return!1;let a=n(e.getState(),t(),r,i);return a.kind===`known`&&a.platform===`darwin`}function i(e){let t;return()=>t??=r(e,null)}export{r as n,i as t};

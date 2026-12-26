@@ -1,0 +1,1 @@
+import{Ket as e,ki as t}from"./index-GVRCK9Qs.js";import{n}from"./structured-agent-session-tab-activation-C379s4q8.js";function r(r,i){let a=t.getState();return e(a,r)?(a.activeView!==`terminal`&&a.setActiveView(`terminal`),a.activeWorktreeId!==r&&a.setActiveWorktree(r),i&&n({worktreeId:r,tabId:i}),!0):!1}export{r as t};

@@ -19,6 +19,11 @@ import {
 import { installOrchPreloadApi } from '../src/renderer/src/web/orch-preload-api'
 import { structuredSessionSlashCommands } from '../src/shared/agent-session/view/structured-agent-session-slash-menu'
 import { dispatchStructuredAgentSessionComposerCommand } from '../src/shared/agent-session/view/structured-agent-session-composer'
+import { isNativeChatSkillForAgent } from '../src/shared/native-chat/input/commands/native-chat-skill-visibility'
+import { orchPanePtyId } from '../src/renderer/src/web/orch-bridge/orch-pty-api'
+import { MANAGED_RUNTIME_INSTALL_RUNTIME_CAPABILITY } from '../src/shared/agent-launch/installation/managed-runtime-install'
+import { AGENT_SESSION_COHERENT_MODEL_CATALOG_CAPABILITY } from '../src/shared/agent-session/capabilities/structured-agent-session-surface-capabilities'
+import { refreshOrchHubWorkspaces } from '../src/renderer/src/web/orch-bridge/orch-hub-store'
 
 describe('orch-url subpath reverse-proxy safety', () => {
   beforeEach(() => {
@@ -235,15 +240,17 @@ describe('deterministic Team Roster ordering & pairing', () => {
     expect(grouped.workerPairs[2]?.critic).toBeNull()
   })
 
-  it('builds deterministic roster from raw /api/state snapshot', () => {
+  it('builds deterministic roster from raw /api/state snapshot and pairs critic-worker-N', () => {
     const roster = buildRosterFromStateSnapshot({
       agents: {
         monitor: { id: 'monitor', role: 'monitor', lifecycle: 'open', choice: { backend: 'agy', model: 'flash' } },
+        'critic-worker-1': { id: 'critic-worker-1', role: 'critic', lifecycle: 'open', choice: { backend: 'codex', model: 'gpt-6.3' } },
+        'worker-2': { id: 'worker-2', role: 'worker', tier: 'deep', lifecycle: 'open', choice: { backend: 'claude', model: 'opus' } },
         'worker-1': { id: 'worker-1', role: 'worker', tier: 'deep', lifecycle: 'open', choice: { backend: 'claude', model: 'opus' } },
         manager: { id: 'manager', role: 'manager', lifecycle: 'open', choice: { backend: 'codex', model: 'gpt-5.4' } }
       }
     })
-    expect(roster.map((r) => r.id)).toEqual(['manager', 'worker-1', 'monitor'])
+    expect(roster.map((r) => r.id)).toEqual(['manager', 'worker-1', 'critic-worker-1', 'worker-2', 'monitor'])
   })
 })
 
@@ -352,10 +359,11 @@ describe('orch-preload-api & NativeChat slash commands', () => {
       expect(sendRes.ok).toBe(true)
       expect(calls[0]?.url).toContain('api/command?project=nature')
       expect(calls[0]?.body).toEqual({
+        id: expect.any(String),
         type: 'Chat',
-        target: 'manager',
+        agent: 'manager',
         text: 'Check experiment results',
-        delivery_preference: 'steer',
+        delivery: 'steer',
         skills: ['audit']
       })
 
@@ -373,6 +381,7 @@ describe('orch-preload-api & NativeChat slash commands', () => {
         }
       })
       expect(calls.at(-1)?.body).toEqual({
+        id: expect.any(String),
         type: 'CompactWorker',
         agent: 'worker-1',
         note: 'keep tables'
@@ -390,9 +399,17 @@ describe('orch-preload-api & NativeChat slash commands', () => {
         }
       })
       expect(calls.at(-1)?.body).toEqual({
+        id: expect.any(String),
         type: 'CancelTurn',
         agent: 'worker-1'
       })
+      const outlineRes = await window.api.runtime.call({
+        method: 'agentSession.conversationOutline',
+        params: { sessionId: 'orch:nature:manager' }
+      })
+      expect(outlineRes.ok).toBe(true)
+      const outlinePayload = outlineRes.ok ? (outlineRes.result as { cursor?: { epoch?: string } }) : undefined
+      expect(typeof outlinePayload?.cursor?.epoch).toBe('string')
     } finally {
       globalThis.fetch = origFetch
     }
@@ -456,5 +473,228 @@ describe('orch-preload-api & NativeChat slash commands', () => {
     await waitFor(() => {
       expect(resolveNativeChatAppearanceSettings(currentSettings.nativeChatAppearance).codeFontSize).toBe(13)
     })
+  })
+
+  it('exposes discovered Project, Global, and Native skills to Codex ($), Claude (/), and AGY (/) pickers', async () => {
+    installOrchPreloadApi()
+    const origFetch = globalThis.fetch
+    globalThis.fetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          skills: [
+            { name: 'dws', scope: 'native', source: 'Claude', description: 'DingTalk helper', path: '/root/.claude/skills/dws/SKILL.md' },
+            { name: 'proj-audit', scope: 'project', description: 'Project audit', path: '/ws/.orch/skills/proj-audit/SKILL.md' }
+          ]
+        }),
+        { status: 200 }
+      )
+    ) as typeof fetch
+    try {
+      const discovered = await window.api.skills.discover({ cwd: '/ws' })
+      expect(discovered.skills).toHaveLength(2)
+      for (const agent of ['codex', 'claude', 'antigravity', 'opencode'] as const) {
+        expect(
+          discovered.skills.every((s) => isNativeChatSkillForAgent(agent, s, discovered))
+        ).toBe(true)
+      }
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  it('produces valid <= 64-char PTY session IDs compatible with /api/ws/terminal', () => {
+    const id = orchPanePtyId(
+      'ff85ad06-ab16-4d29-96d9-4c7a587fb346',
+      'bfd244f8-24a3-4dba-af57-cecebcbc4ace'
+    )
+    expect(id.length).toBeLessThanOrEqual(64)
+    expect(id).toMatch(/^[A-Za-z0-9_.-]{1,64}$/)
+  })
+
+  it('populates harness-first agentSession.agents, filters modelCatalog/options by harness, and handles paused-project send echo + notice', async () => {
+    setActiveOrchProjectId('paused-demo', false)
+    installOrchPreloadApi()
+    const origFetch = globalThis.fetch
+    const commandBodies: Array<Record<string, unknown>> = []
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('api/hub/workspaces')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            active_project_id: 'paused-demo',
+            projects: [
+              {
+                id: 'paused-demo',
+                name: 'paused-demo',
+                workspace: '/tmp/paused-demo',
+                run_id: 'r1',
+                run_dir: '/tmp/paused-demo/.orch/runs/paused-demo/r1',
+                is_git: false,
+                branch: '',
+                paused: true,
+                has_orch_run: true,
+                mode: 'local',
+                roster: [
+                  {
+                    id: 'manager',
+                    display: 'Manager',
+                    role: 'manager',
+                    group: 'manager',
+                    order_key: [0, 0, 'manager'],
+                    tier: 'deep',
+                    status: 'idle',
+                    model: 'agy.gemini-4-neon-high',
+                    backend: 'agy',
+                    effort: 'high',
+                    paired_with: '',
+                    unread: 0
+                  }
+                ]
+              }
+            ]
+          }),
+          { status: 200 }
+        )
+      }
+      if (url.includes('api/hub/accounts')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            providers: [
+              { backend: 'claude', label: 'Claude', installed: true, binary_path: 'claude', version: '2', logged_in: true, active_account_id: 'default', accounts: [] },
+              { backend: 'codex', label: 'Codex', installed: true, binary_path: 'codex', version: '1', logged_in: true, active_account_id: 'default', accounts: [] },
+              { backend: 'opencode', label: 'OpenCode', installed: true, binary_path: 'opencode', version: '1', logged_in: true, active_account_id: 'default', accounts: [] },
+              { backend: 'agy', label: 'AGY', installed: true, binary_path: 'agy', version: '1', logged_in: true, active_account_id: 'default', accounts: [] },
+              { backend: 'qwen', label: 'Qwen', installed: true, binary_path: 'qwen', version: '1', logged_in: true, active_account_id: 'default', accounts: [] },
+              { backend: 'qoder', label: 'Qoder', installed: true, binary_path: 'qodercli', version: '1', logged_in: true, active_account_id: 'default', accounts: [] }
+            ],
+            channels: []
+          }),
+          { status: 200 }
+        )
+      }
+      if (url.includes('api/models')) {
+        return new Response(
+          JSON.stringify({
+            models: [
+              { id: 'claude.opus-4-6', label: 'Claude Opus 4.6', backend: 'claude', model: 'opus-4-6', efforts: ['medium', 'high'] },
+              { id: 'codex.gpt-5.4', label: 'GPT 5.4', backend: 'codex', model: 'gpt-5.4', efforts: ['medium', 'high'] },
+              { id: 'agy.gemini-4-neon-high', label: 'Gemini 4 Neon High', backend: 'agy', model: 'gemini-4-neon-high', efforts: ['high'] },
+              { id: 'qwen.qwen4-max', label: 'Qwen 4 Max', backend: 'qwen', model: 'qwen4-max', efforts: ['medium'] },
+              { id: 'qoder.qoder-1', label: 'Qoder 1', backend: 'qoder', model: 'qoder-1', efforts: ['medium'] }
+            ]
+          }),
+          { status: 200 }
+        )
+      }
+      if (url.includes('api/command')) {
+        commandBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+        return new Response(JSON.stringify({ ok: true, data: {} }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ ok: true, skills: [] }), { status: 200 })
+    }) as typeof fetch
+
+    try {
+      await refreshOrchHubWorkspaces()
+
+      // 1. Capabilities + nativeChatProviders
+      const st = await window.api.runtime.getStatus()
+      expect(st.capabilities).toContain(MANAGED_RUNTIME_INSTALL_RUNTIME_CAPABILITY)
+      expect(st.capabilities).toContain(AGENT_SESSION_COHERENT_MODEL_CATALOG_CAPABILITY)
+      const settings = await window.api.settings.get()
+      expect(settings.nativeChatProviders).toMatchObject({
+        claude: true,
+        codex: true,
+        opencode: true,
+        antigravity: true,
+        'qwen-code': true,
+        qoder: true
+      })
+
+      // 2. agentSession.agents lists all 6 harnesses with managedRuntime + capabilities
+      const agentsRes = await window.api.runtime.call({
+        method: 'agentSession.agents',
+        params: {}
+      })
+      expect(agentsRes.ok).toBe(true)
+      const agentsList = agentsRes.ok
+        ? ((agentsRes.result as { agents: Array<{ agent: string; managedRuntime?: boolean }> }).agents ?? [])
+        : []
+      expect(agentsList.map((a) => a.agent)).toEqual([
+        'claude',
+        'codex',
+        'opencode',
+        'antigravity',
+        'qwen-code',
+        'qoder'
+      ])
+      expect(agentsList.every((a) => a.managedRuntime === true)).toBe(true)
+
+      // 3. modelCatalog filters strictly by requested harness
+      const codexCat = await window.api.runtime.call({
+        method: 'agentSession.modelCatalog',
+        params: { sessionId: 'orch:paused-demo:manager', agent: 'codex' }
+      })
+      expect(codexCat.ok).toBe(true)
+      const codexModels = codexCat.ok
+        ? ((codexCat.result as { models: Array<{ id: string }> }).models ?? [])
+        : []
+      expect(codexModels.map((m) => m.id)).toEqual(['codex.gpt-5.4'])
+
+      // 4. setTargetSelection switches harness + model via SwitchModel
+      await window.api.runtime.call({
+        method: 'agentSession.setTargetSelection',
+        params: {
+          envelope: { sessionId: 'orch:paused-demo:manager' },
+          targetSelection: { agent: 'qwen-code', options: { model: 'qwen.qwen4-max', effort: 'medium' } }
+        }
+      })
+      expect(commandBodies.at(-1)).toMatchObject({
+        type: 'SwitchModel',
+        agent: 'manager',
+        model: 'qwen.qwen4-max',
+        effort: 'medium'
+      })
+
+      // 5. Paused-project send immediately echoes user message + paused/queued inline notice
+      const frames: unknown[] = []
+      const sub = await window.api.runtime.subscribe(
+        { method: 'agentSession.subscribe', params: { sessionId: 'orch:paused-demo:manager' } },
+        (frame) => frames.push(frame)
+      )
+      await window.api.runtime.call({
+        method: 'agentSession.send',
+        params: {
+          envelope: {
+            sessionId: 'orch:paused-demo:manager',
+            clientOperationId: 'paused_op_1',
+            expectedRuntimeFence: 1,
+            payloadFingerprint: 'fp_paused'
+          },
+          body: { kind: 'message', role: 'user', blocks: [{ type: 'text', text: 'Queued while paused' }] }
+        }
+      })
+      const histRes = await window.api.runtime.call({
+        method: 'agentSession.history',
+        params: { sessionId: 'orch:paused-demo:manager', direction: 'tail' }
+      })
+      expect(histRes.ok).toBe(true)
+      const histItems = histRes.ok
+        ? ((histRes.result as { page: { items: Array<{ body: { kind: string; text?: string; blocks?: Array<{ text?: string }> } }> } }).page.items ?? [])
+        : []
+      expect(histItems.some((it) => it.body.kind === 'message' && it.body.blocks?.[0]?.text === 'Queued while paused')).toBe(true)
+      expect(
+        histItems.some(
+          (it) =>
+            it.body.kind === 'status' &&
+            typeof it.body.text === 'string' &&
+            it.body.text.includes('Project is paused — message queued for Manager')
+        )
+      ).toBe(true)
+      sub.unsubscribe()
+    } finally {
+      globalThis.fetch = origFetch
+    }
   })
 })

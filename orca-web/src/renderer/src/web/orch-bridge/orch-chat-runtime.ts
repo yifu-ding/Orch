@@ -1,4 +1,12 @@
+import { toast } from 'sonner'
 import type { PreloadApi } from '../../../../preload/api-types'
+import { MANAGED_RUNTIME_INSTALL_RUNTIME_CAPABILITY } from '../../../../shared/agent-launch/installation/managed-runtime-install'
+import { AGENT_SESSION_COHERENT_MODEL_CATALOG_CAPABILITY } from '../../../../shared/agent-session/capabilities/structured-agent-session-surface-capabilities'
+import type {
+  AgentSessionAgentsResult,
+  AgentSessionRegisteredAgent
+} from '../../../../shared/agent-session/agent-discovery/agent-session-registered-agents'
+import type { StructuredAgentSessionStagedTargetSelection } from '../../../../shared/agent-session/lifecycle/provider-switch/agent-session-provider-switch'
 import type {
   AgentSessionCommandsResult,
   AgentSessionHistoryPage,
@@ -15,6 +23,7 @@ import type {
   AgentJournalRenderItem,
   AgentJournalSubmission
 } from '../../../../shared/agent-session/journal/agent-session-journal-types'
+import { projectAgentSessionConversationOutline } from '../../../../shared/agent-session/view/messages/agent-session-conversation-outline'
 import type { AgentSessionQueuedMessage } from '../../../../shared/agent-session/requests/agent-session-queued-message-wire'
 import type { AgentSessionModelOption } from '../../../../shared/agent-session/options/model-catalog/agent-session-model-option'
 import type { AgentSessionOptionsResult } from '../../../../shared/agent-session/options/protocol/agent-session-options-result'
@@ -42,12 +51,14 @@ import {
   worktreeIdForOrchProject
 } from './orch-hub-store'
 import {
+  mapOrcaAgentToOrchBackend,
   mapOrchBackendToOrcaAgent,
   orchSessionId,
   parseOrchSessionId
 } from './orch-roster'
 import {
   createOrchSkillsPreloadApi,
+  fetchOrchAccounts,
   fetchOrchModels,
   fetchOrchSkills,
   type OrchModelEntry
@@ -108,12 +119,15 @@ type SessionState = {
   isWorking: boolean
   hasOlder: boolean
   itemsById: Map<string, AgentJournalRenderItem>
+  localEchoItems: Map<string, AgentJournalRenderItem>
   submissions: AgentJournalSubmission[]
   queuedMessages: AgentJournalQueuedDraft[]
   blobByItemId: Map<string, string>
   subscribers: Map<number, (frame: AgentSessionSubscribeEvent) => void>
   wsSubId: number
   pendingBeforeResolvers: Array<(page: AgentSessionHistoryPage) => void>
+  commands: AgentSessionSlashCommand[]
+  stagedTargetSelection: StructuredAgentSessionStagedTargetSelection | null
 }
 
 type AgentJournalQueuedDraft = AgentSessionQueuedMessage & {
@@ -272,12 +286,15 @@ function getOrCreateSessionState(sessionId: string): SessionState {
       isWorking: false,
       hasOlder: false,
       itemsById: new Map(),
+      localEchoItems: new Map(),
       submissions: [],
       queuedMessages: [],
       blobByItemId: new Map(),
       subscribers: new Map(),
       wsSubId: 0,
-      pendingBeforeResolvers: []
+      pendingBeforeResolvers: [],
+      commands: buildBuiltinSlashCommands(),
+      stagedTargetSelection: null
     }
     hub.sessionsByAgent.set(agentId, session)
     syncOpenGatesIntoSessions(projectId)
@@ -629,7 +646,11 @@ function buildHistoryPage(
   }
 }
 
-function emitBatchToSession(session: SessionState, changedItems: AgentJournalRenderItem[]): void {
+function emitBatchToSession(
+  session: SessionState,
+  changedItems: AgentJournalRenderItem[],
+  options?: { includeCommands?: boolean }
+): void {
   if (session.subscribers.size === 0) return
   const frame: AgentSessionSubscribeEvent = {
     type: 'batch',
@@ -644,11 +665,34 @@ function emitBatchToSession(session: SessionState, changedItems: AgentJournalRen
     queuedMessages: session.queuedMessages.map(({ rawText: _r, skillNames: _s, ...q }) => q),
     queuePause: null,
     nextQueuedMessageId: session.queuedMessages[0]?.messageId ?? null,
-    working: session.isWorking
+    working: session.isWorking,
+    ...(options?.includeCommands ? { commands: session.commands } : {})
   }
   for (const sub of session.subscribers.values()) {
     sub(frame)
   }
+}
+
+async function loadAndPublishSessionCommands(
+  session: SessionState
+): Promise<AgentSessionSlashCommand[]> {
+  const skills = await fetchOrchSkills(session.projectId)
+  const seen = new Set<string>()
+  const skillCmds: AgentSessionSlashCommand[] = []
+  for (const s of skills) {
+    if (!s.name || seen.has(s.name)) continue
+    seen.add(s.name)
+    skillCmds.push({
+      name: s.name,
+      kind: 'skill',
+      description: s.description ?? `${s.scope} skill`,
+      path: s.path || `.orch/skills/${s.name}/SKILL.md`
+    })
+  }
+  const commands = [...buildBuiltinSlashCommands(), ...skillCmds]
+  session.commands = commands
+  emitBatchToSession(session, [], { includeCommands: true })
+  return commands
 }
 
 function buildBuiltinSlashCommands(): AgentSessionSlashCommand[] {
@@ -682,9 +726,43 @@ function handleAgentStreamFrame(
   }
   if (kind === 'reset') {
     session.itemsById.clear()
+    session.localEchoItems.clear()
     session.fence += 1
   }
   const changed = convertOrchEventsToRenderItems(session, events)
+  // Preserve locally echoed paused/user items across WS snapshots & state refreshes
+  if (session.localEchoItems.size > 0) {
+    const serverUserTexts = new Set<string>()
+    for (const [id, item] of session.itemsById.entries()) {
+      if (id.startsWith('msg:user:local:') || id.startsWith('status:paused:local:')) continue
+      if (item.body.kind === 'message' && item.body.role === 'user') {
+        const txt = item.body.blocks
+          .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+          .map((b) => b.text.trim())
+          .join('\n')
+        if (txt) serverUserTexts.add(txt)
+      }
+    }
+    for (const [echoId, echoItem] of Array.from(session.localEchoItems.entries())) {
+      if (echoItem.body.kind === 'message' && echoItem.body.role === 'user') {
+        const txt = echoItem.body.blocks
+          .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+          .map((b) => b.text.trim())
+          .join('\n')
+        if (txt && serverUserTexts.has(txt)) {
+          session.localEchoItems.delete(echoId)
+          session.itemsById.delete(echoId)
+          continue
+        }
+      }
+      const nextSeq = Math.max(echoItem.sequence, session.latestSeq + 1)
+      const preserved =
+        nextSeq !== echoItem.sequence ? { ...echoItem, sequence: nextSeq } : echoItem
+      if (nextSeq > session.latestSeq) session.latestSeq = nextSeq
+      session.localEchoItems.set(echoId, preserved)
+      session.itemsById.set(echoId, preserved)
+    }
+  }
 
   if (kind === 'before') {
     const page = buildHistoryPage(session, 'before')
@@ -706,7 +784,7 @@ function handleAgentStreamFrame(
             page,
             fence: session.fence,
             queuedMessages: page.queuedMessages,
-            commands: buildBuiltinSlashCommands()
+            commands: session.commands
           }
         : {
             type: 'snapshot',
@@ -847,7 +925,13 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
     runtimeProtocolVersion: RUNTIME_PROTOCOL_VERSION,
     minCompatibleRuntimeClientVersion: 2,
     protocolVersion: RUNTIME_PROTOCOL_VERSION,
-    capabilities: [...RUNTIME_CAPABILITIES]
+    capabilities: Array.from(
+      new Set([
+        ...RUNTIME_CAPABILITIES,
+        MANAGED_RUNTIME_INSTALL_RUNTIME_CAPABILITY,
+        AGENT_SESSION_COHERENT_MODEL_CATALOG_CAPABILITY
+      ])
+    )
   }
 
   return {
@@ -889,9 +973,10 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
             page: buildHistoryPage(session, 'tail'),
             fence: session.fence,
             queuedMessages: session.queuedMessages.map(({ rawText: _r, skillNames: _s, ...q }) => q),
-            commands: buildBuiltinSlashCommands()
+            commands: session.commands
           }
           callback(okRpc(initial))
+          void loadAndPublishSessionCommands(session)
         })
         return {
           sendBinary: () => {},
@@ -937,9 +1022,32 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         }
       }
 
+      if (method === 'agentSession.subscribeAvailability') {
+        let active = true
+        queueMicrotask(() => {
+          if (!active) return
+          const frame = {
+            type: 'availability' as const,
+            agents: ['claude', 'codex', 'opencode', 'antigravity', 'qwen-code', 'qoder'].map(
+              (agent) => ({
+                agent,
+                state: 'available' as const,
+                chatProgram: 'available' as const
+              })
+            )
+          }
+          callback(okRpc(frame))
+        })
+        return {
+          sendBinary: () => {},
+          unsubscribe: () => {
+            active = false
+          }
+        }
+      }
+
       if (
         method === 'agentSession.subscribeTurnCompletions' ||
-        method === 'agentSession.subscribeAvailability' ||
         method === 'accounts.subscribe'
       ) {
         return { sendBinary: () => {}, unsubscribe: () => {} }
@@ -958,7 +1066,50 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
       }
 
       if (method === 'agentSession.agents') {
-        return okRpc({ agents: [] })
+        const snap = getOrchHubSnapshot()
+        const pid = snap.activeProjectId
+        const [accResp, modelsResp] = await Promise.all([
+          fetchOrchAccounts(pid).catch(() => ({ ok: true, providers: [], channels: [] })),
+          fetchOrchModels(pid).catch(() => ({ models: [] }))
+        ])
+        const orderedBackends: string[] = []
+        const seenBackends = new Set<string>()
+        const pushBackend = (raw: string | undefined) => {
+          const b = (raw ?? '').trim().toLowerCase()
+          if (!b || seenBackends.has(b)) return
+          seenBackends.add(b)
+          orderedBackends.push(b)
+        }
+        for (const prov of accResp.providers ?? []) {
+          pushBackend(prov.backend)
+        }
+        for (const m of modelsResp.models ?? []) {
+          pushBackend(m.backend)
+        }
+        for (const fallback of ['claude', 'codex', 'opencode', 'agy', 'qwen', 'qoder']) {
+          pushBackend(fallback)
+        }
+        const seenAgents = new Set<string>()
+        const agents: AgentSessionRegisteredAgent[] = []
+        for (const backend of orderedBackends) {
+          const tuiAgent = mapOrchBackendToOrcaAgent(backend)
+          if (seenAgents.has(tuiAgent)) continue
+          seenAgents.add(tuiAgent)
+          agents.push({
+            agent: tuiAgent,
+            managedRuntime: true,
+            capabilities: {
+              rewind: false,
+              compact: true,
+              threadGoal: false,
+              contextUsage: true,
+              imagePrompts: true,
+              steering: 'inject',
+              approvalEnforcement: 'orca'
+            }
+          })
+        }
+        return okRpc({ agents } satisfies AgentSessionAgentsResult)
       }
 
       if (method === 'layout.apply') {
@@ -1184,6 +1335,20 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         } satisfies AgentSessionHistoryResult)
       }
 
+      if (method === 'agentSession.conversationOutline') {
+        const sid = typeof p.sessionId === 'string' ? p.sessionId : 'manager'
+        const session = getOrCreateSessionState(sid)
+        const items = sortedSessionItems(session)
+        const entries = projectAgentSessionConversationOutline(items, session.submissions)
+        return okRpc({
+          sessionId: session.sessionId,
+          humanMessagesOnly: true as const,
+          cursor: { epoch: session.epoch, sequence: session.latestSeq },
+          entries,
+          omittedEntries: 0
+        })
+      }
+
       if (method === 'agentSession.item') {
         const sid = typeof p.sessionId === 'string' ? p.sessionId : 'manager'
         const itemId = typeof p.itemId === 'string' ? p.itemId : ''
@@ -1228,16 +1393,7 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
       if (method === 'agentSession.commands') {
         const sid = typeof p.sessionId === 'string' ? p.sessionId : 'manager'
         const session = getOrCreateSessionState(sid)
-        const skills = await fetchOrchSkills(session.projectId)
-        const commands: AgentSessionSlashCommand[] = [
-          ...buildBuiltinSlashCommands(),
-          ...skills.map((s) => ({
-            name: s.name,
-            kind: 'skill' as const,
-            description: s.description ?? `${s.scope} skill`,
-            path: s.path || `.orch/skills/${s.name}/SKILL.md`
-          }))
-        ]
+        const commands = await loadAndPublishSessionCommands(session)
         return okRpc({ commands } satisfies AgentSessionCommandsResult)
       }
 
@@ -1248,9 +1404,27 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         const project = snap.projects.find((pr) => pr.id === session.projectId) ?? snap.activeProject
         const member = project?.roster.find((m) => m.id === session.agentId)
         const modelsResp = await fetchOrchModels(session.projectId, { agent: session.agentId })
-        const models = mapModelsToOrcaOptions(modelsResp.models, member?.model)
-        const currentModel = member?.model || models[0]?.id
-        const currentEffort = member?.effort || models[0]?.defaultEffort || 'medium'
+        const requestedAgent =
+          (typeof p.agent === 'string' && p.agent.trim()) ||
+          session.stagedTargetSelection?.agent ||
+          (member?.backend ? mapOrchBackendToOrcaAgent(member.backend) : '')
+        const targetBackend = requestedAgent ? mapOrcaAgentToOrchBackend(requestedAgent) : ''
+        const filteredEntries = targetBackend
+          ? modelsResp.models.filter((m) => (m.backend ?? '').toLowerCase() === targetBackend)
+          : modelsResp.models
+        const chosenEntries = filteredEntries.length > 0 ? filteredEntries : modelsResp.models
+        const stagedModel = session.stagedTargetSelection?.options?.model
+        const memberMatchesBackend =
+          !targetBackend || (member?.backend ?? '').toLowerCase() === targetBackend
+        const preferredModel =
+          stagedModel || (memberMatchesBackend ? member?.model : undefined) || chosenEntries[0]?.id
+        const models = mapModelsToOrcaOptions(chosenEntries, preferredModel)
+        const currentModel = preferredModel || models[0]?.id
+        const currentEffort =
+          session.stagedTargetSelection?.options?.effort ||
+          (memberMatchesBackend ? member?.effort : undefined) ||
+          models[0]?.defaultEffort ||
+          'medium'
         const pct = member?.context_usage_pct
         const optionsResult: AgentSessionOptionsResult = {
           conversationCommands: ['clear', 'compact'],
@@ -1259,6 +1433,9 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           steering: 'inject',
           models,
           listedModelIds: models.map((m) => m.id),
+          ...(session.stagedTargetSelection
+            ? { stagedTargetSelection: session.stagedTargetSelection }
+            : {}),
           ...(typeof pct === 'number'
             ? {
                 contextUsage: {
@@ -1285,7 +1462,20 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         const project = snap.projects.find((pr) => pr.id === session.projectId) ?? snap.activeProject
         const member = project?.roster.find((m) => m.id === session.agentId)
         const modelsResp = await fetchOrchModels(session.projectId, { agent: session.agentId })
-        const models = mapModelsToOrcaOptions(modelsResp.models, member?.model)
+        const requestedAgent =
+          (typeof p.agent === 'string' && p.agent.trim()) ||
+          session.stagedTargetSelection?.agent ||
+          (member?.backend ? mapOrchBackendToOrcaAgent(member.backend) : '')
+        const targetBackend = requestedAgent ? mapOrcaAgentToOrchBackend(requestedAgent) : ''
+        const filteredEntries = targetBackend
+          ? modelsResp.models.filter((m) => (m.backend ?? '').toLowerCase() === targetBackend)
+          : modelsResp.models
+        const chosenEntries = filteredEntries.length > 0 ? filteredEntries : modelsResp.models
+        const selectedModel =
+          (typeof p.selectedModel === 'string' && p.selectedModel.trim()) ||
+          session.stagedTargetSelection?.options?.model ||
+          member?.model
+        const models = mapModelsToOrcaOptions(chosenEntries, selectedModel)
         const catalog: AgentSessionModelCatalogResult = {
           origin: 'probe',
           models,
@@ -1304,18 +1494,20 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         const project = snap.projects.find((pr) => pr.id === session.projectId) ?? snap.activeProject
         const member = project?.roster.find((m) => m.id === session.agentId)
         if (key === 'model' && value) {
+          const nextEffort = session.stagedTargetSelection?.options?.effort || member?.effort || ''
           await sendOrchCommand(
             'SwitchModel',
-            { agent: session.agentId, model: value, ...(member?.effort ? { effort: member.effort } : {}) },
+            { agent: session.agentId, model: value, ...(nextEffort ? { effort: nextEffort } : {}) },
             session.projectId
           )
           void refreshOrchProjectState(session.projectId)
         } else if (key === 'effort' && value) {
+          const curModel = session.stagedTargetSelection?.options?.model || member?.model || ''
           await sendOrchCommand(
             'SwitchModel',
             {
               agent: session.agentId,
-              model: member?.model ?? '',
+              model: curModel,
               effort: value
             },
             session.projectId
@@ -1340,20 +1532,51 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         const sel = (p.targetSelection ?? null) as {
           agent?: string
           options?: Record<string, string>
+          permissionMode?: string
         } | null
-        if (sel?.options?.model) {
+        if (!sel || !sel.agent) {
+          session.stagedTargetSelection = null
+          return okRpc(okMutation(session, { stagedTargetSelection: null }))
+        }
+        const targetBackend = mapOrcaAgentToOrchBackend(sel.agent)
+        const modelsResp = await fetchOrchModels(session.projectId, { agent: session.agentId })
+        const backendModels = modelsResp.models.filter(
+          (m) => (m.backend ?? '').toLowerCase() === targetBackend
+        )
+        const pickedModelEntry =
+          (sel.options?.model
+            ? backendModels.find(
+                (m) => m.id === sel.options?.model || m.model === sel.options?.model
+              ) ??
+              modelsResp.models.find(
+                (m) => m.id === sel.options?.model || m.model === sel.options?.model
+              )
+            : backendModels[0]) ?? backendModels[0]
+        const resolvedModelId = sel.options?.model || pickedModelEntry?.id || ''
+        const resolvedEffort = sel.options?.effort || pickedModelEntry?.default_effort || ''
+        session.stagedTargetSelection = {
+          agent: sel.agent,
+          options: {
+            ...(sel.options ?? {}),
+            ...(resolvedModelId ? { model: resolvedModelId } : {}),
+            ...(resolvedEffort ? { effort: resolvedEffort } : {})
+          },
+          ...(pickedModelEntry?.label ? { modelLabel: pickedModelEntry.label } : {}),
+          ...(sel.permissionMode ? { permissionMode: sel.permissionMode } : {})
+        }
+        if (resolvedModelId) {
           await sendOrchCommand(
             'SwitchModel',
             {
               agent: session.agentId,
-              model: sel.options.model,
-              ...(sel.options.effort ? { effort: sel.options.effort } : {})
+              model: resolvedModelId,
+              ...(resolvedEffort ? { effort: resolvedEffort } : {})
             },
             session.projectId
           )
           void refreshOrchProjectState(session.projectId)
         }
-        return okRpc(okMutation(session, { stagedTargetSelection: sel }))
+        return okRpc(okMutation(session, { stagedTargetSelection: session.stagedTargetSelection }))
       }
 
       if (method === 'agentSession.conversationCommand') {
@@ -1374,6 +1597,7 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         } else if (cmd === 'clear' || cmd === 'reset') {
           await sendOrchCommand('ResetSession', { agent: session.agentId }, session.projectId)
           session.itemsById.clear()
+          session.localEchoItems.clear()
           emitBatchToSession(session, [])
         }
         return okRpc(okMutation(session, { accepted: true }))
@@ -1480,6 +1704,7 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         if (text === '/reset' || text === '/clear') {
           await sendOrchCommand('ResetSession', { agent: session.agentId }, session.projectId)
           session.itemsById.clear()
+          session.localEchoItems.clear()
         } else if (text === '/compact' || text.startsWith('/compact ')) {
           const note = text.slice('/compact'.length).trim()
           await sendOrchCommand(
@@ -1544,9 +1769,9 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
             await sendOrchCommand(
               'Chat',
               {
-                target: session.agentId,
+                agent: session.agentId,
                 text,
-                delivery_preference: 'send_next',
+                delivery: 'send_next',
                 ...(skillNames.length > 0 ? { skills: skillNames } : {})
               },
               session.projectId
@@ -1567,9 +1792,9 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           await sendOrchCommand(
             'Chat',
             {
-              target: session.agentId,
+              agent: session.agentId,
               text,
-              delivery_preference: 'steer',
+              delivery: 'steer',
               ...(skillNames.length > 0 ? { skills: skillNames } : {})
             },
             session.projectId
@@ -1594,6 +1819,41 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           }
         }
         session.itemsById.set(userItemId, userItem)
+        session.localEchoItems.set(userItemId, userItem)
+        const emittedItems: AgentJournalRenderItem[] = [userItem]
+
+        const snapAfterSend = getOrchHubSnapshot()
+        const sendProject =
+          snapAfterSend.projects.find((pr) => pr.id === session.projectId) ??
+          snapAfterSend.activeProject
+        if (sendProject?.paused) {
+          const member = sendProject.roster.find((m) => m.id === session.agentId)
+          const agentLabel = member?.display || session.agentId
+          const noticeText = `Project is paused — message queued for ${agentLabel} until the run resumes.`
+          const noticeSeq = ++session.latestSeq
+          const noticeId = `status:paused:local:${clientMessageId}`
+          const noticeItem: AgentJournalRenderItem = {
+            itemId: noticeId,
+            revision: 1,
+            sequence: noticeSeq,
+            observedAt: now + 1,
+            turnScope: { kind: 'thread' },
+            body: {
+              kind: 'status',
+              tone: 'warning',
+              text: noticeText
+            }
+          }
+          session.itemsById.set(noticeId, noticeItem)
+          session.localEchoItems.set(noticeId, noticeItem)
+          emittedItems.push(noticeItem)
+          try {
+            toast.info(noticeText)
+          } catch {
+            // ignore in headless/non-DOM unit tests
+          }
+        }
+
         const submission: AgentJournalSubmission = {
           clientMessageId,
           fence: session.fence,
@@ -1606,7 +1866,7 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           submittedSequence: seq
         }
         session.submissions.push(submission)
-        emitBatchToSession(session, [userItem])
+        emitBatchToSession(session, emittedItems)
 
         return okRpc(okMutation(session, { clientMessageId, submission }))
       }
@@ -1628,9 +1888,9 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           await sendOrchCommand(
             'Chat',
             {
-              target: session.agentId,
+              agent: session.agentId,
               text: q.rawText,
-              delivery_preference: 'steer',
+              delivery: 'steer',
               ...(q.skillNames.length > 0 ? { skills: q.skillNames } : {})
             },
             session.projectId
@@ -1674,7 +1934,9 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
             { agent: 'claude', installed: true, authenticated: true },
             { agent: 'codex', installed: true, authenticated: true },
             { agent: 'opencode', installed: true, authenticated: true },
-            { agent: 'antigravity', installed: true, authenticated: true }
+            { agent: 'antigravity', installed: true, authenticated: true },
+            { agent: 'qwen-code', installed: true, authenticated: true },
+            { agent: 'qoder', installed: true, authenticated: true }
           ]
         })
       }

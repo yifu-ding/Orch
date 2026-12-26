@@ -1,3 +1,0 @@
-import{Ajt as e,mi as t,yWt as n}from"./index-CkzuWeqp.js";import{u as r}from"./use-runtime-status-view-8hgQSiDN.js";var i=n(),a=new Set([`available`,`failed`,`current`,`updated`]);function o(t,n){let r=``;for(let i of t.values())a.has(i.phase)&&e(n.get(i.environmentId))&&(r+=`${i.environmentId}
-`);return r}function s(e,t){if(!t)return e;let n=new Map(e);for(let r of t.split(`
-`)){let t=e.get(r);t&&n.set(r,{...t,phase:`offline`,targetVersion:null,error:null})}return n}var c=(e,t)=>o(e.remoteServerUpdates,t);function l(){let e=i.c(3),n=t(`remoteServerUpdates`),a=r(c),o;return e[0]!==n||e[1]!==a?(o=s(n,a),e[0]=n,e[1]=a,e[2]=o):o=e[2],o}export{l as t};

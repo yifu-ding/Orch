@@ -1,1 +1,0 @@
-import{tg as e}from"./index-CkzuWeqp.js";var t=e(`orca:codex-history-size-changed`),n=t.emit,r=t.on;export{r as n,n as t};

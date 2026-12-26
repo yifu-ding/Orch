@@ -1,1 +1,0 @@
-import{t as e}from"./use-bot-slack-icons-PcW37O8h.js";function t(){return e(),null}export{t as BotSlackIconsPublisher};

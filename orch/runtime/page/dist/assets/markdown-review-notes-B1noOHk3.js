@@ -1,0 +1,10 @@
+import{r as e}from"./diff-comments-format-eJXyhP8i.js";import{DAt as t,LSt as n,ub as r}from"./index-GVRCK9Qs.js";var i=8,a=60;function o(e){return[...e].sort((e,t)=>{let n=e.filePath.localeCompare(t.filePath);if(n!==0)return n;let r=e.startLine??e.lineNumber,i=t.startLine??t.lineNumber;return r===i?e.lineNumber===t.lineNumber?e.createdAt-t.createdAt:e.lineNumber-t.lineNumber:r-i})}function s(e,t){let n=Math.max(1,t.startLine??t.lineNumber),r=c(e,n,Math.max(n,t.lineNumber));return r.count===0?``:(r.count<=i?r.lines:[...r.headLines,`...`,...r.tailLines]).map(e=>`> ${e}`).join(`
+`)}function c(e,t,n){let r=Math.ceil(i/2),a=Math.floor(i/2),o=[],s=[],c=0;return l(e,(e,r)=>{if(!(r<t))return r>n?!1:(c+=1)<=i?(o.push(e),r>=n?!1:void 0):c===9?(s.push(...o.slice(-3),e),r>=n?!1:void 0):(s.push(e),s.length>a&&s.shift(),r>=n?!1:void 0)}),{count:c,lines:o,headLines:o.slice(0,r),tailLines:s}}function l(e,t){let n=0,r=1;for(;n<=e.length;){let i=e.indexOf(`
+`,n),a=i===-1?e.length:i,o=a>n&&e.charCodeAt(a-1)===13?a-1:a;if(t(e.slice(n,o),r)===!1)return;n=a+1,r+=1}}function u(e,t){return t.selectedText?.trim()||s(e,t).replace(/^> ?/gm,``).trim()}function d(e){if(e!=null)return f(e)}function f(e){let r=``,i=!1;for(let o=0;o<e.length;o+=1){let s=e.charCodeAt(o);if(t(s))i=r.length>0;else if(i&&=(r+=` `,!1),(r+=e.charAt(o)).length>a)return`${n(r,57).trimEnd()}...`}return r.length>0?r:void 0}function p(e,t){return d(u(e,t))}function m(t,n){let i=new Map;for(let e of o(t)){let t=i.get(e.filePath);t?t.push(e):i.set(e.filePath,[e])}return[...i.entries()].map(([t,i])=>[`File: ${t}`,`Source: markdown`,``,i.map(t=>function(t,n){let i=t.selectedText?e(u(n,t)):s(n,t);return[r(t),i?`Excerpt:
+${i}`:null,`User comment: "${t.body.replace(/\\/g,`\\\\`).replace(/"/g,`\\"`).replace(/\r/g,`\\r`).replace(/\n/g,`\\n`)}"`].filter(e=>e!==null).join(`
+`)}(t,n)).join(`
+
+`)].join(`
+`)).join(`
+
+`)}export{o as a,u as i,m as n,p as r,d as t};

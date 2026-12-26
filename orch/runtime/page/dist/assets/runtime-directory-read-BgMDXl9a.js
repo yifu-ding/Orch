@@ -1,1 +1,0 @@
-import{Wx as e,qx as t,vDt as n}from"./index-CkzuWeqp.js";async function r(r,i,{wakeWslDistro:a,access:o,...s}={}){let c=t(r,i);return c?n(c.target,`files.readDir`,{worktree:c.worktreeSelector,relativePath:c.relativePath,...s},{timeoutMs:15e3}):(e(r),window.api.fs.readDir({dirPath:i,connectionId:r.connectionId,...s,...a?{wakeWslDistro:a}:{},...o?{access:o}:{}}))}export{r as t};

@@ -1,1 +1,0 @@
-import{o as e}from"./rolldown-runtime-CRPlNszT.js";import{$B as t,bWt as n,eV as r,tV as i}from"./index-CkzuWeqp.js";var a=e(n(),1);function o(e){return i(e)}function s(e,n){let i=e===void 0||e,{ignoreNativeDrags:s}=n===void 0?{}:n;return a.useSyncExternalStore(i?o:l,i?s!==void 0&&s?r:t:u,c)}function c(){return!1}var l=()=>()=>{},u=()=>!1;export{s as t};

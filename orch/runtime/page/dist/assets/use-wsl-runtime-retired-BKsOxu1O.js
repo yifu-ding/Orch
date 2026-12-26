@@ -1,0 +1,1 @@
+import{ki as e}from"./index-GVRCK9Qs.js";import{n as t}from"./wsl-hosts-setting-3yTyAYYz.js";import{J as n}from"./wsl-move-entry-DkTNBguo.js";function r(e){return n()&&t(e.settings)&&e.wslHostsAcceptNewWork&&e.wslHostServerFiles!==`missing`}function i(){return e(r)}export{i as n,r as t};

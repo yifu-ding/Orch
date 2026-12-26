@@ -1,0 +1,1 @@
+import{CHt as e,U4 as t,wHt as n}from"./index-GVRCK9Qs.js";function r(r,i,a){switch(i.kind){case`runtime`:return e(i.runtimeEnvironmentId);case`ssh`:return n(i.connectionId);case`unknown`:return`unresolved`;case`local`:return a?t(r,a)??`unresolved`:`local`}}export{r as t};

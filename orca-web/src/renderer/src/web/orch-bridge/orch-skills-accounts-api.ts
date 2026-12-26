@@ -242,7 +242,7 @@ export async function switchOrchAgentModelAndBackup(args: {
       agent: args.agentId,
       model: args.model,
       ...(args.effort !== undefined ? { effort: args.effort } : {}),
-      ...(args.backup !== undefined ? { backup: args.backup } : {})
+      ...(args.backup !== undefined ? { backups: args.backup } : {})
     },
     args.projectId ?? getOrchHubSnapshot().activeProjectId
   )
@@ -257,35 +257,67 @@ export function createOrchSkillsPreloadApi(): NonNullable<Partial<PreloadApi>['s
       const rawSkills = await fetchOrchSkills(project?.id)
       const workspacePath = project?.workspace ?? '/workspace'
 
-      const sources: SkillDiscoverySource[] = [
+      const projectRoot = `${workspacePath}/.orch/skills`
+      const globalRoot = '~/.orch/skills'
+      const nativeRoot = '~/.orch/native-skills'
+
+      const baseSourceSpecs: Array<{
+        id: string
+        label: string
+        path: string
+        sourceKind: 'repo' | 'home'
+      }> = [
         {
           id: 'orch-project',
           label: 'Project Skills (.orch/skills)',
-          path: `${workspacePath}/.orch/skills`,
-          sourceKind: 'repo',
-          providers: ['claude', 'codex', 'agent-skills'],
-          owner: null,
-          exists: true
+          path: projectRoot,
+          sourceKind: 'repo'
         },
         {
           id: 'orch-global',
           label: 'Global Skills (~/.orch/skills)',
-          path: '~/.orch/skills',
-          sourceKind: 'home',
-          providers: ['claude', 'codex', 'agent-skills'],
-          owner: null,
-          exists: true
+          path: globalRoot,
+          sourceKind: 'home'
+        },
+        {
+          id: 'orch-native',
+          label: 'Installed CLI Skills',
+          path: nativeRoot,
+          sourceKind: 'home'
         }
       ]
 
-      const skills: DiscoveredSkill[] = rawSkills.map((s) => {
+      const owners: Array<SkillDiscoverySource['owner']> = [
+        null,
+        'claude',
+        'codex',
+        'antigravity',
+        'opencode'
+      ]
+      const sources: SkillDiscoverySource[] = baseSourceSpecs.flatMap((spec) =>
+        owners.map((owner) => ({
+          id: owner ? `${spec.id}:${owner}` : spec.id,
+          label: spec.label,
+          path: spec.path,
+          sourceKind: spec.sourceKind,
+          providers: ['claude', 'codex', 'agent-skills'],
+          owner,
+          exists: true
+        }))
+      )
+
+      const seenNames = new Set<string>()
+      const dedupedRaw = rawSkills.filter((s) => {
+        const key = `${s.scope}:${s.name}`
+        if (seenNames.has(key)) return false
+        seenNames.add(key)
+        return true
+      })
+
+      const skills: DiscoveredSkill[] = dedupedRaw.map((s) => {
         const isProj = s.scope === 'project'
         const isGlobal = s.scope === 'global'
-        const rootPath = isProj
-          ? `${workspacePath}/.orch/skills`
-          : isGlobal
-            ? '~/.orch/skills'
-            : s.source || '~/.agents/skills'
+        const rootPath = isProj ? projectRoot : isGlobal ? globalRoot : nativeRoot
         const directoryPath = s.path
           ? s.path.replace(/\/SKILL\.md$/i, '')
           : `${rootPath}/${s.name}`
@@ -295,13 +327,14 @@ export function createOrchSkillsPreloadApi(): NonNullable<Partial<PreloadApi>['s
           name: s.name,
           description: s.description ?? null,
           providers: ['claude', 'codex', 'agent-skills'],
-          sourceKind: isProj ? 'repo' : isGlobal ? 'home' : 'bundled',
+          sourceKind: isProj ? 'repo' : 'home',
           sourceLabel: isProj
             ? 'Project (.orch/skills)'
             : isGlobal
               ? 'Global (~/.orch/skills)'
               : s.source || 'Harness Skill',
           rootPath,
+          rootPaths: [rootPath],
           directoryPath,
           skillFilePath,
           installed: true,

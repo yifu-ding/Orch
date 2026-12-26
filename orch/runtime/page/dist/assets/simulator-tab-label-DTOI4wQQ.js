@@ -1,0 +1,1 @@
+import{$Ht as e}from"./index-GVRCK9Qs.js";var t=`Mobile Emulator`;function n(t,n=e){return!t||t===`Mobile Emulator`?n(`auto.lib.ensure.simulator.tab.372d21d428`,`Mobile Emulator`):t}export{n,t};

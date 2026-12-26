@@ -271,9 +271,13 @@ export async function sendOrchCommand(
   fields: Record<string, unknown> = {},
   project?: string | null
 ): Promise<OrchCommandResult> {
+  const id =
+    typeof fields.id === 'string' && fields.id.trim().length > 0
+      ? fields.id.trim()
+      : `web_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
   return orchFetchJson<OrchCommandResult>('command', {
     method: 'POST',
     project,
-    body: { type, ...fields }
+    body: { ...fields, type, id }
   })
 }

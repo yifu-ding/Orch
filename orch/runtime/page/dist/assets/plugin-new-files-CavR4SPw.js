@@ -1,1 +1,0 @@
-import{a as e,d as t,o as n,s as r}from"./plugin-contribution-catalog-C2toUrXT.js";function i(t){return t.filter(n).flatMap(n=>(n.newFiles??[]).map(i=>r(n,i,e(t))))}var a=e=>window.api?.plugins?.readNewFileTemplate?i(e):[];function o(){return t(a)}export{o as n,i as t};

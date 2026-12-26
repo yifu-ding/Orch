@@ -1,2 +1,0 @@
-import{lot as e,uot as t}from"./index-CkzuWeqp.js";var n=/^(?:fatal|error):/i;function r(r){let i=t(r),a;if(!i?.startsWith(`Command failed:`))return i;for(let t of(e(r)??``).split(`
-`).slice(1)){let e=t.trim();if(n.test(e))return e;a||=e}return a||i}export{r as t};

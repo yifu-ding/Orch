@@ -1,1 +1,0 @@
-import{Nkt as e}from"./index-CkzuWeqp.js";import{d as t,v as n}from"./wsl-move-entry-Bfy8MDeD.js";var r=e(()=>({opened:new Set,openedAt:0}));function i(e){let i=n(e);if(!i)return;let a=t(i),{opened:o}=r.getState();r.setState({opened:o.has(a)?o:new Set([...o,a]),openedAt:Date.now()})}export{r as n,i as t};

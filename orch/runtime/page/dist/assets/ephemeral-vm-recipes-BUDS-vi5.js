@@ -1,0 +1,1 @@
+import"./index-GVRCK9Qs.js";function e(e){return(`connection`in e?e.connection:{type:`orca-server`,pairingCode:e.pairingCode,projectRoot:e.projectRoot}).projectRoot}function t(e){return e.schemaVersion===2?`provisioned-root`:`orca-worktree`}export{e as n,t};

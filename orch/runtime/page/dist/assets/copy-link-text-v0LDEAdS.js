@@ -1,0 +1,1 @@
+import{$Ht as e}from"./index-GVRCK9Qs.js";import{t}from"./copy-clipboard-text-DDn7GfcZ.js";function n(n,r){return t({text:n,successMessage:r,failureMessage:e(`auto.components.terminal.pane.TerminalLinkActionPopover.copyLinkFailed`,`Failed to copy link`)})}export{n as t};

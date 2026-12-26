@@ -1,1 +1,0 @@
-import{JVt as e,_Ht as t,nwt as n,vHt as r}from"./index-CkzuWeqp.js";function i(n,i){let a=function(n,i){return i?r(i):n===void 0?void 0:n?t(n):e}(n,i);return{requireAuthoritative:!0,...a?{executionHostId:a}:{}}}function a(e){return n(e??null)}export{i as n,a as t};

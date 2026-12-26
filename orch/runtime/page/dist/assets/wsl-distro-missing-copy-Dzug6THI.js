@@ -1,5 +1,0 @@
-import{qHt as e,xF as t}from"./index-CkzuWeqp.js";import{n,t as r}from"./project-runtime-repair-message-Qeg9ilHi.js";import{g as i}from"./worktree-activation-yvKC6Kx7.js";function a({distro:e,source:t},i,a){let o=[e?r({reason:`wsl-distro-missing`,preferredRuntime:{kind:`wsl`,distro:e}},a):a(`auto.components.settings.ProjectWindowsRuntimeSetting.distroMissingUnnamed`,`This project's WSL distro is not installed. Choose an installed distro or switch this project to Windows.`)];return t===`global-default`&&o.push(n(a)),i.bridgeDistro&&(!e||i.bridgeDistro===e)&&o.push(a(`auto.components.terminal.pane.TerminalErrorToast.wslBridgeDistroMissing`,`This project's files are in that distro. If you removed it, reinstall or import it, or remove the project from Orca.`)),o.join(`
-`)}function o(n,r=e,i={}){return n.split(`
-`).map(e=>{let n=t(e);return n?a(n,i,r):e}).join(`
-`)}function s(t,n=e){return a({distro:t,source:null},{bridgeDistro:t},n).replace(/\n/g,` `)}function c(e){let n=i(e).split(`
-`).filter(e=>e.trim().length>0);return n.length>0&&n.every(e=>t(e))}export{o as n,s as r,c as t};

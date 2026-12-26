@@ -1,1 +1,0 @@
-import{Ci as e,JCt as t,Zr as n,_Ht as r,hHt as i,zCt as a}from"./index-CkzuWeqp.js";function o(o,s){let c=e.getState(),l=t(c,{workspaceId:s});if(l.kind===`ambiguous`)return;let u=a(c,s),d=l.environmentId,f=u===`local`&&d?r(d):u;n(o,s,f,i(u)?.kind===`ssh`?d:void 0)}export{o as t};

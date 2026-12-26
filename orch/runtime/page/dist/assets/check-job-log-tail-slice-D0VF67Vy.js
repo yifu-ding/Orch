@@ -1,0 +1,6 @@
+import{QPt as e,XPt as t,ZPt as n,tFt as r}from"./index-GVRCK9Qs.js";import{a as i,i as a}from"./ansi-escape-sequences-BPprAgHV.js";import{n as o,t as s}from"./check-job-log-excerpt-UEmzvama.js";var c=`\u2026 earlier errors \u2026`,l=/(?:##\[error\]|::error::|::error\b|\berror:|FAILED|exit code|ENOENT|EACCES|panic:|AssertionError)/i;function u(e){return l.test(i(e).replace(a,``))}function d(e){if(r(e,16384))return u(e);let i=s/2;return u(t(e,i))||u(n(e,i).text)}function f(e){return r(e,16384)?e:n(e,s).text}function p(t,i){let a=t.join(`
+`),o=a.length>=16384||!r(a,16384)?s:e(a);if(o>=16384)return n(a,s).text;let c=a.length>0&&i.length>0?`
+`:``,l=s-o-e(c);return`${a}${c}${n(i.join(`
+`),l).text}`}function m(e,t){let n=new Set;for(let r=t-1;r>=0;--r){if(!d(e[r]??``))continue;let i=Math.max(0,r-2),a=Math.min(t-1,r+2);for(let e=a;e>=i;--e)if(n.add(e),n.size===30)return[...n].sort((e,t)=>e-t)}return[...n].sort((e,t)=>e-t)}function h(e){let t=e.split(/\r\n|\r|\n/),n=Math.max(0,t.length-100),r=t.slice(n);if(n===0)return f(t.join(`
+`));let i=m(t,n);return i.length===0?f(t.slice(-200).join(`
+`)):p([...i.slice(-30).map(e=>t[e]??``),c],r)}function g(e){return o(h(e))}export{g as n,c as t};

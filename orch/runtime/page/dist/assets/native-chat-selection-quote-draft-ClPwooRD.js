@@ -1,1 +1,0 @@
-import{Grt as e,Pst as t,Yrt as n}from"./index-CkzuWeqp.js";import{r}from"./native-chat-quote-selection-Du8vHX71.js";function i(e,n){let i=r(e.text,n);return{...e,text:i,document:t(e.document,e.text,i)}}function a(t,r){let a=i(e(t),r);n(t,{text:a.text,document:a.document},`immediate`,e=>i(e,r))}export{i as n,a as t};

@@ -1,0 +1,1 @@
+import{Fwt as e,jTt as t}from"./index-GVRCK9Qs.js";function n(n){let r=n.projectGroups.length>0,i=!1,a=!1;for(let e of n.repos)t(e)?a=!0:i=!0;let o=a||e(n).length>0;return r||o&&i?`both`:o?`folder`:`branch`}export{n as t};

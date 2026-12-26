@@ -1,0 +1,1 @@
+import{PVt as e,TVt as t,bVt as n,zVt as r}from"./index-GVRCK9Qs.js";var i=n(()=>e({command:r().max(4096),include:t(r().min(1).max(512)).max(32)})),a=`**/*.{ts,tsx,js,jsx,json,css,scss,html,md,yaml,yml}`;export{i as n,a as t};

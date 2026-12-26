@@ -1,1 +1,0 @@
-import{n as e,t}from"./open-orchestration-worker-BzqJYwNs.js";function n(n,r,i){let{worker:a,workspaceId:o}=n;return!a&&!n.dispatchId?o?()=>e(o,n.paneKey,n.hostId):null:()=>t(a??{...n,worktreeId:o,chatSessionId:null},r,i)}export{n as t};

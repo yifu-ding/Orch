@@ -67,7 +67,7 @@ let storeState: OrchHubStoreSnapshot = {
 }
 
 const storeListeners = new Set<() => void>()
-const worktreeChangedListeners = new Set<() => void>()
+const worktreeChangedListeners = new Set<(payload: { repoId: string }) => void>()
 const repoChangedListeners = new Set<() => void>()
 
 function emitStore(): void {
@@ -81,14 +81,17 @@ export function onOrchReposChanged(listener: () => void): () => void {
   return () => repoChangedListeners.delete(listener)
 }
 
-export function onOrchWorktreesChanged(listener: () => void): () => void {
+export function onOrchWorktreesChanged(
+  listener: (payload: { repoId: string }) => void
+): () => void {
   worktreeChangedListeners.add(listener)
   return () => worktreeChangedListeners.delete(listener)
 }
 
 function notifyCatalogListeners(): void {
   for (const listener of repoChangedListeners) listener()
-  for (const listener of worktreeChangedListeners) listener()
+  const repoId = storeState.activeProjectId
+  for (const listener of worktreeChangedListeners) listener({ repoId })
 }
 
 export function getOrchHubSnapshot(): OrchHubStoreSnapshot {

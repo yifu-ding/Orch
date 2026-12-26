@@ -13,6 +13,7 @@ export function OrchWorkspaceCoordinator(): React.JSX.Element {
   const { loaded, activeProject } = useOrchHubStore()
   const hydrationSucceeded = useAppStoreKey('hydrationSucceeded')
   const autoOpenedProjectsRef = useRef(new Set<string>())
+  const lastSyncedProjectIdRef = useRef<string | null>(null)
 
   useEffect(() => {
     void refreshOrchHubWorkspaces()
@@ -23,7 +24,10 @@ export function OrchWorkspaceCoordinator(): React.JSX.Element {
       return
     }
     const worktreeId = worktreeIdForOrchProject(activeProject)
-    ensureOrchProjectActiveInStore(activeProject)
+    if (lastSyncedProjectIdRef.current !== activeProject.id) {
+      lastSyncedProjectIdRef.current = activeProject.id
+      ensureOrchProjectActiveInStore(activeProject)
+    }
     if (autoOpenedProjectsRef.current.has(activeProject.id)) {
       return
     }

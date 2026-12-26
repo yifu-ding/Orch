@@ -1,0 +1,1 @@
+import{CHt as e,cwt as t,eHt as n,wHt as r}from"./index-GVRCK9Qs.js";function i(t,i){let a=function(t,i){return i?r(i):t===void 0?void 0:t?e(t):n}(t,i);return{requireAuthoritative:!0,...a?{executionHostId:a}:{}}}function a(e){return t(e??null)}export{i as n,a as t};

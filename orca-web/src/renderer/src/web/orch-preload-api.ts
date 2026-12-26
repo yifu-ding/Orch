@@ -57,6 +57,7 @@ import {
   toOrcaWorktree
 } from './orch-bridge/orch-hub-store'
 import { getSharedOrchPtyApi } from './orch-bridge/orch-pty-api'
+import { mapOrchBackendToOrcaAgent } from './orch-bridge/orch-roster'
 import {
   createOrchSkillsPreloadApi,
   fetchOrchAccounts,
@@ -76,7 +77,9 @@ function buildDefaultOrchSettings(): GlobalSettings {
       claude: true,
       codex: true,
       opencode: true,
-      antigravity: true
+      antigravity: true,
+      'qwen-code': true,
+      qoder: true
     },
     skillsPageAvailable: true,
     showSkillsButton: true,
@@ -129,7 +132,19 @@ export function createOrchPreloadApi(): Partial<PreloadApi> {
     workspaceSpace: createWebWorkspaceSpaceApi(),
     browser: createBrowserApi(),
     emulator: createEmulatorApi(),
-    hooks: createHooksApi(),
+    hooks: {
+      ...createHooksApi(),
+      check: async () => ({
+        hasHooks: false,
+        hooks: null,
+        scripts: {},
+        setup: { hasSetupScript: false, path: null },
+        archive: { hasArchiveScript: false, path: null }
+      }),
+      inspectSetupScriptImports: async () => ({ imports: [] }),
+      readIssueCommand: async () => ({ command: null }),
+      writeIssueCommand: async () => ({ ok: true })
+    } as unknown as PreloadApi['hooks'],
     aiVault: createWebAiVaultApi(),
     notifications: createNotificationsApi(),
     cli: createCliApi(),
@@ -291,7 +306,8 @@ export function createOrchPreloadApi(): Partial<PreloadApi> {
         if (id) await removeOrchHubProject(id)
       },
       reorder: async () => {},
-      update: async ({ repoId }: { repoId: string }) => {
+      update: async (args?: { repoId?: string }) => {
+        const repoId = args?.repoId ?? ''
         const snap = getOrchHubSnapshot()
         const found = snap.projects.find((p) => p.id === repoId) ?? snap.activeProject
         if (!found) throw new Error(`Unknown project ${repoId}`)
@@ -325,15 +341,16 @@ export function createOrchPreloadApi(): Partial<PreloadApi> {
     } as unknown as PreloadApi['folderWorkspaces'],
 
     worktrees: {
-      listDetected: async (args: {
-        repoId: string
+      listDetected: async (args?: {
+        repoId?: string
         providerRequestId?: string
         executionHostId?: string
       }) => {
+        const repoId = args?.repoId ?? ''
         const snap = getOrchHubSnapshot().loaded
           ? getOrchHubSnapshot()
           : await refreshOrchHubWorkspaces()
-        const found = snap.projects.find((p) => p.id === args.repoId)
+        const found = snap.projects.find((p) => p.id === repoId)
         const worktrees = found
           ? [
               {
@@ -345,17 +362,17 @@ export function createOrchPreloadApi(): Partial<PreloadApi> {
             ]
           : []
         const result = {
-          repoId: args.repoId,
+          repoId,
           repoKind: (found?.is_git === false ? 'folder' : 'git') as 'git' | 'folder',
           authoritative: true,
           source: 'git' as const,
           worktrees
         }
-        if (args.providerRequestId) {
+        if (args?.providerRequestId) {
           return {
             status: 'complete' as const,
             providerRequestId: args.providerRequestId,
-            repoId: args.repoId,
+            repoId,
             authority: { kind: 'local' as const, executionHostId: LOCAL_EXECUTION_HOST_ID },
             result
           }
@@ -484,7 +501,7 @@ export function createOrchPreloadApi(): Partial<PreloadApi> {
       detectAgents: async () => {
         const acc = await fetchOrchAccounts()
         return acc.providers.map((p) => ({
-          agent: p.backend === 'agy' ? 'antigravity' : p.backend,
+          agent: mapOrchBackendToOrcaAgent(p.backend),
           installed: p.installed,
           version: p.version,
           binaryPath: p.binary_path,

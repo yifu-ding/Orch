@@ -1,1 +1,0 @@
-import{Ci as e,Il as t,Yx as n,nn as r,rn as i}from"./index-CkzuWeqp.js";function a(n,i,a){return{target:t(e.getState(),n,a),worktreeId:n||null,worktreePath:i,connectionId:r(n||null)??void 0}}function o(e,t,n,r){return{...a(e,t,r),connectionId:i(e||null,n)??void 0}}function s(e){return!e.connectionId&&!n(e)}export{o as n,s as r,a as t};

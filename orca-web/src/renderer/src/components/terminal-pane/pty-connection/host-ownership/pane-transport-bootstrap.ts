@@ -66,6 +66,9 @@ export function installPaneTransport(session: PaneTransportBootstrapSession): vo
     // Register unresolved-host panes for repo-change remount so hydration cannot leave an inert blank terminal.
     recordTerminalTabParkedOnUnresolvedHost(session.deps.worktreeId, session.deps.tabId)
   }
+  const isOrchWebShell =
+    typeof window !== 'undefined' &&
+    Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__)
   session.transport =
     session.terminalOwnerUnresolved || session.connectionOwnerHydrating
       ? createUnresolvedOwnerPtyTransport(
@@ -75,7 +78,7 @@ export function installPaneTransport(session: PaneTransportBootstrapSession): vo
         )
       : session.unservedSshTargetId
         ? createUnservedSshRowTransport(session, session.unservedSshTargetId)
-        : session.runtimeEnvironmentId
+        : session.runtimeEnvironmentId && !isOrchWebShell
           ? withLegacyRelayBridge(
               session,
               createRemoteRuntimePtyTransport(

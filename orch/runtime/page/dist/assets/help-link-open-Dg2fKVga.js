@@ -1,0 +1,1 @@
+import{hmt as e,ki as t}from"./index-GVRCK9Qs.js";function n(n,r={}){e(n,t.getState().activeView===`settings`?{...r,destination:`system`}:r)}export{n as t};

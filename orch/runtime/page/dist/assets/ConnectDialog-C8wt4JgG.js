@@ -1,0 +1,1 @@
+import{SWt as e,TWt as t}from"./index-GVRCK9Qs.js";import{t as n}from"./jira-connect-dialog-N70GrZ_J.js";var r=t(),i=e();function a(e){let t=r.c(3),{model:a}=e,{jiraConnectOpen:o,setJiraConnectOpen:s}=a,c;return t[0]!==o||t[1]!==s?(c=i.jsx(n,{open:o,onOpenChange:s}),t[0]=o,t[1]=s,t[2]=c):c=t[2],c}export{a as TaskPageJiraConnectDialog};

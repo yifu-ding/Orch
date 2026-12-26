@@ -1,0 +1,1 @@
+import{sg as e}from"./index-GVRCK9Qs.js";var t=e(`orca:peer-mail-returned`),n=t.emit,r=t.on;export{r as n,n as t};

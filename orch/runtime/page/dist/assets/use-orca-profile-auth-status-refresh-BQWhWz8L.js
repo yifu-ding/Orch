@@ -1,1 +1,0 @@
-import{o as e}from"./rolldown-runtime-CRPlNszT.js";import{bWt as t,yWt as n}from"./index-CkzuWeqp.js";import{Xb as r}from"./App-Cm4mYdCY.js";var i=n(),a=e(t(),1);function o(){let e=i.c(2),t=r.fetchOrcaProfileAuthStatus,n,o;e[0]===Symbol.for(`react.memo_cache_sentinel`)?(n=()=>{t(`mount`)},o=[t],e[0]=n,e[1]=o):(n=e[0],o=e[1]),a.useEffect(n,o)}export{o as t};

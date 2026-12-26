@@ -1,1 +1,0 @@
-import{o as e}from"./rolldown-runtime-CRPlNszT.js";import{bWt as t,yWt as n}from"./index-CkzuWeqp.js";var r=n(),i=e(t(),1);function a(e){let t=r.c(3),n,a;t[0]===e?(n=t[1],a=t[2]):(n=()=>(window.api.ui.setShortcutRecorderFocused(e),o),a=[e],t[0]=e,t[1]=n,t[2]=a),i.useEffect(n,a)}function o(){return window.api.ui.setShortcutRecorderFocused(!1)}export{a as t};
