@@ -64,6 +64,19 @@ function getLocalFilePreviewPlan(
   }
 }
 
+import { orchApiUrl } from '@/web/orch-bridge/orch-url'
+
+function isOrchWebRuntime(): boolean {
+  if (typeof window === 'undefined') return false
+  const w = window as unknown as { __ORCH_WEB_SHELL__?: boolean; __ORCA_WEB_CLIENT__?: boolean }
+  return Boolean(w.__ORCH_WEB_SHELL__ || w.__ORCA_WEB_CLIENT__)
+}
+
+function buildOrchWebFilePreviewUrl(filePath: string, hash?: string): string {
+  const cleanHash = hash ? (hash.startsWith('#') ? hash : `#${hash}`) : ''
+  return `${orchApiUrl('file-raw', { path: filePath })}${cleanHash}`
+}
+
 /** Use embedded browser tabs locally; remote documents require this desktop’s granted orca-preview scheme because client guests refuse file: and local file URLs would read the wrong machine. */
 export type WorkspaceFilePreviewPlan =
   | { status: 'browser-tab'; url: string; title: string }
@@ -79,6 +92,13 @@ export function getWorkspaceFilePreviewPlan(
   hostId?: ExecutionHostId,
   hash?: string
 ): WorkspaceFilePreviewPlan {
+  if (isOrchWebRuntime()) {
+    return {
+      status: 'browser-tab',
+      url: buildOrchWebFilePreviewUrl(filePath, hash),
+      title: basename(filePath) || filePath
+    }
+  }
   if (clientLocal) {
     return getLocalFilePreviewPlan(state, worktreeId, filePath, hash)
   }
@@ -221,6 +241,23 @@ export function openFileInBrowserTab(
     onLinkOutcome?: (outcome: BrowserOpenOutcome) => void
   }
 ): WorkspaceFilePreviewPlan {
+  if (isOrchWebRuntime()) {
+    const url = buildOrchWebFilePreviewUrl(params.filePath, params.hash)
+    const title = basename(params.filePath) || params.filePath
+    window.open(url, '_blank', 'noopener,noreferrer')
+    params.onLinkOutcome?.({
+      status: 'opened',
+      result: {
+        worktreeId: params.worktreeId,
+        executionHostId: params.fileExecutionHostId ?? 'local',
+        browserWorkspaceId: params.placementWorkspaceId ?? params.worktreeId,
+        browserPageId: url,
+        unifiedTabId: url,
+        groupId: params.targetGroupId ?? ''
+      }
+    })
+    return { status: 'browser-tab', url, title }
+  }
   const state = useAppStore.getState()
   const plan = getWorkspaceFilePreviewPlan(
     state,

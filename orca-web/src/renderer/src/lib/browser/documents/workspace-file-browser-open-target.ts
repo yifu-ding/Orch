@@ -10,14 +10,14 @@ import { translate } from '@/i18n/i18n'
 export function remoteFileBrowserUnsupportedMessage(): string {
   return translate(
     'renderer.lib.filePreview.remoteFileUnsupported',
-    'Open in Orca Browser is only available for local files.'
+    'Open in Browser is only available for local files.'
   )
 }
 
 export function twinFileBrowserUnsupportedMessage(): string {
   return translate(
     'renderer.lib.filePreview.twinFileUnsupported',
-    'This project is on more than one host, so Orca cannot tell which copy to open.'
+    'This project is on more than one host, so Orch cannot tell which copy to open.'
   )
 }
 

@@ -9671,7 +9671,7 @@
           "c7fa72ead0": "編輯筆記",
           "93cbea12c2": "筆記",
           "dbe2d18972": "更多 {{value0}} 操作",
-          "openInOrcaBrowser": "在 Orch 瀏覽器中開啟",
+          "openInOrcaBrowser": "在瀏覽器中開啟",
           "2c67730e07": "在 Orch 中開啟",
           "807b13b9ec": "編輯議題",
           "moreIssueActions": "更多議題操作",
@@ -17132,7 +17132,7 @@
             "d87a4c42e1": "開啟 Markdown 預覽",
             "c2112579f6": "下載",
             "7ac885bd2f": "下載資料夾",
-            "dd112c81d2": "在 Orch 瀏覽器中開啟",
+            "dd112c81d2": "在瀏覽器中開啟",
             "1bb9be455c": "新增為專案...",
             "0fec99bfd7": "複製",
             "f61af83316": "新增資料夾",
@@ -24747,7 +24747,7 @@
         "saveFile": "儲存檔案",
         "tooLargeToCopy": "檔案過大，無法複製",
         "moreActions": "更多操作",
-        "openInOrcaBrowser": "在 Orch 瀏覽器中開啟",
+        "openInOrcaBrowser": "在瀏覽器中開啟",
         "openInSystemBrowser": "在系統瀏覽器中開啟",
         "openInEditor": "在編輯器中開啟",
         "copyTooLarge": "此檔案太大，無法複製。請改為儲存檔案。",
@@ -35648,7 +35648,7 @@
   "renderer": {
     "lib": {
       "filePreview": {
-        "remoteFileUnsupported": "「在 Orch 瀏覽器中開啟」僅適用於本機檔案。",
+        "remoteFileUnsupported": "「在瀏覽器中開啟」僅適用於本機檔案。",
         "twinFileUnsupported": "此專案位於多台主機上，因此 Orch 無法判斷要開啟哪一份副本。"
       }
     }
@@ -36260,7 +36260,7 @@
   },
   "files": {
     "changedFile": {
-      "openInOrcaBrowserToSide": "在側邊以 Orch 瀏覽器開啟",
+      "openInOrcaBrowserToSide": "在瀏覽器中開啟",
       "openMarkdownPreviewToSide": "在側邊開啟 Markdown 預覽"
     },
     "fileMutationOwnership": {

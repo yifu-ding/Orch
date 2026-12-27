@@ -9685,7 +9685,7 @@
           "c7fa72ead0": "Edit notes",
           "93cbea12c2": "Notes",
           "dbe2d18972": "More {{value0}} actions",
-          "openInOrcaBrowser": "Open in Orch browser",
+          "openInOrcaBrowser": "Open in Browser",
           "2c67730e07": "Open in Orch",
           "807b13b9ec": "Edit issue",
           "moreIssueActions": "More issue actions",
@@ -17146,7 +17146,7 @@
             "d87a4c42e1": "Open Markdown Preview",
             "c2112579f6": "Download",
             "7ac885bd2f": "Download Folder",
-            "dd112c81d2": "Open in Orch Browser",
+            "dd112c81d2": "Open in Browser",
             "1bb9be455c": "Add as Project...",
             "0fec99bfd7": "Duplicate",
             "f61af83316": "New Folder",
@@ -24869,7 +24869,7 @@
         "saveFile": "Save file",
         "tooLargeToCopy": "Too large to copy",
         "moreActions": "More actions",
-        "openInOrcaBrowser": "Open in Orch browser",
+        "openInOrcaBrowser": "Open in Browser",
         "openInSystemBrowser": "Open in system browser",
         "openInEditor": "Open in editor",
         "copyTooLarge": "This file is too large to copy. Save it instead.",
@@ -35688,7 +35688,7 @@
   "renderer": {
     "lib": {
       "filePreview": {
-        "remoteFileUnsupported": "Open in Orch Browser is only available for local files.",
+        "remoteFileUnsupported": "Open in Browser is only available for local files.",
         "twinFileUnsupported": "This project is on more than one host, so Orch cannot tell which copy to open."
       }
     }
@@ -36169,7 +36169,7 @@
   },
   "files": {
     "changedFile": {
-      "openInOrcaBrowserToSide": "Open in Orch Browser to the Side",
+      "openInOrcaBrowserToSide": "Open in Browser",
       "openMarkdownPreviewToSide": "Open Markdown Preview to the Side"
     },
     "fileMutationOwnership": {

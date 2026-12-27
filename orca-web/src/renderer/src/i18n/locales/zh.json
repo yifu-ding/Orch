@@ -8515,7 +8515,7 @@
           "cliStartupAgent": "以 {{value0}} 启动",
           "cliCreated": "由 Orch CLI 创建",
           "linkedJira": "已关联 Jira {{value0}}",
-          "openInOrcaBrowser": "在 Orch 浏览器中打开"
+          "openInOrcaBrowser": "在浏览器中打开"
         },
         "WorktreeCardMetadataStatusBadges": {
           "fe188062a1": "状态：开放",
@@ -15997,7 +15997,7 @@
             "d87a4c42e1": "打开 Markdown 预览",
             "c2112579f6": "下载",
             "7ac885bd2f": "下载文件夹",
-            "dd112c81d2": "在 Orch 浏览器中打开",
+            "dd112c81d2": "在浏览器中打开",
             "1bb9be455c": "添加为项目...",
             "0fec99bfd7": "创建副本",
             "f61af83316": "新建文件夹",
@@ -23519,7 +23519,7 @@
         "saveFile": "保存文件",
         "tooLargeToCopy": "文件过大，无法复制",
         "moreActions": "更多操作",
-        "openInOrcaBrowser": "在 Orch 浏览器中打开",
+        "openInOrcaBrowser": "在浏览器中打开",
         "openInSystemBrowser": "在系统浏览器中打开",
         "openInEditor": "在编辑器中打开",
         "copyTooLarge": "此文件过大，无法复制。请改为保存文件",
@@ -35487,7 +35487,7 @@
   "renderer": {
     "lib": {
       "filePreview": {
-        "remoteFileUnsupported": "仅本地文件可在 Orch 浏览器中打开",
+        "remoteFileUnsupported": "仅本地文件可在浏览器中打开",
         "twinFileUnsupported": "该项目存在于多个主机上，Orch 无法确定要打开哪个副本"
       }
     }
@@ -36169,7 +36169,7 @@
   },
   "files": {
     "changedFile": {
-      "openInOrcaBrowserToSide": "在侧边用 Orch 浏览器打开",
+      "openInOrcaBrowserToSide": "在浏览器中打开",
       "openMarkdownPreviewToSide": "在侧边打开 Markdown 预览"
     },
     "fileMutationOwnership": {

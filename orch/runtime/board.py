@@ -1960,8 +1960,9 @@ class Board:
             return None, "", None, 403, "forbidden"
 
         # Restrict `.orch/` inside workspace: allow `.orch/golden.md` (already matched above),
-        # `.orch/artifacts.json` (#29), `.orch/goal.md` (#11), `.orch/bug-notes.md`, and read-only `.orch/skills/**`
-        # (continue blocking settings.yaml, agents/*, runs/*).
+        # `.orch/artifacts.json` (#29), `.orch/goal.md` (#11), `.orch/bug-notes.md`, read-only `.orch/skills/**`,
+        # and read-only user-facing report/preview artifacts inside `self.run_dir` (e.g. HTML viewers/images/PDFs)
+        # while continuing to block settings.yaml, agents/*, cli/*, state.json, ledger.jsonl, etc.
         if rel_parts and rel_parts[0] == ".orch":
             if len(rel_parts) == 2 and rel_parts[1] in ("artifacts.json", "goal.md", "bug-notes.md"):
                 if for_write and cand.is_symlink() and not _is_inside(resolved, ws):
@@ -1971,6 +1972,22 @@ class Board:
                 if for_write:
                     return None, "", None, 403, "Use /api/skills to modify Orch skills"
                 return resolved, rel.as_posix(), None, 0, ""
+            if not for_write and _is_inside(resolved, rd):
+                rd_rel = resolved.relative_to(rd).parts
+                _PRIVATE_RUN_DIRS = frozenset({"cli", "engine", "locks", "commands", "inbox", "live", "rounds"})
+                _PRIVATE_RUN_FILES = frozenset({
+                    "state.json", "state.prev.json", "ledger.jsonl", "archive.jsonl", "update.json",
+                })
+                _PREVIEW_RUN_EXTS = frozenset({
+                    ".html", ".htm", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf",
+                })
+                if (
+                    rd_rel
+                    and rd_rel[0] not in _PRIVATE_RUN_DIRS
+                    and resolved.name not in _PRIVATE_RUN_FILES
+                    and resolved.suffix.lower() in _PREVIEW_RUN_EXTS
+                ):
+                    return resolved, rel.as_posix(), None, 0, ""
             return None, "", None, 403, "forbidden"
 
         # If writing, also ensure the lexical target itself is not a symlink escaping workspace.
@@ -2249,7 +2266,7 @@ class Board:
             "X-Content-Type-Options": "nosniff",
         }
         if ext in _HTML_EXTS or "html" in ctype.lower():
-            extra_headers["Content-Security-Policy"] = "sandbox allow-scripts"
+            extra_headers["Content-Security-Policy"] = "sandbox allow-scripts allow-forms allow-downloads"
             extra_headers["Referrer-Policy"] = "no-referrer"
         elif ext == ".svg":
             extra_headers["Content-Security-Policy"] = "sandbox"
