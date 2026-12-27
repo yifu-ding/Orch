@@ -443,7 +443,7 @@ function ProjectBoard({
   const graph = showDone ? fullGraph : hideDone(fullGraph, cards)
 
   const snapshotAgents = snapshot.agents as
-    | Record<string, { role?: string; status?: string; lifecycle?: string }>
+    | Record<string, { role?: string; status?: string; lifecycle?: string; display?: string }>
     | undefined
   const hasManager =
     snapshotAgents !== undefined
@@ -456,6 +456,22 @@ function ProjectBoard({
       : projectRoster !== undefined
         ? projectRoster.some((m) => m.role === 'manager' || m.id === 'manager')
         : false
+
+  const agentDisplayById = new Map<string, string>()
+  if (snapshotAgents) {
+    for (const [aid, info] of Object.entries(snapshotAgents)) {
+      const disp = typeof info?.display === 'string' && info.display.trim() ? info.display.trim() : ''
+      if (disp) agentDisplayById.set(aid, disp)
+    }
+  }
+  if (projectRoster) {
+    for (const m of projectRoster as Array<{ id?: string; role?: string; display?: string }>) {
+      if (m.id && m.display && !agentDisplayById.has(m.id)) {
+        agentDisplayById.set(m.id, m.display)
+      }
+    }
+  }
+  const formatAgentLabel = (idOrName: string): string => agentDisplayById.get(idOrName) || idOrName
 
   const assignableAgents: string[] =
     snapshotAgents !== undefined
@@ -950,7 +966,7 @@ function ProjectBoard({
                             onOpenAgentChat?.(id)
                           }}
                         >
-                          {id}
+                          {formatAgentLabel(id)}
                         </Button>
                       ))
                     ) : (
@@ -1115,7 +1131,7 @@ function ProjectBoard({
                                 setCreateDraft({ ...createDraft, assignees: next })
                               }}
                             >
-                              {agentId}
+                              {formatAgentLabel(agentId)}
                             </Button>
                           )
                         })}
@@ -1419,16 +1435,16 @@ function ProjectBoard({
                                 variant="secondary-pill"
                                 className="h-5 max-w-[116px] shrink rounded-full bg-muted px-1.5 text-[10.5px] font-normal text-muted-foreground"
                                 size="xs"
-                                aria-label={t('chat', 'Open chat with ', '打开对话 ') + card.assignees[0]}
+                                aria-label={t('chat', 'Open chat with ', '打开对话 ') + formatAgentLabel(card.assignees[0])}
                                 disabled={!onOpenAgentChat}
                                 onClick={() => onOpenAgentChat?.(card.assignees![0]!)}
                               >
-                                <span className="truncate">{card.assignees[0]}</span>
+                                <span className="truncate">{formatAgentLabel(card.assignees[0])}</span>
                               </Button>
                               {card.assignees.length > 1 ? (
                                 <span
                                   data-testid={`orch-card-more-assignees-${id}`}
-                                  title={card.assignees.join(', ')}
+                                  title={card.assignees.map(formatAgentLabel).join(', ')}
                                   className="inline-flex h-5 shrink-0 items-center rounded-full bg-muted px-1.5 text-[10px] font-medium tabular-nums text-muted-foreground"
                                 >
                                   +{card.assignees.length - 1}

@@ -1094,7 +1094,13 @@ export function OrchInspectorPanel({
                     {(card.assignees && card.assignees.length > 0) || hasRubric ? (
                       <div className="mt-1.5 flex flex-wrap items-center gap-1">
                         {card.assignees?.map((assignee) => {
-                          const member = rosterById.get(assignee)
+                          const member =
+                            rosterById.get(assignee) ??
+                            Array.from(rosterById.values()).find(
+                              (m) => (m.display || '').toLowerCase() === assignee.toLowerCase()
+                            )
+                          const displayLabel = member?.display || assignee
+                          const targetAgentId = member?.id || assignee
                           const lifecycle = member ? resolveOrchAgentLifecycleBadge(member) : null
                           return (
                             <button
@@ -1103,7 +1109,7 @@ export function OrchInspectorPanel({
                               title={lifecycle?.tooltip}
                               onClick={(e) => {
                                 e.stopPropagation()
-                                openAgentChat(assignee)
+                                openAgentChat(targetAgentId)
                               }}
                               className={cn(
                                 'inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] transition-colors',
@@ -1117,7 +1123,7 @@ export function OrchInspectorPanel({
                               {lifecycle?.kind === 'switching' ? (
                                 <LoadingSpinner className="size-2.5" />
                               ) : null}
-                              <span>{assignee}</span>
+                              <span>{displayLabel}</span>
                             </button>
                           )
                         })}
@@ -1448,7 +1454,7 @@ function InspectorJobs({
                         {agentLifecycle?.kind === 'switching' ? (
                           <LoadingSpinner className="size-2.5" />
                         ) : null}
-                        {jobAgent}
+                        {agentMember?.display || jobAgent}
                       </Badge>
                     ) : null}
                   </div>
