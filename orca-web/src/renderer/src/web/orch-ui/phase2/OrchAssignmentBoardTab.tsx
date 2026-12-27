@@ -1,3 +1,4 @@
+import { ReportButton } from '../ReportButton'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   Bell,
@@ -203,22 +204,24 @@ function FlowCanvas({
     )
   }
   const coords = new Map<string, Position>()
-  let height = 0
+  const columnHeights = columns.map(column => column.reduce(
+    (sum, id) => sum + (heights[id] ?? ESTIMATED_HEIGHT) + 14, 14
+  ))
+  const height = Math.max(0, ...columnHeights)
   columns.forEach((column, col) => {
-    let top = 14
+    let top = 14 + (height - columnHeights[col]) / 2
     for (const id of column) {
       const cardHeight = Math.min(DAG_CARD_MAX_HEIGHT, heights[id] ?? ESTIMATED_HEIGHT)
       coords.set(id, { x: col * COLUMN, y: top + cardHeight / 2 })
       top += cardHeight + 14
     }
-    height = Math.max(height, top)
   })
   const canvasWidth =
     columns.length > 0 ? columns.length * WIDTH + Math.max(0, columns.length - 1) * GAP : 0
   return (
     <div
       ref={canvas}
-      className="relative shrink-0"
+      className="relative my-auto shrink-0"
       style={{
         width: canvasWidth,
         height
@@ -302,6 +305,7 @@ function ProjectBoard({
     if (initialPendingAssignment) return 'assignment'
     return requestedMode === 'kanban' ? 'kanban' : 'assignment'
   })
+  const [showChildren, setShowChildren] = useState(false)
   const [showDone, setShowDone] = useState(false)
   const [detailsId, setDetailsId] = useState(initialPendingAssignment)
   const [detailsDraft, setDetailsDraft] = useState<Draft>()
@@ -440,7 +444,14 @@ function ProjectBoard({
   const after = dependencies(items)
   const details = cards[detailsId]
   const fullGraph = preview?.revision === revision ? preview.graph : { ids, after }
-  const graph = showDone ? fullGraph : hideDone(fullGraph, cards)
+  const visible = showDone ? fullGraph : hideDone(fullGraph, cards)
+  const groups = new Set(items.map(card => card.parent).filter(Boolean))
+  const collapsed = groups.size > 0 && !showChildren
+  const roots = visible.ids.filter(id => !cards[id]?.parent)
+  // Collapse only independent child rows. Never hide a prerequisite of a visible card.
+  const graph = collapsed && roots.length && roots.every(id => visible.after[id].every(p => !cards[p]?.parent))
+    ? { ids: roots, after: Object.fromEntries(roots.map(id => [id, visible.after[id]])) }
+    : visible
 
   const snapshotAgents = snapshot.agents as
     | Record<string, { role?: string; status?: string; lifecycle?: string; display?: string }>
@@ -662,6 +673,13 @@ function ProjectBoard({
     >
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b bg-muted/20 px-3 py-1.5">
         <h2 className="text-sm font-semibold">{title}</h2>
+        {groups.size > 0 && viewMode !== 'kanban' && (
+          <Button size="xs" variant="outline" aria-pressed={showChildren}
+            onClick={() => { setMoving(undefined); setShowChildren(!showChildren) }}>
+            {showChildren ? t('collapseTasks', 'Collapse subtasks', '收起子任务')
+              : t('showTasks', 'Show subtasks', '展开子任务')}
+          </Button>
+        )}
 
         <Tooltip>
           <TooltipTrigger asChild>
@@ -1257,7 +1275,8 @@ function ProjectBoard({
                       transform: 'translateY(-50%)'
                     }}
                     className={cn(
-                      'absolute w-[288px] max-h-[208px] gap-1.5 overflow-hidden rounded-lg border-border px-3.5 py-2.5 transition-[border-color,box-shadow]',
+                      'absolute w-[288px] min-h-36 max-h-[208px] justify-center gap-2 overflow-hidden rounded-xl border-border px-3.5 py-3 shadow-sm transition-[border-color,box-shadow]',
+                      assignmentLane(card.status) === 'current' && 'border-primary/60 ring-2 ring-primary/10',
                       selected ? 'border-primary ring-2 ring-primary/30' : 'hover:border-muted-foreground/50',
                       cardDrop && 'border-primary/70'
                     )}
@@ -1371,8 +1390,9 @@ function ProjectBoard({
                         <GripVertical className="size-3" />
                       </Button>
                       <span className="mr-auto truncate font-mono text-[11px] text-muted-foreground" title={id}>
-                        {id}
+                        {card.parent ? card.parent + ' / ' : ''}{id}
                       </span>
+                      <ReportButton project={projectId} scope="assignment" item={id} />
                       {card.status && (
                         <Badge className="shrink-0 px-1.5 py-0 text-[10px]" variant={statusVariant(card.status)}>
                           {statusText(card.status)}
@@ -1393,11 +1413,17 @@ function ProjectBoard({
                       </Button>
                     </div>
                     <h3
-                      className="line-clamp-2 text-[13px] font-medium leading-snug"
+                      className="line-clamp-2 text-sm font-semibold leading-snug"
                       title={card.title}
                     >
                       {card.title}
                     </h3>
+                    {groups.has(id) && (
+                      <span className="text-xs text-muted-foreground">
+                        {t('taskGroup', 'Task group', '任务组')} · {items.filter(item => item.parent === id && assignmentLane(item.status) === 'done').length}
+                        /{items.filter(item => item.parent === id).length}
+                      </span>
+                    )}
                     {descPreview ? (
                       <p
                         data-testid="orch-board-card-desc-preview"

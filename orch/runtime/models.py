@@ -15,6 +15,7 @@ import os
 import re
 import secrets
 import tempfile
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -68,7 +69,10 @@ def choices(settings: Dict[str, Any], agent_yaml: Dict[str, Any]) -> List[Choice
     main = _listed(models, str(y["model"]), y, True, settings=settings) if y.get("model") else _inline(y)
     out = [main]
     for bid in config.backup_ids(y):
-        out.append(_listed(models, bid, y, False, main.backend, settings=settings))
+        backup = _listed(models, bid, y, False, main.backend, settings=settings)
+        if bid in (y.get("backup_efforts") or {}):
+            backup.effort = str(y["backup_efforts"][bid])
+        out.append(backup)
     if y.get("fallback") and len(out) == 1:
         primary = {"backend": main.backend, "backend_options": _with_model(main), "env": main.env, "retries": 0}
         for f in config._build_fallback(y["fallback"], primary, "fallback"):
@@ -495,10 +499,37 @@ def smoke_test(adapter: Adapter, spec: AgentSpec, clock: Clock, wait: Callable[[
     return done
 
 
+@lru_cache(maxsize=1)
+def _shared_aliases(path: Path, modified: int) -> Dict[str, str]:
+    raw = config._read_raw(path).get("model_aliases") or {}
+    if not isinstance(raw, dict):
+        raise config.ConfigError("model_aliases must be a mapping")
+    return {_plain(str(k)): _plain(str(v)) for k, v in raw.items()}
+
+
+def _claude_identity(name: str) -> str:
+    if name.startswith("ccs-claude-") and "--" in name:
+        name = name.partition("--")[2]
+    name = name.removeprefix("anthropic/")
+    return re.sub(r"^(claude-(?:opus|sonnet|haiku)-\d+)\.(\d+)(?=-|$)", r"\1-\2", name)
+
+
 def same_model(choice: Choice, reported: str) -> bool:
     """Whether the reported model is the one asked for. Aliases: Claude's names ("opus" for claude-opus-5-5, also the
     ones its env redirects), a date at the end, the provider in front, Antigravity's level at the end, letter case."""
     want, got = _plain(choice.model), _plain(reported)
+    if choice.backend == "claude" and want.startswith("ccs-claude-"):
+        want, got = _claude_identity(want), _claude_identity(got)
+        source = os.environ.get("ORCH_MODEL_SETTINGS")
+        if source:
+            path = Path(source).expanduser()
+            try:
+                aliases = _shared_aliases(path, path.stat().st_mtime_ns)
+            except (OSError, ValueError, yaml.YAMLError, config.ConfigError):
+                aliases = {}
+            want, got = aliases.get(want, want), aliases.get(got, got)
+            if want in aliases.values() and got in aliases.values():
+                return want == got
     if not want or not got or want in ("default", "auto") or want == got:
         return True
     if re.fullmatch(re.escape(want) + r"-(\d{8}|\d{4}-\d{2}-\d{2}|latest)", got):
@@ -583,6 +614,13 @@ def with_choice(text: str, model_id: str, effort: str = "", backups: Optional[Se
         text = _remove(text, [key])
         want.pop(key, None)
     if backups is not None:
+        if "backup_efforts" in want:
+            efforts = want.pop("backup_efforts")
+            text = _remove(text, ["backup_efforts"])
+            for mid in backups:
+                if mid in efforts:
+                    text = _set_child(text, "backup_efforts", mid, efforts[mid])
+                    want.setdefault("backup_efforts", {})[mid] = efforts[mid]
         text = _remove(text, ["backup2"])
         want.pop("backup2", None)
         if backups:

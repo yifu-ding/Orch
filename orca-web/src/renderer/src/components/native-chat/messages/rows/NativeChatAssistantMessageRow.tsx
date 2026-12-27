@@ -1,3 +1,4 @@
+import { ReplyTranslation } from '@/web/orch-ui/Translation'
 import { useContext } from 'react'
 import { NativeChatInSubagentSheet } from '../../subagents/native-chat-subagent-sheet-context'
 import { cn } from '@/lib/class-names'
@@ -132,6 +133,9 @@ export function NativeChatAssistantMessageRow({
           <NativeChatToolRun {...toolRun} />
         </NativeChatGalleryMessageContext>
       ) : null}
+      {showControls && words && !streaming && (
+        <ReplyTranslation key={message.id} text={words} latest={latestResponse} />
+      )}
       {showControls ? (
         <NativeChatAgentControls
           markdown={words}

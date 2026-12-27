@@ -1,3 +1,4 @@
+import { useTalkSounds } from './TalkSounds'
 import React, { useEffect, useRef } from 'react'
 import { useAppStore } from '@/store'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
@@ -18,6 +19,7 @@ import {
 
 export function OrchWorkspaceCoordinator(): React.JSX.Element {
   const { loaded, activeProject, stateSnapshotsByProject } = useOrchHubStore()
+  useTalkSounds(stateSnapshotsByProject)
   const hydrationSucceeded = useAppStoreKey('hydrationSucceeded')
   const activeWorktreeId = useAppStoreKey('activeWorktreeId')
   const worktreesByRepo = useAppStoreKey('worktreesByRepo')

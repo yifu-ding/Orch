@@ -1,3 +1,4 @@
+import { DraftTranslation } from '@/web/orch-ui/Translation'
 import { useNativeChatComposerEditSession } from '../queue/editing/use-native-chat-composer-edit-session'
 import { useNativeChatComposerNotice } from './controls/use-native-chat-composer-notice'
 import { useNativeChatMobileHoldNotice } from '../host-access/use-native-chat-mobile-hold-notice'
@@ -382,6 +383,7 @@ export const NativeChatComposerPane = forwardRef<ComposerHandle, C.NativeChatCom
         data-composer-has-notices={hasNotices ? '' : undefined}
       >
         <NativeChatComposerRoomProvider mentions={mentions} uploadCtx={up.uploadCtx}>
+          <DraftTranslation key={draftScopeKey} draft={draft} setDraft={setDraft} disabled={disabled} />
           <NativeChatComposerField
             {...{ draftScopeKey, textareaRef, sideChat, draft, disabled, hasPty, canSend }}
             positionTarget={editSession ? undefined : terminalTabId}

@@ -45,6 +45,7 @@ from .. import boards as B
 from ..boards import digest as text_digest
 from ..recorder import read_json
 from . import accounts as rt_accounts, hub as rt_hub, model_picker, skills as rt_skills, system_status as rt_sys
+from . import reports, translate
 from .contracts import (
     CONTRACT_VERSION,
     ORCH,
@@ -627,6 +628,33 @@ class Board:
                 if idx > 0:
                     ws = str(Path(*parts[:idx]))
         return Path(ws).expanduser().resolve() if ws else None
+
+    def translate_status(self) -> Dict[str, Any]:
+        """The local translator model's state and the project's auto-translate switch."""
+        ws = self._workspace_dir()
+        out = translate.model_status()
+        out["auto_translate"] = translate.read_auto_translate(ws) if ws else True
+        return out
+
+    def translate(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        if not isinstance(body, dict) or not isinstance(body.get("text"), str):
+            return {"ok": False, "code": "invalid", "detail": "text required"}
+        target = body.get("target", "zh")
+        if target == "en":
+            return translate.translate_draft(body["text"])
+        if target != "zh":
+            return {"ok": False, "code": "invalid", "detail": "unsupported target"}
+        return translate.translate_text(body["text"])
+
+    def translate_pref(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        ws = self._workspace_dir()
+        if not ws:
+            return {"ok": False, "error": "no workspace"}
+        if not isinstance(body, dict) or not isinstance(body.get("on"), bool):
+            return {"ok": False, "error": "boolean on required"}
+        on = body["on"]
+        translate.write_auto_translate(ws, on)
+        return {"ok": True, "auto_translate": on}
 
     def _settings_dict(self) -> Dict[str, Any]:
         s = getattr(self.runtime, "settings", None)
@@ -2621,7 +2649,8 @@ class Board:
             loaded = yaml.safe_load(cfg.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
                 if isinstance(loaded.get("models"), dict):
-                    rt_settings["models"] = loaded["models"]
+                    from ..config import with_shared_models
+                    rt_settings["models"] = with_shared_models(loaded)["models"]
                 if "naming_model" in loaded:
                     rt_settings["naming_model"] = loaded["naming_model"]
         except Exception:
@@ -4824,6 +4853,15 @@ def _build_app(
             if api == "hub/accounts":
                 payload = await asyncio.to_thread(target_board.hub_accounts_get, q)
                 return _json_response(payload, 200)
+            if api == "translate-status":
+                return _json_response(await asyncio.to_thread(target_board.translate_status))
+            if api == "reports":
+                try:
+                    info = await asyncio.to_thread(reports.describe, target_board.dashboard_state(),
+                                                   one("scope"), one("key"))
+                    return _json_response(info)
+                except (ValueError, OSError) as exc:
+                    return _json_response({"error": str(exc)}, 400)
             if api == "state":
                 view = one("view")
                 if view == "board":
@@ -4975,6 +5013,19 @@ def _build_app(
                 return err
             status, payload = await asyncio.to_thread(target_board.hub_accounts_post, body)
             return _json_response(payload, status)
+        if path in ("/api/translate", "/api/translate-pref", "/api/reports"):
+            body, err = await _read_json_body(request, max_bytes=MAX_BODY)
+            if err is not None:
+                return err
+            if path == "/api/reports":
+                try:
+                    cmd = reports.request_command(target_board.dashboard_state(), body)
+                except (ValueError, OSError) as exc:
+                    return _json_response({"error": str(exc)}, 400)
+                status, payload = target_board.command(cmd)
+                return _json_response(payload, status)
+            handler = target_board.translate if path == "/api/translate" else target_board.translate_pref
+            return _json_response(await asyncio.to_thread(handler, body))
         if path == "/api/command":
             body, err = await _read_json_body(request, max_bytes=MAX_BODY)
             if err is not None:

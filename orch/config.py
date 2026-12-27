@@ -38,7 +38,7 @@ RUN_PROMPT_VARS = ("golden_board", "checklist_files")
 RETRY_WAITS = [60.0, 120.0, 240.0]
 # B8: the project's model list: `.orch/settings.yaml` (a project folder) or `models:` at the top of a config file
 SETTINGS_FILES = ("settings.yaml", "settings.yml", "settings.json")
-SETTINGS_KEYS = ("models", "retry_waits", "fallback_cooldown", "runtime", "agy_dangerously_skip_permissions",
+SETTINGS_KEYS = ("models", "model_aliases", "retry_waits", "fallback_cooldown", "runtime", "agy_dangerously_skip_permissions",
                  "summarizer", "naming_model", "skill_roots", "delegated_review", "idle_compact_after",
                  "auto_compact_threshold_pct", "batch_window_s", "milestone_mode")
 MODEL_KEYS = ("backend", "backend_options", "env", "retries", "label", "description", "aliases", "tier",
@@ -324,7 +324,10 @@ def _resolve_models(merged: Dict[str, Any], own: Dict[str, Any], defaults: Dict[
         return merged
     if bids and merged.get("fallback") is not None:
         raise ConfigError(f"{where}: give backups either as `backup` ids or as `fallback`, not both")
-    out = {k: v for k, v in merged.items() if k not in ("model", "backup", "backup2")}
+    efforts = merged.get("backup_efforts") or {}
+    if not isinstance(efforts, dict) or set(efforts) - set(bids):
+        raise ConfigError(f"{where}: backup_efforts must name configured backups")
+    out = {k: v for k, v in merged.items() if k not in ("model", "backup", "backup2", "backup_efforts")}
     own_opts = dict(own.get("backend_options") or {})
     own_env = {str(k): str(v) for k, v in (own.get("env") or {}).items()}
     def_opts = {k: v for k, v in (defaults.get("backend_options") or {}).items() if k != "model"}
@@ -355,6 +358,8 @@ def _resolve_models(merged: Dict[str, Any], own: Dict[str, Any], defaults: Dict[
                              "env": {**def_env, **own_env, **e["env"]}, "model_id": str(bid),
                              "retries": int(e.get("retries", out.get("retries", 0)) or 0)}
         f["label"] = str(bid)  # shown on the board and in the records by its id
+        if bid in efforts:
+            f["backend_options"]["effort"] = str(efforts[bid])
         backups.append(f)
     if backups:
         out["fallback"] = backups
@@ -802,17 +807,31 @@ def settings_path(orch_dir: Path) -> Optional[Path]:
     return next((orch_dir / n for n in SETTINGS_FILES if (orch_dir / n).is_file()), None)
 
 
+def with_shared_models(settings: Dict[str, Any]) -> Dict[str, Any]:
+    """Import only models from a trusted, operator-selected catalog. Project IDs win."""
+    source = os.environ.get("ORCH_MODEL_SETTINGS")
+    if not source:
+        return settings
+    path = Path(source).expanduser()
+    if not path.is_file():
+        raise ConfigError(f"Model catalog not found: {path}")
+    shared = _read_raw(path).get("models")
+    if not isinstance(shared, dict) or not isinstance(settings.get("models", {}), dict):
+        raise ConfigError("models must be a mapping")
+    return {**settings, "models": {**shared, **settings.get("models", {})}}
+
+
 def project_settings(orch_dir: Path) -> Dict[str, Any]:
     """`.orch/settings.yaml`: the model list (`models:`) and the project-wide `retry_waits` and `fallback_cooldown`
     (defaults every agent can override). Re-read with the agent files, so edits apply from the next turn."""
     p = settings_path(orch_dir)
     if p is None:
-        return {}
+        return with_shared_models({})
     raw = _read_raw(p)
     unknown = set(raw) - set(SETTINGS_KEYS)
     if unknown:
         raise ConfigError(f"{p.name}: unknown keys: {', '.join(sorted(unknown))} (known: {', '.join(SETTINGS_KEYS)})")
-    return raw
+    return with_shared_models(raw)
 
 
 def load_config(path: str) -> Config:

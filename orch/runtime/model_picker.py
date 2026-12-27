@@ -204,6 +204,14 @@ def _infer_provider_and_model(
     raw_effort = str(raw_opts.get("effort") or "").strip()
     provider = str(raw_opts.get("provider") or "").strip()
 
+    if backend == "claude" and raw_model.startswith("ccs-claude-") and "--" in raw_model:
+        # Keep the routable model name unchanged for SwitchModel.
+        provider = provider or raw_model[len("ccs-claude-"):].partition("--")[0]
+    if backend == "codex" and not provider:
+        for arg in raw_opts.get("app_server_args") or ():
+            if isinstance(arg, str) and arg.startswith("model_provider="):
+                provider = arg.partition("=")[2].strip().strip('"')
+                break
     if backend == "opencode" and raw_model:
         base_model, _, variant = raw_model.partition("#")
         prov, _, rest = base_model.partition("/")

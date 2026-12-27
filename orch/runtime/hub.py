@@ -1436,15 +1436,9 @@ class WorkspaceOnlyRuntime:
 
     @property
     def settings(self) -> Dict[str, Any]:
-        cfg = self.workspace / ".orch" / "settings.yaml"
-        if not cfg.is_file():
-            return {}
-        try:
-            import yaml
-            data = yaml.safe_load(cfg.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
-        except Exception:
-            return {}
+        from ..config import with_shared_models
+        from .accounts import _load_settings_yaml
+        return with_shared_models(_load_settings_yaml(self.workspace))
 
     def state(self) -> Dict[str, Any]:
         return {
@@ -1559,15 +1553,9 @@ class PausedProjectRuntime:
 
     @property
     def settings(self) -> Dict[str, Any]:
-        cfg = self.workspace / ".orch" / "settings.yaml"
-        if not os.path.isfile(cfg):
-            return {}
-        try:
-            import yaml
-            data = yaml.safe_load(cfg.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
-        except Exception:
-            return {}
+        from ..config import with_shared_models
+        from .accounts import _load_settings_yaml
+        return with_shared_models(_load_settings_yaml(self.workspace))
 
     def state(self) -> Dict[str, Any]:
         snap = self.store.snapshot()

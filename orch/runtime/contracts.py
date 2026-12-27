@@ -1161,6 +1161,7 @@ class Agent:
     stream_epoch: int = 0
     compact_request: str = ""
     pending_backups: Optional[List[Choice]] = None
+    team_order: int = 0  # Preserve the v1 display order across upgrades.
 
     @property
     def session(self) -> Optional[SessionRef]:
@@ -3035,6 +3036,15 @@ def public_state(snap: Snapshot, *, dashboard: bool = False) -> Dict[str, Any]:
                       for aid, t in snap.turns.items()}
         d["messages"], d["inbox_seqs"], d["latest_seq"] = {}, [], 0
         d["inbox_by_agent"] = {}
+        # Send only sequence numbers and agent IDs, never the contents of patrols.
+        d["audible_inbox"] = {}
+        patrols = {TextKey.SILENCE_CHECK, TextKey.JOB_NO_PROGRESS, TextKey.MONITOR_CHECK,
+                   TextKey.FIXER_CHECK, TextKey.MONITOR_REPORT}
+        patrol_only = {}
+        for msg in snap.messages.values():
+            if msg.reply_turn:
+                key = (msg.recipient, msg.reply_turn)
+                patrol_only[key] = patrol_only.get(key, True) and msg.sender == ORCH and msg.key in patrols
         revision = hashlib.sha256()
         for m in snap.messages.values():
             if m.id in assignments or (m.sender == ORCH and m.recipient == USER and
@@ -3043,6 +3053,9 @@ def public_state(snap: Snapshot, *, dashboard: bool = False) -> Dict[str, Any]:
             if m.recipient == USER and m.sender != ORCH:
                 d["inbox_seqs"].append(m.seq)
                 d["inbox_by_agent"].setdefault(m.sender, []).append(m.seq)
+                sender = snap.agents.get(m.sender)
+                if sender and not (sender.role == Role.MANAGER and patrol_only.get((m.sender, m.turn))):
+                    d["audible_inbox"][m.sender] = max(m.seq, d["audible_inbox"].get(m.sender, 0))
             d["latest_seq"] = max(d["latest_seq"], m.seq)
             revision.update(repr((m.id, m.seq, str(m.status), m.drop, m.holds, m.reply_turn, m.attempts,
                                   m.taken_at, m.answered_at, m.error, m.insert_turn)).encode())

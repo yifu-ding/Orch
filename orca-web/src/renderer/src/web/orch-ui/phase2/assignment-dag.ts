@@ -3,6 +3,7 @@ export type Assignment = {
   id: string
   title: string
   order: number
+  parent?: string
   description?: string
   status?: string
   kind?: string

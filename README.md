@@ -1,5 +1,35 @@
 # Orch v2
 
+## Mac integration branch
+
+Use a fresh checkout and virtual environment for this branch. Install with
+`python3 -m venv .venv` and `.venv/bin/python -m pip install -e .`.
+To share a trusted Mac catalog, set `ORCH_MODEL_SETTINGS` to its absolute YAML
+path or link it as `settings.yaml` in the checkout. Run `tools/orch-mac serve`
+from the checkout. The launcher uses the existing CLI logins and provider
+wrappers. Keep the catalog private. Per-project model IDs override shared IDs.
+The standard `orch` command still works without a shared catalog.
+
+- Open Inspector → Notification sounds to preview and select local sounds.
+  Night mode suppresses alerts. The six bundled VS Code accessibility sounds
+  are covered by the MIT license in `sounds/LICENSE.txt`.
+- In chat, the controller uses Ollama on loopback with `qwen3:1.7b`. Toggle
+  automatic Chinese translations per project. Translating a draft to English
+  leaves it in the composer for editing or undo.
+- The document button on a task or milestone requests a report through Chat.
+  The responsible worker reads `~/.codex/skills/report/SKILL.md` on the host.
+  Existing reports are updated in place. A queued request still needs a
+  running agent to write the document.
+- When importing a parallel v1 plan, the project uses a single goal. The old
+  graph becomes parent assignments with the original IDs, dependencies and
+  statuses. Checklist tasks become children with their own rubrics. Expand
+  subtasks on the Assignment Board. Mark each parent complete after review
+  to release its successors. Sequential v1 plans keep their milestones.
+- Before an actual upgrade, drain active turns and background jobs, resolve
+  pending decisions, disable automatic restarts of the old controller, and
+  back up the project’s entire `.orch` directory. First writable open upgrades
+  the run. Never point two controllers at one run.
+
 **Orch** is a multi-project orchestrator and web workbench for teams of CLI coding agents (**Claude Code**, **Codex**, **OpenCode**, **Qwen Code**, **Antigravity (`agy`)**, and **Qoder**).
 
 Orch keeps each agent's CLI session alive across turns, routes messages and reviews, manages DAG assignments and mind-map rubrics, switches primary/backup models live without restarting the controller, and ships a complete prebuilt browser workbench inside the Python package.

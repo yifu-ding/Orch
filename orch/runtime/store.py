@@ -2287,7 +2287,7 @@ def _read_state(path: Path) -> Optional[State]:
         return None
     if version == 1 and not st.v2_migrated:
         from .migrate import migrate_v1_to_v2
-        return migrate_v1_to_v2(st, path.parent)
+        return migrate_v1_to_v2(st, path.parent, d["snap"].get("milestones", []))
     return st
 
 

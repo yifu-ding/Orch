@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+export ORCH_MODEL_SETTINGS="${ORCH_MODEL_SETTINGS:-$root/settings.yaml}"
+export PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}"
+exec "${ORCH_PYTHON:-$root/.venv/bin/python}" -m orch "$@"

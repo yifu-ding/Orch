@@ -1,3 +1,5 @@
+import { ReportButton } from '../ReportButton'
+import { SoundSettings } from '../TalkSounds'
 import { OrchRequestFeedback } from '@/components/settings/orch/OrchRequestFeedback'
 import { useIntlLocale, useTranslate } from '@/i18n/use-translate'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -556,6 +558,7 @@ export function OrchInspectorPanel({
               >
                 {parsed.paused ? tr('orch.inspector.paused', "Paused") : tr('orch.inspector.active', "Active")}
               </Badge>
+              {project && <SoundSettings members={project.roster} night={night} />}
               {isDiscussionOpen ? (
                 <Badge
                   data-testid="orch-inspector-mode-badge"
@@ -1177,6 +1180,7 @@ export function OrchInspectorPanel({
                 {tr('orch.inspector.milestones', "Milestones")}
               </span>
             </div>
+            {pid && parsed.milestones.length === 0 && <ReportButton project={pid} scope="project" item="project" />}
             <Badge
               data-testid="orch-inspector-milestone-mode"
               variant="compactOutline"
@@ -1249,6 +1253,7 @@ export function OrchInspectorPanel({
                           >
                             {stage.title}
                           </span>
+                          {pid && <ReportButton project={pid} scope="milestone" item={stage.id} />}
                           <Badge
                             variant={milestoneStatusTone(stage.status)}
                             className="shrink-0 px-1.5 py-0 text-[10px]"

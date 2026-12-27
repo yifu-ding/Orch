@@ -249,3 +249,6 @@ test-results/
 # Ship the prebuilt static dashboard with Python
 !orch/runtime/page/dist/
 !orch/runtime/page/dist/**
+
+# Machine-specific model routes and credentials
+/settings.yaml

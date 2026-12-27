@@ -740,7 +740,59 @@ def _legacy_tasks(text):
     return common, tasks
 
 
-def migrate_v1_to_v2(state, run_dir: Path):
+def _legacy_groups(milestones, raw):
+    """Only v1 plans with forks need a projection into the native assignment DAG."""
+    metadata = {m["id"]: m for m in raw}
+    live = {m.id: m for m in milestones if m.status != MilestoneStatus.DROPPED}
+    cards = [C.WorkItem(mid, m.title, status=m.status, flow_after=metadata.get(mid, {}).get("flow_after"))
+             for mid, m in live.items()]
+    edges = B.flow_dependencies(cards)
+    columns = B.stages(list(live), edges)
+    if all(len(column) == 1 for column in columns) and sum(
+            m.status == MilestoneStatus.CURRENT for m in live.values()) <= 1:
+        return {}
+    groups = {}
+    for column in columns:
+        for i, mid in enumerate(column):
+            m = live[mid]
+            groups[mid] = C.WorkItem(
+                mid, m.title, order=len(groups), status=m.status, flow_after=edges[mid],
+                kind=C.AssignmentKind.PARALLEL if i else C.AssignmentKind.SEQUENTIAL,
+                description="\n\n".join(x for x in (m.text, m.summary) if x))
+    return groups
+
+
+def _group_checklists(run_dir, milestones, groups):
+    # Reordered plans sometimes reuse a numbered file. The active owner takes
+    # precedence over a historical reference. Do not promote orphaned files.
+    by_name = {}
+    for m in milestones:
+        if m.id in groups and m.checklist_path:
+            name = Path(m.checklist_path).name
+            if not re.fullmatch(r"checklist-(?:m)?[0-9]+\.md", name):
+                raise MigrationError(f"Unknown checklist name for {m.id}")
+            by_name.setdefault(name, []).append(m)
+    for name, owners in by_name.items():
+        path = run_dir / name
+        if len(owners) > 1:
+            active = [m for m in owners if m.status == MilestoneStatus.CURRENT]
+            heading = path.read_text(encoding="utf-8").splitlines()[:1] if path.is_file() and not path.is_symlink() else []
+            named = [m for m in owners if re.search(r"\b" + re.escape(m.id) + r"\b", "".join(heading))]
+            preferred = active or named
+            if len(preferred) != 1:
+                raise MigrationError(f"Ambiguous checklist: {name}")
+            for m in owners:
+                if m is preferred[0]:
+                    continue
+                archived = run_dir / f"{path.stem}-{m.id}-accepted.md"
+                if archived.is_file():
+                    yield archived, m
+            owners = preferred
+        if path.is_file():
+            yield path, owners[0]
+
+
+def migrate_v1_to_v2(state, run_dir: Path, legacy_milestones=()):
     """One-time in-memory upgrade. Only Store's normal commit makes this permanent."""
     if state.v2_migrated:
         return state
@@ -751,16 +803,31 @@ def migrate_v1_to_v2(state, run_dir: Path):
             ref.tool_migration_pending = True
     snap.milestone_mode = (C.MilestoneMode.MULTIPLE if sum(
         m.status != MilestoneStatus.DROPPED for m in snap.milestones) > 1 else C.MilestoneMode.SINGLE)
-    files = sorted((p for p in Path(run_dir).glob("checklist-*.md")
-                    if re.fullmatch(r"checklist-\d+\.md", p.name)), key=lambda p: int(p.stem[10:]))
-    items, context = {}, {}
-    for path in files:
+    groups = _legacy_groups(snap.milestones, legacy_milestones)
+    if groups:
+        if any(g.milestone or g.kind in (C.GateKind.PLAN, C.GateKind.MILESTONE_CHANGE)
+               for g in snap.open_gates()):
+            raise MigrationError("Resolve pending milestone decisions before importing the task groups")
+        sources = list(_group_checklists(Path(run_dir), snap.milestones, groups))
+        # One project goal. All concurrency, including joins, lives in work_board.
+        snap.milestones = []
+        snap.milestone_mode = C.MilestoneMode.SINGLE
+    else:
+        sources = []
+        for path in Path(run_dir).glob("checklist-*.md"):
+            if not re.fullmatch(r"checklist-\d+\.md", path.name):
+                continue
+            number = int(path.stem[10:])
+            stage = next((m for m in snap.milestones if Path(m.checklist_path).name == path.name), None)
+            if not stage and 0 < number <= len(snap.milestones):
+                stage = snap.milestones[number - 1]
+            sources.append((path, stage))
+        sources.sort(key=lambda pair: int(pair[0].stem[10:]))
+    items, context = dict(groups), {}
+    for path, stage in sources:
         if path.is_symlink():
             raise MigrationError(f"Refusing a linked checklist: {path.name}")
-        number = int(path.stem[10:])
-        stage = next((m for m in snap.milestones if Path(m.checklist_path).name == path.name), None)
-        if not stage and 0 < number <= len(snap.milestones):
-            stage = snap.milestones[number - 1]
+        number = stage.id if groups else int(path.stem[10:])
         common, tasks = _legacy_tasks(path.read_text(encoding="utf-8"))
         if common:
             context[path.name] = common
@@ -768,9 +835,14 @@ def migrate_v1_to_v2(state, run_dir: Path):
             aid = f"a{number}-{index}"
             rid = f"rubric-{aid}"
             status = MilestoneStatus.DONE if B.step_done(task) else MilestoneStatus.PENDING
-            items[aid] = C.WorkItem(aid, task["title"], order=len(items), status=status, flow_after=[],
-                                    milestone_id=stage.id if stage else "", rubric_id=rid,
-                                    assignees=list(dict.fromkeys(task["owners"])))
+            group = groups.get(stage.id) if stage else None
+            owners = list(dict.fromkeys(task["owners"]))
+            if group:
+                group.assignees = list(dict.fromkeys(group.assignees + owners))
+            items[aid] = C.WorkItem(aid, task["title"], order=len(items), status=status,
+                                    parent=group.id if group else "", flow_after=list(group.flow_after) if group else [],
+                                    milestone_id=stage.id if stage and not group else "", rubric_id=rid,
+                                    assignees=owners)
             nodes = {}
             for i, (done, label) in enumerate(task["items"]):
                 key = f"n{i + 1}"
