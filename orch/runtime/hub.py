@@ -34,7 +34,12 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 from urllib.parse import quote, urlparse
 
 from ..recorder import read_json
-from .contracts import CONTRACT_VERSION, Message, Role
+from .contracts import (
+    CONTRACT_VERSION, Choice, CloseGate, CommandReply, Gate, GateKind, Message, OpenGate,
+    PauseRun, ResumeRun, Role, RunInfo, SetFixerTimer, SwitchModel, WorkerAdd, WorkerClose,
+    WorkerDelete, WorkerReopen, WorkerRestore, CriticAdd, clean_display_name, public_state,
+    reply_json, to_dict,
+)
 
 PROTECTED_WORKSPACES: Tuple[Path, ...] = (
     Path("/chatgpt_nas/jingzihao/lctx_agent/Orch").resolve(),
@@ -429,7 +434,7 @@ def build_team_roster(state_dict: Mapping[str, Any], *, jobs: Optional[List[Dict
         model = str(choice.get("model_id") or choice.get("model") or a.get("actual_model") or "")
         backend = str(choice.get("backend") or "")
         effort = str(choice.get("effort") or "")
-        display = str(a.get("display") or aid)
+        display = clean_display_name(str(a.get("display") or aid), agent_id=aid)
         role = _norm_role(a.get("role"))
         tier = ""
         if role == Role.WORKER.value:
@@ -480,9 +485,19 @@ def build_team_roster(state_dict: Mapping[str, Any], *, jobs: Optional[List[Dict
             "summary_phrase": _plain_text(phrase),
             "pending_question": bool(a.get("pending_question") or aid in questions),
             "stopped_by_user": bool(a.get("stopped_by_user")),
+            "check_minutes": int(a.get("check_minutes") or 0),
+            "check_prompt": str(a.get("check_prompt") or ""),
         }
 
     roster: List[Dict[str, Any]] = []
+
+    # 0. Advisor (always sorts at the top, above Manager)
+    advisors = sorted(
+        (aid for aid, a in open_agents.items() if _norm_role(a.get("role")) == Role.ADVISOR.value),
+        key=lambda aid: _numeric_id_key(aid, "advisor"),
+    )
+    for idx, aid in enumerate(advisors):
+        roster.append(make_entry(aid, "advisor", [-1, idx, aid], paired_with=""))
 
     # 1. Manager
     managers = sorted(
@@ -1350,6 +1365,162 @@ class WorkspaceOnlyRuntime:
 # --------------------------------------------------------------------------- ProjectHub
 
 
+def bootstrap_paused_run(workspace: Path, name: str = "", goal: str = "") -> Path:
+    """Create a real paused v2 run (`paused=True` via an open `PAUSE` gate, `file_backed=True`)
+    inside `<workspace>/.orch/runs/<project>/<run_id>/` so the Web UI can configure team/models/goal/board
+    immediately without manual CLI `orch init`."""
+    from .adapters.base import SystemClock
+    from .contracts import Snapshot
+    from .store import Store
+
+    ws = Path(workspace).expanduser().resolve()
+    proj = _slugify_project_id(name or ws.name)
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
+    run_id = f"{stamp}-init"
+    run_dir = ws / ".orch" / "runs" / proj / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    goal_text = (goal or "").strip() or _read_goal(ws)
+    clock = SystemClock()
+    now = clock.now()
+    init_snap = Snapshot(
+        now=now,
+        run=RunInfo(
+            id=run_id,
+            project=name or ws.name,
+            workspace=str(ws),
+            run_dir=str(run_dir),
+            goal=goal_text,
+        ),
+        file_backed=True,
+    )
+    store = Store.create(run_dir, clock, init_snap)
+    try:
+        store.act(
+            "bootstrap-pause",
+            [
+                OpenGate(
+                    Gate(
+                        id="pause-init",
+                        kind=GateKind.PAUSE,
+                        text="Project created — configure your team and goal, then resume.",
+                        opened=now,
+                    )
+                )
+            ],
+        )
+    finally:
+        store.close()
+    return run_dir
+
+
+class PausedProjectRuntime:
+    """In-process Store-backed runtime for a paused-first bootstrapped v2 project.
+    Supports WorkerAdd, SwitchModel, SetFixerTimer, ResumeRun, PauseRun, /api/file, /api/assignments,
+    and /api/rubrics directly without requiring a separate CLI daemon."""
+
+    def __init__(self, run_dir: Path, workspace: Path, name: str = ""):
+        from .adapters.base import SystemClock
+        from .store import Store
+
+        self.run_dir = Path(run_dir).expanduser().resolve()
+        self.workspace = Path(workspace).expanduser().resolve()
+        self.name = name or self.workspace.name
+        self.clock = SystemClock()
+        self.store = Store(self.run_dir, self.clock)
+
+    @property
+    def settings(self) -> Dict[str, Any]:
+        cfg = self.workspace / ".orch" / "settings.yaml"
+        if not os.path.isfile(cfg):
+            return {}
+        try:
+            import yaml
+            data = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def state(self) -> Dict[str, Any]:
+        snap = self.store.snapshot()
+        out = public_state(snap, dashboard=False)
+        out["viewer"] = {"orch_running": False, "bootstrapped": True}
+        return out
+
+    def dashboard_state(self) -> Dict[str, Any]:
+        snap = self.store.snapshot()
+        out = public_state(snap, dashboard=True)
+        out["viewer"] = {"orch_running": False, "bootstrapped": True}
+        return out
+
+    def submit(self, command: Any) -> Dict[str, Any]:
+        from . import models as rt_models, routing as rt_routing, supervisor as rt_supervisor, workers as rt_workers
+
+        snap = self.store.snapshot()
+        now = self.clock.now()
+        if isinstance(command, (WorkerAdd, WorkerClose, WorkerReopen, WorkerDelete, WorkerRestore, CriticAdd)):
+            choices = rt_models.catalog_choices(self.settings)
+            actions = rt_workers.decide(snap, command, (), choices)
+            self.store.act(f"cmd/{command.id}", actions)
+            reply = next((a for a in actions if isinstance(a, CommandReply)), CommandReply(command.id))
+            return reply_json(reply)
+        if isinstance(command, SetFixerTimer):
+            actions = rt_supervisor.decide(snap, command, ())
+            self.store.act(f"cmd/{command.id}", actions)
+            reply = next((a for a in actions if isinstance(a, CommandReply)), CommandReply(command.id))
+            return reply_json(reply)
+        if isinstance(command, SwitchModel):
+            a = snap.agents.get(command.agent)
+            if a is None:
+                return {"ok": False, "error": f"Unknown agent: {command.agent}"}
+            choices_map = rt_models.catalog_choices(self.settings)
+            chosen = choices_map.get(command.model_id)
+            if chosen is None:
+                chosen = Choice(
+                    backend=a.choice.backend or "claude",
+                    model=command.model_id,
+                    effort=command.effort or a.choice.effort,
+                    model_id=command.model_id,
+                )
+            elif command.effort:
+                chosen = Choice(
+                    backend=chosen.backend,
+                    provider=chosen.provider,
+                    model=chosen.model,
+                    effort=command.effort,
+                    model_id=chosen.model_id,
+                    options=dict(chosen.options),
+                    env=dict(chosen.env),
+                )
+            with self.store._mutex, self.store._change() as c:
+                ag = c.known(command.agent)
+                ag.choice = chosen
+                ag.choices = [chosen] + [ch for ch in ag.choices if ch.model_id != chosen.model_id]
+                ag.session_key = chosen.session_key
+            return {"ok": True, "data": {"agent": command.agent, "choice": chosen.public()}}
+        if isinstance(command, ResumeRun):
+            closes = [CloseGate(g.id, answer="Resumed") for g in snap.open_gates() if g.kind == GateKind.PAUSE]
+            if closes:
+                self.store.act(f"cmd/{command.id}", closes)
+            return {"ok": True}
+        if isinstance(command, PauseRun):
+            gate = Gate(id=f"pause-{int(now * 1000)}", kind=GateKind.PAUSE, text="Paused by user", opened=now)
+            self.store.act(f"cmd/{command.id}", [OpenGate(gate)])
+            return {"ok": True}
+        actions = rt_routing.decide(snap, command, ())
+        if actions:
+            self.store.act(f"cmd/{command.id}", actions)
+            reply = next((a for a in actions if isinstance(a, CommandReply)), CommandReply(command.id))
+            return reply_json(reply)
+        return {"ok": False, "error": f"Unsupported command in paused bootstrap mode: {type(command).__name__}"}
+
+    def message(self, id: str) -> Optional[Message]:
+        return self.store.snapshot().messages.get(id)
+
+    def messages(self, before: int = 0, limit: int = 50, q: str = "", agent: str = "") -> Tuple[List[Message], bool]:
+        return self.store.messages(before=before, limit=limit, q=q, agent=agent)
+
+
 def find_latest_run_dir(workspace: Path) -> Optional[Path]:
     """Find the most recent `<workspace>/.orch/runs/<monitor>/<run_id>` containing `state.json`, if any."""
     runs_root = Path(workspace).expanduser().resolve() / ".orch" / "runs"
@@ -1357,14 +1528,25 @@ def find_latest_run_dir(workspace: Path) -> Optional[Path]:
         return None
     candidates: List[Tuple[float, str, Path]] = []
     try:
-        for state_file in runs_root.glob("*/*/state.json"):
-            if not state_file.is_file():
-                continue
-            try:
-                mtime = state_file.stat().st_mtime
-            except OSError:
-                mtime = 0.0
-            candidates.append((mtime, state_file.parent.name, state_file.parent))
+        with os.scandir(runs_root) as mon_entries:
+            for mon in mon_entries:
+                if mon.is_symlink() or not mon.is_dir(follow_symlinks=False):
+                    continue
+                try:
+                    with os.scandir(mon.path) as run_entries:
+                        for run in run_entries:
+                            if run.is_symlink() or not run.is_dir(follow_symlinks=False):
+                                continue
+                            state_file = os.path.join(run.path, "state.json")
+                            if not os.path.isfile(state_file):
+                                continue
+                            try:
+                                mtime = os.stat(state_file).st_mtime
+                            except OSError:
+                                mtime = 0.0
+                            candidates.append((mtime, run.name, Path(run.path)))
+                except OSError:
+                    continue
     except OSError:
         return None
     if not candidates:
@@ -1587,7 +1769,7 @@ class ProjectHub:
             n += 1
         return f"{base}-{n}"
 
-    def _make_inprocess_board(self, ws: Path, name: str) -> Tuple[Any, str, bool, str, str]:
+    def _make_inprocess_board(self, ws: Path, name: str, *, goal: str = "") -> Tuple[Any, str, bool, str, str]:
         from . import board as rt_board
         from . import texts as rt_texts
 
@@ -1601,11 +1783,18 @@ class ProjectHub:
             run_id = str((st.get("run") or {}).get("id") or latest_run.name)
             return b, "local", True, run_id, str(latest_run)
 
-        rt = WorkspaceOnlyRuntime(ws, name=name)
-        # Virtual run_dir path (never creates `.orch/workspace_slot` on disk unless needed)
-        virtual_rd = ws / ".orch" / "workspace_slot"
-        b = rt_board.Board(rt, virtual_rd, home_dir=self.home_dir)
-        return b, "workspace_only", False, "", ""
+        try:
+            run_dir = bootstrap_paused_run(ws, name=name, goal=goal)
+            rt = PausedProjectRuntime(run_dir, ws, name=name)
+            words = (lambda ref, s=rt.store: rt_texts.words(ref, s.snapshot()))
+            runs_root = run_dir.parent.parent
+            b = rt_board.Board(rt, run_dir, words=words, runs_root=runs_root, home_dir=self.home_dir)
+            return b, "local", True, run_dir.name, str(run_dir)
+        except OSError:
+            rt = WorkspaceOnlyRuntime(ws, name=name)
+            virtual_rd = ws / ".orch" / "workspace_slot"
+            b = rt_board.Board(rt, virtual_rd, home_dir=self.home_dir)
+            return b, "workspace_only", False, "", ""
 
     def _load_registry(self) -> None:
         if not self.registry_path.is_file():
@@ -1836,7 +2025,7 @@ class ProjectHub:
                     has_orch_run=True,
                 )
             else:
-                b, mode, has_run, run_id, run_dir = self._make_inprocess_board(ws, label)
+                b, mode, has_run, run_id, run_dir = self._make_inprocess_board(ws, label, goal=goal)
                 slot = ProjectSlot(
                     id=pid,
                     name=label,

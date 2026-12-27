@@ -3,9 +3,47 @@ import { AlertTriangle, RotateCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/class-names'
 import { isLazyChunkLoadError } from '@/app-shell/startup/lazy-with-retry'
+import { isKnownDynamicImportFailure } from '@/app-shell/startup/lazy-chunk-recovery-guards'
 import { reportReactErrorBoundaryCrash } from '@/diagnostics/crash-reporting/react-error-boundary-reporting'
 import type { ReactErrorBoundaryReportArgs } from '../../../../shared/crash-reporting/crash-reporting'
-import { translate } from '@/i18n/i18n'
+import { getUiLanguageTag, translate } from '@/i18n/i18n'
+
+const CHUNK_RELOAD_DEBOUNCE_STORAGE_KEY = 'orch:error-boundary-chunk-reload-at'
+const CHUNK_RELOAD_DEBOUNCE_MS = 30_000
+
+function isStaleChunkError(error: unknown): boolean {
+  return isLazyChunkLoadError(error) || isKnownDynamicImportFailure(error)
+}
+
+function attemptDebouncedChunkReload(): boolean {
+  if (typeof window === 'undefined') {
+    return false
+  }
+  try {
+    const raw = window.sessionStorage.getItem(CHUNK_RELOAD_DEBOUNCE_STORAGE_KEY)
+    const lastAttemptAt = raw ? Number(raw) : Number.NaN
+    const now = Date.now()
+    if (Number.isFinite(lastAttemptAt) && now - lastAttemptAt < CHUNK_RELOAD_DEBOUNCE_MS) {
+      return false
+    }
+    window.sessionStorage.setItem(CHUNK_RELOAD_DEBOUNCE_STORAGE_KEY, String(now))
+    window.location.reload()
+    return true
+  } catch {
+    return false
+  }
+}
+
+function reloadWindow(): void {
+  if (typeof window === 'undefined') {
+    return
+  }
+  try {
+    window.location.reload()
+  } catch {
+    // Best-effort in browser environments where reload may be stubbed or restricted.
+  }
+}
 
 type BoundaryFallbackArgs = {
   error: Error | null
@@ -14,7 +52,7 @@ type BoundaryFallbackArgs = {
 
 type Props = {
   boundaryId: string
-  surface: ReactErrorBoundaryReportArgs['surface']
+  surface: ReactErrorBoundaryReportArgs['surface'] | 'editor'
   children: React.ReactNode
   className?: string
   compact?: boolean
@@ -48,16 +86,19 @@ export class RecoverableRenderErrorBoundary extends React.Component<Props, State
 
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo): void {
     console.error(`[${this.props.boundaryId}] render crash contained by boundary`, error, errorInfo)
-    if (this.props.reportAsCrash === false) {
-      return
-    }
-    if (isLazyChunkLoadError(error)) {
+    if (isStaleChunkError(error)) {
+      attemptDebouncedChunkReload()
       // Contained by this fallback; recovery breadcrumbs live on the load path.
       return
     }
+    if (this.props.reportAsCrash === false) {
+      return
+    }
+    const reportSurface: ReactErrorBoundaryReportArgs['surface'] =
+      this.props.surface === 'editor' ? 'code-editor' : this.props.surface
     void reportReactErrorBoundaryCrash({
       boundaryId: this.props.boundaryId,
-      surface: this.props.surface,
+      surface: reportSurface,
       error,
       errorInfo
     })
@@ -77,6 +118,9 @@ export class RecoverableRenderErrorBoundary extends React.Component<Props, State
       return this.props.fallback({ error: this.state.error, reset: this.handleReset })
     }
 
+    const staleChunk = isStaleChunkError(this.state.error)
+    const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
+
     return (
       <div
         className={cn(
@@ -91,34 +135,64 @@ export class RecoverableRenderErrorBoundary extends React.Component<Props, State
         </div>
         <div className="space-y-1">
           <div className="font-medium text-foreground">
-            {this.props.title ??
-              translate(
-                'auto.components.error.boundaries.RecoverableRenderErrorBoundary.ab855c11f4',
-                'This part of Orca hit an error.'
-              )}
+            {staleChunk
+              ? translate(
+                  'orch.errorBoundary.staleChunkTitle',
+                  isZh ? '应用已更新 — 请刷新页面' : 'Application updated — Reload page'
+                )
+              : (this.props.title ??
+                translate(
+                  'auto.components.error.boundaries.RecoverableRenderErrorBoundary.ab855c11f4',
+                  'This part of Orca hit an error.'
+                ))}
           </div>
           <div className="max-w-md text-xs">
-            {this.props.description ??
-              translate(
-                'auto.components.error.boundaries.RecoverableRenderErrorBoundary.34a189ae0f',
-                'The rest of the app is still running. Retry this surface or switch away and come back.'
-              )}
+            {staleChunk
+              ? translate(
+                  'orch.errorBoundary.staleChunkDescription',
+                  isZh
+                    ? '页面资源已在服务端重新构建，刷新后即可加载最新版本。'
+                    : 'A newer build is available on the server. Reload the page to load the latest bundle.'
+                )
+              : (this.props.description ??
+                translate(
+                  'auto.components.error.boundaries.RecoverableRenderErrorBoundary.34a189ae0f',
+                  'The rest of the app is still running. Retry this surface or switch away and come back.'
+                ))}
           </div>
         </div>
-        <Button
-          ref={this.props.retryButtonRef}
-          data-chunk-recovery={this.props.boundaryId}
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={this.handleReset}
-        >
-          <RotateCw className="size-3.5" />
-          {translate(
-            'auto.components.error.boundaries.RecoverableRenderErrorBoundary.55001880db',
-            'Retry'
-          )}
-        </Button>
+        <div className="flex items-center gap-2">
+          {staleChunk ? (
+            <Button
+              data-testid="chunk-reload-page-button"
+              data-chunk-reload={this.props.boundaryId}
+              type="button"
+              variant="default"
+              size="sm"
+              onClick={reloadWindow}
+            >
+              <RotateCw className="size-3.5" />
+              {translate(
+                'orch.errorBoundary.reloadPage',
+                isZh ? '应用已更新 — 刷新页面' : 'Application updated — Reload page'
+              )}
+            </Button>
+          ) : null}
+          <Button
+            ref={this.props.retryButtonRef}
+            data-chunk-recovery={this.props.boundaryId}
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={this.handleReset}
+          >
+            <RotateCw className="size-3.5" />
+            {translate(
+              'auto.components.error.boundaries.RecoverableRenderErrorBoundary.55001880db',
+              'Retry'
+            )}
+          </Button>
+        </div>
       </div>
     )
   }

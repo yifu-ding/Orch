@@ -1,4 +1,6 @@
 import type { GlobalSettings } from '../../../../../shared/settings/global-settings-types'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
 import { useTranslate } from '@/i18n/use-translate'
 import { appStoreActions } from '@/store/actions'
 import {
@@ -20,8 +22,11 @@ export function AppearanceSidebarAdvancedSettings({
   updateSettings: (updates: Partial<GlobalSettings>) => void
   /** Absent when the drawn cards ignore the layout. */
   workspaceCardLayoutEntry?: SettingsSearchEntry
-}): React.JSX.Element {
+}): React.JSX.Element | null {
   const t = useTranslate()
+  if (isOrchWeb() || isWebClientLocation()) {
+    return null
+  }
   const sidebarEntries = getSidebarEntries(t)
   const pinnedInGroupsEntry = getShowPinnedWorktreesInGroupsEntry(t)
 

@@ -54,7 +54,10 @@ export const NATIVE_CHAT_TOOL_ROW_VERB_COPY = {
   stoppingSubagent: 'Stopping a subagent',
   stoppedSubagent: 'Stopped a subagent',
   stoppingSubagents: 'Stopping all subagents',
-  stoppedSubagents: 'Stopped all subagents'
+  stoppedSubagents: 'Stopped all subagents',
+  sendingMessage: 'Sending message',
+  sentMessage: 'Sent message',
+  failedSendMessage: 'Failed to send'
 } as const
 
 export type NativeChatToolRowVerb = keyof typeof NATIVE_CHAT_TOOL_ROW_VERB_COPY
@@ -197,6 +200,206 @@ const ANTIGRAVITY_TASK_ROWS = new Map<string, NativeChatTaskRow>([
 // Claude's WebFetch and Antigravity's read_url_content fetch one URL rather than search.
 const WEB_FETCH_ROW_WORDS = new Set(['webfetch', 'read_url_content'])
 
+export type OrchSendMessagePayload = {
+  to: string
+  body?: string
+  review?: boolean
+  critic_instructions?: string
+  skills?: string[]
+  truncated?: boolean
+}
+
+export function isOrchSendMessageToolName(name: string | null | undefined): boolean {
+  if (typeof name !== 'string') return false
+  const clean = name.trim()
+  return (
+    clean === 'send_message' ||
+    clean === 'mcp__orch__send_message' ||
+    /(?:^|__|[:/.])send_message$/i.test(clean)
+  )
+}
+
+function unescapePartialJsonString(raw: string): string {
+  return raw
+    .replace(/\\n/g, '\n')
+    .replace(/\\r/g, '\r')
+    .replace(/\\t/g, '\t')
+    .replace(/\\"/g, '"')
+    .replace(/\\\\/g, '\\')
+}
+
+function normalizeSkillsList(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out = raw
+    .filter((entry): entry is string => typeof entry === 'string')
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+  return out.length > 0 ? out : undefined
+}
+
+function parseSendMessageObject(rec: Record<string, unknown>): OrchSendMessagePayload | null {
+  const rawTo =
+    typeof rec.to === 'string'
+      ? rec.to.trim()
+      : typeof rec.recipient === 'string'
+        ? rec.recipient.trim()
+        : ''
+  const rawBody = typeof rec.body === 'string' ? rec.body : undefined
+  const rawReview = typeof rec.review === 'boolean' ? rec.review : undefined
+  const rawCriticInstructions =
+    typeof rec.critic_instructions === 'string' ? rec.critic_instructions : undefined
+  const rawSkills = normalizeSkillsList(rec.skills)
+  if (
+    !rawTo &&
+    rawBody === undefined &&
+    rawReview === undefined &&
+    rawCriticInstructions === undefined &&
+    rawSkills === undefined
+  ) {
+    return null
+  }
+  const bodyClipped =
+    typeof rawBody === 'string' && (rawBody.trimEnd().endsWith('…') || rawBody.trimEnd().endsWith('...'))
+  return {
+    to: rawTo,
+    ...(rawBody !== undefined ? { body: rawBody } : {}),
+    ...(rawReview !== undefined ? { review: rawReview } : {}),
+    ...(rawCriticInstructions !== undefined ? { critic_instructions: rawCriticInstructions } : {}),
+    ...(rawSkills !== undefined ? { skills: rawSkills } : {}),
+    ...(bodyClipped ? { truncated: true } : {})
+  }
+}
+
+function parseSendMessageText(raw: string): OrchSendMessagePayload {
+  const trimmed = raw.trim()
+  if (!trimmed) return { to: '', truncated: true }
+
+  // 1. Try direct JSON or JSON embedded inside `send_message({...})`
+  const candidates: string[] = [trimmed]
+  const braceStart = trimmed.indexOf('{')
+  const braceEnd = trimmed.lastIndexOf('}')
+  if (braceStart >= 0 && braceEnd > braceStart) {
+    const slice = trimmed.slice(braceStart, braceEnd + 1)
+    if (slice !== trimmed) candidates.push(slice)
+  }
+  for (const candidate of candidates) {
+    if (!candidate.startsWith('{')) continue
+    try {
+      const parsed = JSON.parse(candidate) as unknown
+      if (isPlainRecord(parsed)) {
+        const extracted = parseSendMessageObject(parsed)
+        if (extracted) return extracted
+      }
+    } catch {
+      // Truncated or non-JSON syntax; fall through to defensive extraction.
+    }
+  }
+
+  // 2. Defensive regex fallback for truncated JSON or `send_message(to="worker-1", review=true)` syntax
+  const toMatch =
+    /"(?:to|recipient)"\s*:\s*"([^"]+)"/.exec(trimmed) ??
+    /\b(?:to|recipient)\s*=\s*["']([^"']+)["']/.exec(trimmed)
+  const reviewMatch =
+    /"review"\s*:\s*(true|false)/i.exec(trimmed) ??
+    /\breview\s*=\s*(true|false)/i.exec(trimmed)
+  const bodyMatch =
+    /"body"\s*:\s*"((?:\\.|[^"\\])*)/.exec(trimmed) ??
+    /\bbody\s*=\s*"((?:\\.|[^"\\])*)/.exec(trimmed)
+  const criticMatch =
+    /"critic_instructions"\s*:\s*"((?:\\.|[^"\\])*)/.exec(trimmed) ??
+    /\bcritic_instructions\s*=\s*"((?:\\.|[^"\\])*)/.exec(trimmed)
+  const skillsMatch = /"skills"\s*:\s*\[([^\]]*)\]/.exec(trimmed)
+  let skills: string[] | undefined
+  if (skillsMatch?.[1]) {
+    const items = Array.from(skillsMatch[1].matchAll(/"([^"]+)"/g), (m) => m[1]!.trim()).filter(
+      Boolean
+    )
+    if (items.length > 0) skills = items
+  }
+  const body = bodyMatch?.[1] !== undefined ? unescapePartialJsonString(bodyMatch[1]) : undefined
+  const criticInstructions =
+    criticMatch?.[1] !== undefined ? unescapePartialJsonString(criticMatch[1]) : undefined
+
+  return {
+    to: toMatch?.[1]?.trim() ?? '',
+    ...(body !== undefined ? { body } : {}),
+    ...(reviewMatch ? { review: reviewMatch[1]!.toLowerCase() === 'true' } : {}),
+    ...(criticInstructions !== undefined ? { critic_instructions: criticInstructions } : {}),
+    ...(skills ? { skills } : {}),
+    truncated: true
+  }
+}
+
+export function parseOrchSendMessageInput(
+  rawInput: unknown,
+  rawCall?: string
+): OrchSendMessagePayload {
+  const normalized = normalizeToolInput(rawInput)
+  let fromInput: OrchSendMessagePayload | null = null
+  if (isPlainRecord(normalized)) {
+    fromInput = parseSendMessageObject(normalized)
+    if (!fromInput && typeof normalized.command === 'string') {
+      fromInput = parseSendMessageText(normalized.command)
+    }
+  } else if (typeof normalized === 'string' && normalized.trim()) {
+    fromInput = parseSendMessageText(normalized)
+  }
+
+  const fromCall = typeof rawCall === 'string' && rawCall.trim() ? parseSendMessageText(rawCall) : null
+  if (!fromInput && !fromCall) return { to: '', truncated: true }
+  if (!fromInput) return fromCall!
+  if (!fromCall) return fromInput
+
+  const body =
+    (fromInput.body && fromInput.body.length >= (fromCall.body?.length ?? 0)
+      ? fromInput.body
+      : fromCall.body) ?? fromInput.body
+  const criticInstructions = fromInput.critic_instructions ?? fromCall.critic_instructions
+  const skills = fromInput.skills ?? fromCall.skills
+  const review = fromInput.review ?? fromCall.review
+  const to = fromInput.to || fromCall.to
+  const truncated =
+    fromInput.body && !fromInput.truncated
+      ? false
+      : fromCall.body && !fromCall.truncated
+        ? false
+        : Boolean(fromInput.truncated ?? fromCall.truncated)
+
+  return {
+    to,
+    ...(body !== undefined ? { body } : {}),
+    ...(review !== undefined ? { review } : {}),
+    ...(criticInstructions !== undefined ? { critic_instructions: criticInstructions } : {}),
+    ...(skills !== undefined ? { skills } : {}),
+    ...(truncated ? { truncated: true } : {})
+  }
+}
+
+export function formatOrchSendMessageBody(args: {
+  body?: string
+  review?: boolean
+  critic_instructions?: string
+  skills?: readonly string[]
+}): string {
+  const parts: string[] = []
+  const mainBody = (args.body ?? '').trim()
+  if (mainBody) {
+    parts.push(mainBody)
+  }
+  if (args.skills && args.skills.length > 0) {
+    parts.push(`**Skills:** ${args.skills.join(', ')}`)
+  }
+  if (args.review === true) {
+    const ci = (args.critic_instructions ?? '').trim()
+    parts.push(
+      ci
+        ? `[Paired Critic Review Instructions]\n\n${ci}`
+        : '[Paired Critic Review Instructions]\n\nPaired critic review requested.'
+    )
+  }
+  return parts.join('\n\n').trim()
+}
+
 /** What a tool row says: the verb for its category and state, and the target it names. */
 export function nativeChatToolLineLabel(
   call: NativeChatToolCallBlock,
@@ -214,6 +417,34 @@ export function nativeChatToolLineLabel(
     !result?.isError &&
     (call.state === 'completed' || result !== undefined)
   const failed = call.state === 'failed' || result?.isError === true
+
+  if (isOrchSendMessageToolName(call.name)) {
+    const parsed = parseOrchSendMessageInput(call.input)
+    const phase = { running, completed, failed }
+    const verb =
+      phaseVerb(phase, {
+        running: 'sendingMessage',
+        completed: 'sentMessage',
+        failed: 'failedSendMessage'
+      }) ?? 'sentMessage'
+    const target = parsed.to
+      ? parsed.review
+        ? `→ ${parsed.to} · review`
+        : `→ ${parsed.to}`
+      : parsed.review
+        ? '· review'
+        : ''
+    return {
+      verb,
+      target,
+      title: target,
+      command: false,
+      filePath: null,
+      fullCommand: null,
+      commandDetail: null,
+      commandLanguage: null
+    }
+  }
 
   if (taskRow) {
     const input = normalizeToolInput(call.input)

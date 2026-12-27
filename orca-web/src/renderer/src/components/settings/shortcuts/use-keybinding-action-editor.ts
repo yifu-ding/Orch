@@ -11,6 +11,7 @@ import {
 } from '../../../../../shared/keybindings/profile-defaults'
 import { keybindingFromInputForAction } from '../../../../../shared/keybindings/input'
 import { normalizeKeybindingListForAction } from '../../../../../shared/keybindings/normalization'
+import { ORCH_WEB_DEFAULT_OVERRIDES } from '../../../../../shared/keybindings/web-defaults'
 import type {
   KeybindingActionId,
   KeybindingDefinition,
@@ -37,6 +38,11 @@ import {
 import { appendBinding, replaceBindingAt } from './shortcut-binding-list-mutations'
 import { appStoreActions } from '@/store/actions'
 import { readIpcErrorDetail } from '@/runtime/errors/ipc-error'
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { isWebBrowserShellMode } from '@/lib/keyboard/shortcut-platform'
+
+const EMPTY_OVERRIDES: KeybindingOverrides = {}
 
 const isMac = navigator.userAgent.includes('Mac')
 const SHORTCUT_EDITOR_PLATFORM: NodeJS.Platform = isMac
@@ -51,8 +57,22 @@ type KeybindingActionErrors = Partial<Record<KeybindingActionId, string>>
 export function useKeybindingActionEditor() {
   const t = useTranslate()
   const platform = SHORTCUT_EDITOR_PLATFORM
-  const keybindings = useAppStoreKey('keybindings')
+  const orchWeb = isOrchWeb() || isWebBrowserShellMode() || isWebClientLocation()
+  const rawKeybindings = useAppStoreKey('keybindings')
   const keybindingSnapshot = useAppStoreKey('keybindingSnapshot')
+  const defaultOverrides = useMemo<KeybindingOverrides>(
+    () =>
+      keybindingSnapshot?.defaultOverrides ??
+      (orchWeb ? { ...ORCH_WEB_DEFAULT_OVERRIDES } : EMPTY_OVERRIDES),
+    [keybindingSnapshot?.defaultOverrides, orchWeb]
+  )
+  const keybindings = useMemo<KeybindingOverrides>(
+    () =>
+      keybindingSnapshot || !orchWeb
+        ? rawKeybindings
+        : { ...ORCH_WEB_DEFAULT_OVERRIDES, ...rawKeybindings },
+    [keybindingSnapshot, orchWeb, rawKeybindings]
+  )
   const floatingWorkspaceShortcutsActive = useAppStore(selectFloatingWorkspaceShortcutsActive)
   const workspaceBoardAvailable = useAppStoreKey('settings', (settings) =>
     isWorkspaceBoardAvailable(settings)
@@ -137,7 +157,7 @@ export function useKeybindingActionEditor() {
       }))
       return false
     }
-    const defaults = getEffectiveKeybindingsForDefinition(definition, platform, {})
+    const defaults = getEffectiveKeybindingsForDefinition(definition, platform, defaultOverrides)
     const explicitOverrides = keybindingSnapshot?.defaultOverrides
       ? { ...keybindingSnapshot.commonOverrides, ...keybindingSnapshot.platformOverrides[platform] }
       : keybindings
@@ -157,7 +177,7 @@ export function useKeybindingActionEditor() {
       resolveKeybindingOverrides(
         platform,
         next,
-        keybindingSnapshot?.defaultOverrides ?? {},
+        defaultOverrides,
         inactiveFloatingWorkspaceActionIds(floatingWorkspaceShortcutsActive)
       ),
       {
@@ -233,6 +253,7 @@ export function useKeybindingActionEditor() {
     platform,
     catalog,
     keybindings,
+    defaultOverrides,
     keybindingSnapshot,
     errors,
     setErrors,

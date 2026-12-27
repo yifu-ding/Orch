@@ -19,6 +19,15 @@ import { ChatAgentLaunchSettings } from './ChatAgentLaunchSettings'
 import { getChatLaunchEntriesByKey } from './chat-launch-search'
 import { SearchableSetting } from '../section-layout/SearchableSetting'
 import type { SettingsHostScope } from '../host-scope/settings-host-scope'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+
+function isOrchWebMode(): boolean {
+  return (
+    isWebClientLocation() ||
+    (typeof window !== 'undefined' &&
+      Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__))
+  )
+}
 
 export function ChatSettingsSection({
   settings,
@@ -66,7 +75,7 @@ export function ChatSettingsSection({
     >
       {isMounted ? (
         <>
-          {showDesktopOnlySettings ? (
+          {showDesktopOnlySettings && !isOrchWebMode() ? (
             <>
               <SearchableSetting
                 {...launchEntries.default}

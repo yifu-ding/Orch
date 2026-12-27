@@ -116,10 +116,35 @@ class Role(_Str):
     MONITOR = "monitor"
     AUDITOR = "auditor"
     FIXER = "fixer"
+    ADVISOR = "advisor"
 
     @classmethod
     def _missing_(cls, value: object) -> Optional["Role"]:
         return cls.CRITIC if value in ("verifier", "reviewer") else None
+
+
+_CANONICAL_ROLE_DISPLAYS: Dict[str, str] = {
+    "manager": "Manager",
+    "monitor": "Monitor",
+    "auditor": "Auditor",
+    "advisor": "Advisor",
+    "fixer": "Fixer",
+}
+
+
+def clean_display_name(raw: str, role: Optional[Role] = None, agent_id: str = "") -> str:
+    """Normalize agent display names: strip leading 'the ' case-insensitively and canonicalize role names."""
+    s = (raw or "").strip()
+    if s.lower().startswith("the "):
+        s = s[4:].strip()
+    if not s:
+        s = (agent_id or (role.value if role else "")).strip()
+        if s.lower().startswith("the "):
+            s = s[4:].strip()
+    low = s.lower()
+    if low in _CANONICAL_ROLE_DISPLAYS:
+        return _CANONICAL_ROLE_DISPLAYS[low]
+    return s
 
 
 class MessageStatus(_Str):
@@ -753,6 +778,18 @@ class RubricVerdict:
     detail: str = ""
 
 
+RubricCriterion = RubricNode
+
+
+@dataclass
+class RubricDraft:
+    nodes: Dict[str, RubricNode] = field(default_factory=dict)
+    base_version: int = 0
+    reason: str = ""
+    updated_at: float = 0.0
+    markdown_path: str = ""
+
+
 @dataclass
 class MindMapRubric:
     id: str = ""
@@ -763,6 +800,7 @@ class MindMapRubric:
     edited_by: List[str] = field(default_factory=list)
     updated: float = 0.0
     verdicts: List[RubricVerdict] = field(default_factory=list)
+    draft: Optional[RubricDraft] = None
 
     @property
     def nodes(self) -> Dict[str, RubricNode]:
@@ -1102,8 +1140,9 @@ class Agent:
 
     queued_model: Optional[Choice] = None
     model_history: List[ModelChange] = field(default_factory=list)
-    check_minutes: int = 0  # fixer timer, zero when disabled
+    check_minutes: int = 0  # fixer/advisor timer, zero when disabled
     next_check: float = 0.0
+    check_prompt: str = ""  # custom prompt for scheduled fixer/advisor check (fallback: FIXER_CHECK)
     route_digest: str = ""  # hash of the effective connection settings, never the credentials
     worker_only: bool = False  # excluded from automatic pairing
     detached: bool = False  # critic moved to Trash separately from its worker
@@ -1394,6 +1433,11 @@ class Settings:
     approve_milestones: bool = True
     idle_compact_after: float = 1800.0  # seconds
     auto_compact_threshold_pct: float = 30.0
+    context_compact_threshold_pct: int = 85
+    stop_idle_after: float = 0.0  # seconds (0 = never stop)
+    auto_update: bool = False
+    default_permission_mode: str = "bypassPermissions"
+    resume_on_usage_reset: bool = True
     context_window: int = 0
     batch_window_s: float = 30.0
     delegated_review: bool = False
@@ -1470,6 +1514,7 @@ class Snapshot:
     mirror_groups: Dict[str, MirrorGroup] = field(default_factory=dict)
     reviews: Dict[str, PendingReview] = field(default_factory=dict)
     assignment_updates: int = 0
+    board_ui_dirty: bool = False
     rev: int = 0
 
     def needs_you(self) -> List[Gate]:
@@ -1509,9 +1554,9 @@ class Snapshot:
             if not d or d.lower() == "worker":
                 if a.id == "worker" and "worker-1" not in self.agents:
                     return "worker-1"
-                return d or a.id
-            return d
-        return d or a.id
+                return clean_display_name(d or a.id, a.role, a.id)
+            return clean_display_name(d, a.role, a.id)
+        return clean_display_name(d or a.id, a.role, a.id)
 
     def critic_of(self, worker: str) -> Optional[Agent]:
         critic = self.critic_slot(worker)
@@ -1976,6 +2021,12 @@ class ConfigureRun(UserCommand):
     delegated_review: Optional[bool] = None
     idle_compact_after: Optional[float] = None
     auto_compact_threshold_pct: Optional[float] = None
+    context_compact_threshold_pct: Optional[int] = None
+    stop_idle_after: Optional[float] = None
+    auto_update: Optional[bool] = None
+    default_permission_mode: Optional[str] = None
+    apply_to_existing: bool = False
+    resume_on_usage_reset: Optional[bool] = None
     batch_window_s: Optional[float] = None
     milestone_mode: Optional[MilestoneMode] = None
     permission_mode: Optional[str] = None
@@ -2043,6 +2094,8 @@ class WorkerAdd(UserCommand):
     role: Role = Role.WORKER
     worker_only: bool = False
     tier: WorkerTier = WorkerTier.DEEP
+    critic_model_id: str = ""
+    critic_effort: str = ""
 
 
 @dataclass(frozen=True)
@@ -2058,6 +2111,7 @@ class CriticAdd(UserCommand):
 class SetFixerTimer(UserCommand):
     handler: ClassVar[str] = "supervisor"
     minutes: int = 0
+    prompt: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -2595,6 +2649,7 @@ class FixerSchedule(Action):
     agent: str = ""
     minutes: int = 0
     due: float = 0
+    prompt: Optional[str] = None
 
 
 @dataclass(frozen=True)

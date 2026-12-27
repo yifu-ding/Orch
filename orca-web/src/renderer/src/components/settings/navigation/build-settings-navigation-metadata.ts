@@ -122,8 +122,9 @@ export function buildSettingsNavigationMetadata(
     projectGrouping
   }
 
+  const orchWeb = isOrchWeb() || isWebClient
   const EXCLUDED_PHASE1_SECTIONS = new Set([
-    ...(isOrchWeb() ? unsupportedOrchSections : []),
+    ...(orchWeb ? unsupportedOrchSections : []),
     'plugins',
     'bots',
     'automations',
@@ -144,8 +145,19 @@ export function buildSettingsNavigationMetadata(
     'orchestration',
     'share-skills',
     'updates',
-    ...(isWebClient
-      ? ['developer-permissions', 'workspace-cleanup', 'floating-workspace', 'privacy']
+    ...(orchWeb
+      ? [
+          'mcp-servers',
+          'session-history',
+          'experimental',
+          'stats',
+          'usage',
+          'commit-message-ai',
+          'developer-permissions',
+          'workspace-cleanup',
+          'floating-workspace',
+          'privacy'
+        ]
       : [])
   ])
 

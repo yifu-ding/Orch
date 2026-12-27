@@ -22,7 +22,12 @@ vi.mock('@/web/orch-bridge/orch-hub-store', () => ({
 vi.mock('@/web/orch-bridge/orch-url', () => ({
   orchFetchJson: api.post, sendOrchCommand: api.command, OrchHttpError: Error
 }))
-vi.mock('@/web/orch-ui/orch-tab-actions', () => ({ openOrchCenterViewTab: api.open }))
+vi.mock('@/web/orch-ui/orch-tab-actions', () => ({
+  openOrchCenterViewTab: api.open,
+  getFocusedOrchCenterViewKind: () => null,
+  consumeRequestedOrchBoardViewMode: () => null,
+  subscribeRequestedOrchBoardViewMode: () => () => {}
+}))
 vi.mock('@/web/orch-bridge/orch-chat-runtime', () => ({
   useOrchOptimisticGateState: () => ({ closedGateIds: [], clearedDiscussionRevByAgent: {} }),
   isOrchDiscussionOptimisticallyCleared: () => false
@@ -71,33 +76,36 @@ it('escapes the clipping container without replacing the editor and exits both w
   expect(tab.querySelector('textarea')).toBe(editor)
 })
 
-it('shows both job sources, cancels only active jobs and configures the run', async () => {
+it('shows active & recently finished jobs, cancels only active jobs and configures the run', async () => {
+  api.snapshot.now = 120
   api.snapshot.jobs = { j1: { label: 'Build', command: 'make', started: 100 },
     j2: { label: 'Test', command: 'check', state: 'ended', started: 100, ended: 110 } }
   api.snapshot.open_jobs = { j1: { state: 'running' }, j3: { label: 'Other', state: 'lost' } }
   render(<OrchInspectorPanel />)
   expect(screen.queryByText('Hidden subtitle')).toBeNull()
-  for (const text of ['Build', 'make', 'running', 'Test', '10s', 'Other']) screen.getByText(text)
+  for (const text of ['Build', 'make', 'running', 'Test', '10s']) screen.getByText(text)
+  expect(screen.queryByText('Other')).toBeNull()
   click('Cancel Job')
   await waitFor(() => expect(api.refresh).toHaveBeenCalledWith('p'))
   expect(api.command).toHaveBeenCalledWith('StopJobCommand', { job_id: 'j1' }, 'p')
   fireEvent.click(screen.getByRole('switch', { name: 'Night Mode' }))
   await waitFor(() => expect(api.command).toHaveBeenCalledWith('ConfigureRun', { night: true }, 'p'))
-  click('Hide Done')
+  click('Filter assignments')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Hide Done' }))
   expect(screen.queryByText('Approved')).toBeNull()
-  click('Show Done')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Hide Done' }))
   screen.getByText('Approved')
 })
 
-it('preserves visible dependencies, shows full details and edits from the modal', () => {
+it('preserves visible dependencies, switches inline to Kanban, filters Done via popover, and edits in place in Details', () => {
   const { container } = render(<OrchAssignmentBoardTab />)
-  const toggle = vi.fn()
-  window.addEventListener('orca:toggle-workspace-board', toggle, { once: true })
-  click('Kanban')
-  expect(toggle).toHaveBeenCalledOnce()
-  expect(screen.queryByText('Edit')).toBeNull()
+  fireEvent.click(screen.getByRole('radio', { name: 'Kanban' }))
+  expect(screen.getByTestId('orch-board-inline-kanban')).toBeTruthy()
+  fireEvent.click(screen.getByRole('radio', { name: 'Assignment' }))
+  expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
   expect(screen.getByRole('group', { name: 'a · Draft' }).querySelector('p')).toBeNull()
-  click('Hide Done')
+  click('Filter assignments')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Hide Done' }))
   expect(screen.queryByText('Approved')).toBeNull()
   expect(container.querySelector('[data-edge="a→c"]')).toBeTruthy()
   fireEvent.click(within(screen.getByRole('group', { name: 'c · Publish' })).getByText('Details'))
@@ -105,14 +113,16 @@ it('preserves visible dependencies, shows full details and edits from the modal'
   dialog.getByText('Full description')
   dialog.getByText(/Dependencies.*Approved/)
   dialog.getByText('Rubric')
-  fireEvent.click(dialog.getByText('Edit'))
+  fireEvent.click(dialog.getByRole('button', { name: 'Edit' }))
   screen.getByDisplayValue('Publish')
 })
 
 it('uses selected Chinese copy including status, actions and form labels', () => {
   api.language = 'zh-CN'
   render(<OrchAssignmentBoardTab />)
-  for (const label of ['任务板', '已完成', '进行中', '隐藏已完成']) screen.getByText(label)
+  for (const label of ['任务板', '已完成', '进行中']) screen.getByText(label)
+  click('筛选任务')
+  screen.getByText('隐藏已完成')
   click('新建任务')
   screen.getByText('保存任务')
   expect(screen.queryByText('Notify Manager')).toBeNull()
@@ -131,41 +141,69 @@ it('keeps both rail destinations distinct and toggles the sidebar drawer', () =>
   expect(document.querySelector('[data-app-rail-item="orchAssignmentBoard"]')).toBeTruthy()
 })
 
-it('uses native drawer lanes with live updates, status posts, done filter and rubric navigation', async () => {
+it('redirects legacy WorkspaceKanbanDrawer to unified board Kanban view and runs native Kanban lanes inside OrchAssignmentBoardTab', async () => {
   const close = vi.fn()
-  const drawer = () => <TooltipProvider><WorkspaceKanbanDrawer open dragPreview={false}
-    statusBarVisible={false} preserveOpenForMenu={false} onOpenChange={close} onMenuOpenChange={vi.fn()} /></TooltipProvider>
-  const view = render(drawer())
+  const { container: drawerContainer, unmount: unmountDrawer } = render(
+    <TooltipProvider>
+      <WorkspaceKanbanDrawer
+        open
+        dragPreview={false}
+        statusBarVisible={false}
+        preserveOpenForMenu={false}
+        onOpenChange={close}
+        onMenuOpenChange={vi.fn()}
+      />
+    </TooltipProvider>
+  )
+  await waitFor(() => {
+    expect(close).toHaveBeenCalledWith(false)
+    expect(api.open).toHaveBeenCalledWith('board', { boardViewMode: 'kanban' })
+  })
+  expect(drawerContainer.querySelector('[data-workspace-board-lane-grid]')).toBeNull()
+  unmountDrawer()
+  api.open.mockClear()
+
+  const onOpenRubric = vi.fn()
+  const view = render(<OrchAssignmentBoardTab onOpenRubric={onOpenRubric} />)
+  fireEvent.click(screen.getByRole('radio', { name: 'Kanban' }))
   await screen.findByText('Not Started', {}, { timeout: 15000 })
   const lane = (name: string) => screen.getByRole('region', { name })
-  expect(lane('Done').parentElement?.className).toContain('flex-1')
-  expect(lane('Done').parentElement?.className).toContain('min-w-[14.5rem]')
+  expect(screen.getByTestId('orch-board-inline-kanban').hasAttribute('data-workspace-board-lane-grid')).toBe(true)
+  expect(screen.getByTestId('orch-kanban-lane-done').className).toContain('flex-1')
   within(lane('Not Started')).getByText('Draft')
   within(lane('Done')).getByText('Approved')
   click('a → In Progress')
   await waitFor(() => expect(api.refresh).toHaveBeenCalledWith('p'))
-  expect(api.post).toHaveBeenCalledWith('assignments', { method: 'POST', project: 'p',
-    body: { action: 'upsert', id: 'a', status: 'current', flow_revision: 'r' } })
+  expect(api.post).toHaveBeenCalledWith('assignments', {
+    method: 'POST',
+    project: 'p',
+    body: { action: 'upsert', id: 'a', status: 'current', flow_revision: 'r' }
+  })
   api.snapshot.work_board = board('current')
-  view.rerender(drawer())
+  view.rerender(<OrchAssignmentBoardTab onOpenRubric={onOpenRubric} />)
   const card = within(lane('In Progress')).getByText('Draft').closest('[draggable]')!
   fireEvent.dragStart(card, { dataTransfer: { setData: vi.fn() } })
   fireEvent.dragOver(lane('Done'))
   fireEvent.drop(lane('Done'))
-  await waitFor(() => expect(api.post).toHaveBeenLastCalledWith('assignments',
-    expect.objectContaining({ body: expect.objectContaining({ id: 'a', status: 'done' }) })))
-  click('Hide Done')
+  await waitFor(() =>
+    expect(api.post).toHaveBeenLastCalledWith(
+      'assignments',
+      expect.objectContaining({ body: expect.objectContaining({ id: 'a', status: 'done' }) })
+    )
+  )
+  click('Filter assignments')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Hide Done' }))
   expect(screen.queryByText('Approved')).toBeNull()
-  click('Show Done')
-  fireEvent.click(screen.getByText('Approved'))
-  expect(close).toHaveBeenCalledWith(false)
-  expect(api.open).toHaveBeenCalledWith('rubrics', { targetId: 'b' })
-  click('Assignment Board')
-  expect(api.open).toHaveBeenCalledWith('board')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Hide Done' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Open rubric for b' }))
+  expect(onOpenRubric).toHaveBeenCalledWith('b')
   api.post.mockRejectedValueOnce(new Error('Stale revision'))
   click('b → Not Started')
   await screen.findByText('Stale revision')
-  expect(api.post).toHaveBeenLastCalledWith('assignments', expect.objectContaining({
-    body: expect.objectContaining({ id: 'b', status: 'pending' })
-  }))
+  expect(api.post).toHaveBeenLastCalledWith(
+    'assignments',
+    expect.objectContaining({
+      body: expect.objectContaining({ id: 'b', status: 'pending' })
+    })
+  )
 }, 20000)

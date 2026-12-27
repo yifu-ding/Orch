@@ -129,8 +129,8 @@ it('reorders, removes and adds backups without changing the primary', async () =
   click('Move c up')
   click('Remove b')
   click('+ Add backup')
-  fireEvent.click(screen.getByRole('radio', { name: 'opencode' }))
-  fireEvent.click(await screen.findByRole('option', {name: /OpenAI mini/}))
+  fireEvent.click(await screen.findByRole('tab', { name: /OpenCode/i }))
+  fireEvent.click(await screen.findByRole('option', { name: /OpenAI mini/ }))
   click('Save backups')
   expect(post).toHaveBeenCalledWith('SwitchModel', {
     agent: 'worker', model: models[0].id, effort: 'high', backups: ['c','d']
@@ -153,7 +153,7 @@ it('spaces web presets, prevents wrapping and shows feedback below controls', as
   expect(screen.queryByText('Compact Now')).toBeNull()
   expect(screen.queryByTestId('orch-context-feedback')).toBeNull()
   const presets = ['128k','200k','400k','1M'].map(label => screen.getByRole('button',{ name: label }))
-  for (const node of [screen.getByText(/20k\/200k/), screen.getByText('Auto-compact threshold (%)'),
+  for (const node of [screen.getByText(/20k\/200k/), screen.getByText('Context-threshold auto-compact (%)'),
     screen.getByText('Context length'), ...screen.getAllByText('Set'), ...presets]) {
     expect(node.classList.contains('whitespace-nowrap')).toBe(true)
     expect(node.classList.contains('shrink-0')).toBe(true)
@@ -174,11 +174,11 @@ it.each([['zh',zh.orch],['zh-Hant',hant.orch]] as const)('localizes controls and
   i18n.addResourceBundle(locale, 'translation', { orch })
   ring()
   fireEvent.click(screen.getByTestId('orch-context-threshold-apply'))
-  await screen.findByText('Auto-compact set to 30%')
+  await screen.findByText('Auto-compact set to 85%')
   await act(async () => { await i18n.changeLanguage(locale) })
-  screen.getByText(orch.contextUsage.threshold)
+  screen.getByText(orch.contextUsage.contextThreshold)
   screen.getByText(orch.contextUsage.window)
-  screen.getByText(orch.contextUsage.thresholdSaved.replace('{{value}}','30'))
+  screen.getByText(orch.contextUsage.thresholdSaved.replace('{{value}}','85'))
   cleanup()
   await settings({ assignment_summary: 'Full', summary_phrase: 'Short' })
   screen.getByText(orch.agentControls.manage)
@@ -192,7 +192,9 @@ it.each(['Compact Session', 'Set Tier · Deep', 'Reset Session', 'Switch Model &
     fireEvent.contextMenu(screen.getByText('Worker'))
     fireEvent.click(screen.getByRole('menuitem', { name }))
     if (name === 'Switch Model & Backups') {
-      await screen.findByRole('option', { name: 'haiku' })
+      const primaryWrap = await screen.findByTestId('orch-switch-primary-model')
+      fireEvent.click(within(primaryWrap).getByRole('button'))
+      await screen.findByRole('option', { name: /haiku/ })
       screen.getByRole('button', { name: 'Confirm switch' })
     } else if (name === 'Reset Session') {
       expect(post).not.toHaveBeenCalled()

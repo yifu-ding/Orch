@@ -17,6 +17,7 @@ export type OrchUpdateCheckResponse = {
   behind?: number
   ahead?: number
   update?: boolean
+  auto_update?: boolean
   reason?: string
   error?: string
   status?: {
@@ -45,10 +46,38 @@ export function getLastOrchUpdateCheck(): OrchUpdateCheckResponse | null {
   return cachedCheck
 }
 
+export function setLastOrchUpdateAutoUpdate(enabled: boolean): void {
+  if (cachedCheck) {
+    cachedCheck = { ...cachedCheck, auto_update: enabled }
+  } else {
+    cachedCheck = { ok: true, auto_update: enabled }
+  }
+}
+
 export function resetOrchUpdaterStateForTests(): void {
   cachedStatus = { state: 'idle' }
   cachedCheck = null
   statusListeners.clear()
+}
+
+export async function setOrchAutoUpdatePreference(
+  enabled: boolean,
+  projectId?: string
+): Promise<OrchUpdateCheckResponse | null> {
+  const pid = projectId || getOrchHubSnapshot().activeProjectId || undefined
+  try {
+    const res = await orchFetchJson<OrchUpdateCheckResponse>('update-check', {
+      method: 'POST',
+      project: pid,
+      body: { action: 'set_auto_update', enabled }
+    })
+    cachedCheck = { ...(cachedCheck ?? {}), ...res, auto_update: res.auto_update ?? enabled }
+    return cachedCheck
+  } catch {
+    await sendOrchCommand('ConfigureRun', { auto_update: enabled }, pid)
+    setLastOrchUpdateAutoUpdate(enabled)
+    return cachedCheck
+  }
 }
 
 function readVersionFromState(): string {
@@ -76,25 +105,25 @@ export function createUpdaterApi(): NonNullable<Partial<PreloadApi>['updater']> 
       const res = await orchFetchJson<OrchUpdateCheckResponse>('update-check', {
         project: projectId
       })
+      const nonMain = res.on_main === false || (Boolean(res.branch) && res.branch !== 'main')
+      if (res.ok === false || res.checked === false || nonMain) {
+        cachedCheck = {
+          ...res,
+          checked: res.checked ?? !nonMain,
+          reason:
+            res.reason ||
+            res.error ||
+            (nonMain
+              ? `On branch ${res.branch || 'non-main'}; main-branch auto-pull stays paused.`
+              : 'Run is currently busy; check again at a safe point.')
+        }
+        emitStatus({
+          state: 'not-available',
+          source: 'local'
+        } as UpdateStatus)
+        return
+      }
       cachedCheck = res
-      if (res.ok === false) {
-        emitStatus({
-          state: 'error',
-          message: res.error || 'Could not check origin/main for Orch updates.',
-          retryable: true,
-          failurePhase: 'check'
-        } as unknown as UpdateStatus)
-        return
-      }
-      if (res.checked === false) {
-        emitStatus({
-          state: 'error',
-          message: res.reason || 'Run is currently busy; check again at a safe point.',
-          retryable: true,
-          failurePhase: 'check'
-        } as unknown as UpdateStatus)
-        return
-      }
       if (res.update) {
         const label = res.latest
           ? `main@${res.latest} (+${res.behind ?? 1})`
@@ -111,15 +140,19 @@ export function createUpdaterApi(): NonNullable<Partial<PreloadApi>['updater']> 
         source: 'local'
       } as UpdateStatus)
     } catch (error) {
-      emitStatus({
-        state: 'error',
-        message:
+      cachedCheck = {
+        ...(cachedCheck ?? {}),
+        ok: false,
+        checked: false,
+        reason:
           error instanceof Error
             ? error.message
-            : 'Could not reach /api/update-check.',
-        retryable: true,
-        failurePhase: 'check'
-      } as unknown as UpdateStatus)
+            : 'Could not reach /api/update-check (offline or remote unavailable).'
+      }
+      emitStatus({
+        state: 'not-available',
+        source: 'local'
+      } as UpdateStatus)
     }
   }
 

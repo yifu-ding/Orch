@@ -4,6 +4,7 @@ import { getAppRailSearchEntry } from '../../app-rail/app-rail-search-entry'
 import { getSidebarEntries, getWorkspaceCardLayoutEntry } from './appearance-sidebar-search'
 import { createLocalizedCatalog } from '@/i18n/localized-catalog'
 import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
 import { translate } from '@/i18n/i18n'
 import type { Translate } from '@/i18n/use-translate'
 import { searchKeywords } from '../search/settings-search-keywords'
@@ -104,7 +105,8 @@ const getZoomEntryCatalog = createLocalizedCatalog((): SettingsSearchEntry[] => 
   }
 ])
 
-export const getZoomEntries = () => (isWebClientLocation() ? [] : getZoomEntryCatalog())
+// UI zoom scales the browser DOM in Orch Web mode as well as Electron webFrame on desktop.
+export const getZoomEntries = () => getZoomEntryCatalog()
 
 export const getTypographyEntries = createLocalizedCatalog((): SettingsSearchEntry[] => [
   {
@@ -263,8 +265,10 @@ export function getAppearancePaneSearchEntries(
     ...getStatusBarEntries(),
     ...getSidebarEntries(),
     getAppRailSearchEntry(),
-    ...(options.showWorkspaceCardLayout ? [getWorkspaceCardLayoutEntry()] : []),
-    ...getAppIconEntries(),
+    ...(options.showWorkspaceCardLayout && !(isOrchWeb() || isWebClientLocation())
+      ? [getWorkspaceCardLayoutEntry()]
+      : []),
+    ...(isOrchWeb() || isWebClientLocation() ? [] : getAppIconEntries()),
     ...getSystemTrayEntries(options),
     ...getMenuBarIconEntries(options)
   ]

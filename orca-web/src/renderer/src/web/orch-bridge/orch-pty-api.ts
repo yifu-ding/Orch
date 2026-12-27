@@ -30,6 +30,8 @@ type ActivePtySocket = {
   closed: boolean
   reconnectTimer: ReturnType<typeof setTimeout> | null
   pendingWrites: string[]
+  initialCommand?: string
+  initialCommandSent: boolean
   readyResolve: (() => void) | null
   seq: number
   replayBuffer: string
@@ -37,7 +39,52 @@ type ActivePtySocket = {
 }
 
 const MAX_REPLAY_CHARS = 65536
+const PENDING_COMMAND_TTL_MS = 15_000
+
+type PendingInitialCommandEntry = {
+  id: number
+  command: string
+  worktreeId?: string
+  cwd?: string
+  createdAt: number
+}
+
+let nextPendingInitialCommandId = 1
 const pendingTabCwds = new Map<string, string>()
+const pendingTabInitialCommands = new Map<string, PendingInitialCommandEntry>()
+const pendingQueuedInitialCommands: PendingInitialCommandEntry[] = []
+
+function pruneExpiredPendingInitialCommands(now = Date.now()): void {
+  for (let i = pendingQueuedInitialCommands.length - 1; i >= 0; i--) {
+    const entry = pendingQueuedInitialCommands[i]
+    if (now - entry.createdAt > PENDING_COMMAND_TTL_MS) {
+      pendingQueuedInitialCommands.splice(i, 1)
+      for (const [tabId, mapped] of pendingTabInitialCommands.entries()) {
+        if (mapped.id === entry.id) {
+          pendingTabInitialCommands.delete(tabId)
+        }
+      }
+    }
+  }
+}
+
+function removePendingInitialCommandById(entryId: number): void {
+  const idx = pendingQueuedInitialCommands.findIndex((item) => item.id === entryId)
+  if (idx >= 0) {
+    pendingQueuedInitialCommands.splice(idx, 1)
+  }
+  for (const [tabId, mapped] of pendingTabInitialCommands.entries()) {
+    if (mapped.id === entryId) {
+      pendingTabInitialCommands.delete(tabId)
+    }
+  }
+}
+
+export function resetOrchPendingPtyStateForTests(): void {
+  pendingTabCwds.clear()
+  pendingTabInitialCommands.clear()
+  pendingQueuedInitialCommands.length = 0
+}
 
 export function setOrchPendingTabCwd(tabId: string, cwd: string): void {
   const cleanTab = tabId.trim()
@@ -48,6 +95,94 @@ export function setOrchPendingTabCwd(tabId: string, cwd: string): void {
 
 export function getOrchPendingTabCwd(tabId: string): string | undefined {
   return pendingTabCwds.get(tabId.trim())
+}
+
+export function enqueuePendingOrchPtyInitialCommand(
+  command: string,
+  meta?: { worktreeId?: string; cwd?: string; tabId?: string }
+): number {
+  pruneExpiredPendingInitialCommands()
+  const cleanCmd = command.trim()
+  if (!cleanCmd) return -1
+  const entry: PendingInitialCommandEntry = {
+    id: nextPendingInitialCommandId++,
+    command: cleanCmd,
+    ...(meta?.worktreeId?.trim() ? { worktreeId: meta.worktreeId.trim() } : {}),
+    ...(meta?.cwd?.trim() ? { cwd: meta.cwd.trim() } : {}),
+    createdAt: Date.now()
+  }
+  pendingQueuedInitialCommands.push(entry)
+  const cleanTab = meta?.tabId?.trim()
+  if (cleanTab) {
+    pendingTabInitialCommands.set(cleanTab, entry)
+  }
+  return entry.id
+}
+
+export function bindOrchPendingTabInitialCommand(tabId: string, entryId: number): void {
+  const cleanTab = tabId.trim()
+  if (!cleanTab || entryId < 0) return
+  const existing = pendingQueuedInitialCommands.find((item) => item.id === entryId)
+  if (existing) {
+    pendingTabInitialCommands.set(cleanTab, existing)
+  }
+}
+
+export function setOrchPendingTabInitialCommand(tabId: string, command: string): void {
+  const cleanTab = tabId.trim()
+  const cleanCmd = command.trim()
+  if (!cleanTab || !cleanCmd) return
+  const prev = pendingTabInitialCommands.get(cleanTab)
+  if (prev) {
+    removePendingInitialCommandById(prev.id)
+  }
+  enqueuePendingOrchPtyInitialCommand(cleanCmd, { tabId: cleanTab })
+}
+
+export function consumeOrchPendingTabInitialCommand(tabId: string): string | undefined {
+  pruneExpiredPendingInitialCommands()
+  const cleanTab = tabId.trim()
+  if (!cleanTab) return undefined
+  const entry = pendingTabInitialCommands.get(cleanTab)
+  if (!entry) return undefined
+  removePendingInitialCommandById(entry.id)
+  return entry.command
+}
+
+export function consumePendingOrchPtyInitialCommand(opts?: {
+  tabId?: string
+  worktreeId?: string
+  cwd?: string
+}): string | undefined {
+  pruneExpiredPendingInitialCommands()
+  const cleanTab = opts?.tabId?.trim()
+  if (cleanTab) {
+    const byTab = consumeOrchPendingTabInitialCommand(cleanTab)
+    if (byTab) return byTab
+  }
+  if (pendingQueuedInitialCommands.length === 0) return undefined
+
+  const cleanWorktree = opts?.worktreeId?.trim()
+  const cleanCwd = opts?.cwd?.trim()
+  let matchIdx = -1
+  if (cleanWorktree) {
+    matchIdx = pendingQueuedInitialCommands.findIndex(
+      (item) => item.worktreeId === cleanWorktree
+    )
+  }
+  if (matchIdx < 0 && cleanCwd) {
+    matchIdx = pendingQueuedInitialCommands.findIndex((item) => item.cwd === cleanCwd)
+  }
+  if (matchIdx < 0) {
+    matchIdx = pendingQueuedInitialCommands.findIndex((item) => !item.worktreeId && !item.cwd)
+  }
+  if (matchIdx < 0) {
+    matchIdx = 0
+  }
+  const chosen = pendingQueuedInitialCommands[matchIdx]
+  if (!chosen) return undefined
+  removePendingInitialCommandById(chosen.id)
+  return chosen.command
 }
 
 export function orchPanePtyId(tabId: string, leafId: string): string {
@@ -124,9 +259,17 @@ export function createOrchPtyApi(): NonNullable<Partial<PreloadApi>['pty']> {
         }
       }
       entry.readyResolve = settle
+      const sendInitialViaQuery = Boolean(entry.initialCommand && !entry.initialCommandSent)
+      if (sendInitialViaQuery) {
+        entry.initialCommandSent = true
+      }
       const url = orchWsUrl(
         'ws/terminal',
-        { session: entry.id },
+        {
+          session: entry.id,
+          ...(entry.cwd && entry.cwd !== '~' ? { cwd: entry.cwd } : {}),
+          ...(sendInitialViaQuery && entry.initialCommand ? { cmd: entry.initialCommand } : {})
+        },
         { project: entry.projectId }
       )
       const ws = new WebSocket(url)
@@ -156,6 +299,10 @@ export function createOrchPtyApi(): NonNullable<Partial<PreloadApi>['pty']> {
             clearTimeout(readyTimeout)
             if (ws.readyState === WebSocket.OPEN) {
               ws.send(JSON.stringify({ type: 'resize', cols: entry.cols, rows: entry.rows }))
+              if (entry.initialCommand && !entry.initialCommandSent) {
+                entry.initialCommandSent = true
+                ws.send(JSON.stringify({ type: 'input', data: `${entry.initialCommand}\r` }))
+              }
             }
             settle()
           } else if (msg.type === 'output' && typeof msg.data === 'string') {
@@ -198,9 +345,12 @@ export function createOrchPtyApi(): NonNullable<Partial<PreloadApi>['pty']> {
     cwd?: string
     worktreeId?: string
     tabId?: string
+    placement?: unknown
     sessionId?: string
     replacesPtyId?: string
     attachOnlyView?: boolean
+    command?: string
+    initialCommand?: string
   }) {
     if (opts.replacesPtyId && sessions.has(opts.replacesPtyId)) {
       const old = sessions.get(opts.replacesPtyId)!
@@ -251,6 +401,22 @@ export function createOrchPtyApi(): NonNullable<Partial<PreloadApi>['pty']> {
 
     const id = opts.sessionId || randomPtyId()
     const incarnationId = `${id}:${Date.now()}`
+    const placementTabId =
+      opts.placement &&
+      typeof opts.placement === 'object' &&
+      'tabId' in opts.placement &&
+      typeof (opts.placement as { tabId?: unknown }).tabId === 'string'
+        ? (opts.placement as { tabId: string }).tabId
+        : undefined
+    const resolvedTabId = opts.tabId ?? placementTabId
+    const initialCommand =
+      opts.initialCommand?.trim() ||
+      opts.command?.trim() ||
+      consumePendingOrchPtyInitialCommand({
+        tabId: resolvedTabId,
+        worktreeId: opts.worktreeId,
+        cwd
+      })
     const entry: ActivePtySocket = {
       id,
       projectId,
@@ -262,6 +428,8 @@ export function createOrchPtyApi(): NonNullable<Partial<PreloadApi>['pty']> {
       closed: false,
       reconnectTimer: null,
       pendingWrites: [],
+      ...(initialCommand ? { initialCommand } : {}),
+      initialCommandSent: false,
       readyResolve: null,
       seq: 0,
       replayBuffer: '',

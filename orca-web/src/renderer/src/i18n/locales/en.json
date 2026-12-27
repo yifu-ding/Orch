@@ -11277,8 +11277,8 @@
           "b492397d34": "Preferred presentation format for showing git diffs by default.",
           "a5db1d3975": "ms",
           "fc5c5306ff": "ms.",
-          "8112cd6dcf": "How long Orca waits after your last edit before saving automatically. First launch defaults to",
-          "1bec6d8318": "How long Orca waits after your last edit before saving automatically.",
+          "8112cd6dcf": "How long Orch waits after your last edit before saving automatically. First launch defaults to",
+          "1bec6d8318": "How long Orch waits after your last edit before saving automatically.",
           "45c6e85c4d": "Editor",
           "4aa4d9fb73": "Wrap long lines in diff editors instead of requiring horizontal scrolling.",
           "94a479cef3": "Show leading and trailing whitespace differences in diffs.",
@@ -13547,7 +13547,7 @@
             "b2799ba622": "milliseconds",
             "146728ac2c": "delay",
             "86f54575c7": "autosave",
-            "8ea61ad55c": "How long Orca waits after your last edit before saving automatically.",
+            "8ea61ad55c": "How long Orch waits after your last edit before saving automatically.",
             "4469b6fa4e": "save",
             "c56cb6f1c2": "network",
             "nodeDistMirror": "mirror",
@@ -16914,7 +16914,7 @@
         "StatusBarUsageFormatSetting": {
           "reset": "Reset",
           "previewLabel": "Preview",
-          "previewBuiltin": "Leave empty to use Orca’s built-in format.",
+          "previewBuiltin": "Leave empty to use Orch’s built-in format.",
           "placeholder": {
             "provider": "provider name",
             "plan": "plan (Codex)",
@@ -36594,7 +36594,9 @@
       "window": "Context length",
       "set": "Set",
       "thresholdSaved": "Auto-compact set to {{value}}%",
-      "windowSaved": "Context length set to {{value}}"
+      "windowSaved": "Context length set to {{value}}",
+      "contextThreshold": "Context-threshold auto-compact (%)",
+      "contextThresholdHint": "Compacts an active turn when context hits this % (0 = off; separate from idle token-saving compact)."
     },
     "agentControls": {
       "showFull": "Show full",
@@ -36667,7 +36669,25 @@
       "backup": "Backup",
       "switchingLabel": "Switching",
       "queuedLabel": "Queued",
-      "andItsCriticPrefix": " and its critic "
+      "andItsCriticPrefix": " and its critic ",
+      "criticModel": "Critic Model",
+      "defaultModel": "Default model",
+      "defaultModelTemplate": "Default ({{value0}})",
+      "disabled": "Disabled",
+      "includePairedCritic": "Include paired Critic",
+      "namingDisabledHint": "Automatic naming is disabled for this project.",
+      "namingEnabledHint": "Choose a model below or disable automatic naming.",
+      "noneDisabled": "None (Disabled)",
+      "periodicWakeup": "Periodic Wakeup",
+      "save": "Save",
+      "saved": "Saved",
+      "wakeupIntervalMinutes": "Wakeup Interval (minutes)",
+      "wakeupPrompt": "Wakeup Prompt",
+      "wakeupPromptPlaceholder": "Leave blank to use the default periodic check prompt",
+      "workerModel": "Worker Model",
+      "zeroDisablesWakeup": "0 = off",
+      "changeBackupModel": "Change backup {{value0}}",
+      "primaryModel": "Primary Model"
     },
     "accounts": {
       "couldNotLoadAccounts": "Could not load accounts",
@@ -36708,7 +36728,16 @@
       "naming": "Auxiliary Naming Model",
       "backups": "Backup Models",
       "catalog": "Model Catalog",
-      "description": "Local CLI logins, custom API key / proxy channels, auto-discovered models, and Orch backup failover chains."
+      "description": "Local CLI logins, custom API key / proxy channels, auto-discovered models, and Orch backup failover chains.",
+      "loadingHarnesses": "Detecting installed CLI harnesses…",
+      "backupFailoverAndCatalog": "Backup Failover & Discovered Model Catalog",
+      "backupFailoverDesc": "Inspect auto-discovered models, reasoning efforts, and backup failover chains.",
+      "backupFailoverTitle": "Backup Failover & Model Catalog",
+      "customChannelsDesc": "Configure custom API keys, *_BASE_URL proxy endpoints, and workspace model overlays.",
+      "customChannelsTitle": "Custom API Keys & Proxy Channels",
+      "discoveredModelCatalog": "Discovered Model Catalog",
+      "namingModelDesc": "Choose or disable the lightweight model used for thread titles and short summaries.",
+      "navDescription": "Manage local CLI harnesses, login accounts, API key proxy channels, and failover models."
     },
     "projects": {
       "selectOrEnterAWorkspaceDirectory": "Select or enter a workspace directory path.",
@@ -36733,7 +36762,16 @@
       "projects": "Projects",
       "goal": "Project Goal",
       "detach": "Detach",
-      "confirm": "Detach {{name}} from the Hub?"
+      "confirm": "Detach {{name}} from the Hub?",
+      "current": "Current",
+      "hubManageDescription": "Manage workspaces attached to this Orch Hub. Removing a project detaches it without deleting files on disk.",
+      "noProjectsDescription": "Attach a local workspace directory to start running Orch agents.",
+      "noProjectsTitle": "No projects attached yet",
+      "projectsAndWorkspaces": "Projects & Workspaces",
+      "remove": "Remove",
+      "removeConfirmNoDelete": "Remove \"{{name}}\" from the Hub? This detaches the project from Orch without deleting any workspace files on disk.",
+      "selected": "Selected",
+      "switch": "Switch"
     },
     "switcher": {
       "switchProjectWorkspace": "Switch project workspace",
@@ -36810,7 +36848,15 @@
       "elapsed": "Elapsed",
       "cancelJob": "Cancel Job",
       "stageOne": "stage",
-      "stages": "stages"
+      "stages": "stages",
+      "activeJobs": "Active Jobs",
+      "discussionInfo": "Discussion info",
+      "discussionTooltip": "Discussion mode holds live dispatch so you can brainstorm and plan safely with the Manager, then Apply or End.",
+      "filterAssignments": "Filter assignments",
+      "nightModeInfo": "Night Mode info",
+      "nightModeTooltip": "Night Mode lets agents auto-approve routine rubrics and continue working autonomously without waiting for manual approvals.",
+      "pauseInfo": "Pause info",
+      "pauseTooltip": "Pause lets active turns and jobs finish normally, stops auto-dispatch afterward, and queues new messages until resumed."
     },
     "rubrics": {
       "criterion": "Criterion",
@@ -36924,7 +36970,19 @@
       "retry": "Retry",
       "loadOlderMessages": "Load older messages",
       "older": "Older",
-      "to": "To"
+      "to": "To",
+      "clearFilters": "Clear filters",
+      "filterAgents": "Filter agents",
+      "info": "Info",
+      "inputReceived": "Input Received",
+      "inspectMessagePrefix": "Inspect message ",
+      "loadingDetails": "Loading full details…",
+      "loadingTurnOutput": "Loading turn output…",
+      "messageInfoTitle": "Message Info — #{{seq}}",
+      "noAgentsAvailable": "No agents available",
+      "noTurnOutputRecorded": "No turn output recorded for this message",
+      "outputProduced": "Output Produced",
+      "turnCurrentlyRunning": "Turn is currently running — output will appear once produced."
     },
     "mirror": {
       "waitingForProjectState": "Waiting for project state…",
@@ -36975,7 +37033,11 @@
       "roundInstructions": "Round instructions",
       "critic": "Critic ·",
       "deleteRetiredCandidate": "Delete retired candidate?",
-      "removeTheWorkerPairedCriticBranch": "Remove the worker, paired critic, branch and worktree. The comparison record will remain."
+      "removeTheWorkerPairedCriticBranch": "Remove the worker, paired critic, branch and worktree. The comparison record will remain.",
+      "addOpenWorkerHint": "Add an open Worker in Team Roster to run a Mirror comparison",
+      "linkedRoundsHighlighted": "Rounds linked to this assignment are highlighted below.",
+      "noRoundsForAssignmentHint": "No Mirror rounds recorded for this assignment yet. Configure a new round to compare 2–4 candidate models.",
+      "configureRoundHint": "Configure a Mirror round to compare 2–4 candidate models in isolated branches."
     },
     "needsYou": {
       "questionFrom": "Question from {{value0}}",
@@ -37298,7 +37360,8 @@
       "review": "Review",
       "processing": "Processing",
       "available": "Available",
-      "detached": "Detached"
+      "detached": "Detached",
+      "advisor": "Advisor"
     },
     "tabBar": {
       "board": "Assignment Board",
@@ -37335,7 +37398,9 @@
       "noActiveAssignment": "No active assignment",
       "manager": "Manager",
       "workersAndCritics": "Workers & Critics",
-      "support": "Support"
+      "support": "Support",
+      "advisor": "Advisor",
+      "activeJobs": "Active Jobs"
     },
     "roster": {
       "title": "Team Roster",
@@ -37383,7 +37448,8 @@
       "noMatches": "No matching files",
       "openInEditor": "Open in Editor",
       "marked": "Artifact",
-      "unmarkTitle": "Unmark artifact"
+      "unmarkTitle": "Unmark artifact",
+      "viewInArtifacts": "View in Artifacts"
     },
     "kanban": {
       "pending": "Not Started",
@@ -37415,7 +37481,13 @@
       "checkTitle": "Orch main-branch updates",
       "checkDescription": "Check origin/main and gracefully restart the Orch backend.",
       "checkButton": "Check origin/main",
-      "pullRestartButton": "Pull & Restart"
+      "pullRestartButton": "Pull & Restart",
+      "autoUpdateDescription": "When enabled on a clean main checkout, checks origin/main at safe idle/paused points and fast-forwards with --resume. Safely paused on development branches.",
+      "autoUpdateDisabled": "Auto-update disabled.",
+      "autoUpdateEnabled": "Auto-update enabled: Orch will check origin/main at safe idle/paused points and restart with --resume.",
+      "autoUpdateEnabledDev": "Auto-update enabled (safely paused on development branch {{branch}}; applies only on a clean main checkout).",
+      "autoUpdateError": "Could not update auto-update preference.",
+      "autoUpdateTitle": "Auto-update Orch from origin/main"
     },
     "settings": {
       "compaction": {
@@ -37428,7 +37500,55 @@
         "idleLabel": "Idle auto-compact timeout (minutes)",
         "idleDescription": "Continuous idle duration before Orch compacts or saves and releases an agent session.",
         "currentSummary": "Active policy: compact after {{minutes}} min idle when context > {{pct}}%.",
-        "save": "Save policy"
+        "save": "Save policy",
+        "contextThresholdDescription": "Automatically compacts an active session at turn end when context window usage reaches this % (0 = off; also configurable in the Chat Context Usage popover).",
+        "contextThresholdLabel": "Context-Threshold Auto-Compact (%)",
+        "idleCompactDescription": "Orch token-saving compaction: after an agent sits idle for N minutes (once prompt cache expires) and context exceeds the minimum % below, compact the session before its next wakeup (0 = off).",
+        "idleCompactLabel": "Idle Token-Saving Auto-Compact (minutes)",
+        "idleThresholdDescription": "Only run idle token-saving compaction when reported context window usage exceeds this percentage (0–100%).",
+        "idleThresholdLabel": "Minimum context to idle-compact (%)",
+        "stopIdleDescription": "Cleanly stop idle CLI subprocesses after K minutes of inactivity to free RAM (session ID is preserved and resumes automatically on the next message; 0 = never). Runs after Idle Auto-Compact (>= idle compact minutes).",
+        "stopIdleLabel": "Stop Idle Agent Processes After (minutes)",
+        "stopIdleOrderingNote": "Idle Stop ({{stop}} min) must be >= Idle Auto-Compact ({{compact}} min). On save, Idle Stop will be adjusted to {{compact}} min so compaction runs first.",
+        "unifiedDescription": "Manage active turn context compaction, provider prompt-cache TTL countdowns, idle token-saving compaction, and idle process cleanup.",
+        "unifiedSummary": "Active: compact >= {{contextPct}}% at turn end; idle compact after {{idleMin}} min (> {{idlePct}}%); stop idle after {{stopMin}} min.",
+        "unifiedTitle": "Context, Prompt Cache & Idle Lifecycle"
+      },
+      "appearance": {
+        "swapPanels": {
+          "description": "Swap left and right panel contents while keeping the leftmost navigation rail anchored.",
+          "title": "Swap Left and Right Panels"
+        }
+      },
+      "permissions": {
+        "ask": "Ask",
+        "auto": "Auto",
+        "description": "Default permission mode applied to newly started Orch agent sessions.",
+        "fullAccess": "Full Access",
+        "label": "Permissions for new chats"
+      },
+      "resumeOnUsageReset": {
+        "description": "Automatically fail over to configured Backup models or resume turns when provider usage/rate limits reset.",
+        "label": "Resume chats when usage limits reset"
+      },
+      "shortcuts": {
+        "browserReservedWarning": "{{binding}} is reserved by your browser and may close, open, reload, or switch browser tabs instead.",
+        "browserStorageDescription": "Customize shortcuts visually; overrides are saved automatically in your browser for Orch Web.",
+        "editFileInOrch": "Edit file in Orch",
+        "openInEditorFailed": "Failed to open keybindings in Orch.",
+        "orchFirst": "Orch-first",
+        "search": {
+          "orchFirst": "orch-first"
+        },
+        "terminalPolicyDescription": "Let Orch handle workspace shortcuts before the terminal."
+      },
+      "terminal": {
+        "cursorAppearanceDescription": "Default cursor appearance for Orch terminal panes.",
+        "customShellHelp": "Enter a name on PATH or an executable path. Orch launches a login shell.",
+        "defaultShellDescription": "Choose what Orch opens for new local terminal panes.",
+        "lightThemeDescription": "Choose the theme used when Orch is in light mode.",
+        "warpDescription": "Import Warp themes as Orch terminal themes.",
+        "warpYamlDescription": "Import theme YAML files (Warp format) as Orch terminal themes."
       }
     },
     "tabGroup": {
@@ -37457,7 +37577,9 @@
       "workerFast": "Worker · Fast",
       "monitor": "Monitor",
       "auditor": "Auditor",
-      "fixer": "Fixer"
+      "fixer": "Fixer",
+      "advisor": "Advisor",
+      "worker": "Worker"
     },
     "status": {
       "working": "Working",
@@ -37509,7 +37631,8 @@
       "gitBranchReadOnly": "Git branch: {{branch}}"
     },
     "help": {
-      "gettingStarted": "Getting Started / Orch Guide"
+      "gettingStarted": "Getting Started / Orch Guide",
+      "orchGuide": "Orch Guide"
     },
     "reviewNotes": {
       "noRosterAgents": "No team agents available"
@@ -37518,7 +37641,89 @@
       "inspector": "Inspector"
     },
     "skills": {
-      "showHarnessBuiltins": "Show harness built-in skills"
+      "hiddenBuiltInHint": "No custom skills match right now. {{count}} built-in skills are hidden.",
+      "showBuiltInSkills": "Show built-in skills",
+      "showHarnessBuiltins": "Show harness built-in skills",
+      "editFile": "Edit file",
+      "emptyCopy": "The scanned skill folders are empty. Create a skill or refresh after adding one.",
+      "loadingContent": "Loading skill content…",
+      "openInEditor": "Open in Editor",
+      "scope": {
+        "builtin": "Built-in",
+        "global": "Global",
+        "project": "Project"
+      }
+    },
+    "chat": {
+      "tool": {
+        "emptySentMessage": "No message body recorded.",
+        "failedSendMessage": "Failed to send",
+        "loadingSentMessage": "Loading message…",
+        "sendingMessage": "Sending message",
+        "sentMessage": "Sent message"
+      }
+    },
+    "landing": {
+      "addProject": "Add Project",
+      "addProjectHint": "Add a project to get started.",
+      "brandName": "Orch",
+      "logoAlt": "Orch logo",
+      "openAssignmentBoard": "Open Assignment Board",
+      "openManagerChat": "Open Manager Chat",
+      "openRubrics": "Open Rubrics",
+      "openTeamChat": "Open Team Chat",
+      "openTerminal": "Open Terminal",
+      "selectActionHint": "Open a workspace view or select an agent from the Team Roster.",
+      "openInspector": "Inspector",
+      "openSkills": "Open Skills"
+    },
+    "projectSetup": {
+      "banner": "Project Setup",
+      "description": "Your project starts paused so you can configure its team and goal before agents begin running.",
+      "goalPlaceholder": "Describe what this project should achieve, key constraints, and deliverables (saves to .orch/goal.md)…",
+      "goalSaved": "Saved to .orch/goal.md",
+      "keepPaused": "Keep Paused",
+      "managerOptionalNote": "Manager is optional — even a single Worker or an Advisor + Workers team is a valid runnable project.",
+      "namingOptionalNote": "Auxiliary Naming Model is also optional — you can configure or skip it anytime.",
+      "needOneAgent": "Add at least 1 runnable agent to resume.",
+      "needsGoal": "Add goal",
+      "needsTeam": "Add team",
+      "noAgentsYet": "No agents configured yet. Click Add Agent to add a Worker, Advisor, Manager, or Fixer.",
+      "openGoalMd": "Open goal.md",
+      "readyToResume": "Ready to resume.",
+      "resumeRun": "Resume Run",
+      "resuming": "Resuming…",
+      "saveGoal": "Save Goal",
+      "saving": "Saving…",
+      "stepGoal": "2. Project Goal",
+      "stepTeam": "1. Configure Team",
+      "title": "Project Setup"
+    },
+    "errorBoundary": {
+      "reloadPage": "Application updated — Reload page",
+      "staleChunkDescription": "A newer build is available on the server. Reload the page to load the latest bundle.",
+      "staleChunkTitle": "Application updated — Reload page"
+    },
+    "systemReminder": {
+      "multiple": "System Reminders ({{count}})",
+      "single": "System Reminder"
+    },
+    "agents": {
+      "check": "Check",
+      "checking": "Checking…",
+      "install": "Install",
+      "installFailed": "Could not install {{agent}}.",
+      "installed": "{{agent}} installed.",
+      "installing": "Installing…",
+      "upToDate": "{{agent}} is up to date.",
+      "updateAvailable": "Update available for {{agent}}.",
+      "updateFailed": "Could not update {{agent}}.",
+      "updated": "{{agent}} updated."
+    },
+    "general": {
+      "agentsShortcutGroup": "Agent Lifecycle",
+      "contextLifecycleDesc": "Manage prompt cache timer, dual auto-compact thresholds, and idle stop in Agents settings.",
+      "contextLifecycleTitle": "Context, Auto-Compact & Idle Lifecycle"
     }
   }
 }

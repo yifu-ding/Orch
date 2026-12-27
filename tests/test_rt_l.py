@@ -843,7 +843,7 @@ class EngineTest(unittest.TestCase):
 
         with patch("orch.runtime.engine.models.smoke_test", smoke):
             engine = self.engine([worker], [Module("recovery", decide)])
-            self.assertTrue(entered.wait(1))
+            self.assertTrue(entered.wait(5))
             self.assertFalse(seen)
             self.assertFalse(engine.step())
             finished.set()

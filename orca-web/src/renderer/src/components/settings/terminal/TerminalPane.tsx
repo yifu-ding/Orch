@@ -40,7 +40,11 @@ function isOrchWebMode(): boolean {
   return (
     isWebClientLocation() ||
     (typeof window !== 'undefined' &&
-      Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__))
+      Boolean(
+        (window as unknown as { __ORCH_WEB_SHELL__?: boolean; __ORCA_WEB_CLIENT__?: boolean })
+          .__ORCH_WEB_SHELL__ ||
+          (window as unknown as { __ORCA_WEB_CLIENT__?: boolean }).__ORCA_WEB_CLIENT__
+      ))
   )
 }
 
@@ -123,8 +127,8 @@ export function TerminalPane({
         key="default-shell"
         title={t('auto.components.settings.TerminalPane.fd05fb109c', 'Terminal shell')}
         description={t(
-          'auto.components.settings.TerminalPane.69724e8f0c',
-          'Choose what Orca opens for new local terminal panes.'
+          'orch.settings.terminal.defaultShellDescription',
+          'Choose what Orch opens for new local terminal panes.'
         )}
       >
         <div className="space-y-3 py-3">
@@ -181,8 +185,8 @@ export function TerminalPane({
               />
               <p id="default-shell-help" className="text-xs text-muted-foreground">
                 {t(
-                  'auto.components.settings.TerminalPane.59573d0b33',
-                  'Enter a name on PATH or an executable path. Orca launches a login shell.'
+                  'orch.settings.terminal.customShellHelp',
+                  'Enter a name on PATH or an executable path. Orch launches a login shell.'
                 )}
               </p>
               {shellValidationError ? (

@@ -1,10 +1,19 @@
 // Group tool calls and finished thoughts into one collapsible run between prose rows; thinking before each call must not double the visible rows.
 
 import { isNativeChatAskCall } from '../../input/questions/native-chat-ask-row'
+import { isOrchSendMessageToolName } from '../../tools/native-chat-tool-line-label'
 import { deriveNativeChatRowContent } from '../row-content/native-chat-row-content'
 import { isStoppedBeforeStartBlock } from '../pending-sends/native-chat-stopped-before-start'
 import { pairToolBlocks } from '../../tools/native-chat-tool-pairs'
-import type { NativeChatBlock, NativeChatMessage } from '../../native-chat-types'
+import {
+  isToolCallBlock,
+  type NativeChatBlock,
+  type NativeChatMessage
+} from '../../native-chat-types'
+
+export function isOrchSendMessageCall(block: NativeChatBlock): boolean {
+  return isToolCallBlock(block) && isOrchSendMessageToolName(block.name)
+}
 
 /** `lead`: the agent's words with calls already folded under them, which may head a run but
  *  never join one. */
@@ -43,7 +52,8 @@ function deriveWorkRunMember(message: NativeChatMessage): NativeChatWorkRunMembe
     message.blocks.some(
       (block) => isStoppedBeforeStartBlock(block) || (block.type === 'text' && block.providerFrame)
     ) ||
-    content.tools.some(isNativeChatAskCall)
+    content.tools.some(isNativeChatAskCall) ||
+    content.tools.some(isOrchSendMessageCall)
   ) {
     return null
   }

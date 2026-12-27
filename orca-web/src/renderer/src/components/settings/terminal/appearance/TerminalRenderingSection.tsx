@@ -13,6 +13,9 @@ import { resolveTerminalBoldBrightColors } from '@/lib/pane-manager/pane-termina
 import { getTerminalBoldBrightSearchEntry } from './terminal-typography-search'
 import { getTerminalImageSearchEntries } from './terminal-image-search'
 import { SettingsGroup } from '../../section-layout/SettingsGroup'
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { isWebBrowserShellMode } from '@/lib/keyboard/shortcut-platform'
 
 type TerminalRenderingSectionProps = {
   settings: GlobalSettings
@@ -24,6 +27,7 @@ export function TerminalRenderingSection({
   updateSettings
 }: TerminalRenderingSectionProps): React.JSX.Element {
   const t = useTranslate()
+  const orchWeb = isOrchWeb() || isWebBrowserShellMode() || isWebClientLocation()
   const [boldBright] = getTerminalBoldBrightSearchEntry()
   const [inlineImages, imagePreviews] = getTerminalImageSearchEntries()
   return (
@@ -129,18 +133,20 @@ export function TerminalRenderingSection({
           }
         />
       </SearchableSetting>
-      <SearchableSetting {...imagePreviews} className="py-2">
-        <SettingsSwitchRow
-          label={imagePreviews.title}
-          description={imagePreviews.description}
-          checked={settings.terminalDroppedImagesPreview !== false}
-          onChange={() =>
-            updateSettings({
-              terminalDroppedImagesPreview: settings.terminalDroppedImagesPreview === false
-            })
-          }
-        />
-      </SearchableSetting>
+      {!orchWeb ? (
+        <SearchableSetting {...imagePreviews} className="py-2">
+          <SettingsSwitchRow
+            label={imagePreviews.title}
+            description={imagePreviews.description}
+            checked={settings.terminalDroppedImagesPreview !== false}
+            onChange={() =>
+              updateSettings({
+                terminalDroppedImagesPreview: settings.terminalDroppedImagesPreview === false
+              })
+            }
+          />
+        </SearchableSetting>
+      ) : null}
     </SettingsGroup>
   )
 }

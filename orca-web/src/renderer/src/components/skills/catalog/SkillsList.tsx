@@ -1,5 +1,7 @@
 import { useRef, useState } from 'react'
 import { toast } from 'sonner'
+import { Button } from '@/components/ui/button'
+import { getUiLanguageTag } from '@/i18n/i18n'
 import { useTranslate } from '@/i18n/use-translate'
 import { getShortcutPlatform } from '@/lib/keyboard/shortcut-platform'
 import { keyTokenFromInput } from '../../../../../shared/keybindings/input-key-identities'
@@ -7,6 +9,7 @@ import type { ExecutionHostId } from '../../../../../shared/execution-host/execu
 import type { DiscoveredSkill } from '../../../../../shared/skills/discovery/skills'
 import { SkillRow } from './SkillRow'
 import { SkillDetailDialog } from './SkillDetailDialog'
+import { isHarnessBuiltinDiscoveredSkill } from './skills-filter'
 import {
   isSkillShareEligible,
   selectedShareSkillNameKeys,
@@ -16,6 +19,11 @@ import {
   isSkillDeleteEligible,
   skillDeleteEligibilityReason
 } from '../deletion/skill-delete-selection'
+import {
+  openSkillInEditor,
+  revealSkillInOrchWorkspace,
+  shouldUseOrchSkillsMode
+} from './skill-editor-navigation'
 
 const OPTION_SELECTOR = '[role="option"]'
 
@@ -43,7 +51,11 @@ export function SkillsList({
   onSelectedChange,
   onSelectResults,
   onShare,
-  onDelete
+  onDelete,
+  showBuiltIn = false,
+  builtInCount,
+  onShowBuiltIn,
+  onClearFilters
 }: {
   skills: readonly DiscoveredSkill[]
   allSkills: readonly DiscoveredSkill[]
@@ -59,10 +71,15 @@ export function SkillsList({
   deleteUnsupportedReason: string | null
   onSelectedChange: (skillId: string, selected: boolean) => void
   onSelectResults: (results: readonly DiscoveredSkill[]) => void
-  onShare: (skill: DiscoveredSkill) => void
+  onShare?: (skill: DiscoveredSkill) => void
   onDelete: (skill: DiscoveredSkill) => void
+  showBuiltIn?: boolean
+  builtInCount?: number
+  onShowBuiltIn?: () => void
+  onClearFilters?: () => void
 }): React.JSX.Element {
   const t = useTranslate()
+  const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
   const listRef = useRef<HTMLDivElement>(null)
   // Anchor ranges by stable skill ID so filtering cannot silently move the anchor to another row.
   const anchorIdRef = useRef<string | null>(null)
@@ -70,6 +87,10 @@ export function SkillsList({
   const [focusedId, setFocusedId] = useState<string | null>(null)
 
   const revealSkill = async (skill: DiscoveredSkill): Promise<void> => {
+    if (shouldUseOrchSkillsMode() || typeof window.api?.shell?.openInFileManager !== 'function') {
+      revealSkillInOrchWorkspace(skill)
+      return
+    }
     const result = await window.api.shell.openInFileManager(skill.skillFilePath, ownerHostId)
     if (!result.ok) {
       toast.error(t('auto.components.skills.SkillsPage.995fde8337', 'Could not reveal skill file'))
@@ -137,7 +158,7 @@ export function SkillsList({
         }}
         onShare={() => {
           if (detailSkill) {
-            onShare(detailSkill)
+            onShare?.(detailSkill)
             setDetailSkill(null)
           }
         }}
@@ -149,7 +170,15 @@ export function SkillsList({
         }}
         onReveal={() => {
           if (detailSkill) {
-            void revealSkill(detailSkill)
+            const target = detailSkill
+            setDetailSkill(null)
+            void revealSkill(target)
+          }
+        }}
+        onOpenInEditor={() => {
+          if (detailSkill) {
+            openSkillInEditor(detailSkill)
+            setDetailSkill(null)
           }
         }}
       />
@@ -161,47 +190,117 @@ export function SkillsList({
         aria-label={t('auto.components.skills.SkillsList.listLabel', 'Skills')}
         aria-orientation="vertical"
       >
-        {skills.map((skill, index) => {
-          const duplicateNameSelected =
-            !selectedIds.has(skill.id) && selectedNames.has(skill.name.toLocaleLowerCase('en-US'))
-          const shareEligible = isSkillShareEligible(skill, local)
-          const deleteEligible = isSkillDeleteEligible(skill)
-          const deleting = selectionMode === 'delete'
-          return (
-            <SkillRow
-              key={skill.id}
-              skill={skill}
-              selectionMode={selectionMode !== null}
-              selected={selectedIds.has(skill.id)}
-              selectable={deleting ? deleteEligible : shareEligible && !duplicateNameSelected}
-              shareable={shareEligible}
-              deletable={deleteSupported && deleteEligible}
-              deleteDisabledReason={deleteReasonFor(skill)}
-              disabledLabel={
-                deleting
-                  ? t('auto.components.skills.SkillRow.notDeletable', 'Not deletable')
-                  : t('auto.components.skills.SkillRow.notShareable', 'Not shareable')
-              }
-              // Remote sharing has one page-level cause; valid remote deletion keeps row-specific reasons.
-              disabledReason={
-                deleting
-                  ? skillDeleteEligibilityReason(skill, t)
-                  : local
-                    ? skillShareEligibilityReason(skill, local, duplicateNameSelected, t)
-                    : null
-              }
-              focusable={focusTargetId === skill.id}
-              onFocus={() => setFocusedId(skill.id)}
-              onOpenDetail={() => setDetailSkill(skill)}
-              onSelectionChange={(selected, range) => handleSelection(index, selected, range)}
-              onShare={() => onShare(skill)}
-              onDelete={() => onDelete(skill)}
-              onReveal={() => void revealSkill(skill)}
-              ownerHostId={ownerHostId}
-              onKeyDown={onListKeyDown}
-            />
-          )
-        })}
+        {skills.length === 0 ? (
+          (() => {
+            const hiddenBuiltInCount =
+              builtInCount ?? allSkills.filter(isHarnessBuiltinDiscoveredSkill).length
+            const customSkillCount = allSkills.filter(
+              (skill) => !isHarnessBuiltinDiscoveredSkill(skill)
+            ).length
+            const canRevealBuiltIn = !showBuiltIn && hiddenBuiltInCount > 0
+            return (
+              <div
+                data-testid="skills-list-empty-state"
+                className="flex flex-col items-center gap-2 px-4 py-12 text-center"
+              >
+                <p className="text-sm font-semibold">
+                  {t('auto.components.skills.SkillsPage.6a62a0168c', 'No matches')}
+                </p>
+                <p className="max-w-sm text-xs leading-5 text-muted-foreground">
+                  {canRevealBuiltIn
+                    ? t(
+                        'orch.skills.hiddenBuiltInHint',
+                        isZh
+                          ? '当前筛选下没有自定义技能，另有 {{count}} 个内置技能已隐藏。'
+                          : 'No custom skills match right now. {{count}} built-in skills are hidden.',
+                        { count: hiddenBuiltInCount }
+                      )
+                    : t(
+                        'auto.components.skills.SkillsPage.08a321a984',
+                        'No skill matches the current search and filters.'
+                      )}
+                </p>
+                <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+                  {canRevealBuiltIn && onShowBuiltIn ? (
+                    <Button
+                      type="button"
+                      variant="default"
+                      size="xs"
+                      className="h-7 px-2.5 text-xs"
+                      data-testid="skills-show-builtin-btn"
+                      onClick={onShowBuiltIn}
+                    >
+                      {t(
+                        'orch.skills.showBuiltInSkills',
+                        isZh ? '显示内置技能' : 'Show built-in skills'
+                      )}
+                    </Button>
+                  ) : null}
+                  {onClearFilters ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      className="h-7 px-2.5 text-xs"
+                      onClick={() => {
+                        onClearFilters()
+                        if (customSkillCount === 0 && canRevealBuiltIn) {
+                          onShowBuiltIn?.()
+                        }
+                      }}
+                    >
+                      {t('auto.components.skills.SkillsPage.clearFilters', 'Clear filters')}
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+            )
+          })()
+        ) : (
+          skills.map((skill, index) => {
+            const duplicateNameSelected =
+              !selectedIds.has(skill.id) &&
+              selectedNames.has(skill.name.toLocaleLowerCase('en-US'))
+            const shareEligible = isSkillShareEligible(skill, local)
+            const deleteEligible = isSkillDeleteEligible(skill)
+            const deleting = selectionMode === 'delete'
+            return (
+              <SkillRow
+                key={skill.id}
+                skill={skill}
+                selectionMode={selectionMode !== null}
+                selected={selectedIds.has(skill.id)}
+                selectable={deleting ? deleteEligible : shareEligible && !duplicateNameSelected}
+                shareable={shareEligible}
+                deletable={deleteSupported && deleteEligible}
+                deleteDisabledReason={deleteReasonFor(skill)}
+                disabledLabel={
+                  deleting
+                    ? t('auto.components.skills.SkillRow.notDeletable', 'Not deletable')
+                    : t('auto.components.skills.SkillRow.notShareable', 'Not shareable')
+                }
+                // Remote sharing has one page-level cause; valid remote deletion keeps row-specific reasons.
+                disabledReason={
+                  deleting
+                    ? skillDeleteEligibilityReason(skill, t)
+                    : local
+                      ? skillShareEligibilityReason(skill, local, duplicateNameSelected, t)
+                      : null
+                }
+                focusable={focusTargetId === skill.id}
+                onFocus={() => setFocusedId(skill.id)}
+                onOpenDetail={() => setDetailSkill(skill)}
+                onSelectionChange={(selected, range) => handleSelection(index, selected, range)}
+                onShare={() => onShare?.(skill)}
+                onDelete={() => onDelete(skill)}
+                onReveal={() => void revealSkill(skill)}
+                onOpenInEditor={() => openSkillInEditor(skill)}
+                ownerHostId={ownerHostId}
+                onKeyDown={onListKeyDown}
+              />
+            )
+          })
+        )}
       </div>
     </>
   )

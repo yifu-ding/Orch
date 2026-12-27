@@ -1,6 +1,8 @@
 import { subscribeTranslationScope, translate } from '@/i18n/i18n'
 import { useAppStore } from '@/store'
 import { openStructuredAgentSessionProvisionalTab } from '@/lib/agent-session/launch/structured-agent-session-launch-surface'
+import { dispatchWorkspaceTabCommand } from '@/lib/workspace/tabs/workspace-tab-commands'
+import { closeWorkspaceBoard } from '@/components/sidebar/workspace-board/surface/workspace-board-open-state'
 import { detectLanguage } from '../../../../shared/editor-language/editor-language-detect'
 import { LOCAL_EXECUTION_HOST_ID } from '../../../../shared/execution-host/execution-host'
 import {
@@ -9,7 +11,12 @@ import {
   type OrchHubProject
 } from '../orch-bridge/orch-hub-store'
 import { applyOrchLayoutCommand } from '../orch-bridge/orch-layout-host'
-import { setOrchPendingTabCwd } from '../orch-bridge/orch-pty-api'
+import {
+  bindOrchPendingTabInitialCommand,
+  enqueuePendingOrchPtyInitialCommand,
+  setOrchPendingTabCwd
+} from '../orch-bridge/orch-pty-api'
+import { orchFetchJson } from '../orch-bridge/orch-url'
 import {
   formatOrchAgentTabTitle,
   mapOrchBackendToOrcaAgent,
@@ -191,12 +198,28 @@ export function ensureOrchProjectActiveInStore(project: OrchHubProject): string 
   return worktreeId
 }
 
+function dismissWorkspaceBoardOverlay(): void {
+  const storeState = useAppStore.getState() as {
+    workspaceBoardOpen?: boolean
+    setWorkspaceBoardOpen?: (open: boolean) => void
+  }
+  if (storeState.workspaceBoardOpen && typeof storeState.setWorkspaceBoardOpen === 'function') {
+    storeState.setWorkspaceBoardOpen(false)
+  }
+  if (typeof window !== 'undefined') {
+    closeWorkspaceBoard()
+  }
+}
+
 export function openOrchAgentChatTab(
   project: OrchHubProject,
   member: OrchRosterMember,
   options?: { activate?: boolean; collapseMobileSidebars?: boolean }
 ): void {
   const worktreeId = ensureOrchProjectActiveInStore(project)
+  if (options?.activate !== false) {
+    dismissWorkspaceBoardOverlay()
+  }
   if (options?.collapseMobileSidebars !== false) {
     collapseMobileSidebarsIfNarrow()
   }
@@ -272,6 +295,36 @@ export function focusOrOpenOrchPrimaryChatTab(project?: OrchHubProject | null): 
   }
 }
 
+export type OrchBoardViewMode = 'dag' | 'kanban'
+
+let requestedOrchBoardViewMode: { projectId: string; mode: OrchBoardViewMode } | null = null
+const boardViewModeListeners = new Set<(req: { projectId: string; mode: OrchBoardViewMode }) => void>()
+
+export function requestOrchBoardViewMode(projectId: string, mode: OrchBoardViewMode): void {
+  const payload = { projectId, mode }
+  requestedOrchBoardViewMode = payload
+  for (const listener of boardViewModeListeners) {
+    listener(payload)
+  }
+}
+
+export function consumeRequestedOrchBoardViewMode(projectId: string): OrchBoardViewMode | null {
+  if (!requestedOrchBoardViewMode) return null
+  if (requestedOrchBoardViewMode.projectId && requestedOrchBoardViewMode.projectId !== projectId) {
+    return null
+  }
+  const mode = requestedOrchBoardViewMode.mode
+  requestedOrchBoardViewMode = null
+  return mode
+}
+
+export function subscribeRequestedOrchBoardViewMode(
+  listener: (req: { projectId: string; mode: OrchBoardViewMode }) => void
+): () => void {
+  boardViewModeListeners.add(listener)
+  return () => boardViewModeListeners.delete(listener)
+}
+
 export function openOrchCenterViewTab(
   kind: OrchCenterViewKind,
   options?: {
@@ -280,12 +333,17 @@ export function openOrchCenterViewTab(
     assignmentId?: string
     targetGroupId?: string
     activate?: boolean
+    boardViewMode?: OrchBoardViewMode
   }
 ): string | null {
   const targetProject = options?.project ?? getOrchHubSnapshot().activeProject
   if (!targetProject) return null
+  if (kind === 'board' && options?.boardViewMode) {
+    requestOrchBoardViewMode(targetProject.id, options.boardViewMode)
+  }
   const worktreeId = ensureOrchProjectActiveInStore(targetProject)
   if (options?.activate !== false) {
+    dismissWorkspaceBoardOverlay()
     collapseMobileSidebarsIfNarrow()
   }
 
@@ -419,10 +477,21 @@ export function parseOrchChatSessionTarget(
   return { projectId: match[1]!, agentId: match[2]! }
 }
 
+type RecentResolvedAgentTerminalTarget = {
+  sessionId: string
+  worktreeId?: string | null
+  projectId: string
+  agentId: string
+  cwd?: string
+  ts: number
+}
+
+let recentResolvedAgentTerminal: RecentResolvedAgentTerminalTarget | null = null
+
 export function resolveOrchTerminalTargetForSession(
   sessionId: string | null | undefined,
   worktreeId?: string | null
-): { project: OrchHubProject | null; cwd?: string } {
+): { project: OrchHubProject | null; cwd?: string; agentId?: string } {
   const snap = getOrchHubSnapshot()
   const parsed = parseOrchChatSessionTarget(sessionId)
   const project =
@@ -435,6 +504,7 @@ export function resolveOrchTerminalTargetForSession(
     snap.activeProject ??
     null
   const targetPid = parsed?.projectId ?? project?.id ?? ''
+  const agentId = parsed?.agentId || getFocusedOrchAgentId(project) || undefined
   const rawAgents = targetPid
     ? ((snap.stateSnapshotsByProject[targetPid]?.agents ?? {}) as Record<
         string,
@@ -442,24 +512,135 @@ export function resolveOrchTerminalTargetForSession(
       >)
     : {}
   const rawAgentCwd =
-    parsed && typeof rawAgents[parsed.agentId]?.cwd === 'string'
-      ? (rawAgents[parsed.agentId]!.cwd as string).trim()
+    agentId && typeof rawAgents[agentId]?.cwd === 'string'
+      ? (rawAgents[agentId]!.cwd as string).trim()
       : ''
   const cwd = rawAgentCwd || project?.workspace?.trim() || undefined
-  return { project, ...(cwd ? { cwd } : {}) }
+  if (sessionId && targetPid && agentId) {
+    recentResolvedAgentTerminal = {
+      sessionId,
+      worktreeId,
+      projectId: targetPid,
+      agentId,
+      cwd,
+      ts: Date.now()
+    }
+  }
+  return { project, ...(cwd ? { cwd } : {}), ...(agentId ? { agentId } : {}) }
+}
+
+function buildFallbackOrchCliResumeCommand(backend: string, sessionId: string): string | undefined {
+  const cleanBackend = backend.trim().toLowerCase()
+  const cleanSid = sessionId.trim()
+  if (!cleanBackend || !cleanSid) return undefined
+  const quotedSid = `'${cleanSid.replace(/'/g, "'\\''")}'`
+  if (cleanBackend === 'codex') return `codex resume ${quotedSid}`
+  if (cleanBackend === 'opencode') return `opencode --session ${quotedSid}`
+  return `${cleanBackend} --resume ${quotedSid}`
+}
+
+export async function openOrchAgentTerminalCopyTab(
+  sessionId: string | null | undefined,
+  worktreeId?: string | null
+): Promise<void> {
+  const target = resolveOrchTerminalTargetForSession(sessionId, worktreeId)
+  recentResolvedAgentTerminal = null
+  const project = target.project
+  const projectId = project?.id
+  const agentId = target.agentId
+
+  if (!projectId || !agentId) {
+    openOrchTerminalTab(project, target.cwd ? { cwd: target.cwd } : undefined)
+    return
+  }
+
+  const snap = getOrchHubSnapshot()
+  const rawAgent = (
+    snap.stateSnapshotsByProject[projectId]?.agents as Record<string, Record<string, unknown>> | undefined
+  )?.[agentId]
+  const rosterMember = project?.roster.find((m) => m.id === agentId)
+
+  let cwd = target.cwd
+  let initialCommand: string | undefined
+  let display = rosterMember?.display || agentId
+  let backend = rosterMember?.backend || (typeof rawAgent?.backend === 'string' ? rawAgent.backend : '')
+
+  try {
+    const res = await orchFetchJson<{
+      ok?: boolean
+      agent?: string
+      display?: string
+      backend?: string
+      cwd?: string
+      session_id?: string
+      command?: string
+    }>('agent-terminal', {
+      project: projectId,
+      query: { agent: agentId }
+    })
+    if (typeof res?.cwd === 'string' && res.cwd.trim()) {
+      cwd = res.cwd.trim()
+    }
+    if (typeof res?.display === 'string' && res.display.trim()) {
+      display = res.display.trim()
+    }
+    if (typeof res?.backend === 'string' && res.backend.trim()) {
+      backend = res.backend.trim()
+    }
+    if (typeof res?.command === 'string' && res.command.trim()) {
+      initialCommand = res.command.trim()
+    } else if (typeof res?.session_id === 'string' && res.session_id.trim() && backend) {
+      initialCommand = buildFallbackOrchCliResumeCommand(backend, res.session_id)
+    }
+  } catch {
+    const fallbackSid =
+      (typeof rawAgent?.session_id === 'string' && rawAgent.session_id) ||
+      (typeof (rawAgent?.session as Record<string, unknown> | undefined)?.id === 'string'
+        ? String((rawAgent?.session as Record<string, unknown>).id)
+        : '')
+    if (fallbackSid && backend) {
+      initialCommand = buildFallbackOrchCliResumeCommand(backend, fallbackSid)
+    }
+  }
+
+  const title = backend ? `${display} (${backend})` : display
+  openOrchTerminalTab(project, {
+    ...(cwd ? { cwd } : {}),
+    ...(initialCommand ? { initialCommand } : {}),
+    ...(title ? { title } : {})
+  })
 }
 
 export function openOrchTerminalTab(
   project?: OrchHubProject | null,
-  options?: { cwd?: string }
+  options?: { cwd?: string; initialCommand?: string; title?: string }
 ): void {
   const targetProject = project ?? getOrchHubSnapshot().activeProject
+  // Seamlessly route synchronous tab-bar CLI fork (`runNativeChatCliFork`) calls that just called `resolveOrchTerminalTargetForSession`.
+  if (
+    !options?.initialCommand &&
+    !options?.title &&
+    recentResolvedAgentTerminal &&
+    Date.now() - recentResolvedAgentTerminal.ts < 50 &&
+    targetProject &&
+    recentResolvedAgentTerminal.projectId === targetProject.id &&
+    (!options?.cwd || options.cwd === recentResolvedAgentTerminal.cwd)
+  ) {
+    const pending = recentResolvedAgentTerminal
+    recentResolvedAgentTerminal = null
+    void openOrchAgentTerminalCopyTab(pending.sessionId, pending.worktreeId)
+    return
+  }
+
   const worktreeId = targetProject
     ? ensureOrchProjectActiveInStore(targetProject)
     : useAppStore.getState().activeWorktreeId
+  dismissWorkspaceBoardOverlay()
   collapseMobileSidebarsIfNarrow()
   if (!worktreeId) return
   const requestedCwd = options?.cwd?.trim() || targetProject?.workspace?.trim() || ''
+  const requestedCommand = options?.initialCommand?.trim() || ''
+  const requestedTitle = options?.title?.trim() || ''
   const state = useAppStore.getState()
   const beforeTabIds = new Set((state.tabsByWorktree?.[worktreeId] ?? []).map((t) => t.id))
   const groupId =
@@ -467,26 +648,54 @@ export function openOrchTerminalTab(
     state.groupsByWorktree[worktreeId]?.[0]?.id ??
     state.ensureWorktreeRootGroup?.(worktreeId)
   if (groupId) {
-    const assignCreatedTabCwd = () => {
-      if (!requestedCwd) return
+    // Queue before creating the tab so synchronous or tabId-mismatched pty.spawn / attachPane calls always consume it.
+    const queuedCommandId = requestedCommand
+      ? enqueuePendingOrchPtyInitialCommand(requestedCommand, {
+          worktreeId,
+          cwd: requestedCwd || undefined
+        })
+      : -1
+    let appliedTabId: string | null = null
+    const assignCreatedTabMetadata = () => {
       const current = useAppStore.getState()
       const created = (current.tabsByWorktree?.[worktreeId] ?? []).find(
         (t) => !beforeTabIds.has(t.id)
       )
-      if (!created) return
-      setOrchPendingTabCwd(created.id, requestedCwd)
-      if (current.pendingInitialCwdByTabId?.[created.id] !== requestedCwd) {
-        useAppStore.setState((curr) => ({
-          pendingInitialCwdByTabId: {
-            ...curr.pendingInitialCwdByTabId,
-            [created.id]: requestedCwd
-          }
-        }))
+      if (!created || appliedTabId === created.id) return
+      appliedTabId = created.id
+      if (requestedCwd) {
+        setOrchPendingTabCwd(created.id, requestedCwd)
+        if (current.pendingInitialCwdByTabId?.[created.id] !== requestedCwd) {
+          useAppStore.setState((curr) => ({
+            pendingInitialCwdByTabId: {
+              ...curr.pendingInitialCwdByTabId,
+              [created.id]: requestedCwd
+            }
+          }))
+        }
+      }
+      if (queuedCommandId >= 0) {
+        bindOrchPendingTabInitialCommand(created.id, queuedCommandId)
+      }
+      if (requestedTitle) {
+        applyOrchLayoutCommand({
+          type: 'renameTab',
+          workspace: worktreeId,
+          tabId: created.id,
+          kind: 'custom',
+          title: requestedTitle
+        })
+        if (typeof current.setTabCustomTitle === 'function') {
+          current.setTabCustomTitle(created.id, requestedTitle)
+        }
+        if (typeof current.setTabCustomLabel === 'function') {
+          current.setTabCustomLabel(created.id, requestedTitle)
+        }
       }
     }
     const opened = state.openNewTerminalTabInActiveWorkspace(groupId)
-    assignCreatedTabCwd()
-    void Promise.resolve(opened).then(assignCreatedTabCwd)
+    assignCreatedTabMetadata()
+    void Promise.resolve(opened).then(assignCreatedTabMetadata)
   }
 }
 
@@ -548,4 +757,58 @@ export function getFocusedOrchCenterViewKind(
   }
   const activeFileId = state.activeFileIdByWorktree[worktreeId]
   return parseOrchCenterViewEntityId(activeFileId)?.kind ?? null
+}
+
+/** Close any open unified tabs across all tab groups of a project's worktree for the given agent IDs. */
+export function closeOrchAgentTabs(projectId: string, agentIds: readonly string[]): void {
+  const cleanProjectId = projectId.trim()
+  const cleanAgentIds = [...new Set(agentIds.map((id) => id.trim()).filter(Boolean))]
+  if (!cleanProjectId || cleanAgentIds.length === 0) return
+
+  const targetEntityIds = new Set(cleanAgentIds.map((aid) => orchSessionId(cleanProjectId, aid)))
+  const state = useAppStore.getState()
+  const project = getOrchHubSnapshot().projects.find((p) => p.id === cleanProjectId)
+  const expectedWorktreeId = project ? worktreeIdForOrchProject(project) : null
+
+  const targets: Array<{ worktreeId: string; tabId: string; isPinned?: boolean }> = []
+  for (const [worktreeId, tabs] of Object.entries(state.unifiedTabsByWorktree ?? {})) {
+    if (
+      expectedWorktreeId &&
+      worktreeId !== expectedWorktreeId &&
+      !worktreeId.startsWith(`${cleanProjectId}::`)
+    ) {
+      continue
+    }
+    for (const tab of tabs ?? []) {
+      if (targetEntityIds.has(tab.entityId)) {
+        targets.push({ worktreeId, tabId: tab.id, isPinned: tab.isPinned })
+      }
+    }
+  }
+
+  for (const { worktreeId, tabId, isPinned } of targets) {
+    if (!isPinned) {
+      try {
+        dispatchWorkspaceTabCommand({
+          type: 'close',
+          target: { kind: 'tab', worktreeId, tabId },
+          skipEmptyCheck: true
+        })
+      } catch {
+        // Fall through to direct store close below when store is partially mocked.
+      }
+    }
+    const latest = useAppStore.getState()
+    const stillOpen = (latest.unifiedTabsByWorktree?.[worktreeId] ?? []).some((t) => t.id === tabId)
+    if (stillOpen) {
+      if (typeof latest.closeUnifiedTab === 'function') {
+        latest.closeUnifiedTab(tabId, {
+          preserveWorktreeSelection: true,
+          recordInteraction: false
+        })
+      } else if (typeof latest.closeTab === 'function') {
+        latest.closeTab(tabId, { recordInteraction: false })
+      }
+    }
+  }
 }

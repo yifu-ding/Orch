@@ -757,13 +757,13 @@ describe('orch-preload-api & NativeChat slash commands', () => {
       'orch-inspector'
     ])
 
-    // OrchTeamRosterSection renders the 4-button workbench launch bar at top
+    // OrchTeamRosterSection renders the 2-button primary workbench launch bar (Board + Rubrics; Mirror/Log moved to AppRail)
     const { unmount } = render(<OrchTeamRosterSection />)
     expect(screen.getByTestId('orch-workbench-launch-bar')).toBeTruthy()
     expect(screen.getByTestId('orch-launch-board').textContent).toContain('Board')
     expect(screen.getByTestId('orch-launch-rubrics').textContent).toContain('Rubrics')
-    expect(screen.getByTestId('orch-launch-mirror').textContent).toContain('Mirror')
-    expect(screen.getByTestId('orch-launch-log').textContent).toContain('Log')
+    expect(screen.queryByTestId('orch-launch-mirror')).toBeNull()
+    expect(screen.queryByTestId('orch-launch-log')).toBeNull()
     unmount()
   })
 })

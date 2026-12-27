@@ -33,6 +33,7 @@ import { getMenuBarIconEntries, getSystemTrayEntries } from './appearance-system
 import {
   getSidebarEntries,
   getLeftSidebarAppearanceEntry,
+  getSwapLeftAndRightPanelsEntry,
   getWorkspaceCardLayoutEntry
 } from './appearance-sidebar-search'
 import { getReduceVisualEffectsEntries } from './appearance-reduce-visual-effects-search'
@@ -48,6 +49,7 @@ import { AppIconSelector } from './AppIconSelector'
 import { normalizeAppIconId } from '../../../../../shared/app-lifecycle/identity/app-icon'
 import { getRendererAppPlatform } from '@/app-shell/platform/renderer-app-platform'
 import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
 import { SHOW_UI_LANGUAGE_SETTING } from '@/i18n/supported-languages'
 import { useTranslate } from '@/i18n/use-translate'
 import {
@@ -89,17 +91,18 @@ export function AppearancePane({
   const appearanceAccordionDeepLink = useAppStoreKey('appearanceAccordionDeepLink')
   const clearAppearanceAccordionDeepLink = appStoreActions.clearAppearanceAccordionDeepLink
   const isWebClient = isWebClientLocation()
+  const orchWeb = isOrchWeb() || isWebClient
   // Web clients have no local system tray; require desktop Electron.
-  const supportsSystemTray = ['win32', 'linux'].includes(getRendererAppPlatform()) && !isWebClient
-  const isDesktopMac = getRendererAppPlatform() === 'darwin' && !isWebClient
+  const supportsSystemTray = ['win32', 'linux'].includes(getRendererAppPlatform()) && !orchWeb
+  const isDesktopMac = getRendererAppPlatform() === 'darwin' && !orchWeb
   const tilingWindowModeEntry =
-    getRendererAppPlatform() === 'linux' && !isWebClient ? getTilingWindowModeEntry(t) : undefined
+    getRendererAppPlatform() === 'linux' && !orchWeb ? getTilingWindowModeEntry(t) : undefined
   // The new card style ignores the layout, and switching it would reset the user's card picks.
   const drawsNewWorktreeCards = useAppStore(selectDrawsNewWorktreeCards)
-  const workspaceCardLayoutEntry = drawsNewWorktreeCards ? undefined : getWorkspaceCardLayoutEntry()
-  const worktreeCardStyleEntry = isWorktreeCardStyleInSettings(settings)
-    ? getWorktreeCardStyleEntry()
-    : undefined
+  const workspaceCardLayoutEntry =
+    orchWeb || drawsNewWorktreeCards ? undefined : getWorkspaceCardLayoutEntry()
+  const worktreeCardStyleEntry =
+    !orchWeb && isWorktreeCardStyleInSettings(settings) ? getWorktreeCardStyleEntry() : undefined
   const leftSidebarAppearanceEntry = sidebarAppearanceInSettings
     ? getLeftSidebarAppearanceEntry()
     : undefined
@@ -158,6 +161,7 @@ export function AppearancePane({
     ...getStatusBarEntries(),
     ...getSidebarEntries(),
     ...getLayoutEntries(),
+    getSwapLeftAndRightPanelsEntry(),
     ...(tilingWindowModeEntry ? [tilingWindowModeEntry] : []),
     ...(leftSidebarAppearanceEntry ? [leftSidebarAppearanceEntry] : []),
     getAppRailSearchEntry(),
@@ -174,7 +178,7 @@ export function AppearancePane({
     title: windowSidebarTitle,
     description: windowSidebarSummary
   })
-  const appIconMatches = matchesSettingsSearch(searchQuery, getAppIconEntries())
+  const appIconMatches = !orchWeb && matchesSettingsSearch(searchQuery, getAppIconEntries())
 
   return (
     <>

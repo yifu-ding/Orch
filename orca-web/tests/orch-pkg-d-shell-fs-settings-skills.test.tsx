@@ -286,30 +286,20 @@ describe('Package D — Shell Slimming, File Search, Composer, Settings/Updater 
     expect(requestedUrls.some((u) => u.includes('/proxy/8766/api/hub/fs') && u.includes('op=search'))).toBe(true)
   })
 
-  it('hides composer folder selector and renders read-only branch badge ONLY for Git projects (#27)', async () => {
-    const { rerender } = render(
+  it('hides composer workspace footer and branch picker in Orch Web mode (#27)', async () => {
+    const { container: wsContainer } = render(
       <TooltipProvider>
         <NativeChatComposerWorkspace terminalTabId="t1" />
       </TooltipProvider>
     )
-    // Git project shows read-only branch badge, no folder button, no switch-branch button
-    const badge = document.querySelector('[data-orch-readonly-branch="true"]')
-    expect(badge?.textContent).toContain('main')
+    expect(wsContainer.firstChild).toBeNull()
     expect(screen.queryByRole('button', { name: /switch branch/i })).toBeNull()
     expect(screen.queryByRole('button', { name: /copy/i })).toBeNull()
 
-    // Non-Git project hides the branch badge completely
+    // Non-Git project also hides branch picker cleanly
     await act(async () => {
       await switchOrchHubProject('plain-folder')
     })
-    rerender(
-      <TooltipProvider>
-        <NativeChatComposerWorkspace terminalTabId="t1" />
-      </TooltipProvider>
-    )
-    expect(document.querySelector('[data-orch-readonly-branch="true"]')).toBeNull()
-
-    // Direct NativeChatComposerBranchPicker also returns null for non-Git project
     const { container } = render(
       <NativeChatComposerBranchPicker
         worktreeId="w1"
@@ -392,8 +382,8 @@ describe('Package D — Shell Slimming, File Search, Composer, Settings/Updater 
     }) as typeof fetch
 
     render(<OrchContextCompactionCard />)
-    const pctInput = screen.getByLabelText(/Auto-compact context threshold/i) as HTMLInputElement
-    const idleInput = screen.getByLabelText(/Idle auto-compact timeout/i) as HTMLInputElement
+    const pctInput = screen.getByTestId('orch-idle-compact-threshold-input') as HTMLInputElement
+    const idleInput = screen.getByTestId('orch-idle-compact-minutes-input') as HTMLInputElement
     expect(pctInput.value).toBe('35')
     expect(idleInput.value).toBe('30')
     fireEvent.change(pctInput, { target: { value: '50' } })

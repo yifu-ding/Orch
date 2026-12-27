@@ -6,13 +6,17 @@ type LeftColumnLayout = Pick<
   | 'appRailVisible'
   | 'showSidebar'
   | 'sidebarOpen'
+  | 'showRightSidebarControls'
+  | 'rightSidebarOpen'
+  | 'panelsSwapped'
   | 'listHiddenByRailPage'
   | 'leftTitlebarChromeLayout'
   | 'leftSidebarStyle'
 >
 
 /**
- * The left titlebar, the optional app rail and the workspace list.
+ * The left titlebar, the optional app rail and the left panel slot (workspace list normally, or the swapped
+ * right sidebar panel when `layout.panelsSwapped` is enabled on desktop).
  * Why one keyed slot: the list (its focus, local state, and dialogs such as Workspace details with an unsaved draft,
  * plus the Workspace Board) must survive view changes and sidebar toggles, so it always sits in the column's keyed
  * viewport. An active workspace, a rail page or the header mounting must never move it, because moving it would
@@ -22,18 +26,25 @@ export function AppShellLeftColumn({
   layout,
   titlebarLeftControls,
   rail,
-  list
+  list,
+  swappedPanel
 }: {
   layout: LeftColumnLayout
   titlebarLeftControls: React.ReactNode
   rail: React.ReactNode
   list: React.ReactNode
+  swappedPanel?: React.ReactNode
 }): React.JSX.Element | null {
   const railOn = layout.appRailVisible
   const { shouldMount, isFloating } = layout.leftTitlebarChromeLayout
+  const swapped = layout.panelsSwapped === true
+  const hasSlotContent = swapped ? layout.showRightSidebarControls && Boolean(swappedPanel) : layout.showSidebar
+  const slotOpen = swapped
+    ? layout.showRightSidebarControls && layout.rightSidebarOpen
+    : layout.sidebarOpen
   // The header follows the chrome layout, not the list's slot.
   const header =
-    layout.showSidebar && shouldMount ? (
+    (layout.showSidebar || (swapped && layout.showRightSidebarControls)) && shouldMount ? (
       <div
         key="titlebar-left"
         // The floating header covers the card's hairline (z-15, main.css); restore the seam and size to its own controls.
@@ -55,30 +66,30 @@ export function AppShellLeftColumn({
         }
         style={
           railOn
-            ? layout.sidebarOpen
+            ? !swapped && layout.sidebarOpen
               ? layout.leftSidebarStyle
               : undefined
             : {
                 // Why: custom sidebar appearances are scoped to the sidebar root; mirror those vars onto the header in the same left-column panel.
-                ...(layout.sidebarOpen ? layout.leftSidebarStyle : undefined),
+                ...(!swapped && layout.sidebarOpen ? layout.leftSidebarStyle : undefined),
                 // Why: size from the wrapper's live width so the header tracks in-flight drag resizes (persisted to Zustand only on mouseup).
-                width: layout.sidebarOpen ? '100%' : undefined
+                width: slotOpen ? '100%' : undefined
               }
         }
       >
         {titlebarLeftControls}
       </div>
     ) : null
-  return railOn || layout.showSidebar ? (
+  return railOn || hasSlotContent ? (
     // Remove the collapsed header from flex layout so panes reclaim the left edge.
     <div
       // Rail pages' ⌘F treats focus left here (rail, list, left titlebar) as page focus.
       data-app-left-column=""
-      data-sidebar-tinted={layout.sidebarOpen && layout.leftSidebarStyle ? '' : undefined}
+      data-sidebar-tinted={!swapped && layout.sidebarOpen && layout.leftSidebarStyle ? '' : undefined}
       className={
         railOn
           ? 'relative flex min-h-0 shrink-0 flex-row'
-          : `flex min-h-0 flex-col shrink-0${layout.sidebarOpen ? '' : ' relative w-0 overflow-visible'}`
+          : `flex min-h-0 flex-col shrink-0${slotOpen ? '' : ' relative w-0 overflow-visible'}`
       }
     >
       {header}
@@ -90,7 +101,25 @@ export function AppShellLeftColumn({
           {rail}
         </div>
       ) : null}
-      {layout.showSidebar ? (
+      {swapped ? (
+        hasSlotContent ? (
+          <div
+            key="swapped-right-sidebar"
+            data-swapped-left-panel="right-sidebar"
+            className={
+              railOn
+                ? `flex min-h-0 shrink-0${
+                    slotOpen
+                      ? `${shouldMount ? ' mt-(--app-header-height)' : ''} border-r border-sidebar-border`
+                      : ' w-0 overflow-hidden'
+                  }`
+                : `flex min-h-0 flex-1 *:grow${slotOpen ? ' border-r border-sidebar-border' : ' w-0 overflow-hidden'}`
+            }
+          >
+            {swappedPanel}
+          </div>
+        ) : null
+      ) : layout.showSidebar ? (
         // Keep a shrinkable flex viewport below the fixed header so the sidebar can scroll.
         <div
           key="worktree-list"

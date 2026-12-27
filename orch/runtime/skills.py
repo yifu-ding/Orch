@@ -28,6 +28,7 @@ import yaml
 
 SCOPE_PROJECT = "project"
 SCOPE_GLOBAL = "global"
+SCOPE_BUILTIN = "builtin"
 MANAGED_SCOPES = (SCOPE_PROJECT, SCOPE_GLOBAL)
 
 SOURCE_ORCH_PROJECT = "orch_project"
@@ -133,7 +134,7 @@ class SkillEntry:
             "path": self.path,
             "skill_file": self.skill_file,
             "canonical_file": self.canonical_file,
-            "scope": self.scope,
+            "scope": normalize_skill_scope(self.scope, self.source_tag),
             "source_tag": self.source_tag,
             "source_category": classify_skill_source(self),
             "source_label": self.source_label,
@@ -177,11 +178,22 @@ class ResolvedSkill:
             "source_tag": self.source_tag,
             "source_category": classify_skill_source(self),
             "source_label": self.source_label,
-            "scope": self.scope,
+            "scope": normalize_skill_scope(self.scope, self.source_tag),
             "target_harness": self.target_harness,
             "mode": self.mode,
             "error": self.error,
         }
+
+
+def normalize_skill_scope(scope: str, source_tag: str = "") -> str:
+    """Normalize any raw skill scope/source_tag to 'global', 'project', or 'builtin'."""
+    s = (scope or "").strip().lower()
+    t = (source_tag or "").strip().lower()
+    if t == SOURCE_ORCH_BUILTIN or t.endswith("_builtin") or s in (SCOPE_BUILTIN, "native_builtin", "orch_builtin"):
+        return SCOPE_BUILTIN
+    if s in (SCOPE_PROJECT, "native_project") or t.endswith("_project"):
+        return SCOPE_PROJECT
+    return SCOPE_GLOBAL
 
 
 def classify_skill_source(entry: SkillEntry) -> str:
@@ -679,7 +691,7 @@ def discover_skills(
                 path=str(skill_dir),
                 skill_file=str(md_path),
                 canonical_file=canonical,
-                scope=spec.scope,
+                scope=normalize_skill_scope(spec.scope, spec.source_tag),
                 source_tag=spec.source_tag,
                 source_label=spec.source_label,
                 harness=spec.harness,
@@ -1290,9 +1302,9 @@ def _candidate_rank_for_harness(entry: SkillEntry, target_harness: str) -> Tuple
     elif entry.source_tag == SOURCE_ORCH_GLOBAL:
         tier = 1
     elif target_harness and (entry.harness == target_harness or target_harness in entry.native_harnesses):
-        tier = 2 if entry.scope == "native_project" else 3
+        tier = 2 if entry.scope in (SCOPE_PROJECT, "native_project") else 3
     elif entry.harness == "shared":
-        tier = 4 if entry.scope == "native_project" else 5
+        tier = 4 if entry.scope in (SCOPE_PROJECT, "native_project") else 5
     else:
         tier = 6
     return (tier, entry.precedence, entry.skill_file)

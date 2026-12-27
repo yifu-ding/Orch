@@ -25,7 +25,9 @@ import json
 import mimetypes
 import os
 import re
+import shlex
 import socket
+import stat
 import subprocess
 import tempfile
 import threading
@@ -34,7 +36,7 @@ from collections import deque
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 
 from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
@@ -42,7 +44,7 @@ from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
 from .. import boards as B
 from ..boards import digest as text_digest
 from ..recorder import read_json
-from . import accounts as rt_accounts, hub as rt_hub, model_picker, skills as rt_skills
+from . import accounts as rt_accounts, hub as rt_hub, model_picker, skills as rt_skills, system_status as rt_sys
 from .contracts import (
     CONTRACT_VERSION,
     ORCH,
@@ -787,7 +789,13 @@ class Board:
         return None
 
     # -- v2 models
-    def models_catalog(self, agent_id: str = "", *, include_discovered: bool = True) -> Dict[str, Any]:
+    def models_catalog(
+        self,
+        agent_id: str = "",
+        *,
+        include_discovered: bool = True,
+        include_internal: bool = False,
+    ) -> Dict[str, Any]:
         st = self.dashboard_state()
         settings = self._settings_dict()
         listed: Dict[str, List[ModelInfo]] = {}
@@ -802,13 +810,31 @@ class Board:
             if info.backend:
                 listed.setdefault(info.backend, []).append(info)
 
+        agents_map = st.get("agents") or {}
+        target_agent = agents_map.get(agent_id) if agent_id else None
+        active_ids: Set[str] = set()
+        if isinstance(target_agent, dict):
+            ch = target_agent.get("choice") or {}
+            for key in ("model_id", "model"):
+                v = str(ch.get(key) or "").strip()
+                if v:
+                    active_ids.add(v)
+
         if include_discovered:
             picker_models = model_picker.build_unified_picker_catalog(
-                settings, listed, home_dir=self.home_dir
+                settings,
+                listed,
+                home_dir=self.home_dir,
+                include_internal=include_internal,
+                active_ids=active_ids,
             )
         else:
             picker_models = model_picker.build_picker_catalog(
-                settings, listed, include_discovered=False
+                settings,
+                listed,
+                include_discovered=False,
+                include_internal=include_internal,
+                active_ids=active_ids,
             )
         known_ids = {m.id for m in picker_models}
         # Fallback for runtimes/tests that populate snap.catalog without settings.yaml.
@@ -818,10 +844,18 @@ class Board:
             mid = str(entry.get("id") or "").strip()
             if not mid or mid in known_ids:
                 continue
-            known_ids.add(mid)
             backend = str(entry.get("backend") or "claude").strip().lower()
+            if backend in model_picker.INTERNAL_BACKENDS and not include_internal and mid not in active_ids:
+                continue
+            known_ids.add(mid)
             h_meta = model_picker.HARNESS_METADATA.get(backend, {"label": backend.title(), "aliases": ()})
             m_name = str(entry.get("model") or mid)
+            effs = tuple(entry.get("efforts") or ())
+            def_eff = str(entry.get("default_effort") or "")
+            if not effs and backend in model_picker._CLI_DEFAULT_EFFORT_BACKENDS:
+                effs = model_picker._CLI_DEFAULT_EFFORTS
+                if not def_eff:
+                    def_eff = "high"
             picker_models.append(
                 model_picker.PickerModel(
                     id=mid,
@@ -831,8 +865,8 @@ class Board:
                     model=m_name,
                     label=str(entry.get("label") or m_name),
                     aliases=tuple(h_meta.get("aliases", ())),
-                    efforts=tuple(entry.get("efforts") or ()),
-                    default_effort=str(entry.get("default_effort") or ""),
+                    efforts=effs,
+                    default_effort=def_eff,
                     tier=model_picker.infer_model_tier(mid, m_name),
                     available=True,
                 )
@@ -945,19 +979,223 @@ class Board:
         from .. import __version__, update as orch_update
 
         run_status = ""
+        auto_update = False
         try:
             dash = self.dashboard_state()
             run_info = dash.get("run") if isinstance(dash, dict) else None
             if isinstance(run_info, dict):
                 run_status = str(run_info.get("status") or ("paused" if run_info.get("paused") else ""))
+            st_settings = dash.get("settings") if isinstance(dash, dict) else None
+            if isinstance(st_settings, dict):
+                auto_update = bool(st_settings.get("auto_update", False))
         except Exception:
             run_status = ""
         result = dict(orch_update.check(run_status))
         result.setdefault("version", __version__)
+        result["auto_update"] = auto_update
         status_info = orch_update.read_status(self.run_dir)
         if status_info:
             result["status"] = status_info
         return result
+
+    def update_check_post(self, body: Any) -> Tuple[int, Dict[str, Any]]:
+        """Handle `POST /api/update-check`: `set_auto_update` or `pull_and_restart`."""
+        from .. import update as orch_update
+
+        if not isinstance(body, dict):
+            return 400, {"ok": False, "error": "Invalid update-check request"}
+        action = str(body.get("action") or "").strip().lower()
+        if action == "set_auto_update":
+            enabled = bool(body.get("enabled"))
+            cmd_payload = {
+                "type": "ConfigureRun",
+                "agent": "",
+                "id": f"upd-{int(time.time() * 1000)}",
+                "at": time.time(),
+                "auto_update": enabled,
+            }
+            status, reply = self.command(cmd_payload)
+            if status != 200 or (isinstance(reply, dict) and reply.get("ok") is False):
+                return status, reply if isinstance(reply, dict) else {"ok": False, "error": "Failed to update auto_update"}
+            self.invalidate_state()
+            payload = self.update_check()
+            payload["auto_update"] = enabled
+            return 200, payload
+        if action == "pull_and_restart":
+            try:
+                orch_update.request(self.run_dir)
+            except OSError as exc:
+                return 500, {"ok": False, "error": f"Could not write update request: {exc}"}
+            try:
+                self.command({"type": "UpdateOrch", "agent": "", "id": f"upd-{int(time.time() * 1000)}", "at": time.time()})
+            except Exception:
+                pass
+            payload = self.update_check()
+            payload["requested"] = True
+            return 200, payload
+        return 400, {"ok": False, "error": f"Unknown update-check action: {action!r}"}
+
+    def _live_snapshot(self) -> Optional[Snapshot]:
+        """Return the freshest runtime Snapshot across in-process Engine (`runtime.store`) and RunView (`runtime`)."""
+        for candidate in (
+            getattr(self.runtime, "store", None),
+            self.runtime,
+            getattr(self, "view", None),
+        ):
+            snap_fn = getattr(candidate, "snapshot", None)
+            if callable(snap_fn):
+                try:
+                    snap = snap_fn()
+                except Exception:
+                    continue
+                if snap is not None:
+                    return snap
+        return None
+
+    def agent_terminal(self, agent_id: str) -> Tuple[int, Dict[str, Any]]:
+        """Build a safe interactive CLI attach/resume command for `GET /api/agent-terminal?agent=<id>`."""
+        aid = (agent_id or "").strip()
+        if not aid or not _NAME.fullmatch(aid):
+            return 400, {"ok": False, "error": "Invalid agent id"}
+
+        dash = self.dashboard_state()
+        agents_map = dash.get("agents") if isinstance(dash, dict) else {}
+        a_dict = agents_map.get(aid) if isinstance(agents_map, dict) else None
+
+        snap = self._live_snapshot()
+        a_obj = snap.agents.get(aid) if (snap is not None and isinstance(snap.agents, Mapping)) else None
+
+        if a_dict is None and a_obj is None:
+            return 404, {"ok": False, "error": f"Unknown agent: {aid}"}
+
+        ws = self._workspace_dir()
+        cwd_str = ""
+        display = aid
+        backend = ""
+        provider = ""
+        model = ""
+        effort = ""
+        options: Dict[str, Any] = {}
+        sid = ""
+
+        if a_obj is not None:
+            raw_disp = str((a_dict or {}).get("display") or a_obj.display or aid).strip()
+            display = raw_disp
+            cwd_str = str(a_obj.cwd or "")
+            ch = a_obj.choice
+            backend = str(getattr(ch, "backend", "") or "").strip().lower()
+            provider = str(getattr(ch, "provider", "") or "").strip()
+            model = str(getattr(ch, "model", "") or "").strip()
+            effort = str(getattr(ch, "effort", "") or "").strip()
+            options = dict(getattr(ch, "options", None) or {})
+            if a_obj.session and a_obj.session.session_id:
+                sid = str(a_obj.session.session_id).strip()
+        elif isinstance(a_dict, dict):
+            display = str(a_dict.get("display") or aid).strip()
+            cwd_str = str(a_dict.get("cwd") or "")
+            ch_d = a_dict.get("choice") if isinstance(a_dict.get("choice"), dict) else {}
+            backend = str(ch_d.get("backend") or "").strip().lower()
+            provider = str(ch_d.get("provider") or "").strip()
+            model = str(ch_d.get("model") or "").strip()
+            effort = str(ch_d.get("effort") or "").strip()
+            sess_d = a_dict.get("session") if isinstance(a_dict.get("session"), dict) else {}
+            sid = str(sess_d.get("session_id") or "").strip()
+            if not sid and isinstance(a_dict.get("sessions"), dict):
+                skey = str(a_dict.get("session_key") or "")
+                sref = a_dict["sessions"].get(skey)
+                if isinstance(sref, dict):
+                    sid = str(sref.get("session_id") or "").strip()
+
+        display = re.sub(r"(?i)^the\s+", "", display or aid).strip() or aid
+        if display.lower() in {"manager", "advisor", "monitor", "fixer", "auditor"}:
+            display = display.capitalize()
+
+        if not cwd_str:
+            cwd_str = str(ws) if ws is not None else str(self.run_dir)
+        if not backend:
+            backend = "claude"
+
+        parts: List[str] = []
+        if backend == "claude":
+            parts = ["claude"]
+            if sid:
+                parts += ["--resume", sid]
+            elif model:
+                parts += ["--model", model]
+        elif backend == "codex":
+            parts = ["codex"]
+            if sid:
+                parts += ["resume", sid]
+            elif model:
+                parts += ["-m", model]
+        elif backend == "agy":
+            parts = ["agy"]
+            if sid:
+                parts += ["--conversation", sid]
+            resolved_model = model
+            eff_low = effort.lower()
+            agy_efforts = ("low", "medium", "high", "xhigh", "max")
+            if resolved_model:
+                base, _, suffix = resolved_model.rpartition("-")
+                if suffix.lower() in agy_efforts:
+                    if eff_low in agy_efforts:
+                        resolved_model = f"{base}-{eff_low}"
+                    parts += ["--model", resolved_model]
+                else:
+                    parts += ["--model", resolved_model]
+                    if eff_low in agy_efforts:
+                        parts += ["--effort", eff_low]
+        elif backend == "qwen":
+            parts = ["qwen"]
+            if sid:
+                parts += ["--resume", sid]
+            if model:
+                parts += ["--model", model]
+            auth_type = str(options.get("auth_type") or "").strip()
+            if not auth_type:
+                mid = str(getattr(a_obj.choice, "model_id", "") if a_obj is not None else "")
+                raw_models = (self._settings_dict() or {}).get("models")
+                if isinstance(raw_models, Mapping) and mid in raw_models and isinstance(raw_models[mid], Mapping):
+                    bopts = raw_models[mid].get("backend_options")
+                    if isinstance(bopts, Mapping):
+                        auth_type = str(bopts.get("auth_type") or "").strip()
+            if not auth_type and model:
+                routes = rt_accounts.discover_qwen_provider_routes(home_dir=self.home_dir)
+                for hint in routes.values():
+                    if hint.get("model") == model and (not provider or hint.get("provider", "").lower() == provider.lower()):
+                        auth_type = str(hint.get("auth_type") or "").strip()
+                        break
+            if auth_type:
+                parts += ["--auth-type", auth_type]
+        elif backend == "opencode":
+            parts = ["opencode"]
+            if sid:
+                parts += ["-s", sid]
+            elif model:
+                full_m = f"{provider}/{model}" if (provider and "/" not in model) else model
+                parts += ["-m", full_m]
+        elif backend == "qoder":
+            parts = ["qodercli"]
+            if sid:
+                parts += ["--resume", sid]
+            if model:
+                parts += ["--model", model]
+        else:
+            parts = [backend]
+            if sid:
+                parts += ["--resume", sid]
+
+        cmd_str = " ".join(shlex.quote(p) for p in parts)
+        return 200, {
+            "ok": True,
+            "agent": aid,
+            "display": display,
+            "backend": backend,
+            "cwd": cwd_str,
+            "session_id": sid,
+            "has_session": bool(sid),
+            "command": cmd_str,
+        }
 
     def save_skill(self, body: Any) -> Tuple[int, Dict[str, Any]]:
         if not isinstance(body, dict):
@@ -1026,6 +1264,21 @@ class Board:
         self.invalidate_state()
         return 200, {"ok": True, **result}
 
+    def _sync_task_board_fallback(self, snap: Any) -> Path:
+        tb_path = Path(snap.task_board.path) if snap.task_board.path else (self.run_dir / "task-board.md")
+        existing = tb_path.read_text(encoding="utf-8") if tb_path.is_file() else ""
+        rendered = B.sync_work_board_markdown(existing, snap.work_board)
+        tb_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=tb_path.parent, delete=False)
+        try:
+            with tmp:
+                tmp.write(rendered)
+            os.replace(tmp.name, tb_path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+        snap.task_board = replace(snap.task_board, path=str(tb_path), digest=B.digest(rendered), chars=len(rendered))
+        return tb_path
+
     # -- v2 assignments
     def handle_assignments(self, body: Any) -> Tuple[int, Dict[str, Any]]:
         if not isinstance(body, dict):
@@ -1051,13 +1304,15 @@ class Board:
             try:
                 with self._runtime_lock():
                     if store is not None:
-                        item = store.upsert_assignment(assignment_id, **patch)
+                        item = store.upsert_assignment(assignment_id, mark_ui_dirty=True, **patch)
                         wb = store.snapshot().work_board
                     else:
                         snap = self.runtime.snap
                         old_wb = snap.work_board
                         new_wb = B.upsert_assignment(old_wb, assignment_id, now=time.time(), **patch)
                         snap.work_board = new_wb
+                        snap.board_ui_dirty = True
+                        self._sync_task_board_fallback(snap)
                         key = assignment_id or next(k for k in new_wb.items if k not in old_wb.items)
                         item, wb = new_wb.items[key], new_wb
             except ValueError as exc:
@@ -1077,13 +1332,15 @@ class Board:
             try:
                 with self._runtime_lock():
                     if store is not None:
-                        wb = store.move_stage(source, target, mode, base)
+                        wb = store.move_stage(source, target, mode, base, mark_ui_dirty=True)
                     else:
                         snap = self.runtime.snap
                         edges = B.flow_dependencies(snap.work_board.items.values())
                         ids, after = B.move_stage(list(snap.work_board.items), edges, source, target, mode)
                         wb = B.update_flow(snap.work_board, ids, after, base)
                         snap.work_board = wb
+                        snap.board_ui_dirty = True
+                        self._sync_task_board_fallback(snap)
             except ValueError as exc:
                 msg = str(exc)
                 code = 409 if "flow_revision" in msg.lower() or "stale" in msg.lower() else 400
@@ -1091,7 +1348,45 @@ class Board:
             self.invalidate_state()
             return 200, {"ok": True, "work_board": to_dict(wb)}
 
+        if action == "notify_manager":
+            note = str(body.get("note") or "")
+            with self._runtime_lock():
+                if store is not None:
+                    notified, tb_path = store.notify_manager_work_board(note=note)
+                    path_str = str(tb_path) if tb_path else str(self.run_dir / "task-board.md")
+                else:
+                    snap = self.runtime.snap
+                    tb_path = self._sync_task_board_fallback(snap)
+                    snap.board_ui_dirty = False
+                    mgr = snap.manager
+                    notified = mgr is not None
+                    path_str = str(tb_path)
+                    if mgr is not None:
+                        msg_body = f"The Assignment Board was updated. Review the current cards and dependencies in `{path_str}`."
+                        if note.strip():
+                            msg_body += f"\n\nNote: {note.strip()}"
+                        seq = max((m.seq for m in snap.messages.values()), default=0) + 1
+                        mid = f"board-notify-{seq}"
+                        snap.messages[mid] = Message(mid, ORCH, mgr.id, msg_body, seq=seq, urgent=True)
+            self.invalidate_state()
+            return 200, {"ok": True, "notified": bool(notified), "path": path_str}
+
         return 400, {"ok": False, "error": f"Unknown assignment action: {action!r}"}
+
+    def _write_rubric_md_fallback(self, assignment_id: str, nodes: Dict[str, Any], heading: str, reason: str = "") -> Path:
+        directory = self.run_dir / "rubrics"
+        directory.mkdir(parents=True, exist_ok=True)
+        md_path = directory / f"{assignment_id}.md"
+        md_body = B.format_rubric_markdown(nodes)
+        reason_block = f"\n\nReason: {reason.strip()}" if reason.strip() else ""
+        tmp = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False)
+        try:
+            with tmp:
+                tmp.write(f"{heading}{reason_block}\n\n{md_body}\n")
+            os.replace(tmp.name, md_path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+        return md_path
 
     # -- v2 rubrics
     def handle_rubrics(self, body: Any) -> Tuple[int, Dict[str, Any]]:
@@ -1102,6 +1397,146 @@ class Board:
         if not assignment_id:
             return 400, {"ok": False, "error": "assignment_id is required"}
         store = self._store()
+
+        if action == "save_draft" or (action == "edit" and body.get("draft_only")):
+            reason = str(body.get("reason") or "")
+            base_version = body.get("base_version")
+            if base_version is not None and type(base_version) is not int:
+                return 400, {"ok": False, "error": "base_version must be an integer"}
+            markdown = body.get("markdown")
+            nodes = body.get("nodes")
+            if markdown is None and nodes is None:
+                return 400, {"ok": False, "error": "Provide markdown or nodes for rubric draft"}
+            try:
+                with self._runtime_lock():
+                    if store is not None:
+                        snap = store.snapshot()
+                        card = snap.work_board.items.get(assignment_id)
+                        if not card:
+                            raise ValueError("Choose an existing assignment_id")
+                        rid = card.rubric_id or f"rubric-{assignment_id}"
+                        existing = snap.rubrics.get(rid)
+                        prev_nodes = (
+                            existing.draft.nodes if (existing and existing.draft is not None)
+                            else (existing.versions[-1].nodes if (existing and existing.versions) else {})
+                        )
+                        md = markdown if isinstance(markdown, str) else _rubric_nodes_to_markdown(nodes, set(prev_nodes))
+                        draft, md_path = store.save_rubric_draft(
+                            assignment_id, md, reason, base_version=base_version
+                        )
+                    else:
+                        from .contracts import MindMapRubric, RubricDraft
+                        snap = self.runtime.snap
+                        card = snap.work_board.items.get(assignment_id)
+                        if not card:
+                            raise ValueError("Choose an existing assignment_id")
+                        rid = card.rubric_id or f"rubric-{assignment_id}"
+                        existing = snap.rubrics.get(rid) or MindMapRubric(rid, assignment_id)
+                        if base_version is not None and base_version != len(existing.versions):
+                            raise ValueError("Rubric changed. Reload the latest version")
+                        prev_nodes = (
+                            existing.draft.nodes if existing.draft is not None
+                            else (existing.versions[-1].nodes if existing.versions else {})
+                        )
+                        md = markdown if isinstance(markdown, str) else _rubric_nodes_to_markdown(nodes, set(prev_nodes))
+                        parsed = B.parse_rubric(md, prev_nodes, used_ids=(k for v in existing.versions for k in v.nodes))
+                        md_path = self._write_rubric_md_fallback(assignment_id, parsed, f"# Rubric: {assignment_id} (draft)", reason)
+                        draft = RubricDraft(
+                            nodes=parsed,
+                            base_version=base_version if base_version is not None else len(existing.versions),
+                            reason=reason,
+                            updated_at=time.time(),
+                            markdown_path=str(md_path),
+                        )
+                        snap.rubrics[rid] = replace(existing, draft=draft, updated=draft.updated_at)
+                        snap.work_board.items[assignment_id] = replace(card, rubric_id=rid)
+            except ValueError as exc:
+                msg = str(exc)
+                code = 409 if "changed" in msg.lower() or "reload" in msg.lower() else 400
+                return code, {"ok": False, "error": msg}
+            self.invalidate_state()
+            return 200, {"ok": True, "draft": to_dict(draft), "markdown_path": str(md_path or "")}
+
+        if action == "notify_manager":
+            reason = str(body.get("reason") or body.get("note") or "")
+            base_version = body.get("base_version")
+            if base_version is not None and type(base_version) is not int:
+                return 400, {"ok": False, "error": "base_version must be an integer"}
+            markdown = body.get("markdown")
+            nodes = body.get("nodes")
+            try:
+                with self._runtime_lock():
+                    if store is not None:
+                        snap = store.snapshot()
+                        card = snap.work_board.items.get(assignment_id)
+                        if not card:
+                            raise ValueError("Choose an existing assignment_id")
+                        rid = card.rubric_id or f"rubric-{assignment_id}"
+                        existing = snap.rubrics.get(rid)
+                        md: Optional[str] = None
+                        if isinstance(markdown, str):
+                            md = markdown
+                        elif nodes is not None:
+                            prev_nodes = (
+                                existing.draft.nodes if (existing and existing.draft is not None)
+                                else (existing.versions[-1].nodes if (existing and existing.versions) else {})
+                            )
+                            md = _rubric_nodes_to_markdown(nodes, set(prev_nodes))
+                        notified, md_path = store.notify_manager_rubric(
+                            assignment_id, markdown=md, reason=reason, base_version=base_version
+                        )
+                    else:
+                        from .contracts import MindMapRubric, RubricDraft
+                        snap = self.runtime.snap
+                        card = snap.work_board.items.get(assignment_id)
+                        if not card:
+                            raise ValueError("Choose an existing assignment_id")
+                        rid = card.rubric_id or f"rubric-{assignment_id}"
+                        existing = snap.rubrics.get(rid) or MindMapRubric(rid, assignment_id)
+                        if isinstance(markdown, str) or nodes is not None:
+                            prev_nodes = (
+                                existing.draft.nodes if existing.draft is not None
+                                else (existing.versions[-1].nodes if existing.versions else {})
+                            )
+                            md = markdown if isinstance(markdown, str) else _rubric_nodes_to_markdown(nodes, set(prev_nodes))
+                            parsed = B.parse_rubric(md, prev_nodes, used_ids=(k for v in existing.versions for k in v.nodes))
+                            md_path = self._write_rubric_md_fallback(assignment_id, parsed, f"# Rubric: {assignment_id} (draft)", reason)
+                            draft = RubricDraft(
+                                nodes=parsed,
+                                base_version=base_version if base_version is not None else len(existing.versions),
+                                reason=reason,
+                                updated_at=time.time(),
+                                markdown_path=str(md_path),
+                            )
+                            existing = replace(existing, draft=draft, updated=draft.updated_at)
+                            snap.rubrics[rid] = existing
+                            snap.work_board.items[assignment_id] = replace(card, rubric_id=rid)
+                        else:
+                            cur_nodes = (
+                                existing.draft.nodes if existing.draft is not None
+                                else (existing.versions[-1].nodes if existing.versions else {})
+                            )
+                            reason = reason or (existing.draft.reason if existing.draft else "")
+                            md_path = self._write_rubric_md_fallback(assignment_id, cur_nodes, f"# Rubric: {assignment_id} (draft)", reason)
+                        mgr = snap.manager
+                        notified = mgr is not None
+                        if mgr is not None:
+                            body_txt = (
+                                f"User updated the rubric draft for {assignment_id}.\n"
+                                f"Rubric Markdown: {md_path}\n"
+                                f"Read the Markdown file and revise using `propose_rubric`."
+                            )
+                            if reason.strip():
+                                body_txt += f"\n\nUser note: {reason.strip()}"
+                            seq = max((m.seq for m in snap.messages.values()), default=0) + 1
+                            mid = f"rubric-notify-{rid}-{seq}"
+                            snap.messages[mid] = Message(mid, ORCH, mgr.id, body_txt, seq=seq, urgent=True)
+            except ValueError as exc:
+                msg = str(exc)
+                code = 409 if "changed" in msg.lower() or "reload" in msg.lower() else 400
+                return code, {"ok": False, "error": msg}
+            self.invalidate_state()
+            return 200, {"ok": True, "notified": bool(notified), "markdown_path": str(md_path or "")}
 
         if action == "edit":
             reason = str(body.get("reason") or "")
@@ -1151,30 +1586,94 @@ class Board:
 
         if action == "approve":
             ver = body.get("version")
-            if type(ver) is not int:
+            if ver is not None and type(ver) is not int:
                 return 400, {"ok": False, "error": "version must be an integer"}
+            reason = str(body.get("reason") or "")
+            use_draft = bool(body.get("use_draft", True))
+            markdown = body.get("markdown")
+            nodes = body.get("nodes")
             try:
                 with self._runtime_lock():
                     if store is not None:
-                        version = store.approve_rubric(assignment_id, ver, actor=USER)
+                        snap = store.snapshot()
+                        card = snap.work_board.items.get(assignment_id)
+                        if not card:
+                            raise ValueError("Choose an existing assignment_id")
+                        rid = card.rubric_id or f"rubric-{assignment_id}"
+                        existing = snap.rubrics.get(rid)
+                        md: Optional[str] = None
+                        if isinstance(markdown, str):
+                            md = markdown
+                        elif nodes is not None:
+                            prev_nodes = (
+                                existing.draft.nodes if (existing and existing.draft is not None)
+                                else (existing.versions[-1].nodes if (existing and existing.versions) else {})
+                            )
+                            md = _rubric_nodes_to_markdown(nodes, set(prev_nodes))
+                        if md is None and (existing is None or existing.draft is None or not use_draft) and type(ver) is not int:
+                            return 400, {"ok": False, "error": "version must be an integer"}
+                        version = store.approve_rubric(
+                            assignment_id, ver, actor=USER, markdown=md, reason=reason, use_draft=use_draft
+                        )
+                        md_path = self.run_dir / "rubrics" / f"{assignment_id}.md"
                     else:
+                        from .contracts import MindMapRubric, RubricVersion
                         snap = self.runtime.snap
                         card = snap.work_board.items.get(assignment_id)
                         if not card:
                             raise ValueError("Choose an existing assignment_id")
                         rid = card.rubric_id or f"rubric-{assignment_id}"
-                        rubric = snap.rubrics.get(rid)
-                        if not rubric:
-                            raise ValueError("Approve only the current pending rubric version")
-                        updated = B.approve_rubric(rubric, ver, time.time())
+                        rubric = snap.rubrics.get(rid) or MindMapRubric(rid, assignment_id)
+                        promote = (
+                            isinstance(markdown, str)
+                            or nodes is not None
+                            or (rubric.draft is not None and (use_draft or not rubric.pending_version or ver != rubric.pending_version))
+                        )
+                        now = time.time()
+                        if promote:
+                            if isinstance(markdown, str) or nodes is not None:
+                                prev_nodes = (
+                                    rubric.draft.nodes if rubric.draft is not None
+                                    else (rubric.versions[-1].nodes if rubric.versions else {})
+                                )
+                                md = markdown if isinstance(markdown, str) else _rubric_nodes_to_markdown(nodes, set(prev_nodes))
+                                parsed = B.parse_rubric(md, prev_nodes, used_ids=(k for v in rubric.versions for k in v.nodes))
+                                eff_reason = reason
+                            else:
+                                assert rubric.draft is not None
+                                parsed = rubric.draft.nodes
+                                eff_reason = reason or rubric.draft.reason
+                            number = len(rubric.versions) + 1
+                            version = RubricVersion(
+                                number, parsed, rubric.active_version, B.rubric_diff(rubric.nodes, parsed),
+                                USER, eff_reason, False, now, USER, now,
+                            )
+                            updated = replace(
+                                rubric,
+                                versions=rubric.versions + [version],
+                                active_version=number,
+                                pending_version=0,
+                                draft=None,
+                                updated=now,
+                            )
+                        else:
+                            if type(ver) is not int:
+                                return 400, {"ok": False, "error": "version must be an integer"}
+                            updated = replace(B.approve_rubric(rubric, ver, now), draft=None)
+                            version = updated.versions[-1]
                         snap.rubrics[rid] = updated
-                        version = updated.versions[-1]
+                        snap.work_board.items[assignment_id] = replace(card, rubric_id=rid)
+                        md_path = self._write_rubric_md_fallback(
+                            assignment_id, version.nodes,
+                            f"# Rubric: {assignment_id} (v{version.rubric_version} — approved by user)",
+                            version.reason,
+                        )
             except ValueError as exc:
                 msg = str(exc)
                 code = 409 if "pending" in msg.lower() else 400
                 return code, {"ok": False, "error": msg}
             self.invalidate_state()
-            return 200, {"ok": True, "version": to_dict(version)}
+            return 200, {"ok": True, "version": to_dict(version), "markdown_path": str(md_path)}
 
         if action == "reject":
             ver = body.get("version")
@@ -1251,6 +1750,8 @@ class Board:
         tb_path = Path(tb_raw) if tb_raw else (self.run_dir / "task-board.md")
         out["task_board"] = ("task-board.md", tb_path)
         out["milestones"] = ("milestones.md", self.run_dir / "milestones.md")
+        if ws is not None:
+            out["goal"] = (".orch/goal.md", ws / ".orch" / "goal.md")
         return out
 
     def _mirror_worktree_parts(self, resolved: Path) -> Optional[Tuple[str, str, Path, Path]]:
@@ -1279,6 +1780,56 @@ class Board:
         if not _is_inside(resolved, worktree_root):
             return None
         return mirror_id, worker_id, worktree_root, Path(*inner_parts)
+
+    def _match_discovered_skill_file(
+        self,
+        raw: str,
+        *,
+        for_write: bool = False,
+    ) -> Tuple[Optional[Path], str, int, str]:
+        """Check if `raw` resolves to an exact regular file from `discover_skills`.
+        Returns `(resolved_path, display_path, error_status, error_msg)`.
+        `(None, '', 0, '')` means `raw` does not match any discovered skill file."""
+        expanded = Path(raw).expanduser()
+        if not expanded.is_absolute():
+            ws = self._workspace_dir()
+            if ws is None:
+                return None, "", 0, ""
+            expanded = ws / expanded
+        try:
+            res = expanded.resolve()
+            st = os.stat(res)
+            if not stat.S_ISREG(st.st_mode):
+                return None, "", 0, ""
+        except OSError:
+            return None, "", 0, ""
+
+        res_str = str(res)
+        ws = self._workspace_dir()
+        matched: Optional[rt_skills.SkillEntry] = None
+        for do_refresh in (False, True):
+            try:
+                entries = rt_skills.discover_skills(workspace=ws, home_dir=self.home_dir, refresh=do_refresh)
+            except Exception:
+                entries = []
+            for entry in entries:
+                try:
+                    sf_res = str(Path(entry.skill_file).resolve())
+                except OSError:
+                    sf_res = entry.skill_file
+                if res_str == sf_res or res_str == entry.canonical_file:
+                    matched = entry
+                    break
+            if matched is not None:
+                break
+
+        if matched is None:
+            return None, "", 0, ""
+        if for_write and not matched.editable:
+            return None, "", 403, "forbidden: skill is read-only"
+        if ws is not None and _is_inside(res, ws):
+            return res, res.relative_to(ws).as_posix(), 0, ""
+        return res, res_str, 0, ""
 
     def _resolve_safe_file(
         self,
@@ -1326,16 +1877,25 @@ class Board:
                         return None, "", None, 403, "forbidden"
                 return target_res, disp, tag, 0, ""
 
-        # 2. Read-only global skills (`~/.orch/skills/**/SKILL.md`) for Models.tsx fallback
+        # 2. Discovered skill files (global, project, builtin): read allowed for all discovered
+        # skills; write allowed ONLY when `entry.editable == True` (refuses 403 for built-ins).
+        sk_res, sk_disp, sk_err, sk_msg = self._match_discovered_skill_file(raw, for_write=for_write)
+        if sk_err:
+            return None, "", None, sk_err, sk_msg
+        if sk_res is not None:
+            return sk_res, sk_disp, None, 0, ""
+
+        # 2a. Read-only global skills (`~/.orch/skills/**/SKILL.md`) fallback
         global_skills_root = (self.home_dir / ".orch" / "skills").resolve()
         if not for_write:
             expanded = Path(raw).expanduser()
             if expanded.is_absolute():
                 try:
                     res = expanded.resolve()
+                    is_reg = stat.S_ISREG(os.stat(res).st_mode)
                 except OSError:
-                    res = None
-                if res is not None and _is_inside(res, global_skills_root):
+                    res, is_reg = None, False
+                if res is not None and is_reg and _is_inside(res, global_skills_root):
                     rel_parts = res.relative_to(global_skills_root).parts
                     if not _is_secret_path(rel_parts) and res.name == rt_skills.SKILL_FILENAME:
                         return res, str(res), None, 0, ""
@@ -1498,6 +2058,15 @@ class Board:
                     "path": disp,
                     "kind": "text",
                     "content": "[]\n",
+                    "sha256": "",
+                    "size": 0,
+                    "mtime": 0.0,
+                }
+            if disp == ".orch/goal.md":
+                return 200, {
+                    "path": disp,
+                    "kind": "text",
+                    "content": "",
                     "sha256": "",
                     "size": 0,
                     "mtime": 0.0,
@@ -1739,6 +2308,21 @@ class Board:
                         store.sync_boards()
                 except Exception:
                     pass
+        elif special == "goal" or _disp == ".orch/goal.md":
+            store = self._store()
+            if store is not None:
+                try:
+                    with self._runtime_lock():
+                        snap = store.snapshot()
+                        store.configure(run=replace(snap.run, goal=content.strip()))
+                except Exception:
+                    pass
+            elif hasattr(self.runtime, "snap") and hasattr(self.runtime.snap, "run"):
+                try:
+                    self.runtime.snap.run = replace(self.runtime.snap.run, goal=content.strip())
+                except Exception:
+                    pass
+            self.invalidate_state()
         self.record_fs_change([_disp])
         if hub_write:
             return 200, {"ok": True, "path": raw_path, "sha256": new_sha, "mtime": mtime}
@@ -1838,12 +2422,60 @@ class Board:
             return rt_hub.git_diff(ws, one("path"), staged=staged, base=one("base"))
         return 400, {"ok": False, "error": f"Unknown git action: {action!r}"}
 
-    def hub_accounts_get(self) -> Dict[str, Any]:
+    def hub_accounts_get(self, q: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+        refresh = False
+        provider = ""
+        if isinstance(q, Mapping):
+            raw_ref = q.get("refresh")
+            if isinstance(raw_ref, (list, tuple)):
+                raw_ref = raw_ref[0] if raw_ref else ""
+            refresh = str(raw_ref or "").strip().lower() in ("1", "true", "yes")
+            raw_prov = q.get("provider")
+            if isinstance(raw_prov, (list, tuple)):
+                raw_prov = raw_prov[0] if raw_prov else ""
+            provider = str(raw_prov or "").strip().lower()
         return rt_accounts.get_accounts_payload(
             self._workspace_dir(),
             settings=self._settings_dict(),
             home_dir=self.home_dir,
+            refresh=refresh,
+            provider=provider,
         )
+
+    def hub_cli_updates_get(self, q: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+        agents: Optional[List[str]] = None
+        refresh = False
+        if isinstance(q, Mapping):
+            raw_agents = q.get("agents")
+            if isinstance(raw_agents, (list, tuple)):
+                raw_agents = ",".join(str(x) for x in raw_agents)
+            if isinstance(raw_agents, str) and raw_agents.strip():
+                agents = [a.strip() for a in raw_agents.split(",") if a.strip()]
+            raw_ref = q.get("refresh")
+            if isinstance(raw_ref, (list, tuple)):
+                raw_ref = raw_ref[0] if raw_ref else ""
+            refresh = str(raw_ref or "").strip().lower() in ("1", "true", "yes")
+        return rt_sys.check_cli_updates(agents=agents, refresh=refresh)
+
+    def hub_cli_updates_post(self, body: Any) -> Tuple[int, Dict[str, Any]]:
+        if not isinstance(body, dict):
+            return 400, {"ok": False, "error": "Invalid cli-updates request"}
+        action = str(body.get("action") or "").strip().lower()
+        if action == "check":
+            raw_agents = body.get("agents")
+            agents = [str(x).strip() for x in raw_agents if str(x).strip()] if isinstance(raw_agents, list) else None
+            return 200, rt_sys.check_cli_updates(agents=agents, refresh=bool(body.get("refresh")))
+        if action == "run":
+            agent = str(body.get("agent") or "").strip()
+            if not agent:
+                return 400, {"ok": False, "output": "agent is required"}
+            return 200, rt_sys.run_cli_update(agent)
+        if action == "install":
+            agent = str(body.get("agent") or "").strip()
+            if not agent:
+                return 400, {"ok": False, "output": "agent is required"}
+            return 200, rt_sys.install_cli_harness(agent)
+        return 400, {"ok": False, "error": f"Unknown cli-updates action: {action!r}"}
 
     def hub_accounts_post(self, body: Any) -> Tuple[int, Dict[str, Any]]:
         if not isinstance(body, dict):
@@ -1851,20 +2483,25 @@ class Board:
         action = str(body.get("action") or "").strip().lower()
         ws = self._workspace_dir()
         if action == "switch_cli_account":
-            return rt_accounts.switch_cli_account(
+            status, payload = rt_accounts.switch_cli_account(
                 str(body.get("backend") or ""),
                 str(body.get("account_id") or ""),
                 home_dir=self.home_dir,
             )
+            if status == 200:
+                rt_accounts.clear_discovery_caches()
+            return status, payload
         if action == "upsert_channel":
             status, payload = rt_accounts.upsert_channel(ws, body)
             if status == 200:
+                rt_accounts.clear_discovery_caches()
                 self._sync_runtime_settings_from_disk()
                 self.invalidate_state()
             return status, payload
         if action == "delete_channel":
             status, payload = rt_accounts.delete_channel(ws, str(body.get("id") or ""))
             if status == 200:
+                rt_accounts.clear_discovery_caches()
                 self._sync_runtime_settings_from_disk()
                 self.invalidate_state()
             return status, payload
@@ -2493,7 +3130,7 @@ class Board:
         return 200, {"messages": rows, "more": more, "status": a.failed_why or str(a.status)}
 
     def messages(self, q: Dict[str, List[str]]) -> Dict[str, Any]:
-        """Paged messages without rendered inputs. The timeline also needs count and turn metadata."""
+        """Paged messages with full input + turn output lookup, multi-agent filter, and timeline metadata."""
         def one(k: str, default: str = "") -> str:
             return (q.get(k) or [default])[0]
         try:
@@ -2501,7 +3138,44 @@ class Board:
             limit = max(1, min(int(one("limit") or MESSAGE_PAGE), 500))
         except ValueError:
             before, limit = 0, MESSAGE_PAGE
-        search, agent = one("q"), one("agent")
+        search = one("q")
+
+        # Multi-agent filter: accept `?agents=a,b` and/or comma-separated `?agent=a,b`.
+        raw_agent_tokens: List[str] = []
+        for raw_list in (q.get("agents") or []) + (q.get("agent") or []):
+            for tok in str(raw_list).split(","):
+                t = tok.strip()
+                if t and t not in raw_agent_tokens:
+                    raw_agent_tokens.append(t)
+        agent_set: Set[str] = set(raw_agent_tokens)
+        single_agent = raw_agent_tokens[0] if len(raw_agent_tokens) == 1 else ""
+
+        # Single-message full lookup by `?seq=<int>` (with optional `&full=1`).
+        seq_raw = one("seq").strip()
+        if seq_raw:
+            try:
+                target_seq = int(seq_raw)
+            except ValueError:
+                return {"messages": [], "message": None, "more": False}
+            found: Optional[Message] = None
+            cursor = target_seq + 1
+            while found is None:
+                batch, more = self.runtime.messages(before=cursor, limit=200, q="", agent="")
+                if not batch:
+                    break
+                for m in batch:
+                    if m.seq == target_seq:
+                        found = m
+                        break
+                next_cursor = min(m.seq for m in batch)
+                if found is not None or not more or next_cursor <= 0 or next_cursor >= cursor or next_cursor < target_seq:
+                    break
+                cursor = next_cursor
+            if found is None:
+                return {"messages": [], "message": None, "more": False}
+            row = self._message_row(found)
+            return {"messages": [row], "message": row, "more": False}
+
         talk = one("talk")
         if talk:
             agents = self.dashboard_state().get("agents", {})
@@ -2519,8 +3193,28 @@ class Board:
                                    key=lambda m: -m.seq))
                 cursor = min(m.seq for m in batch)
             return {"messages": [self._message_row(m) for m in reversed(rows[:limit])], "more": len(rows) > limit}
+
         if one("timeline") != "1":
-            rows, more = self.runtime.messages(before=before, limit=limit, q=search, agent=agent)
+            if len(agent_set) > 1:
+                matched: List[Message] = []
+                cursor = before
+                more = True
+                while more and len(matched) <= limit:
+                    batch, more = self.runtime.messages(before=cursor, limit=500, q=search, agent="")
+                    if not batch:
+                        break
+                    for m in reversed(batch):
+                        if m.sender in agent_set or m.recipient in agent_set:
+                            matched.append(m)
+                            if len(matched) > limit:
+                                break
+                    next_cursor = min(m.seq for m in batch)
+                    if next_cursor <= 0 or (cursor and next_cursor >= cursor):
+                        break
+                    cursor = next_cursor
+                page = list(reversed(matched[:limit]))
+                return {"messages": [self._message_row(m) for m in page], "more": len(matched) > limit}
+            rows, more = self.runtime.messages(before=before, limit=limit, q=search, agent=single_agent)
             return {"messages": [self._message_row(m) for m in rows], "more": more}
 
         supported = {"you", "critic", "workers", "monitor"}
@@ -2532,8 +3226,10 @@ class Board:
         matches = []
         cursor = 0
         while levels:
-            batch, more = self.runtime.messages(before=cursor, limit=5000, q=search, agent=agent)
+            batch, more = self.runtime.messages(before=cursor, limit=5000, q=search, agent=single_agent)
             for m in batch:
+                if len(agent_set) > 1 and m.sender not in agent_set and m.recipient not in agent_set:
+                    continue
                 if _message_level(m, roles) not in levels or _owner(m) in hidden:
                     continue
                 if not notes and _orch_note(m) and not (m.key == "monitor_check" and m.reply_turn
@@ -2582,10 +3278,212 @@ class Board:
             rows.append(row)
         return {"messages": rows, "more": len(matches) > limit, "remaining": len(matches) - len(rows)}
 
+    def _read_regular_text(self, path: Path, max_bytes: int = MAX_FILE) -> str:
+        try:
+            st = os.stat(path)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
+                return ""
+            return path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
+
+    def _resolve_turn_detail(self, tid: str) -> Dict[str, Any]:
+        """Resolve `(turn_output, turn_status, turn_duration_ms)` for a reply_turn id safely."""
+        out_text = ""
+        status_str = ""
+        duration_ms: Optional[int] = None
+        output_file = ""
+        rec_seq: Optional[int] = None
+        rec_agent = ""
+        round_hint = tid.partition("-")[0] if "-" in tid else ""
+
+        def _find_turn_in_map(tmap: Any) -> Any:
+            if not isinstance(tmap, Mapping):
+                return None
+            hit = tmap.get(tid)
+            if hit is not None:
+                return hit
+            for v in tmap.values():
+                if isinstance(v, Mapping):
+                    if str(v.get("id") or "") == tid or str(v.get("turn_id") or "") == tid:
+                        return v
+                elif str(getattr(v, "id", "") or "") == tid:
+                    return v
+            return None
+
+        # 1. Check live runtime snapshot turns (keyed by agent ID or turn ID) and kept turns first.
+        try:
+            snap = self._live_snapshot()
+            t = _find_turn_in_map(getattr(snap, "turns", None))
+            if t is None:
+                for kept_candidate in (
+                    getattr(getattr(self.runtime, "state", None), "kept", None),
+                    getattr(getattr(getattr(self.runtime, "store", None), "state", None), "kept", None),
+                    getattr(getattr(getattr(self.runtime, "_store", None), "state", None), "kept", None),
+                ):
+                    t = _find_turn_in_map(kept_candidate)
+                    if t is not None:
+                        break
+            if t is not None:
+                if isinstance(t, Mapping):
+                    out_text = str(t.get("output") or t.get("text") or "")
+                    status_str = str(t.get("status") or "")
+                    output_file = str(t.get("output_file") or "")
+                    if t.get("duration_ms") is not None:
+                        duration_ms = int(t["duration_ms"])
+                    elif t.get("duration_s") is not None:
+                        duration_ms = int(round(float(t["duration_s"]) * 1000))
+                    else:
+                        started = float(t.get("started") or 0.0)
+                        ended = float(t.get("ended") or 0.0)
+                        if started > 0 and ended >= started:
+                            duration_ms = int(round((ended - started) * 1000))
+                else:
+                    out_text = str(getattr(t, "output", "") or getattr(t, "text", "") or "")
+                    st_val = getattr(t, "status", "")
+                    status_str = str(getattr(st_val, "value", st_val) or "")
+                    output_file = str(getattr(t, "output_file", "") or "")
+                    dms = getattr(t, "duration_ms", None)
+                    if dms is not None:
+                        duration_ms = int(dms)
+                    else:
+                        started = float(getattr(t, "started", 0.0) or 0.0)
+                        ended = float(getattr(t, "ended", 0.0) or 0.0)
+                        if started > 0 and ended >= started:
+                            duration_ms = int(round((ended - started) * 1000))
+        except Exception:
+            pass
+
+        # 2. Fallback / supplement from `<run_dir>/rounds/*/turns.jsonl` (FIFO/pipe guarded).
+        rounds_dir = self.run_dir / "rounds"
+        found_rdir: Optional[Path] = None
+        if (not out_text or not status_str or duration_ms is None) and rounds_dir.is_dir():
+            candidates: List[Path] = []
+            if round_hint and _NAME.fullmatch(round_hint):
+                hint_dir = rounds_dir / round_hint
+                if hint_dir.is_dir():
+                    candidates.append(hint_dir)
+            try:
+                for entry in sorted(os.scandir(rounds_dir), key=lambda e: e.name):
+                    if entry.is_dir(follow_symlinks=False):
+                        p = Path(entry.path)
+                        if p not in candidates:
+                            candidates.append(p)
+            except OSError:
+                pass
+            for rdir in candidates:
+                tj = rdir / "turns.jsonl"
+                try:
+                    if not stat.S_ISREG(os.stat(tj).st_mode):
+                        continue
+                except OSError:
+                    continue
+                matched_rec: Optional[Dict[str, Any]] = None
+                try:
+                    with tj.open("rb") as fh:
+                        for raw in fh:
+                            if not raw.endswith(b"\n"):
+                                break
+                            try:
+                                rec = json.loads(raw)
+                            except ValueError:
+                                continue
+                            if isinstance(rec, dict) and (
+                                str(rec.get("turn_id") or "") == tid or str(rec.get("id") or "") == tid
+                            ):
+                                matched_rec = rec
+                except OSError:
+                    continue
+                if matched_rec is not None:
+                    found_rdir = rdir
+                    if not out_text:
+                        out_text = str(matched_rec.get("output") or matched_rec.get("text") or "")
+                    if not status_str:
+                        status_str = str(matched_rec.get("status") or "")
+                    if not output_file:
+                        output_file = str(matched_rec.get("output_file") or "")
+                    if matched_rec.get("seq") is not None:
+                        try:
+                            rec_seq = int(matched_rec["seq"])
+                        except (TypeError, ValueError):
+                            pass
+                    if not rec_agent:
+                        rec_agent = str(matched_rec.get("agent") or "")
+                    if duration_ms is None:
+                        if matched_rec.get("duration_ms") is not None:
+                            try:
+                                duration_ms = int(matched_rec["duration_ms"])
+                            except (TypeError, ValueError):
+                                pass
+                        elif matched_rec.get("duration_s") is not None:
+                            try:
+                                duration_ms = int(round(float(matched_rec["duration_s"]) * 1000))
+                            except (TypeError, ValueError):
+                                pass
+                    break
+
+        # 3. If output is stored in `<run_dir>/rounds/<round>/<output_file>` or `t{seq:02d}-{agent}.output.md`, read safely.
+        if not out_text:
+            cand_names: List[str] = []
+            if output_file:
+                cand_names.extend([output_file] if output_file.endswith(".md") else [output_file, f"{output_file}.md"])
+            if rec_seq is not None and rec_agent:
+                cand_names.append(f"t{rec_seq:02d}-{rec_agent}.output.md")
+            if "-" in tid:
+                tail = tid.partition("-")[2]
+                if tail:
+                    cand_names.append(f"{tail}.output.md")
+            if cand_names:
+                rd_res = self.run_dir.resolve()
+                search_bases: List[Path] = []
+                if found_rdir is not None:
+                    search_bases.append(found_rdir)
+                if round_hint and _NAME.fullmatch(round_hint):
+                    hint_base = rounds_dir / round_hint
+                    if hint_base not in search_bases:
+                        search_bases.append(hint_base)
+                search_bases.append(self.run_dir)
+                seen_names = list(dict.fromkeys(cand_names))
+                for base in search_bases:
+                    for cname in seen_names:
+                        cp = Path(cname) if os.path.isabs(cname) else (base / cname)
+                        try:
+                            cres = cp.resolve()
+                        except OSError:
+                            continue
+                        if not _is_inside(cres, rd_res):
+                            continue
+                        text = self._read_regular_text(cres)
+                        if text:
+                            out_text = text
+                            break
+                    if out_text:
+                        break
+
+        return {
+            "turn_output": out_text,
+            "turn_status": status_str,
+            "turn_duration_ms": duration_ms,
+        }
+
     def _message_row(self, m: Message) -> Dict[str, Any]:
         d = to_dict(m)
         d.pop("rendered", None)
-        return self.shown(d)
+        row = self.shown(d)
+        row["full_input"] = m.rendered or m.body
+        row["skills"] = list(m.skills)
+        row["reply_turn"] = m.reply_turn or ""
+        row["delivery_target"] = str(getattr(m, "delivery_target", "") or "")
+        if m.reply_turn:
+            detail = self._resolve_turn_detail(m.reply_turn)
+            row["turn_output"] = detail["turn_output"]
+            row["turn_status"] = detail["turn_status"]
+            row["turn_duration_ms"] = detail["turn_duration_ms"]
+        else:
+            row["turn_output"] = ""
+            row["turn_status"] = ""
+            row["turn_duration_ms"] = None
+        return row
 
     def _activity_time(self, m: Message, summary: Dict[str, Any], discussions: bool = True) -> float:
         reply = self._turn_summary(m.reply_turn) if m.reply_turn else {}
@@ -2787,8 +3685,25 @@ class Board:
 
     def _run_folders(self) -> Dict[str, Path]:
         found = {}
-        for p in sorted(self.runs_root.glob("*/*/state.json")) if self.runs_root else []:
-            found[f"{p.parent.parent.name}/{p.parent.name}"] = p.parent
+        if not self.runs_root or not self.runs_root.is_dir():
+            return found
+        try:
+            with os.scandir(self.runs_root) as mon_entries:
+                for mon in sorted(mon_entries, key=lambda e: e.name):
+                    if mon.is_symlink() or not mon.is_dir(follow_symlinks=False):
+                        continue
+                    try:
+                        with os.scandir(mon.path) as run_entries:
+                            for run in sorted(run_entries, key=lambda e: e.name):
+                                if run.is_symlink() or not run.is_dir(follow_symlinks=False):
+                                    continue
+                                sf = os.path.join(run.path, "state.json")
+                                if os.path.isfile(sf):
+                                    found[f"{mon.name}/{run.name}"] = Path(run.path)
+                    except OSError:
+                        continue
+        except OSError:
+            pass
         return found
 
     def _run_folder(self, key: str) -> Optional[Path]:
@@ -3595,12 +4510,13 @@ def _build_app(
         raw_sid = (request.query.get("session") or "").strip()
         if raw_sid and not _SESSION_ID_RE.fullmatch(raw_sid):
             return _json_response({"ok": False, "error": "invalid session id"}, 400)
+        initial_cmd = (request.query.get("cmd") or "").strip() or None
 
         ws_dir = target_board._workspace_dir()
         cwd = ws_dir if (ws_dir is not None and ws_dir.is_dir()) else target_board.run_dir
         pty_host = target_board.get_pty_host()
         try:
-            pty_sess = pty_host.open_session(session_id=raw_sid or None, cwd=cwd)
+            pty_sess = pty_host.open_session(session_id=raw_sid or None, cwd=cwd, initial_command=initial_cmd)
         except PtyError as exc:
             return _json_response({"ok": False, "error": str(exc)}, 503)
 
@@ -3767,6 +4683,16 @@ def _build_app(
         if path == "/api/hub/workspaces":
             payload = await asyncio.to_thread(hub.list_workspaces)
             return _json_response(payload, 200)
+        if path == "/api/hub/resources":
+            payload = await asyncio.to_thread(rt_sys.collect_resource_snapshot, hub, None)
+            return _json_response(payload, 200)
+        if path == "/api/hub/cli-updates":
+            q_cli = parse_qs(request.query_string)
+            raw_agents = ",".join(q_cli.get("agents") or [])
+            agents_arg = [a.strip() for a in raw_agents.split(",") if a.strip()] or None
+            refresh_arg = str((q_cli.get("refresh") or [""])[0]).strip().lower() in ("1", "true", "yes")
+            payload = await asyncio.to_thread(rt_sys.check_cli_updates, agents=agents_arg, refresh=refresh_arg)
+            return _json_response(payload, 200)
 
         slot, err_resp = _resolve_project(request)
         if err_resp is not None or slot is None:
@@ -3804,7 +4730,7 @@ def _build_app(
                 status, payload = await asyncio.to_thread(target_board.hub_git_get, q)
                 return _json_response(payload, status)
             if api == "hub/accounts":
-                payload = await asyncio.to_thread(target_board.hub_accounts_get)
+                payload = await asyncio.to_thread(target_board.hub_accounts_get, q)
                 return _json_response(payload, 200)
             if api == "state":
                 view = one("view")
@@ -3817,8 +4743,12 @@ def _build_app(
             if api == "models":
                 inc_raw = one("include_discovered").strip().lower()
                 include_discovered = inc_raw not in ("0", "false", "no")
+                include_internal = one("include_internal").strip().lower() in ("1", "true", "yes")
                 payload = await asyncio.to_thread(
-                    target_board.models_catalog, one("agent"), include_discovered=include_discovered
+                    target_board.models_catalog,
+                    one("agent"),
+                    include_discovered=include_discovered,
+                    include_internal=include_internal,
                 )
                 return _json_response(payload)
             if api == "skills":
@@ -3828,6 +4758,9 @@ def _build_app(
             if api == "update-check":
                 payload = await asyncio.to_thread(target_board.update_check)
                 return _json_response(payload, 200)
+            if api == "agent-terminal":
+                status, payload = target_board.agent_terminal(one("agent"))
+                return _json_response(payload, status)
             if api == "files":
                 include = one("include_harness_dirs").lower() in ("1", "true", "yes")
                 return _json_response(target_board.list_files(one("q"), include_harness_dirs=include))
@@ -3898,6 +4831,35 @@ def _build_app(
                 for _pid, b in hub.all_local_boards():
                     register_board_wake(b)
             return _json_response(payload, status)
+        if path == "/api/hub/cli-updates":
+            body, err = await _read_json_body(request, max_bytes=MAX_BODY)
+            if err is not None:
+                return err
+            if not isinstance(body, dict):
+                return _json_response({"ok": False, "error": "Invalid cli-updates request"}, 400)
+            action = str(body.get("action") or "").strip().lower()
+            if action == "check":
+                raw_agents = body.get("agents")
+                agents_arg = [str(x).strip() for x in raw_agents if str(x).strip()] if isinstance(raw_agents, list) else None
+                payload = await asyncio.to_thread(
+                    rt_sys.check_cli_updates,
+                    agents=agents_arg,
+                    refresh=bool(body.get("refresh")),
+                )
+                return _json_response(payload, 200)
+            if action == "run":
+                agent_arg = str(body.get("agent") or "").strip()
+                if not agent_arg:
+                    return _json_response({"ok": False, "output": "agent is required"}, 400)
+                payload = await asyncio.to_thread(rt_sys.run_cli_update, agent_arg)
+                return _json_response(payload, 200)
+            if action == "install":
+                agent_arg = str(body.get("agent") or "").strip()
+                if not agent_arg:
+                    return _json_response({"ok": False, "output": "agent is required"}, 400)
+                payload = await asyncio.to_thread(rt_sys.install_cli_harness, agent_arg)
+                return _json_response(payload, 200)
+            return _json_response({"ok": False, "error": f"Unknown cli-updates action: {action!r}"}, 400)
 
         slot, err_resp = _resolve_project(request)
         if err_resp is not None or slot is None:
@@ -3941,6 +4903,12 @@ def _build_app(
             if err is not None:
                 return err
             status, payload = target_board.handle_rubrics(body)
+            return _json_response(payload, status)
+        if path == "/api/update-check":
+            body, err = await _read_json_body(request, max_bytes=MAX_BODY)
+            if err is not None:
+                return err
+            status, payload = await asyncio.to_thread(target_board.update_check_post, body)
             return _json_response(payload, status)
         if path == "/api/file-save":
             body, err = await _read_json_body(request, max_bytes=MAX_FILE + 65536)

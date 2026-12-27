@@ -2,13 +2,15 @@ import type React from 'react'
 
 import type { GlobalSettings } from '../../../../../shared/settings/global-settings-types'
 import { TilingModeRestartBanner } from './TilingModeRestartBanner'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
 import { SearchableSetting } from '../section-layout/SearchableSetting'
 import { SettingsGroupDisclosure } from '../section-layout/SettingsGroupDisclosure'
 import { useTranslate } from '@/i18n/use-translate'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
 import { SettingsSwitchRow } from '../form-controls/SettingsFormControls'
 import { getLayoutEntries } from './appearance-search'
-import { getSidebarEntries } from './appearance-sidebar-search'
+import { getSidebarEntries, getSwapLeftAndRightPanelsEntry } from './appearance-sidebar-search'
 
 import { LeftSidebarAppearanceSetting } from './LeftSidebarAppearanceSetting'
 import { AppearanceFileExplorerSettings } from './AppearanceFileExplorerSettings'
@@ -47,16 +49,20 @@ export function AppearanceWindowSidebarSection({
   forceVisiblePrimary = false
 }: AppearanceWindowSidebarSectionProps): React.JSX.Element {
   const t = useTranslate()
+  const orchWeb = isOrchWeb() || isWebClientLocation()
   const searchQuery = useAppStoreKey('settingsSearchQuery')
   const isSearching = normalizeSettingsSearchQuery(searchQuery).length > 0
   const sidebarEntries = getSidebarEntries(t)
+  const swapPanelsEntry = getSwapLeftAndRightPanelsEntry()
   const layoutEntries = getLayoutEntries(t)
-  const sidebarAdvancedMatches = matchesSettingsSearch(searchQuery, [
-    ...(workspaceCardLayoutEntry ? [workspaceCardLayoutEntry] : []),
-    ...sidebarEntries
-  ])
+  const sidebarAdvancedMatches =
+    !orchWeb &&
+    matchesSettingsSearch(searchQuery, [
+      ...(workspaceCardLayoutEntry ? [workspaceCardLayoutEntry] : []),
+      ...sidebarEntries
+    ])
   const fileExplorerAdvancedMatches = matchesSettingsSearch(searchQuery, layoutEntries)
-  const showSidebarAdvanced = !isSearching || sidebarAdvancedMatches
+  const showSidebarAdvanced = !orchWeb && (!isSearching || sidebarAdvancedMatches)
   const showFileExplorerAdvanced = !isSearching || fileExplorerAdvancedMatches
   const showAdvanced = showSidebarAdvanced || showFileExplorerAdvanced
   const hasNativeTitleBarOverlay = window.api?.ui?.hasNativeTitleBarOverlay
@@ -93,11 +99,13 @@ export function AppearanceWindowSidebarSection({
         </SearchableSetting>
       ) : null}
 
-      <SidebarSectionsSetting
-        settings={settings}
-        updateSettings={updateSettings}
-        forceVisible={forceVisiblePrimary}
-      />
+      {orchWeb ? null : (
+        <SidebarSectionsSetting
+          settings={settings}
+          updateSettings={updateSettings}
+          forceVisible={forceVisiblePrimary}
+        />
+      )}
 
       <AppRailExperimentalSetting
         settings={settings}
@@ -105,7 +113,22 @@ export function AppearanceWindowSidebarSection({
         forceVisible={forceVisiblePrimary}
       />
 
-      {worktreeCardStyleEntry ? (
+      <SearchableSetting
+        {...swapPanelsEntry}
+        className="space-y-2"
+        forceVisible={forceVisiblePrimary}
+      >
+        <SettingsSwitchRow
+          label={swapPanelsEntry.title}
+          description={swapPanelsEntry.description}
+          checked={settings.swapLeftAndRightPanels === true}
+          onChange={() =>
+            updateSettings({ swapLeftAndRightPanels: settings.swapLeftAndRightPanels !== true })
+          }
+        />
+      </SearchableSetting>
+
+      {!orchWeb && worktreeCardStyleEntry ? (
         <WorktreeCardStyleSetting
           entry={worktreeCardStyleEntry}
           settings={settings}

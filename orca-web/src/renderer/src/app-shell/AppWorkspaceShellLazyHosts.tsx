@@ -100,7 +100,10 @@ export function RightSidebarLoadingFallback({
   onResizingChange,
   onRetry
 }: {
-  layout: Pick<AppChromeLayout, 'appRailWidth' | 'showSidebar' | 'sidebarOpen' | 'sidebarWidth'>
+  layout: Pick<
+    AppChromeLayout,
+    'appRailWidth' | 'showSidebar' | 'sidebarOpen' | 'sidebarWidth' | 'panelsSwapped'
+  >
   onResizingChange?: (resizing: boolean) => void
   onRetry?: () => void
 }): React.JSX.Element {
@@ -144,7 +147,7 @@ export function RightSidebarLoadingFallback({
     width: panelWidth,
     minWidth: RIGHT_SIDEBAR_MIN_WIDTH,
     maxWidth,
-    deltaSign: -1,
+    deltaSign: layout.panelsSwapped ? 1 : -1,
     renderedExtraWidth: activityBarWidth,
     setWidth: setRightSidebarWidth,
     onDraftWidthChange: announceDraftWidth,
@@ -245,7 +248,12 @@ export function RightSidebarLazyHost({
 }: {
   layout: Pick<
     AppChromeLayout,
-    'appRailWidth' | 'showSidebar' | 'sidebarOpen' | 'sidebarWidth' | 'rightSidebarOpen'
+    | 'appRailWidth'
+    | 'showSidebar'
+    | 'sidebarOpen'
+    | 'sidebarWidth'
+    | 'rightSidebarOpen'
+    | 'panelsSwapped'
   >
   children: React.ReactNode
 }): React.JSX.Element | null {

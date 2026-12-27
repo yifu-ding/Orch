@@ -13,8 +13,6 @@ const RIGHT_SIDEBAR_SUPPRESSED_VIEWS = new Set<ActiveView>([
   'activity',
   'automations',
   'space',
-  'skills',
-  'artifacts',
   'mobile',
   'plugins'
 ])
@@ -31,15 +29,23 @@ export function canRevealRightSidebar(layout: {
   return !layout.creationLayoutActive && canShowRightSidebarForView(layout.activeView)
 }
 
-/** Workspace and creation surfaces have no titlebar strip, so the closed sidebar needs its own toggle there. */
+/** Workspace and creation surfaces have no titlebar strip, so the closed sidebar needs its own toggle there.
+ *  Artifacts and Skills also support the right sidebar; when no TitlebarMainStrip is mounted, show the floating toggle. */
 export function showsFloatingRightSidebarToggle(layout: {
   activeView: ActiveView
   workspaceChromeActive: boolean
   creationLayoutActive: boolean
   rightSidebarOpen: boolean
+  stackedSidebarOpen?: boolean
+  leftTitlebarChromeLayout?: { shouldMount: boolean }
 }): boolean {
+  const hasTitlebarMainStrip =
+    layout.stackedSidebarOpen === true || layout.leftTitlebarChromeLayout?.shouldMount === false
   return (
-    (layout.workspaceChromeActive || layout.creationLayoutActive) &&
+    (layout.workspaceChromeActive ||
+      layout.creationLayoutActive ||
+      ((layout.activeView === 'artifacts' || layout.activeView === 'skills') &&
+        !hasTitlebarMainStrip)) &&
     !layout.rightSidebarOpen &&
     canShowRightSidebarForView(layout.activeView)
   )

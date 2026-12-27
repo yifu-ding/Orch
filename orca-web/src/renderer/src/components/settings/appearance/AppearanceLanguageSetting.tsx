@@ -1,5 +1,7 @@
 import { useRef, useState } from 'react'
 import { Languages } from 'lucide-react'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
 import {
   LanguagePackDiscoverySummary,
   type LanguageSettingHint
@@ -94,8 +96,9 @@ export function AppearanceLanguageSetting({
     'settings',
     (settings) => settings?.pluginSystemEnabled === true
   )
+  const orchWeb = isOrchWeb() || isWebClientLocation()
   // Why only plugins: the catalog hook itself returns nothing on the web client.
-  const catalogSupported = pluginsEnabled
+  const catalogSupported = !orchWeb && pluginsEnabled
   const { hint, offer, catalog } = useLanguageSettingOffer(
     uiLanguage,
     languages.packs,
@@ -216,25 +219,31 @@ export function AppearanceLanguageSetting({
               'Search languages…'
             )}
             onQueryChange={setSelectQuery}
-            navigableActions
-            actions={[
-              {
-                key: 'more-languages',
-                label: t('languages.moreLanguages', 'More languages…'),
-                icon: <Languages className="size-3.5" />,
-                // Why carry the query: typing a missing language is the likeliest way to look for one.
-                onSelect: () => openBrowser(selectQuery.trim())
-              }
-            ]}
+            navigableActions={!orchWeb}
+            actions={
+              orchWeb
+                ? undefined
+                : [
+                    {
+                      key: 'more-languages',
+                      label: t('languages.moreLanguages', 'More languages…'),
+                      icon: <Languages className="size-3.5" />,
+                      // Why carry the query: typing a missing language is the likeliest way to look for one.
+                      onSelect: () => openBrowser(selectQuery.trim())
+                    }
+                  ]
+            }
           />
         }
       />
-      <LanguagePickerDialog
-        open={browserOpen}
-        onOpenChange={setBrowserOpen}
-        initialQuery={browserQuery}
-        returnFocus={browserReturnFocus}
-      />
+      {orchWeb ? null : (
+        <LanguagePickerDialog
+          open={browserOpen}
+          onOpenChange={setBrowserOpen}
+          initialQuery={browserQuery}
+          returnFocus={browserReturnFocus}
+        />
+      )}
     </SearchableSetting>
   )
 }

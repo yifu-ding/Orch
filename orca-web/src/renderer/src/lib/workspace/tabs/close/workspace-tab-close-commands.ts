@@ -18,6 +18,19 @@ import { resolveStructuredChatTabName } from '@/runtime/native-chat/naming/struc
 import { getStructuredAgentSessionStatusFeed } from '@/runtime/native-chat/status/structured-agent-session-status-feed'
 import { useRunningTerminalCloseConfirmStore } from '@/store/slices/tabs/closing/running-terminal-close-confirm'
 import { isBotChatTab } from '@/components/bots/bot-workspace'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+
+function isOrchWebMode(): boolean {
+  return (
+    isWebClientLocation() ||
+    (typeof window !== 'undefined' &&
+      Boolean(
+        (window as unknown as { __ORCH_WEB_SHELL__?: boolean; __ORCA_WEB_CLIENT__?: boolean })
+          .__ORCH_WEB_SHELL__ ||
+          (window as unknown as { __ORCA_WEB_CLIENT__?: boolean }).__ORCA_WEB_CLIENT__
+      ))
+  )
+}
 
 export function createWorkspaceTabCloseCommands({
   worktreeId,
@@ -75,9 +88,13 @@ export function createWorkspaceTabCloseCommands({
         target !== null &&
         getStructuredAgentSessionStatusFeed(target).getSnapshot().get(item.entityId)
           ?.keepRunningOnClose === true
+      // In Orch Web mode, closing an orch:<project>:<agent> tab only closes the browser tab;
+      // the backend agent continues running in the Orch Controller, so never prompt "Stop <Agent> in this chat?".
+      const isOrchAgentChatTab = isOrchWebMode() && (live ?? item).entityId.startsWith('orch:')
       if (
         !opts?.skipRunningProcessConfirm &&
         !keepRunning &&
+        !isOrchAgentChatTab &&
         state.settings?.skipCloseTerminalWithRunningProcessConfirm !== true
       ) {
         void admitStructuredAgentSession(

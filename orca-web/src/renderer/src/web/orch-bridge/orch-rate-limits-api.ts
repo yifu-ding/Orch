@@ -1,22 +1,94 @@
 import type { PreloadApi } from '../../../../preload/api-types'
 import { createEmptyRateLimitState } from '../../../../shared/agent-usage/rate-limits/rate-limit-state-factory'
 import type {
+  ExtraUsageBalance,
   ProviderApiSpend,
   ProviderRateLimits,
+  ProviderRateLimitStatus,
   RateLimitState,
-  RateLimitWindow
+  RateLimitWindow,
+  UsageRateLimitFailureKind,
+  UsageRateLimitSource
 } from '../../../../shared/agent-usage/rate-limits/rate-limit-types'
 import { getActiveOrchProjectId, orchFetchJson, subscribeActiveOrchProjectId } from './orch-url'
 import type { OrchAccountsResponse, OrchApiSpend, OrchUsageCounter } from './orch-skills-accounts-api'
 
-type Accounts = Pick<OrchAccountsResponse, 'providers' | 'usage'>
-export type OrchReading = Pick<ProviderRateLimits, 'session' | 'weekly' | 'monthly' | 'planType'> & {
+type OrchRawUsageCounter = OrchUsageCounter & {
+  reset_description?: string | null
+  resetDescription?: string | null
+}
+
+type OrchRawExtraUsage = {
+  enabled?: boolean
+  disabled_reason?: string | null
+  disabledReason?: string | null
+  resets_at?: number | null
+  resetsAt?: number | null
+  unit?: 'currency' | 'credits' | string
+  balance?: number | null
+  currency_code?: string
+  currencyCode?: string
+  spent?: number | null
+  spend_limit?: number | null
+  spendLimit?: number | null
+  spent_percent?: number | null
+  spentPercent?: number | null
+  unlimited?: boolean
+}
+
+type OrchRawCredits = {
+  available_count?: number
+  availableCount?: number
+  total_earned_count?: number
+  totalEarnedCount?: number
+  next_expires_at?: number | null
+  nextExpiresAt?: number | null
+  credits?: Array<{
+    status?: string
+    expires_at?: number | null
+    expiresAt?: number | null
+    granted_at?: number | null
+    grantedAt?: number | null
+  }>
+  has_credits?: boolean
+  hasCredits?: boolean
+  unlimited?: boolean
+  balance?: number | string | null
+}
+
+type OrchRawUsageEntry = NonNullable<OrchAccountsResponse['usage']>[string] & {
+  session?: OrchRawUsageCounter | null
+  weekly?: OrchRawUsageCounter | null
+  monthly?: OrchRawUsageCounter | null
+  status?: string
+  error?: string | null
+  failure_kind?: string | null
+  failureKind?: string | null
+  source?: string | null
+  api_key_billing?: boolean
+  extra_usage?: OrchRawExtraUsage | null
+  extraUsage?: OrchRawExtraUsage | null
+  credits?: OrchRawCredits | number | null
+  reset_credits?: OrchRawCredits | null
+}
+
+type Accounts = Pick<OrchAccountsResponse, 'providers'> & {
+  usage?: Record<string, OrchRawUsageEntry>
+}
+
+export type OrchReading = Pick<
+  ProviderRateLimits,
+  'session' | 'weekly' | 'monthly' | 'planType' | 'extraUsage'
+> & {
   backend: string
   label: string
   account?: string
   tier?: string
   installed: boolean
   loggedIn: boolean
+  status?: ProviderRateLimitStatus
+  error?: string | null
+  failureKind?: UsageRateLimitFailureKind
   apiSpend?: ProviderApiSpend | null
   turnsToday?: number
 }
@@ -24,13 +96,191 @@ export type OrchReading = Pick<ProviderRateLimits, 'session' | 'weekly' | 'month
 // Qwen and Qoder have no native Orca provider key. Keep their readings under their own names.
 export type OrchUsageState = RateLimitState & { orchProviders: OrchReading[]; stale?: boolean }
 
-function counter(value: OrchUsageCounter | undefined, minutes: number): RateLimitWindow | null {
+export type OrchRateLimitsApi = NonNullable<PreloadApi['rateLimits']> & {
+  refreshProvider: (provider: string) => Promise<OrchUsageState>
+}
+
+const VALID_FAILURE_KINDS = new Set<UsageRateLimitFailureKind>([
+  'missing-credentials',
+  'stale-token',
+  'refreshable-credentials-without-token',
+  'delegated-refresh-required',
+  'deferred-by-live-session',
+  'keychain-unavailable',
+  'missing-scope',
+  'no-subscription',
+  'network',
+  'server',
+  'parse',
+  'rate-limited',
+  'cli-unavailable',
+  'usage-unavailable',
+  'usage-not-reported',
+  'unknown'
+])
+
+const VALID_SOURCES = new Set<UsageRateLimitSource>(['oauth', 'cli', 'web', 'live-session'])
+
+function normalizeFailureKind(raw: unknown): UsageRateLimitFailureKind | undefined {
+  if (typeof raw !== 'string') return undefined
+  const cleaned = raw.trim().toLowerCase() as UsageRateLimitFailureKind
+  return VALID_FAILURE_KINDS.has(cleaned) ? cleaned : undefined
+}
+
+function normalizeUsageSource(raw: unknown): UsageRateLimitSource {
+  if (typeof raw === 'string') {
+    const cleaned = raw.trim().toLowerCase() as UsageRateLimitSource
+    if (VALID_SOURCES.has(cleaned)) return cleaned
+  }
+  return 'cli'
+}
+
+function normalizeProviderStatus(raw: unknown): ProviderRateLimitStatus | undefined {
+  if (raw === 'idle' || raw === 'fetching' || raw === 'ok' || raw === 'error' || raw === 'unavailable') {
+    return raw
+  }
+  return undefined
+}
+
+function counter(value: OrchRawUsageCounter | null | undefined, minutes: number): RateLimitWindow | null {
   if (!value || !Number.isFinite(value.used_percent)) return null
   return {
     usedPercent: Math.max(0, Math.min(100, value.used_percent)),
     windowMinutes: value.window_minutes || minutes,
     resetsAt: value.resets_at ?? null,
-    resetDescription: null
+    resetDescription: value.reset_description ?? value.resetDescription ?? null
+  }
+}
+
+function parseExtraUsage(
+  rawExtra: OrchRawExtraUsage | null | undefined,
+  rawCredits: OrchRawCredits | number | null | undefined
+): ExtraUsageBalance | null {
+  if (rawExtra && typeof rawExtra === 'object') {
+    const enabled = Boolean(rawExtra.enabled)
+    const disabledReason = rawExtra.disabled_reason ?? rawExtra.disabledReason ?? null
+    const resetsAt = rawExtra.resets_at ?? rawExtra.resetsAt ?? null
+    const isCredits =
+      rawExtra.unit === 'credits' ||
+      (rawExtra.unit !== 'currency' &&
+        typeof rawExtra.unlimited === 'boolean' &&
+        rawExtra.currency_code === undefined &&
+        rawExtra.currencyCode === undefined)
+    if (isCredits) {
+      return {
+        unit: 'credits',
+        enabled,
+        disabledReason,
+        resetsAt,
+        balance:
+          typeof rawExtra.balance === 'number' && Number.isFinite(rawExtra.balance)
+            ? rawExtra.balance
+            : 0,
+        unlimited: Boolean(rawExtra.unlimited)
+      }
+    }
+    return {
+      unit: 'currency',
+      enabled,
+      disabledReason,
+      resetsAt,
+      balance:
+        typeof rawExtra.balance === 'number' && Number.isFinite(rawExtra.balance)
+          ? rawExtra.balance
+          : null,
+      currencyCode: rawExtra.currency_code || rawExtra.currencyCode || 'USD',
+      spent:
+        typeof rawExtra.spent === 'number' && Number.isFinite(rawExtra.spent)
+          ? rawExtra.spent
+          : null,
+      spendLimit:
+        typeof rawExtra.spend_limit === 'number' && Number.isFinite(rawExtra.spend_limit)
+          ? rawExtra.spend_limit
+          : typeof rawExtra.spendLimit === 'number' && Number.isFinite(rawExtra.spendLimit)
+            ? rawExtra.spendLimit
+            : null,
+      spentPercent:
+        typeof rawExtra.spent_percent === 'number' && Number.isFinite(rawExtra.spent_percent)
+          ? rawExtra.spent_percent
+          : typeof rawExtra.spentPercent === 'number' && Number.isFinite(rawExtra.spentPercent)
+            ? rawExtra.spentPercent
+            : null
+    }
+  }
+  if (rawCredits && typeof rawCredits === 'object') {
+    const hasBalanceShape =
+      'has_credits' in rawCredits ||
+      'hasCredits' in rawCredits ||
+      'unlimited' in rawCredits ||
+      'balance' in rawCredits
+    if (hasBalanceShape) {
+      const numericBalance =
+        typeof rawCredits.balance === 'number'
+          ? rawCredits.balance
+          : typeof rawCredits.balance === 'string' && rawCredits.balance.trim()
+            ? Number(rawCredits.balance)
+            : 0
+      const balance = Number.isFinite(numericBalance) ? numericBalance : 0
+      const unlimited = Boolean(rawCredits.unlimited)
+      const enabled = Boolean(rawCredits.has_credits ?? rawCredits.hasCredits ?? (unlimited || balance > 0))
+      return {
+        unit: 'credits',
+        enabled,
+        disabledReason: null,
+        resetsAt: null,
+        balance,
+        unlimited
+      }
+    }
+  }
+  return null
+}
+
+function parseResetCredits(
+  rawCredits: OrchRawCredits | number | null | undefined,
+  rawResetCredits: OrchRawCredits | null | undefined
+): ProviderRateLimits['rateLimitResetCredits'] {
+  if (typeof rawCredits === 'number' && Number.isFinite(rawCredits)) {
+    return { availableCount: Math.max(0, Math.trunc(rawCredits)) }
+  }
+  const src =
+    rawResetCredits && typeof rawResetCredits === 'object'
+      ? rawResetCredits
+      : rawCredits &&
+          typeof rawCredits === 'object' &&
+          ('available_count' in rawCredits ||
+            'availableCount' in rawCredits ||
+            Array.isArray(rawCredits.credits))
+        ? rawCredits
+        : null
+  if (!src) return null
+  const availableCount =
+    typeof src.available_count === 'number'
+      ? src.available_count
+      : typeof src.availableCount === 'number'
+        ? src.availableCount
+        : Array.isArray(src.credits)
+          ? src.credits.filter((c) => !c.status || c.status === 'available').length
+          : 0
+  return {
+    availableCount: Math.max(0, Math.trunc(availableCount)),
+    ...(typeof src.total_earned_count === 'number'
+      ? { totalEarnedCount: src.total_earned_count }
+      : typeof src.totalEarnedCount === 'number'
+        ? { totalEarnedCount: src.totalEarnedCount }
+        : {}),
+    ...(src.next_expires_at !== undefined || src.nextExpiresAt !== undefined
+      ? { nextExpiresAt: src.next_expires_at ?? src.nextExpiresAt ?? null }
+      : {}),
+    ...(Array.isArray(src.credits)
+      ? {
+          credits: src.credits.map((c) => ({
+            status: c.status ?? 'available',
+            expiresAt: c.expires_at ?? c.expiresAt ?? null,
+            grantedAt: c.granted_at ?? c.grantedAt ?? null
+          }))
+        }
+      : {})
   }
 }
 
@@ -55,16 +305,39 @@ export function mapOrchRateLimits(accounts: Accounts): OrchUsageState {
     const usage = accounts.usage?.[backend]
     const loggedIn = Boolean(provider.logged_in || usage?.logged_in)
     const installed = Boolean(provider.installed)
+    const extraUsage = parseExtraUsage(usage?.extra_usage ?? usage?.extraUsage, usage?.credits)
+    const rateLimitResetCredits = parseResetCredits(usage?.credits, usage?.reset_credits)
     const windows = {
       planType: usage?.plan || usage?.tier || null,
       session: counter(usage?.session, 300),
       weekly: counter(usage?.weekly, 10080),
-      monthly: counter(usage?.monthly, 43200)
+      monthly: counter(usage?.monthly, 43200),
+      ...(extraUsage ? { extraUsage } : {}),
+      ...(rateLimitResetCredits ? { rateLimitResetCredits } : {})
     }
-    const hasUsage = Boolean(windows.session || windows.weekly || windows.monthly)
+    const hasUsage = Boolean(windows.session || windows.weekly || windows.monthly || extraUsage)
     const apiSpend = parseApiSpend(usage?.api_spend)
-    if (!loggedIn && !installed && !usage?.plan && !usage?.tier && !hasUsage && !apiSpend) continue
+    const explicitStatus = normalizeProviderStatus(usage?.status)
+    const explicitFailureKind = normalizeFailureKind(usage?.failure_kind ?? usage?.failureKind)
+    const explicitError = typeof usage?.error === 'string' && usage.error.trim() ? usage.error.trim() : null
+    if (
+      !loggedIn &&
+      !installed &&
+      !usage?.plan &&
+      !usage?.tier &&
+      !hasUsage &&
+      !apiSpend &&
+      !explicitStatus &&
+      !explicitError
+    ) {
+      continue
+    }
     const account = provider.accounts?.find((a) => a.active || a.id === provider.active_account_id)
+    const isApiKeyBilled =
+      usage?.api_key_billing === true ||
+      account?.auth_kind === 'api_key' ||
+      account?.auth_kind === 'api-key'
+
     state.orchProviders.push({
       ...windows,
       backend,
@@ -73,12 +346,17 @@ export function mapOrchRateLimits(accounts: Accounts): OrchUsageState {
       installed,
       loggedIn,
       account: account?.email || account?.label,
-      apiSpend,
+      ...(explicitStatus ? { status: explicitStatus } : {}),
+      ...(explicitError ? { error: explicitError } : {}),
+      ...(explicitFailureKind ? { failureKind: explicitFailureKind } : {}),
+      ...(isApiKeyBilled && apiSpend ? { apiSpend } : {}),
       turnsToday: usage?.api_spend?.turns_today
     })
+
     const key = backend === 'agy' ? 'antigravity' : backend === 'opencode' ? 'opencodeGo' : backend
     if (key === 'claude' || key === 'codex' || key === 'antigravity' || key === 'opencodeGo') {
       const accountId = account?.id || provider.active_account_id || null
+      const source = normalizeUsageSource(usage?.source)
       const accountMeta =
         key === 'claude' || key === 'codex'
           ? { readingAccount: { accountId, runtime: 'host' as const, wslDistro: null } }
@@ -87,51 +365,57 @@ export function mapOrchRateLimits(accounts: Accounts): OrchUsageState {
             : {}
 
       let reading: ProviderRateLimits
-      if (hasUsage) {
+      if (hasUsage && explicitStatus !== 'error' && explicitStatus !== 'unavailable') {
         reading = {
           ...windows,
           provider: key === 'opencodeGo' ? 'opencode-go' : key,
-          status: 'ok',
-          error: null,
+          status: explicitStatus === 'fetching' ? 'fetching' : 'ok',
+          error: explicitError,
           updatedAt: usage?.updated_at ?? Date.now(),
           usageMetadata: {
-            source: 'cli',
+            source,
+            ...(explicitFailureKind ? { failureKind: explicitFailureKind } : {}),
             ...accountMeta
           }
         }
-      } else if (apiSpend) {
+      } else if (isApiKeyBilled && apiSpend) {
         reading = {
           ...windows,
           provider: key === 'opencodeGo' ? 'opencode-go' : key,
-          status: 'ok',
-          error: null,
+          status: explicitStatus ?? 'ok',
+          error: explicitError,
           updatedAt: usage?.updated_at ?? Date.now(),
           apiSpend,
           usageMetadata: {
-            source: 'cli',
+            source,
             apiKeyBilling: true,
+            ...(explicitFailureKind ? { failureKind: explicitFailureKind } : {}),
             ...accountMeta
           }
         }
       } else {
+        const status: ProviderRateLimitStatus =
+          explicitStatus && explicitStatus !== 'ok' ? explicitStatus : 'unavailable'
+        const failureKind: UsageRateLimitFailureKind =
+          explicitFailureKind ?? (loggedIn ? 'usage-unavailable' : 'missing-credentials')
         reading = {
           ...windows,
           provider: key === 'opencodeGo' ? 'opencode-go' : key,
-          status: 'unavailable',
-          error: loggedIn
-            ? 'Local CLI ready — no quota endpoint exposed (0 tokens recorded today)'
-            : 'Not signed in',
+          status,
+          error:
+            explicitError ??
+            (loggedIn ? 'Quota unavailable' : 'Not signed in'),
           updatedAt: usage?.updated_at ?? Date.now(),
           usageMetadata: {
-            source: 'cli',
-            failureKind: loggedIn ? 'usage-unavailable' : 'missing-credentials',
+            source,
+            failureKind,
             ...accountMeta
           }
         }
       }
 
       state[key] = reading
-      if (key === 'opencodeGo' && (loggedIn || hasUsage || apiSpend)) {
+      if (key === 'opencodeGo' && (loggedIn || hasUsage || (isApiKeyBilled && apiSpend))) {
         state.opencodeGoApiKeyConfigured = true
       }
       if (key === 'antigravity') {
@@ -158,7 +442,7 @@ let unsubscribe: (() => void) | undefined
 
 function hasAnyOrchUsageMetrics(state: OrchUsageState): boolean {
   return state.orchProviders.some((p) =>
-    Boolean(p.apiSpend || p.session || p.weekly || p.monthly)
+    Boolean(p.session || p.weekly || p.monthly || p.extraUsage || p.apiSpend)
   )
 }
 
@@ -170,21 +454,42 @@ export function resetOrchUsageStateForTests(): void {
   coldRetryTimer = undefined
 }
 
-export function readOrchUsage(): Promise<OrchUsageState> {
+export function readOrchUsage(options?: {
+  refresh?: boolean
+  provider?: string
+}): Promise<OrchUsageState> {
   const project = getActiveOrchProjectId()
-  if (pending?.project === project) return pending.promise
-  const promise: Promise<OrchUsageState> = orchFetchJson<Accounts>('hub/accounts', { project })
+  const forceRefresh = options?.refresh === true || Boolean(options?.provider)
+  if (!forceRefresh && pending?.project === project) return pending.promise
+  const query: Record<string, string | number> = {}
+  if (options?.refresh) {
+    query.refresh = 1
+  }
+  if (options?.provider) {
+    query.provider = options.provider
+  }
+  const hasQuery = Object.keys(query).length > 0
+  const promise: Promise<OrchUsageState> = orchFetchJson<Accounts>('hub/accounts', {
+    project,
+    ...(hasQuery ? { query } : {})
+  })
     .then(mapOrchRateLimits)
     .catch(() => ({
       ...(last?.project === project ? last.state : mapOrchRateLimits({ providers: [] })),
       stale: true
     }))
     .then((state) => {
-      if (pending?.promise === promise && project === getActiveOrchProjectId()) {
+      const isCurrent = forceRefresh || pending?.promise === promise
+      if (isCurrent && project === getActiveOrchProjectId()) {
         last = { project, state }
         for (const listener of listeners) listener(state)
         const projectKey = project ?? '__default__'
-        if (!state.stale && state.orchProviders.length > 0 && !hasAnyOrchUsageMetrics(state)) {
+        if (
+          !forceRefresh &&
+          !state.stale &&
+          state.orchProviders.length > 0 &&
+          !hasAnyOrchUsageMetrics(state)
+        ) {
           if (!retriedColdProjects.has(projectKey)) {
             retriedColdProjects.add(projectKey)
             clearTimeout(coldRetryTimer)
@@ -200,8 +505,12 @@ export function readOrchUsage(): Promise<OrchUsageState> {
       }
       return state
     })
-    .finally(() => { if (pending?.promise === promise) pending = undefined })
-  pending = { project, promise }
+    .finally(() => {
+      if (pending?.promise === promise) pending = undefined
+    })
+  if (!forceRefresh) {
+    pending = { project, promise }
+  }
   return promise
 }
 
@@ -230,31 +539,51 @@ export function subscribeOrchUsage(callback: (state: OrchUsageState) => void) {
   }
 }
 
-export function createOrchRateLimitsApi(): NonNullable<PreloadApi['rateLimits']> {
-  const refresh = readOrchUsage
+export function createOrchRateLimitsApi(): OrchRateLimitsApi {
+  const get = () => readOrchUsage()
+  const refresh = () => readOrchUsage({ refresh: true })
+  const refreshProvider = (provider: string) =>
+    readOrchUsage({ refresh: true, ...(provider ? { provider } : {}) })
   const noOp = async () => {}
   return {
-    get: refresh, refresh, onUpdate: subscribeOrchUsage,
-    refreshOnOwnerReturn: async () => { await refresh() },
-    refreshCodexForTarget: refresh, refreshClaudeForTarget: refresh,
+    get,
+    refresh,
+    refreshProvider,
+    onUpdate: subscribeOrchUsage,
+    refreshOnOwnerReturn: async () => {
+      await refresh()
+    },
+    refreshCodexForTarget: () => refreshProvider('codex'),
+    refreshClaudeForTarget: () => refreshProvider('claude'),
     claudeTargetRefreshIncludesInactive: false,
-    consumeCodexResetCredit: async () => ({ outcome: 'noCredit', state: await refresh() }),
-    useClaudeResetGrant: async () => ({ outcome: 'ineligible', state: await refresh() }),
-    fetchInactiveClaudeAccounts: noOp, fetchInactiveCodexAccounts: noOp,
+    consumeCodexResetCredit: async () => ({ outcome: 'noCredit', state: await refreshProvider('codex') }),
+    useClaudeResetGrant: async () => ({ outcome: 'ineligible', state: await refreshProvider('claude') }),
+    fetchInactiveClaudeAccounts: noOp,
+    fetchInactiveCodexAccounts: noOp,
     fetchInactiveAntigravityAccounts: noOp,
-    refreshGrok: refresh, refreshKimi: refresh, refreshCursor: refresh, refreshCopilot: refresh,
-    refreshOpenCodeGo: refresh, refreshZcode: refresh, refreshDeepSeek: refresh, refreshAntigravity: refresh,
+    refreshGrok: () => refreshProvider('grok'),
+    refreshKimi: () => refreshProvider('kimi'),
+    refreshCursor: () => refreshProvider('cursor'),
+    refreshCopilot: () => refreshProvider('copilot'),
+    refreshOpenCodeGo: () => refreshProvider('opencode-go'),
+    refreshZcode: () => refreshProvider('zcode'),
+    refreshDeepSeek: () => refreshProvider('deepseek'),
+    refreshAntigravity: () => refreshProvider('antigravity'),
     readUsageForRuntimeTarget: async (target, providers) => {
       if (target.runtime !== 'host') return null
-      const state = await refresh()
-      return Object.fromEntries(providers.flatMap(key => {
-        const reading = state[key]
-        return reading ? [[key, { reading, accountId: reading.usageMetadata?.readingAccount?.accountId ?? null }]] : []
-      }))
+      const state = await get()
+      return Object.fromEntries(
+        providers.flatMap((key) => {
+          const reading = state[key]
+          return reading
+            ? [[key, { reading, accountId: reading.usageMetadata?.readingAccount?.accountId ?? null }]]
+            : []
+        })
+      )
     },
-    readAntigravityUsageForTarget: async target => {
+    readAntigravityUsageForTarget: async (target) => {
       if (target.runtime !== 'host') return null
-      const state = await refresh()
+      const state = await get()
       return { reading: state.antigravity, accounts: state.antigravityAccounts ?? [] }
     }
   }

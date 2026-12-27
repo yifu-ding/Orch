@@ -1,4 +1,6 @@
-import { FolderOpen, Share2, Trash2 } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { FileCode2, FolderOpen, Trash2 } from 'lucide-react'
+import { WorkspaceMarkdown } from '@/components/artifacts/WorkspaceMarkdown'
 import { CopyTextButton } from '@/components/clipboard/CopyTextButton'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -10,7 +12,9 @@ import {
   DialogHeader,
   DialogTitle
 } from '@/components/ui/dialog'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { getUiLanguageTag } from '@/i18n/i18n'
+import { uiDateTimeFormat } from '@/i18n/ui-intl-formatters'
 import { useIntlLocale, useTranslate } from '@/i18n/use-translate'
 import { formatClipboardFilePath } from '@/lib/clipboard/clipboard-file-path'
 import { copyPathText } from '@/lib/clipboard/copy-path-text'
@@ -18,7 +22,7 @@ import type { ExecutionHostId } from '../../../../../shared/execution-host/execu
 import type { DiscoveredSkill } from '../../../../../shared/skills/discovery/skills'
 import { sourceKindLabel } from '../presentation/skill-display-labels'
 import { skillAgentLabel } from './skill-agent-filter'
-import { uiDateTimeFormat } from '@/i18n/ui-intl-formatters'
+import { openSkillInEditor } from './skill-editor-navigation'
 
 const UPDATED_OPTIONS: Intl.DateTimeFormatOptions = {
   year: 'numeric',
@@ -54,128 +58,222 @@ function agentNames(
   return [...new Set(labels)].sort((left, right) => left.localeCompare(right))
 }
 
+type LoadedSkillMarkdown = {
+  filePath: string
+  loading: boolean
+  content: string | null
+}
+
+/** Strip leading YAML frontmatter (`---\n...\n---`) so it is never rendered as a Setext heading. */
+export function stripSkillFrontmatter(markdown: string): string {
+  return markdown.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n+|$)/, '')
+}
+
 export function SkillDetailDialog({
   skill,
   agentByRootPath,
   sourceLabels,
-  shareable,
   deletable,
   deleteDisabledReason,
   onOpenChange,
-  onShare,
   onDelete,
   onReveal,
+  onOpenInEditor,
   ownerHostId
 }: {
   skill: DiscoveredSkill | null
   agentByRootPath: ReadonlyMap<string, string>
   /** English source label → UI-language label. */
   sourceLabels: ReadonlyMap<string, string>
-  shareable: boolean
+  shareable?: boolean
   deletable: boolean
   /** Remote deletion is supported, so disabled actions need a specific cause. */
   deleteDisabledReason: string | null
   onOpenChange: (open: boolean) => void
-  onShare: () => void
+  onShare?: () => void
   onDelete: () => void
   onReveal: () => void
+  onOpenInEditor?: () => void
   /** Host the skill file lives on. */
   ownerHostId: ExecutionHostId
 }): React.JSX.Element | null {
   const t = useTranslate()
   const intlLocale = useIntlLocale()
+  const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
+  const [markdownState, setMarkdownState] = useState<LoadedSkillMarkdown | null>(null)
+
+  const skillFilePath = skill?.skillFilePath ?? null
+
+  useEffect(() => {
+    if (!skillFilePath) {
+      setMarkdownState(null)
+      return
+    }
+    const readFile = window.api?.fs?.readFile
+    if (typeof readFile !== 'function') {
+      setMarkdownState({ filePath: skillFilePath, loading: false, content: null })
+      return
+    }
+    let cancelled = false
+    setMarkdownState({ filePath: skillFilePath, loading: true, content: null })
+    void readFile({ filePath: skillFilePath })
+      .then((res) => {
+        if (cancelled) return
+        const stripped = typeof res?.content === 'string' ? stripSkillFrontmatter(res.content) : ''
+        const text = stripped.trim().length > 0 ? stripped : null
+        setMarkdownState({ filePath: skillFilePath, loading: false, content: text })
+      })
+      .catch(() => {
+        if (cancelled) return
+        setMarkdownState({ filePath: skillFilePath, loading: false, content: null })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [skillFilePath])
+
   if (!skill) {
     return null
   }
 
   const agents = agentNames(skill, agentByRootPath)
+  const isCurrentFile = markdownState?.filePath === skill.skillFilePath
+  const isLoadingMarkdown = isCurrentFile ? markdownState.loading : false
+  const loadedMarkdown = isCurrentFile ? markdownState.content : null
+  const openInEditorLabel = t('orch.skills.openInEditor', isZh ? '在编辑器中打开' : 'Open in Editor')
+  const loadingLabel = t('orch.skills.loadingContent', isZh ? '正在加载技能内容…' : 'Loading skill content…')
+  const scopeLabel = sourceKindLabel(skill.sourceKind, t)
+  const resolvedSourceLabel = sourceLabels.get(skill.sourceLabel) ?? skill.sourceLabel
+  const detailSubtitle =
+    resolvedSourceLabel &&
+    resolvedSourceLabel.trim().toLowerCase().startsWith(scopeLabel.trim().toLowerCase())
+      ? resolvedSourceLabel
+      : resolvedSourceLabel
+        ? `${scopeLabel} · ${resolvedSourceLabel}`
+        : scopeLabel
+
+  const handleOpenInEditor = (): void => {
+    if (onOpenInEditor) {
+      onOpenInEditor()
+    } else {
+      openSkillInEditor(skill)
+      onOpenChange(false)
+    }
+  }
 
   return (
-    <Dialog open onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl gap-0 overflow-hidden p-0">
-        {/* Why: pr-10 keeps the title clear of the dialog's own close button. */}
-        <DialogHeader className="space-y-1 border-b border-border py-4 pr-10 pl-5">
-          <div className="flex min-w-0 items-center gap-2">
-            <DialogTitle className="min-w-0 break-words text-base">{skill.name}</DialogTitle>
-            {!skill.installed ? (
-              <Badge variant="outline" className="h-4 shrink-0 px-1 text-[10px]">
-                {t('auto.components.skills.SkillsPage.35b9a724a0', 'Available')}
-              </Badge>
-            ) : null}
-          </div>
-          <DialogDescription className="text-xs">
-            {sourceKindLabel(skill.sourceKind, t)}
-            {' · '}
-            {sourceLabels.get(skill.sourceLabel) ?? skill.sourceLabel}
-          </DialogDescription>
-        </DialogHeader>
+    <TooltipProvider>
+      <Dialog open onOpenChange={onOpenChange}>
+        <DialogContent
+          data-testid="skill-detail-dialog"
+          className="w-[min(92vw,56rem)] gap-0 overflow-hidden p-0 sm:max-w-4xl"
+        >
+          {/* Why: pr-10 keeps the title clear of the dialog's own close button. */}
+          <DialogHeader className="space-y-1 border-b border-border py-3 pr-10 pl-5">
+            <div className="flex min-w-0 items-center gap-2">
+              <DialogTitle className="min-w-0 break-words text-base">{skill.name}</DialogTitle>
+              {!skill.installed ? (
+                <Badge variant="outline" className="h-4 shrink-0 px-1 text-[10px]">
+                  {t('auto.components.skills.SkillsPage.35b9a724a0', 'Available')}
+                </Badge>
+              ) : null}
+            </div>
+            <DialogDescription className="text-xs">
+              {detailSubtitle}
+            </DialogDescription>
+          </DialogHeader>
 
-        <div className="scrollbar-sleek max-h-[60vh] space-y-4 overflow-y-auto px-5 py-4">
-          <p className="whitespace-pre-wrap text-sm leading-6">
-            {skill.description ??
-              t('auto.components.skills.SkillsPage.9963dff6d3', 'No description found.')}
-          </p>
-          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 border-t border-border pt-4 text-xs">
-            {agents.length > 0 ? (
-              <DetailRow label={t('auto.components.skills.SkillDetailDialog.agents', 'Agents')}>
-                {agents.join(', ')}
+          <div className="scrollbar-sleek max-h-[70vh] space-y-4 overflow-y-auto px-5 py-4">
+            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 rounded-md border border-border/60 bg-muted/25 px-3.5 py-2.5 text-xs">
+              {agents.length > 0 ? (
+                <DetailRow label={t('auto.components.skills.SkillDetailDialog.agents', 'Agents')}>
+                  {agents.join(', ')}
+                </DetailRow>
+              ) : null}
+              <DetailRow label={t('auto.components.skills.SkillDetailDialog.updated', 'Updated')}>
+                {skill.updatedAt
+                  ? uiDateTimeFormat(UPDATED_OPTIONS, intlLocale).format(new Date(skill.updatedAt))
+                  : t('auto.components.skills.SkillRow.updatedUnknown', 'No date')}
               </DetailRow>
-            ) : null}
-            <DetailRow label={t('auto.components.skills.SkillDetailDialog.updated', 'Updated')}>
-              {skill.updatedAt
-                ? uiDateTimeFormat(UPDATED_OPTIONS, intlLocale).format(new Date(skill.updatedAt))
-                : t('auto.components.skills.SkillRow.updatedUnknown', 'No date')}
-            </DetailRow>
-            <DetailRow label={t('auto.components.skills.SkillRow.detailPath', 'Path')}>
-              {/* Use a labelled button so its tooltip cannot cover the path itself. */}
-              <span className="flex min-w-0 items-start gap-2">
-                <span className="min-w-0 flex-1 break-all font-mono">{skill.skillFilePath}</span>
-                <CopyTextButton
-                  showLabel
-                  text={formatClipboardFilePath(skill.skillFilePath, ownerHostId)}
-                  writeText={copyPathText}
-                  label={t('auto.components.skills.SkillDetailDialog.copy', 'Copy')}
-                  variant="ghost-muted"
-                  className="-my-1 shrink-0"
-                />
-              </span>
-            </DetailRow>
-          </dl>
-        </div>
+              <DetailRow label={t('auto.components.skills.SkillRow.detailPath', 'Path')}>
+                {/* Use a labelled button so its tooltip cannot cover the path itself. */}
+                <span className="flex min-w-0 items-start gap-1.5">
+                  <span className="min-w-0 flex-1 break-all font-mono">{skill.skillFilePath}</span>
+                  <CopyTextButton
+                    showLabel
+                    text={formatClipboardFilePath(skill.skillFilePath, ownerHostId)}
+                    writeText={copyPathText}
+                    label={t('auto.components.skills.SkillDetailDialog.copy', 'Copy')}
+                    variant="ghost-muted"
+                    className="-my-1 h-6 shrink-0 px-1.5 text-xs"
+                  />
+                </span>
+              </DetailRow>
+            </dl>
 
-        <DialogFooter className="border-t border-border px-5 py-3">
-          <Button type="button" variant="ghost" size="sm" onClick={onReveal}>
-            <FolderOpen className="size-3.5" />
-            {t('auto.components.skills.SkillsPage.dc4c3328ee', 'Reveal file')}
-          </Button>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <span className="pointer-events-auto mr-auto inline-flex">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="text-destructive hover:text-destructive"
-                  disabled={!deletable}
-                  onClick={onDelete}
-                >
-                  <Trash2 className="size-3.5" />
-                  {t('auto.components.skills.SkillRow.deleteSkill', 'Delete…')}
-                </Button>
-              </span>
-            </TooltipTrigger>
-            {deleteDisabledReason && !deletable ? (
-              <TooltipContent side="top" sideOffset={4}>
-                {deleteDisabledReason}
-              </TooltipContent>
-            ) : null}
-          </Tooltip>
-          <Button type="button" size="sm" disabled={!shareable} onClick={onShare}>
-            <Share2 className="size-3.5" />
-            {t('auto.components.skills.SkillCard.d25a1b8ae6', 'Share skill')}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+            <div data-testid="skill-detail-markdown" className="min-h-16">
+              {isLoadingMarkdown ? (
+                <p className="text-xs text-muted-foreground" role="status">
+                  {loadingLabel}
+                </p>
+              ) : loadedMarkdown ? (
+                <WorkspaceMarkdown text={loadedMarkdown} />
+              ) : skill.description ? (
+                <WorkspaceMarkdown text={skill.description} />
+              ) : (
+                <p className="whitespace-pre-wrap text-sm leading-6 text-muted-foreground">
+                  {t('auto.components.skills.SkillsPage.9963dff6d3', 'No description found.')}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <DialogFooter className="border-t border-border px-5 py-2.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="h-7 px-2.5 text-xs"
+              onClick={onReveal}
+            >
+              <FolderOpen className="size-3.5" />
+              {t('auto.components.skills.SkillsPage.dc4c3328ee', 'Reveal file')}
+            </Button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span className="pointer-events-auto mr-auto inline-flex">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className="h-7 px-2.5 text-xs text-destructive hover:text-destructive"
+                    disabled={!deletable}
+                    onClick={onDelete}
+                  >
+                    <Trash2 className="size-3.5" />
+                    {t('auto.components.skills.SkillRow.deleteSkill', 'Delete…')}
+                  </Button>
+                </span>
+              </TooltipTrigger>
+              {deleteDisabledReason && !deletable ? (
+                <TooltipContent side="top" sideOffset={4}>
+                  {deleteDisabledReason}
+                </TooltipContent>
+              ) : null}
+            </Tooltip>
+            <Button
+              type="button"
+              size="xs"
+              className="h-7 px-2.5 text-xs"
+              data-testid="skill-detail-open-editor"
+              onClick={handleOpenInEditor}
+            >
+              <FileCode2 className="size-3.5" />
+              {openInEditorLabel}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </TooltipProvider>
   )
 }

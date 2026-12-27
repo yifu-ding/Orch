@@ -1,4 +1,5 @@
 import { isOrchWeb } from '../orch/is-orch-web'
+import { PROJECT_SETTINGS_SECTION_ID } from './settings-navigation-types'
 import type { KeyboardEvent, RefObject } from 'react'
 import { useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ArrowLeft } from 'lucide-react'
@@ -293,7 +294,25 @@ export function SettingsSidebar({
 
             <div className="space-y-1">
               <div className="flex items-center justify-between px-3 text-xs font-medium text-worktree-sidebar-foreground/65">
-                {t('auto.components.settings.SettingsSidebar.5c9669ff9c', 'Projects')}
+                {isOrchWeb() ? (
+                  <button
+                    type="button"
+                    data-testid="orch-settings-nav-projects"
+                    aria-current={activeSectionId === PROJECT_SETTINGS_SECTION_ID ? 'page' : undefined}
+                    data-current={activeSectionId === PROJECT_SETTINGS_SECTION_ID ? 'true' : undefined}
+                    onClick={() => onSelectSection(PROJECT_SETTINGS_SECTION_ID)}
+                    className={cn(
+                      'rounded px-1 py-0.5 text-left text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-worktree-sidebar-ring',
+                      activeSectionId === PROJECT_SETTINGS_SECTION_ID
+                        ? 'text-worktree-sidebar-accent-foreground underline underline-offset-4'
+                        : 'text-worktree-sidebar-foreground/75 hover:text-worktree-sidebar-foreground'
+                    )}
+                  >
+                    {t('auto.components.settings.SettingsSidebar.5c9669ff9c', 'Projects')}
+                  </button>
+                ) : (
+                  t('auto.components.settings.SettingsSidebar.5c9669ff9c', 'Projects')
+                )}
                 {isOrchWeb() && <Button variant="outline" size="xs"
                   onClick={() => window.dispatchEvent(new CustomEvent('orch:open-add-project'))}>
                   + {t('orch.projects.add', 'Add')}

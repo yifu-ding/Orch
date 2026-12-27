@@ -1,5 +1,14 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
-import { Columns2, FilePlus, Kanban, Network, ScrollText, TerminalSquare, X } from 'lucide-react'
+import {
+  Columns2,
+  FilePlus,
+  Kanban,
+  MessageSquare,
+  Network,
+  ScrollText,
+  TerminalSquare,
+  X
+} from 'lucide-react'
 import { useAppStore } from '../../store/index'
 import type { AppState } from '../../store/types'
 import { TabGroupHeaderStrip } from './panel/TabGroupHeaderStrip'
@@ -15,7 +24,11 @@ import {
 } from '@/components/ui/command'
 import { useTranslate } from '@/i18n/use-translate'
 import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
-import { openOrchCenterViewTab } from '@/web/orch-ui/orch-tab-actions'
+import { useOrchHubStore } from '@/web/orch-bridge/orch-hub-store'
+import {
+  focusOrOpenOrchPrimaryChatTab,
+  openOrchCenterViewTab
+} from '@/web/orch-ui/orch-tab-actions'
 import { openNewTerminalTabInWorkspace } from '@/store/terminals/tabs/creation/terminal-active-workspace-creation'
 import { showClientCreationActionError } from '@/lib/workspace/creation/surface-policy/client-creation-action-error'
 import {
@@ -41,12 +54,14 @@ import { useBotForWorkspace } from '../bots/bot-workspace'
 import { BotPausedBanner } from '../bots/BotPausedBanner'
 import { useWindowBackdropActive } from '@/app-shell/appearance/window-backdrop'
 import { SplitPaneLanding } from './landing/SplitPaneLanding'
+import Landing from '../onboarding/landing/Landing'
 import {
   AllTabsElsewhereNotice,
   useAllTabsElsewhere
 } from '../terminal/workbench/AllTabsElsewhereNotice'
 import { isSplitLandingGroup } from '@/store/slices/tabs/split-landing-groups'
 import { TabGroupEditorSlot } from './TabGroupEditorSlot'
+import { RecoverableRenderErrorBoundary } from '../error-boundaries/RecoverableRenderErrorBoundary'
 import { useIsQuickCommandEditorOpen } from '../tab-bar/quick-commands/quick-command-editor-presence'
 import { captureWorkspaceEmptiedReaction } from '../../lib/workspace/tabs/close/workspace-emptied-reaction'
 import { isFocusKeepingPress } from '@/lib/overlay-interaction/focus-keeping-press'
@@ -77,19 +92,40 @@ function OrchEmptyTabGroupLanding({
   header?: React.ReactNode
 }): React.JSX.Element {
   const t = useTranslate()
+  const hub = useOrchHubStore()
+  const activeProject = hub.activeProject ?? hub.projects[0] ?? null
+  const hasManager =
+    !activeProject ||
+    activeProject.roster.length === 0 ||
+    activeProject.roster.some((member) => member.role === 'manager' || member.id === 'manager')
   const [query, setQuery] = useState('')
+
+  // Root unsplit empty workspace reuses the deduplicated Orch Landing layout (2 primary buttons + 4 quick entries).
+  if (!onClosePane) {
+    return (
+      <PaneCard className="absolute inset-0" surfaceClassName="bg-background">
+        <div
+          data-orch-empty-tab-group-landing="true"
+          className="relative min-h-0 flex-1 overflow-auto scrollbar-sleek"
+        >
+          <Landing header={header} />
+        </div>
+      </PaneCard>
+    )
+  }
+
   const q = query.trim().toLowerCase()
 
   const actions = [
     {
-      id: 'terminal',
-      label: t('components.tabGroup.splitPaneLanding.terminal', 'Terminal'),
-      icon: TerminalSquare,
-      keywords: 'terminal shell bash pty',
+      id: 'chat',
+      label: hasManager
+        ? t('orch.landing.openManagerChat', 'Open Manager Chat')
+        : t('orch.landing.openTeamChat', 'Open Team Chat'),
+      icon: MessageSquare,
+      keywords: 'manager team chat agent conversation',
       onSelect: () => {
-        void openNewTerminalTabInWorkspace(useAppStore.getState, worktreeId, groupId).catch(
-          showClientCreationActionError
-        )
+        focusOrOpenOrchPrimaryChatTab(activeProject)
       }
     },
     {
@@ -108,6 +144,17 @@ function OrchEmptyTabGroupLanding({
       keywords: 'rubrics mind map criteria',
       onSelect: () => {
         openOrchCenterViewTab('rubrics', { targetGroupId: groupId })
+      }
+    },
+    {
+      id: 'terminal',
+      label: t('components.tabGroup.splitPaneLanding.terminal', 'Terminal'),
+      icon: TerminalSquare,
+      keywords: 'terminal shell bash pty',
+      onSelect: () => {
+        void openNewTerminalTabInWorkspace(useAppStore.getState, worktreeId, groupId).catch(
+          showClientCreationActionError
+        )
       }
     },
     {
@@ -482,18 +529,24 @@ export default function TabGroupPanel({
           activeTabEntityId &&
           activeTabContentType &&
           toVisibleTabType(activeTabContentType) === 'editor' && (
-            <TabGroupEditorSlot
-              worktreeId={worktreeId}
-              activeFileId={activeTabEntityId}
-              activeViewStateId={activeTabId}
-              isVisible={isVisible}
-              isFocused={isFocused}
-              markdownAnnotationsEnabled={markdownAnnotationsEnabled}
-              attachEditorFileDropOwner={attachEditorFileDropOwner}
-            />
+            <RecoverableRenderErrorBoundary
+              boundaryId={`tab-slot.${activeTabId}`}
+              surface="editor"
+              resetKey={`${activeTabId}:${activeTabEntityId}`}
+            >
+              <TabGroupEditorSlot
+                worktreeId={worktreeId}
+                activeFileId={activeTabEntityId}
+                activeViewStateId={activeTabId}
+                isVisible={isVisible}
+                isFocused={isFocused}
+                markdownAnnotationsEnabled={markdownAnnotationsEnabled}
+                attachEditorFileDropOwner={attachEditorFileDropOwner}
+              />
+            </RecoverableRenderErrorBoundary>
           )}
 
-        {isVisible && (showsSplitLanding || allTabsElsewhere) ? (
+        {isVisible && (showsSplitLanding || allTabsElsewhere || (isOrchWebMode() && groupIsEmpty)) ? (
           isOrchWebMode() ? (
             <OrchEmptyTabGroupLanding
               worktreeId={worktreeId}

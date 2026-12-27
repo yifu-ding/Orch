@@ -1,4 +1,5 @@
 import type { PreloadApi } from '../../../preload/api-types'
+import type { MemorySnapshot } from '../../../shared/diagnostics/process-stats-types'
 import { LOCAL_EXECUTION_HOST_ID } from '../../../shared/execution-host/execution-host'
 import { getDefaultSettings } from '../../../shared/orca-profiles/constants'
 import {
@@ -6,6 +7,7 @@ import {
   type PluginThemeRegistration
 } from '../../../shared/plugins/artifacts/plugin-theme-artifact'
 import type { GlobalSettings } from '../../../shared/settings/global-settings-types'
+import type { PtyListedSession } from '../../../shared/terminal/pty/lifecycle/pty-listed-session'
 import { MAIN_WINDOW_KEY } from '../../../shared/window-ownership/window-claims'
 import { createWebAgentStatusApi } from './preload-api/agents/web-agent-status-api'
 import { createWebAiVaultApi } from './preload-api/agents/web-ai-vault-api'
@@ -64,10 +66,11 @@ import {
   fetchOrchAccounts,
   switchOrchCliAccount
 } from './orch-bridge/orch-skills-accounts-api'
-import { ORCH_USER_COMMANDS } from './orch-bridge/orch-url'
+import { ORCH_USER_COMMANDS, orchFetchJson } from './orch-bridge/orch-url'
 
 const ZOOM_STORAGE_KEY = 'orch.orca.zoomLevel'
 const ARTIFACTS_BUTTON_MIGRATED_KEY = 'orch.orca.artifactsButtonMigrated.v2'
+const RESOURCE_USAGE_STATUS_BAR_MIGRATED_KEY = 'orch.orca.resourceUsageStatusBarMigrated.v1'
 
 function buildDefaultOrchSettings(): GlobalSettings {
   const base = getDefaultSettings('/root')
@@ -184,6 +187,10 @@ export function createOrchPreloadApi(): Partial<PreloadApi> {
       awaitGitEnvironmentStartupBarrier: () => Promise.resolve(),
       prepareTerminalStartupRestoration: () => Promise.resolve(),
       recoverLegacyWorkerTerminalsForRendererStartup: () => Promise.resolve(),
+      getKeyboardInputSourceId: () => Promise.resolve(null),
+      getKeyboardLayoutSnapshot: () => Promise.resolve(null),
+      onKeyboardLayoutChanged: () => noopUnsubscribe,
+      getMacCapturedDigitRowChords: () => Promise.resolve([]),
       holdsStructuredAgentSessions: () => Promise.resolve(true),
       onStructuredAgentSessionsHeldChanged: () => noopUnsubscribe,
       onProfileStateSaveDelayChanged: () => noopUnsubscribe
@@ -255,6 +262,39 @@ export function createOrchPreloadApi(): Partial<PreloadApi> {
 
     ui: {
       ...baseUiApi,
+      get: async () => {
+        const ui = await baseUiApi.get()
+        const rawItems = Array.isArray(ui.statusBarItems) ? ui.statusBarItems : []
+        const normalized = rawItems.map((item) =>
+          (item as string) === 'resources' ? ('resource-usage' as const) : item
+        )
+        let shouldMigrate = false
+        try {
+          if (
+            typeof window !== 'undefined' &&
+            window.localStorage &&
+            window.localStorage.getItem(RESOURCE_USAGE_STATUS_BAR_MIGRATED_KEY) !== '1'
+          ) {
+            window.localStorage.setItem(RESOURCE_USAGE_STATUS_BAR_MIGRATED_KEY, '1')
+            shouldMigrate = true
+          }
+        } catch {
+          shouldMigrate = true
+        }
+        const needsAdd = shouldMigrate && !normalized.includes('resource-usage')
+        const changed =
+          needsAdd || normalized.some((item, idx) => item !== rawItems[idx])
+        if (changed) {
+          const nextItems = needsAdd
+            ? [...normalized, 'resource-usage' as const]
+            : normalized
+          void baseUiApi.set({ statusBarItems: nextItems })
+          return { ...ui, statusBarItems: nextItems }
+        }
+        return ui
+      },
+      isWindowShown: () => Promise.resolve(true),
+      onWindowShownChanged: () => noopUnsubscribe,
       getZoomLevel: () => zoomLevel,
       setZoomLevel: (level: number) => {
         zoomLevel = level
@@ -395,11 +435,55 @@ export function createOrchPreloadApi(): Partial<PreloadApi> {
       onSharedControlDiagnostics: () => noopUnsubscribe,
       onChanged: () => noopUnsubscribe,
       managedOrcad: undefined,
-      portForwards: undefined,
-      wslHosts: undefined
+      portForwards: {
+        list: async () => [],
+        takeRestoredMoves: async () => [],
+        onChanged: () => noopUnsubscribe
+      },
+      wslHosts: {
+        getStatuses: async () => [],
+        getCapability: async () => ({
+          serverFiles: false,
+          acceptsNewWork: false,
+          autoMovesBridgeProjects: false,
+          bridgeOffline: false
+        }),
+        onStatusChanged: () => noopUnsubscribe,
+        onCapabilityChanged: () => noopUnsubscribe,
+        reportFocus: async () => {}
+      }
     } as unknown as PreloadApi['runtimeEnvironments'],
 
-    pty: ptyApi as PreloadApi['pty'],
+    pty: {
+      ...ptyApi,
+      listSessions: async (scope?: unknown, options?: unknown) => {
+        const localSessions = (await ptyApi.listSessions?.(scope as never, options as never)) ?? []
+        try {
+          const res = await orchFetchJson<{
+            ptySessions?: PtyListedSession[]
+            sessions?: PtyListedSession[]
+          }>('hub/resources')
+          const remoteSessions = Array.isArray(res?.ptySessions)
+            ? res.ptySessions
+            : Array.isArray(res?.sessions)
+              ? res.sessions
+              : []
+          if (remoteSessions.length === 0) return localSessions
+          const merged = new Map<string, PtyListedSession>()
+          for (const s of localSessions) {
+            if (s && typeof s.id === 'string') merged.set(s.id, s)
+          }
+          for (const s of remoteSessions) {
+            if (s && typeof s.id === 'string' && !merged.has(s.id)) {
+              merged.set(s.id, s)
+            }
+          }
+          return Array.from(merged.values())
+        } catch {
+          return localSessions
+        }
+      }
+    } as PreloadApi['pty'],
     fs: fsApi as PreloadApi['fs'],
     git: gitApi as PreloadApi['git'],
     skills: skillsApi as PreloadApi['skills'],
@@ -677,7 +761,23 @@ export function createOrchPreloadApi(): Partial<PreloadApi> {
     } as unknown as PreloadApi['pet'],
 
     memory: {
-      getSnapshot: () => Promise.resolve(null),
+      getSnapshot: async () => {
+        try {
+          const res = await orchFetchJson<
+            MemorySnapshot | { snapshot?: MemorySnapshot | null }
+          >('hub/resources')
+          if (!res || typeof res !== 'object') return null
+          if ('snapshot' in res) {
+            return res.snapshot ?? null
+          }
+          if ('host' in res && 'app' in res) {
+            return res as MemorySnapshot
+          }
+          return null
+        } catch {
+          return null
+        }
+      },
       readPerfNoticeSignals: () => Promise.resolve(null),
       countHiddenBrowserPages: () => Promise.resolve(0),
       resourceWindowVisible: () => Promise.resolve(true),

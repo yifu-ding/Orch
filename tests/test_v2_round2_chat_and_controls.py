@@ -173,7 +173,7 @@ class TestRound2Package1StreamingAndAttribution(unittest.TestCase):
                 self.assertIn("tool_start", kinds)
                 self.assertNotIn("turn_end", kinds, "Running monitor turn must not emit premature turn_end")
                 inp = next(e for e in events if e["kind"] == "input")
-                self.assertEqual(inp["sender"], "manager")
+                self.assertEqual(inp["sender"], "Manager")
                 self.assertEqual(inp["sender_role"], "manager")
 
                 live_page = board.live("monitor", None, tail=500)
@@ -217,7 +217,7 @@ class TestRound2Package1StreamingAndAttribution(unittest.TestCase):
                 critic_live = board.live("critic-1", None, tail=500)
                 pending = critic_live.get("pending_inputs", [])
                 self.assertEqual([p["message_id"] for p in pending], ["m-from-mgr", "m-from-usr"])
-                self.assertEqual(pending[0]["sender"], "manager")
+                self.assertEqual(pending[0]["sender"], "Manager")
                 self.assertEqual(pending[0]["sender_role"], "manager")
                 self.assertEqual(pending[1]["sender"], "user")
                 self.assertEqual(pending[1]["sender_role"], "user")

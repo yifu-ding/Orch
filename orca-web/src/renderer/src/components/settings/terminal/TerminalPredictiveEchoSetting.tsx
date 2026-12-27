@@ -32,6 +32,9 @@ import { PredictedTextStyleSetting } from './PredictedTextStyleSetting'
 import { predictiveEchoHostChoices } from './predictive-echo-host-choices'
 import { useTranslate } from '@/i18n/use-translate'
 import { appStoreActions } from '@/store/actions'
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { isWebBrowserShellMode } from '@/lib/keyboard/shortcut-platform'
 
 type TerminalPredictiveEchoSettingProps = {
   settings: GlobalSettings
@@ -39,6 +42,16 @@ type TerminalPredictiveEchoSettingProps = {
 }
 
 export function TerminalPredictiveEchoSetting({
+  settings,
+  updateSettings
+}: TerminalPredictiveEchoSettingProps): React.JSX.Element | null {
+  if (isOrchWeb() || isWebBrowserShellMode() || isWebClientLocation()) {
+    return null
+  }
+  return <TerminalPredictiveEchoSettingInner settings={settings} updateSettings={updateSettings} />
+}
+
+function TerminalPredictiveEchoSettingInner({
   settings,
   updateSettings
 }: TerminalPredictiveEchoSettingProps): React.JSX.Element {

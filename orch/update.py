@@ -45,15 +45,20 @@ def check(status: str, *, repo: Optional[Path] = None) -> Dict[str, Any]:
     on_main = branch == "main"
     if not safe_point(status):
         return {"ok": True, "checked": False, "current": current, "branch": branch, "on_main": on_main, "dirty": dirty,
+                "update": False,
                 "reason": "The run is busy. Check again at a gate, while it waits for you, or after it ends."}
+    if not on_main:
+        return {"ok": True, "checked": True, "current": current, "branch": branch, "on_main": False, "dirty": dirty,
+                "update": False,
+                "reason": f"On branch {branch}; main-branch auto-pull applies only on a clean main checkout."}
     try:
         _git("fetch", "--quiet", "origin", "main", repo=repo)
         latest = _git("rev-parse", "--short", "origin/main", repo=repo)
         behind = int(_git("rev-list", "--count", "HEAD..origin/main", repo=repo) or 0)
         ahead = int(_git("rev-list", "--count", "origin/main..HEAD", repo=repo) or 0)  # local commits not pushed
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e:
-        return {"ok": False, "checked": False, "current": current, "branch": branch, "on_main": on_main, "dirty": dirty,
-                "error": f"could not reach origin: {e}"}
+        return {"ok": True, "checked": False, "current": current, "branch": branch, "on_main": on_main, "dirty": dirty,
+                "update": False, "reason": f"Could not reach origin/main ({e})"}
     can_update = behind > 0 and not ahead and on_main and not dirty
     return {"ok": True, "checked": True, "current": current, "branch": branch, "on_main": on_main, "dirty": dirty,
             "latest": latest, "behind": behind, "ahead": ahead,

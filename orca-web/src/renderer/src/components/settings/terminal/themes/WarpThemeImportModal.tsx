@@ -91,12 +91,12 @@ export function WarpThemeImportModal({
           <DialogDescription className="text-xs">
             {mode === 'yaml'
               ? t(
-                  'auto.components.settings.WarpThemeImportModal.yaml_description',
-                  'Import theme YAML files (Warp format) as Orca terminal themes.'
+                  'orch.settings.terminal.warpYamlDescription',
+                  'Import theme YAML files (Warp format) as Orch terminal themes.'
                 )
               : t(
-                  'auto.components.settings.WarpThemeImportModal.description',
-                  'Import Warp themes as Orca terminal themes.'
+                  'orch.settings.terminal.warpDescription',
+                  'Import Warp themes as Orch terminal themes.'
                 )}
           </DialogDescription>
         </DialogHeader>

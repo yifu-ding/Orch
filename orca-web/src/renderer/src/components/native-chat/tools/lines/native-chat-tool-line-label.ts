@@ -78,5 +78,11 @@ export function nativeChatToolRowVerb(
       return t('components.native-chat.tool.row.stoppingSubagents', 'Stopping all subagents')
     case 'stoppedSubagents':
       return t('components.native-chat.tool.row.stoppedSubagents', 'Stopped all subagents')
+    case 'sendingMessage':
+      return t('orch.chat.tool.sendingMessage', 'Sending message')
+    case 'sentMessage':
+      return t('orch.chat.tool.sentMessage', 'Sent message')
+    case 'failedSendMessage':
+      return t('orch.chat.tool.failedSendMessage', 'Failed to send')
   }
 }

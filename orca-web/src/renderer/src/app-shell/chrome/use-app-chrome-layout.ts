@@ -27,6 +27,16 @@ import {
   subscribeBackgroundTerminalWorktreeMountRequests
 } from '../../components/terminal/workspace-mounting/background-terminal-worktree-mount'
 import { useWindowWidth } from '@/components/right-sidebar/layout/use-window-width'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { hasSplitLandingGroup } from '@/store/slices/tabs/split-landing-groups'
+
+function isOrchWebMode(): boolean {
+  return (
+    isWebClientLocation() ||
+    (typeof window !== 'undefined' &&
+      Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__))
+  )
+}
 
 export type AppChromeLayout = ReturnType<typeof useAppChromeLayout>
 
@@ -51,37 +61,61 @@ export function useAppChromeLayout() {
     showTitlebarAppNameSetting,
     leftSidebarAppearanceMode,
     leftSidebarTintColor,
-    leftSidebarTintOpacity
+    leftSidebarTintOpacity,
+    swapLeftAndRightPanelsSetting
   } = useAppStoreFields(
     ['settings'],
     useShallow((s) => ({
       showTitlebarAppNameSetting: s.settings?.showTitlebarAppName,
       leftSidebarAppearanceMode: s.settings?.leftSidebarAppearanceMode,
       leftSidebarTintColor: s.settings?.leftSidebarTintColor,
-      leftSidebarTintOpacity: s.settings?.leftSidebarTintOpacity
+      leftSidebarTintOpacity: s.settings?.leftSidebarTintOpacity,
+      swapLeftAndRightPanelsSetting: s.settings?.swapLeftAndRightPanels
     }))
   )
   const windowWidth = useWindowWidth()
   const isMobileViewport = typeof windowWidth === 'number' && windowWidth <= 768
+  const panelsSwapped = swapLeftAndRightPanelsSetting === true && !isMobileViewport
   const appRailVisible = useAppStore(selectAppRailVisible) && !workspaceWindowMode && !isMobileViewport
   // Zero while the rail auto-hides or on <= 768px mobile where OrchMobileNav owns bottom navigation.
   const rawAppRailWidth = useAppStore(selectAppRailWidth)
   const appRailWidth = workspaceWindowMode || isMobileViewport ? 0 : rawAppRailWidth
   const activePendingCreationId = useAppStoreKey('activePendingCreationId')
   const startupSessionHydrated = useAppStoreKey('startupSessionHydrated')
+  const orchWebMode = isOrchWebMode()
   // Booleans only: App owns this hook, and raw active ids would re-render the whole app on every workspace switch.
-  const { hasActiveWorktree, hasTabBar, activeTabCanExpand, effectiveActiveTabExpanded } =
-    useAppStore(
-      useShallow((s) => {
-        const chrome = selectActiveTerminalChromeState(s)
-        return {
-          hasActiveWorktree: chrome.activeWorktreeId !== null,
-          hasTabBar: chrome.tabCount >= 2,
-          activeTabCanExpand: chrome.activeTabCanExpand,
-          effectiveActiveTabExpanded: chrome.effectiveActiveTabExpanded
-        }
-      })
-    )
+  const {
+    hasActiveWorktree,
+    hasTabBar,
+    activeTabCanExpand,
+    effectiveActiveTabExpanded,
+    orchEmptyWorkspaceWithoutLayout
+  } = useAppStore(
+    useShallow((s) => {
+      const chrome = selectActiveTerminalChromeState(s)
+      const activeWt = chrome.activeWorktreeId
+      const activeTabs = activeWt ? (s.unifiedTabsByWorktree[activeWt] ?? []) : []
+      const activeGroups = activeWt ? (s.groupsByWorktree[activeWt] ?? []) : []
+      const activeHasLayout = Boolean(
+        activeWt &&
+          (s.layoutByWorktree[activeWt] ||
+            s.activeGroupIdByWorktree[activeWt] ||
+            activeGroups.length > 0)
+      )
+      return {
+        hasActiveWorktree: activeWt !== null,
+        hasTabBar: chrome.tabCount >= 2,
+        activeTabCanExpand: chrome.activeTabCanExpand,
+        effectiveActiveTabExpanded: chrome.effectiveActiveTabExpanded,
+        orchEmptyWorkspaceWithoutLayout:
+          orchWebMode &&
+          activeWt !== null &&
+          activeTabs.length === 0 &&
+          !hasSplitLandingGroup(s, activeWt) &&
+          !activeHasLayout
+      }
+    })
+  )
   const backgroundTerminalMountRequested = useSyncExternalStore(
     subscribeBackgroundTerminalWorktreeMountRequests,
     hasRequestedBackgroundTerminalWorktreeMount,
@@ -123,9 +157,14 @@ export function useAppChromeLayout() {
     activeView === 'terminal' && hasActiveWorktree && !creationLayoutActive
   // Activity/Space own full pages and hide the workspace sidebar; popped-out windows show a scoped sidebar.
   const showSidebar = showsWorkspaceSidebarForView(activeView)
-  // Tasks/Landing keep sidebar-width chrome when open; creation suppresses stacked chrome.
+  const showRightSidebarControls = canShowRightSidebarForView(activeView)
+  // The panel physically docked beside the leftmost rail: Left Panel normally, or Right Panel when swapped on desktop.
+  const physicalLeftPanelOpen = panelsSwapped
+    ? showRightSidebarControls && rightSidebarOpen
+    : showSidebar && sidebarOpen
+  // Tasks/Landing/Artifacts/Skills keep sidebar-width chrome when a panel is docked on the left; creation suppresses stacked chrome.
   const stackedSidebarOpen =
-    !workspaceChromeActive && !creationLayoutActive && showSidebar && sidebarOpen
+    !workspaceChromeActive && !creationLayoutActive && physicalLeftPanelOpen
   // Creation retains sidebar chrome; workspaceChromeActive gates the workspace tabs.
   const leftTitlebarChromeLayout = useMemo(
     () =>
@@ -133,15 +172,15 @@ export function useAppChromeLayout() {
         workspaceChromeActive,
         stackedSidebarOpen,
         creationLayoutActive,
-        sidebarOpen
+        sidebarOpen: physicalLeftPanelOpen
       }),
-    [workspaceChromeActive, stackedSidebarOpen, creationLayoutActive, sidebarOpen]
+    [workspaceChromeActive, stackedSidebarOpen, creationLayoutActive, physicalLeftPanelOpen]
   )
 
   // Fit terminals before paint in the width-change frame to avoid transient wrong sizes.
   useLayoutEffect(() => {
     window.dispatchEvent(new CustomEvent(SYNC_FIT_PANES_EVENT))
-  }, [sidebarOpen, rightSidebarOpen, appRailWidth])
+  }, [sidebarOpen, rightSidebarOpen, appRailWidth, panelsSwapped])
 
   const titlebarLeftControlsRef = useRef<HTMLDivElement | null>(null)
   const [collapsedSidebarHeaderWidth, setCollapsedSidebarHeaderWidth] = useState(0)
@@ -173,7 +212,6 @@ export function useAppChromeLayout() {
     0,
     collapsedSidebarHeaderWidth - appRailWidth
   )
-  const showRightSidebarControls = canShowRightSidebarForView(activeView)
   const showTitlebarExpandButton = workspaceChromeActive && !hasTabBar && effectiveActiveTabExpanded
   const statusBarShown = statusBarVisible && supportsStatusBar
 
@@ -189,16 +227,19 @@ export function useAppChromeLayout() {
       collapsedSidebarHeaderWidth: effectiveCollapsedSidebarHeaderWidth,
       creationLayoutActive,
       // Until the session restore picks the active workspace, "none" only means "not yet": no empty-state flash.
+      // In Orch Web mode, if activeWorktreeId stays bound with zero tabs and no group layout, still show Landing.
       showLanding:
         activeView === 'terminal' &&
         startupSessionHydrated &&
-        !hasActiveWorktree &&
+        (!hasActiveWorktree || orchEmptyWorkspaceWithoutLayout) &&
         !creationLayoutActive &&
         !workspaceWindowMode &&
         !secondarySidebarMode,
       isFullScreen,
+      isMobileViewport,
       leftSidebarStyle,
       leftTitlebarChromeLayout,
+      panelsSwapped,
       rightSidebarExplorerView,
       rightSidebarOpen,
       rightSidebarTab,
@@ -217,7 +258,7 @@ export function useAppChromeLayout() {
       stackedSidebarOpen,
       statusBarShown,
       // Retained workbench panes need a separate visibility condition.
-      terminalWorkbenchVisible: workspaceChromeActive,
+      terminalWorkbenchVisible: workspaceChromeActive && !orchEmptyWorkspaceWithoutLayout,
       titlebarLeftControlsRef,
       workspaceChromeActive,
       workspaceWindowMode
@@ -233,9 +274,12 @@ export function useAppChromeLayout() {
       effectiveCollapsedSidebarHeaderWidth,
       hasActiveWorktree,
       isFullScreen,
+      isMobileViewport,
       leftSidebarStyle,
       leftTitlebarChromeLayout,
       listHiddenByRailPage,
+      orchEmptyWorkspaceWithoutLayout,
+      panelsSwapped,
       rightSidebarExplorerView,
       rightSidebarOpen,
       rightSidebarTab,

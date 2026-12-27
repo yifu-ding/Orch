@@ -336,6 +336,71 @@ function roleAccentBorderClass(role: OrchInputSenderRole): string {
   }
 }
 
+export type OrchSystemReminderDisclosureProps = {
+  reminders?: readonly string[]
+  onToggleExpand?: () => void
+  className?: string
+}
+
+export function OrchSystemReminderDisclosure({
+  reminders,
+  onToggleExpand,
+  className
+}: OrchSystemReminderDisclosureProps): React.JSX.Element | null {
+  const t = useTranslate()
+  const zh = isChineseUiLanguage()
+  const [expanded, setExpanded] = useState(false)
+
+  if (!reminders || reminders.length === 0) {
+    return null
+  }
+
+  const count = reminders.length
+  const label =
+    count === 1
+      ? t('orch.systemReminder.single', zh ? '系统提醒' : 'System Reminder')
+      : t('orch.systemReminder.multiple', zh ? '系统提醒 ({{count}})' : 'System Reminders ({{count}})', {
+          count
+        })
+
+  return (
+    <div data-testid="orch-system-reminder-disclosure" className={cn('min-w-0', className)}>
+      <button
+        type="button"
+        data-testid="orch-system-reminder-toggle"
+        aria-expanded={expanded}
+        onClick={() => {
+          setExpanded((prev) => !prev)
+          onToggleExpand?.()
+        }}
+        className="inline-flex cursor-pointer items-center gap-1 rounded px-1 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+      >
+        {expanded ? (
+          <ChevronDown className="size-3 shrink-0" aria-hidden="true" />
+        ) : (
+          <ChevronRight className="size-3 shrink-0" aria-hidden="true" />
+        )}
+        <span>{label}</span>
+      </button>
+      {expanded ? (
+        <div
+          data-testid="orch-system-reminder-panel"
+          className="mt-1.5 space-y-1.5 rounded-lg border border-border/60 bg-muted/35 px-2.5 py-2 whitespace-pre-wrap break-words text-xs leading-relaxed text-muted-foreground dark:bg-foreground/[0.03]"
+        >
+          {reminders.map((text, idx) => (
+            <div
+              key={`${idx}:${text.slice(0, 32)}`}
+              className={idx > 0 ? 'border-t border-border/40 pt-1.5' : undefined}
+            >
+              {text}
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 export type OrchInputAttributionCardProps = {
   text: string
   attribution: OrchResolvedInputAttribution
@@ -343,6 +408,7 @@ export type OrchInputAttributionCardProps = {
   className?: string
   messageId?: string
   timestamp?: number | null
+  reminders?: readonly string[]
   onToggleExpand?: () => void
 }
 
@@ -353,6 +419,7 @@ export function OrchInputAttributionCard({
   className,
   messageId,
   timestamp = null,
+  reminders,
   onToggleExpand
 }: OrchInputAttributionCardProps): React.JSX.Element {
   const t = useTranslate()
@@ -456,6 +523,13 @@ export function OrchInputAttributionCard({
           />
         )}
       </div>
+      {reminders && reminders.length > 0 ? (
+        <OrchSystemReminderDisclosure
+          reminders={reminders}
+          onToggleExpand={onToggleExpand}
+          className="mt-2 border-t border-border/45 pt-1.5"
+        />
+      ) : null}
     </div>
   )
 }

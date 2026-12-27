@@ -12,6 +12,9 @@ import {
 } from '../host-scope/use-host-setting'
 import { appStoreActions } from '@/store/actions'
 import { useTranslate } from '@/i18n/use-translate'
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { isWebBrowserShellMode } from '@/lib/keyboard/shortcut-platform'
 
 type TerminalShellHistorySettingProps = {
   settings: Pick<GlobalSettings, 'terminalScopeHistoryByWorktree'>
@@ -19,6 +22,16 @@ type TerminalShellHistorySettingProps = {
 }
 
 export function TerminalShellHistorySetting({
+  settings,
+  hostScope
+}: TerminalShellHistorySettingProps): React.JSX.Element | null {
+  if (isOrchWeb() || isWebBrowserShellMode() || isWebClientLocation()) {
+    return null
+  }
+  return <TerminalShellHistorySettingInner settings={settings} hostScope={hostScope} />
+}
+
+function TerminalShellHistorySettingInner({
   settings,
   hostScope
 }: TerminalShellHistorySettingProps): React.JSX.Element {

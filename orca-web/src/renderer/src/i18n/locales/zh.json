@@ -10114,7 +10114,7 @@
           "a5db1d3975": "ms",
           "fc5c5306ff": "ms",
           "8112cd6dcf": "上次编辑后等待多久再自动保存，首次启动默认为",
-          "1bec6d8318": "Orca 在你上次编辑后等待多长时间才会自动保存",
+          "1bec6d8318": "Orch 在你上次编辑后等待多长时间才会自动保存",
           "45c6e85c4d": "编辑",
           "4aa4d9fb73": "在差异编辑器中换行显示长行，而不是要求水平滚动",
           "bf16ef0af2": "关闭",
@@ -12328,7 +12328,7 @@
             "b2799ba622": "毫秒",
             "146728ac2c": "延迟",
             "86f54575c7": "自动保存",
-            "8ea61ad55c": "Orca 在你上次编辑后等待多长时间才会自动保存",
+            "8ea61ad55c": "Orch 在你上次编辑后等待多长时间才会自动保存",
             "4469b6fa4e": "保存",
             "c56cb6f1c2": "网络",
             "3566fce83f": "本地主机",
@@ -15719,7 +15719,7 @@
         "StatusBarUsageFormatSetting": {
           "reset": "重置",
           "previewLabel": "预览",
-          "previewBuiltin": "留空以使用 Orca 的内置格式",
+          "previewBuiltin": "留空以使用 Orch 的内置格式",
           "placeholder": {
             "provider": "提供商名称",
             "plan": "套餐（Codex）",
@@ -36580,7 +36580,9 @@
       "window": "上下文长度",
       "set": "设置",
       "thresholdSaved": "自动压缩阈值已设为 {{value}}%",
-      "windowSaved": "上下文长度已设为 {{value}}"
+      "windowSaved": "上下文长度已设为 {{value}}",
+      "contextThreshold": "上下文阈值自动压缩 (%)",
+      "contextThresholdHint": "当活跃轮次的上下文达到此百分比时自动压缩（0 = 关闭；独立于空闲省 Token 压缩）。"
     },
     "agentControls": {
       "showFull": "显示完整内容",
@@ -36653,7 +36655,25 @@
       "backup": "备用",
       "switchingLabel": "切换中",
       "queuedLabel": "已排队",
-      "andItsCriticPrefix": " 及其评审者 "
+      "andItsCriticPrefix": " 及其评审者 ",
+      "criticModel": "评审者模型",
+      "defaultModel": "默认模型",
+      "defaultModelTemplate": "默认（{{value0}}）",
+      "disabled": "已禁用",
+      "includePairedCritic": "附带配对评审者",
+      "namingDisabledHint": "此项目已禁用自动命名。",
+      "namingEnabledHint": "在下方选择模型，或禁用自动命名。",
+      "noneDisabled": "无（已禁用）",
+      "periodicWakeup": "定时唤醒",
+      "save": "保存",
+      "saved": "已保存",
+      "wakeupIntervalMinutes": "唤醒间隔（分钟）",
+      "wakeupPrompt": "唤醒提示词",
+      "wakeupPromptPlaceholder": "留空则使用默认定时检查提示词",
+      "workerModel": "执行者模型",
+      "zeroDisablesWakeup": "0 = 关闭",
+      "changeBackupModel": "更改备用模型 {{value0}}",
+      "primaryModel": "主模型"
     },
     "accounts": {
       "couldNotLoadAccounts": "无法加载账户",
@@ -36694,7 +36714,16 @@
       "naming": "辅助命名模型",
       "backups": "备用模型",
       "catalog": "模型目录",
-      "description": "管理本地命令行登录、自定义 API 密钥、代理通道、自动检测的模型和备用模型顺序。"
+      "description": "管理本地命令行登录、自定义 API 密钥、代理通道、自动检测的模型和备用模型顺序。",
+      "loadingHarnesses": "正在检测已安装的 CLI 工具…",
+      "backupFailoverAndCatalog": "备用故障转移与已发现模型目录",
+      "backupFailoverDesc": "查看自动发现的模型、推理力度以及备用故障转移链。",
+      "backupFailoverTitle": "备用故障转移与模型目录",
+      "customChannelsDesc": "配置自定义 API 密钥、*_BASE_URL 代理端点以及工作区模型覆盖。",
+      "customChannelsTitle": "自定义 API 密钥与代理渠道",
+      "discoveredModelCatalog": "已发现模型目录",
+      "namingModelDesc": "选择或禁用用于对话标题和简短摘要的轻量级模型。",
+      "navDescription": "管理本地 CLI 工具、登录账户、API 密钥代理渠道及故障转移模型。"
     },
     "projects": {
       "selectOrEnterAWorkspaceDirectory": "请选择或输入工作区目录路径。",
@@ -36719,7 +36748,16 @@
       "projects": "项目",
       "goal": "项目目标",
       "detach": "移除",
-      "confirm": "从中心移除 {{name}}？"
+      "confirm": "从中心移除 {{name}}？",
+      "current": "当前",
+      "hubManageDescription": "管理挂载到此 Orch Hub 的工作区项目。移除项目仅解除连接，不会删除磁盘文件。",
+      "noProjectsDescription": "添加一个本地工作区目录以开始使用 Orch 多智能体协作。",
+      "noProjectsTitle": "暂无已添加的项目",
+      "projectsAndWorkspaces": "项目与工作区",
+      "remove": "移除",
+      "removeConfirmNoDelete": "确定将「{{name}}」从 Hub 移除吗？这只会解除项目关联，不会删除磁盘上的工作区文件。",
+      "selected": "已选中",
+      "switch": "切换"
     },
     "switcher": {
       "switchProjectWorkspace": "切换项目工作区",
@@ -36796,7 +36834,15 @@
       "elapsed": "已用时间",
       "cancelJob": "取消作业",
       "stageOne": "个阶段",
-      "stages": "个阶段"
+      "stages": "个阶段",
+      "activeJobs": "活动任务",
+      "discussionInfo": "讨论模式说明",
+      "discussionTooltip": "讨论模式会暂缓实时派发，方便你与总控（Manager）安全讨论和规划，完成后可应用或结束讨论。",
+      "filterAssignments": "筛选任务",
+      "nightModeInfo": "夜间模式说明",
+      "nightModeTooltip": "夜间模式允许智能体自动批准常规评分标准并自主持续工作，无需等待人工审批。",
+      "pauseInfo": "暂停模式说明",
+      "pauseTooltip": "暂停会让当前进行中的轮次和后台任务正常完成，之后停止自动派发，并将新消息排队直至恢复。"
     },
     "rubrics": {
       "criterion": "标准",
@@ -36910,7 +36956,19 @@
       "retry": "重试",
       "loadOlderMessages": "加载更早的消息",
       "older": "更早",
-      "to": "发送至"
+      "to": "发送至",
+      "clearFilters": "清除筛选",
+      "filterAgents": "筛选智能体",
+      "info": "详情",
+      "inputReceived": "收到的输入",
+      "inspectMessagePrefix": "查看消息 ",
+      "loadingDetails": "正在加载完整详情…",
+      "loadingTurnOutput": "正在加载轮次输出…",
+      "messageInfoTitle": "消息详情 — #{{seq}}",
+      "noAgentsAvailable": "暂无可用智能体",
+      "noTurnOutputRecorded": "该消息暂无已记录的轮次输出",
+      "outputProduced": "产生的输出",
+      "turnCurrentlyRunning": "当前轮次正在运行中 — 生成后将显示输出。"
     },
     "mirror": {
       "waitingForProjectState": "等待项目状态…",
@@ -36961,7 +37019,11 @@
       "roundInstructions": "本轮指令",
       "critic": "评审者 ·",
       "deleteRetiredCandidate": "删除已退出的候选者？",
-      "removeTheWorkerPairedCriticBranch": "将移除执行者、配对评审者、分支和工作树。对比记录将保留。"
+      "removeTheWorkerPairedCriticBranch": "将移除执行者、配对评审者、分支和工作树。对比记录将保留。",
+      "addOpenWorkerHint": "请在团队名单中添加一个开启状态的执行者以运行镜像对比",
+      "linkedRoundsHighlighted": "下方已高亮显示与该任务关联的镜像对比轮次。",
+      "noRoundsForAssignmentHint": "该任务暂无镜像对比轮次，可选择 2–4 个候选模型配置一轮新的镜像对比。",
+      "configureRoundHint": "选择 2–4 个候选模型并输入提示词，单轮并排对比输出。"
     },
     "needsYou": {
       "questionFrom": "来自 {{value0}} 的问题",
@@ -37284,7 +37346,8 @@
       "review": "评审",
       "processing": "处理中",
       "available": "可用",
-      "detached": "已分离"
+      "detached": "已分离",
+      "advisor": "顾问"
     },
     "tabBar": {
       "board": "任务板",
@@ -37321,7 +37384,9 @@
       "noActiveAssignment": "暂无活动任务",
       "manager": "管理者",
       "workersAndCritics": "执行者与评审者",
-      "support": "支持角色"
+      "support": "支持角色",
+      "advisor": "顾问",
+      "activeJobs": "运行中任务"
     },
     "roster": {
       "title": "团队名单",
@@ -37369,7 +37434,8 @@
       "noMatches": "无匹配文件",
       "openInEditor": "在编辑器中打开",
       "marked": "交付物",
-      "unmarkTitle": "取消标记交付物"
+      "unmarkTitle": "取消标记交付物",
+      "viewInArtifacts": "在制品中查看"
     },
     "kanban": {
       "pending": "未开始",
@@ -37401,7 +37467,13 @@
       "checkTitle": "Orch 主分支更新",
       "checkDescription": "检查 origin/main 并平稳重启 Orch 后端。",
       "checkButton": "检查 origin/main",
-      "pullRestartButton": "拉取并重启"
+      "pullRestartButton": "拉取并重启",
+      "autoUpdateDescription": "在干净的 main 分支空闲或暂停时自动检查 origin/main 并快进重启（--resume）；在 v2-dev 等开发分支上自动拉取保持安全暂停。",
+      "autoUpdateDisabled": "已关闭自动更新。",
+      "autoUpdateEnabled": "已开启自动更新：将在空闲或暂停的安全时机检查 origin/main 并自动重启恢复。",
+      "autoUpdateEnabledDev": "已开启自动更新（当前分支 {{branch}} 为开发分支，将保持安全暂停，仅在干净的 main 分支自动拉取）。",
+      "autoUpdateError": "保存自动更新设置失败。",
+      "autoUpdateTitle": "从 origin/main 自动更新 Orch"
     },
     "settings": {
       "compaction": {
@@ -37414,7 +37486,55 @@
         "idleLabel": "空闲自动压缩超时（分钟）",
         "idleDescription": "智能体持续空闲多久后压缩或保存并释放会话。",
         "currentSummary": "当前策略：空闲 {{minutes}} 分钟且上下文使用率超过 {{pct}}% 时压缩。",
-        "save": "保存策略"
+        "save": "保存策略",
+        "contextThresholdDescription": "当活跃会话在轮次结束时上下文窗口占用达到此百分比时自动压缩（0 = 关闭；也可在聊天上下文用量浮层中调整）。",
+        "contextThresholdLabel": "上下文阈值自动压缩 (%)",
+        "idleCompactDescription": "Orch 省 Token 压缩：当智能体空闲超过 N 分钟（提示缓存过期后）且上下文超过下方最低百分比时，在下次唤醒前自动压缩会话（0 = 关闭）。",
+        "idleCompactLabel": "空闲省 Token 自动压缩（分钟）",
+        "idleThresholdDescription": "仅当上报的上下文窗口占用率超过此百分比（0–100%）时才执行空闲省 Token 压缩。",
+        "idleThresholdLabel": "触发空闲压缩的最低上下文占比 (%)",
+        "stopIdleDescription": "在无活动 K 分钟后优雅停止空闲的 CLI 子进程以释放内存（保留 session ID，收到新消息时自动恢复；0 = 从不停止）。在空闲自动压缩之后执行（需 >= 空闲压缩分钟数）。",
+        "stopIdleLabel": "空闲多久后停止智能体进程（分钟）",
+        "stopIdleOrderingNote": "空闲停止（{{stop}} 分钟）必须 >= 空闲自动压缩（{{compact}} 分钟）。保存时将自动调整为 {{compact}} 分钟，以确保先执行压缩。",
+        "unifiedDescription": "统一管理活跃轮次上下文压缩、提示缓存 TTL 倒计时、空闲省 Token 压缩以及空闲进程清理。",
+        "unifiedSummary": "当前策略：轮次结束时 >= {{contextPct}}% 压缩；空闲 {{idleMin}} 分钟后（> {{idlePct}}%）压缩；空闲 {{stopMin}} 分钟后停止进程。",
+        "unifiedTitle": "上下文、提示缓存与空闲生命周期"
+      },
+      "appearance": {
+        "swapPanels": {
+          "description": "保留最左侧导航栏，将左侧团队面板与右侧运行检视/文件浏览器面板互换位置。",
+          "title": "互换左右面板内容"
+        }
+      },
+      "permissions": {
+        "ask": "询问",
+        "auto": "自动",
+        "description": "应用于新启动的 Orch 智能体会话的默认权限模式。",
+        "fullAccess": "完全访问",
+        "label": "新对话默认权限"
+      },
+      "resumeOnUsageReset": {
+        "description": "当提供商配额或速率限制重置时，自动故障转移到已配置的备用模型或恢复轮次。",
+        "label": "用量限额重置后自动恢复对话"
+      },
+      "shortcuts": {
+        "browserReservedWarning": "{{binding}} 为浏览器保留快捷键，可能会关闭、打开、刷新或切换浏览器标签页。",
+        "browserStorageDescription": "可视化自定义快捷键；更改会自动保存在浏览器的 Orch Web 配置中。",
+        "editFileInOrch": "在 Orch 中编辑文件",
+        "openInEditorFailed": "无法在 Orch 中打开快捷键配置。",
+        "orchFirst": "Orch 优先",
+        "search": {
+          "orchFirst": "Orch 优先"
+        },
+        "terminalPolicyDescription": "当 Orch 与终端同时使用某个快捷键时，优先由 Orch 处理工作区快捷键。"
+      },
+      "terminal": {
+        "cursorAppearanceDescription": "Orch 终端面板的默认光标外观。",
+        "customShellHelp": "输入 PATH 中的命令名或可执行文件路径，Orch 将启动登录 Shell。",
+        "defaultShellDescription": "选择 Orch 打开新建本地终端面板时使用的 Shell。",
+        "lightThemeDescription": "选择 Orch 处于浅色模式时使用的终端主题。",
+        "warpDescription": "将 Warp 主题导入为 Orch 终端主题。",
+        "warpYamlDescription": "将 Warp 格式的主题 YAML 文件导入为 Orch 终端主题。"
       }
     },
     "tabGroup": {
@@ -37443,7 +37563,9 @@
       "workerFast": "执行者 · 快速",
       "monitor": "监控者",
       "auditor": "审计者",
-      "fixer": "修复者"
+      "fixer": "修复者",
+      "advisor": "顾问",
+      "worker": "执行者"
     },
     "status": {
       "working": "工作中",
@@ -37495,7 +37617,8 @@
       "gitBranchReadOnly": "Git 分支：{{branch}}"
     },
     "help": {
-      "gettingStarted": "快速入门 / Orch 指南"
+      "gettingStarted": "快速入门 / Orch 指南",
+      "orchGuide": "Orch 指南"
     },
     "reviewNotes": {
       "noRosterAgents": "没有可用的团队智能体"
@@ -37504,7 +37627,89 @@
       "inspector": "检查器"
     },
     "skills": {
-      "showHarnessBuiltins": "显示运行工具的内置技能"
+      "hiddenBuiltInHint": "当前筛选下没有自定义技能，另有 {{count}} 个内置技能已隐藏。",
+      "showBuiltInSkills": "显示内置技能",
+      "showHarnessBuiltins": "显示运行工具的内置技能",
+      "editFile": "编辑文件",
+      "emptyCopy": "扫描到的技能目录为空。可新建技能或在添加后刷新。",
+      "loadingContent": "正在加载技能内容…",
+      "openInEditor": "在编辑器中打开",
+      "scope": {
+        "builtin": "内置",
+        "global": "全局",
+        "project": "项目"
+      }
+    },
+    "chat": {
+      "tool": {
+        "emptySentMessage": "未记录消息正文。",
+        "failedSendMessage": "发送失败",
+        "loadingSentMessage": "正在加载消息…",
+        "sendingMessage": "正在发送消息",
+        "sentMessage": "已发送消息"
+      }
+    },
+    "landing": {
+      "addProject": "添加项目",
+      "addProjectHint": "添加一个项目即可开始。",
+      "brandName": "Orch",
+      "logoAlt": "Orch 图标",
+      "openAssignmentBoard": "打开任务板",
+      "openManagerChat": "打开管理者对话",
+      "openRubrics": "打开评审标准",
+      "openTeamChat": "打开团队对话",
+      "openTerminal": "打开终端",
+      "selectActionHint": "打开工作区视图，或从团队列表中选择一个智能体。",
+      "openInspector": "运行检视",
+      "openSkills": "打开技能"
+    },
+    "projectSetup": {
+      "banner": "项目配置引导",
+      "description": "项目已以暂停状态创建。先配置团队角色与项目目标，确认就绪后再点击恢复运行。",
+      "goalPlaceholder": "描述项目要实现的目标、约束与交付物（保存至 .orch/goal.md）…",
+      "goalSaved": "已保存到 .orch/goal.md",
+      "keepPaused": "保持暂停",
+      "managerOptionalNote": "Manager 是可选的 —— 即使是单个 Worker，或 Advisor + Workers 的组合，也可以作为合法项目直接运行。",
+      "namingOptionalNote": "辅助命名模型（Auxiliary Naming Model）同样是可选的，随时可以跳过或稍后配置。",
+      "needOneAgent": "至少添加 1 个可运行智能体后即可恢复运行。",
+      "needsGoal": "待写目标",
+      "needsTeam": "待配团队",
+      "noAgentsYet": "当前尚未配置团队成员。请先点击「添加智能体」添加一个执行者、顾问、管理者或修复者。",
+      "openGoalMd": "打开 goal.md",
+      "readyToResume": "已满足运行条件。",
+      "resumeRun": "恢复运行",
+      "resuming": "恢复中…",
+      "saveGoal": "保存目标",
+      "saving": "保存中…",
+      "stepGoal": "2. 填写项目目标",
+      "stepTeam": "1. 配置团队智能体",
+      "title": "项目配置引导"
+    },
+    "errorBoundary": {
+      "reloadPage": "应用已更新 — 刷新页面",
+      "staleChunkDescription": "页面资源已在服务端重新构建，刷新后即可加载最新版本。",
+      "staleChunkTitle": "应用已更新 — 请刷新页面"
+    },
+    "systemReminder": {
+      "multiple": "系统提醒 ({{count}})",
+      "single": "系统提醒"
+    },
+    "agents": {
+      "check": "检查",
+      "checking": "正在检查…",
+      "install": "安装",
+      "installFailed": "无法安装 {{agent}}。",
+      "installed": "已安装 {{agent}}。",
+      "installing": "正在安装…",
+      "upToDate": "{{agent}} 已是最新版本。",
+      "updateAvailable": "{{agent}} 有可用更新。",
+      "updateFailed": "无法更新 {{agent}}。",
+      "updated": "已更新 {{agent}}。"
+    },
+    "general": {
+      "agentsShortcutGroup": "智能体生命周期",
+      "contextLifecycleDesc": "在「智能体」设置中统一管理提示缓存计时器、双阈值自动压缩与空闲停止策略。",
+      "contextLifecycleTitle": "上下文、自动压缩与空闲生命周期"
     }
   }
 }

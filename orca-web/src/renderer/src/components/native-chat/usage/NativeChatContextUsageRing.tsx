@@ -175,7 +175,10 @@ function OrchContextControlsSection({
   onInteracting: () => void
 }): React.JSX.Element {
   const t = useTranslate()
-  const thresholdLabel = t('orch.contextUsage.threshold', 'Auto-compact threshold (%)')
+  const thresholdLabel = t(
+    'orch.contextUsage.contextThreshold',
+    'Context-threshold auto-compact (%)'
+  )
   const windowLabel = t('orch.contextUsage.window', 'Context length')
   const conversation = useContext(NativeChatViewTabContext)?.conversation
   const { activeProjectId, stateSnapshotsByProject } = useOrchHubStore()
@@ -188,11 +191,11 @@ function OrchContextControlsSection({
   const rawAgent = rawAgents[agentId]
 
   const serverThreshold =
-    typeof rawSettings.auto_compact_threshold_pct === 'number'
-      ? rawSettings.auto_compact_threshold_pct
+    typeof rawSettings.context_compact_threshold_pct === 'number'
+      ? rawSettings.context_compact_threshold_pct
       : typeof usage.autoCompactThresholdPct === 'number'
         ? usage.autoCompactThresholdPct
-        : 30
+        : 85
   const serverWindow =
     (typeof rawAgent?.context_window === 'number' && rawAgent.context_window > 0
       ? rawAgent.context_window
@@ -224,7 +227,7 @@ function OrchContextControlsSection({
     try {
       await sendOrchCommand(
         'ConfigureRun',
-        { auto_compact_threshold_pct: Math.round(parsed) },
+        { context_compact_threshold_pct: Math.round(parsed) },
         projectId
       )
       await refreshOrchProjectState(projectId)
@@ -306,6 +309,12 @@ function OrchContextControlsSection({
             </Button>
           </div>
         </div>
+        <p className="text-[11px] leading-snug text-muted-foreground">
+          {t(
+            'orch.contextUsage.contextThresholdHint',
+            'Compacts an active turn when context hits this % (0 = off; separate from idle token-saving compact).'
+          )}
+        </p>
       </div>
 
       <div className="space-y-1">

@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import React, { createRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import {
   clearOrchAgentSeenStorageForTests,
   createOrchRuntimeApi,
@@ -23,6 +23,8 @@ import {
 } from '../src/renderer/src/web/orch-ui/OrchInputAttribution'
 import { NativeChatUserMessageRow } from '../src/renderer/src/components/native-chat/messages/rows/NativeChatUserMessageRow'
 import { NativeChatResumeInCliButton } from '../src/renderer/src/components/native-chat/pane/actions/NativeChatResumeInCliButton'
+import { NativeChatSessionOptionPickerTrigger } from '../src/renderer/src/components/native-chat/session/options/controls/NativeChatSessionOptionPickerTrigger'
+import { Popover } from '../src/renderer/src/components/ui/popover'
 import { runNativeChatCliFork } from '../src/renderer/src/components/tab-bar/session-actions/native-chat-cli-fork-run'
 import { nativeChatAppearanceStyle } from '../src/renderer/src/components/native-chat/appearance/native-chat-appearance-style'
 import { createNativeChatMessageListProjection } from '../src/renderer/src/components/native-chat/conversation/projection/native-chat-message-list-projection'
@@ -885,7 +887,9 @@ describe('Pass-3 Module 1 Slice A: Chat timeline turn anchoring, attribution car
       expect((btn as HTMLButtonElement).disabled).toBe(false)
       fireEvent.click(btn)
 
-      expect(openTerminalSpy).toHaveBeenCalledTimes(1)
+      await waitFor(() => {
+        expect(openTerminalSpy).toHaveBeenCalledTimes(1)
+      })
       expect(openTerminalSpy).toHaveBeenCalledWith('group-main')
       expect(createdTabIds[0]).toBe('term-pass3-1')
       expect(getOrchPendingTabCwd('term-pass3-1')).toBe(agentCwd)
@@ -905,11 +909,275 @@ describe('Pass-3 Module 1 Slice A: Chat timeline turn anchoring, attribution car
         confirm: null,
         onComplete
       })
-      expect(openTerminalSpy).toHaveBeenCalledTimes(2)
+      await waitFor(() => {
+        expect(openTerminalSpy).toHaveBeenCalledTimes(2)
+      })
       expect(onComplete).toHaveBeenCalledTimes(1)
       expect(getOrchPendingTabCwd('term-pass3-2')).toBe(`/tmp/${pid}`)
     } finally {
       useAppStore.setState({ openNewTerminalTabInActiveWorkspace: prevOpenTerminal })
     }
+  })
+
+  it('paginates multi-page older history (v2 + overlapping chunk + cursorless v1_prefix rounds) in chronological order with strictly decreasing oldest.sequence until exhausted', async () => {
+    const pid = 'proj-pass3-older-pages'
+    const t0 = 1_766_900_000
+    const liveRequests: Array<{ before: string | null }> = []
+
+    // Simulated /api/live pages:
+    // - tail (no before): n=60..63 (v2 cursor.seq=50..53), more=true
+    // - before=60 (overlap with already-loaded v2 seq=50..53 + slightly older v2 seq=1..4): n=40..43 (overlap only!), more=true
+    // - before=40: n=20..23 (v1_prefix cursorless round r002), more=true
+    // - before=20: n=0..3 (v1_prefix cursorless round r001), more=false
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://127.0.0.1:8774')
+      if (url.pathname.includes('api/hub/workspaces')) {
+        return jsonResponse(makePass3WorkspacesPayload(pid))
+      }
+      if (url.pathname.includes('api/state')) {
+        return jsonResponse({
+          version: 2,
+          rev: 12,
+          paused: false,
+          run: { id: '20261227-030000', project: pid, workspace: `/tmp/${pid}` },
+          agents: {
+            manager: {
+              id: 'manager',
+              role: 'manager',
+              status: 'idle',
+              choice: { backend: 'claude', model: 'claude-opus-4-6', effort: 'max' }
+            }
+          }
+        })
+      }
+      if (url.pathname.includes('api/live')) {
+        const before = url.searchParams.get('before')
+        liveRequests.push({ before })
+        if (!before) {
+          return jsonResponse({
+            items: [
+              { n: 60, v: 2, agent: 'manager', kind: 'turn_start', turn: 'r003-t01', cursor: { epoch: 0, seq: 50 }, at: t0 + 300 },
+              { n: 61, v: 2, agent: 'manager', kind: 'input', turn: 'r003-t01', message_id: 'm-r003', sender: 'user', sender_role: 'user', text: 'Round 3 user prompt', cursor: { epoch: 0, seq: 51 }, at: t0 + 301 },
+              { n: 62, v: 2, agent: 'manager', kind: 'text', turn: 'r003-t01', block_id: 'b3', text: 'Round 3 assistant reply', cursor: { epoch: 0, seq: 52 }, at: t0 + 302 },
+              { n: 63, v: 2, agent: 'manager', kind: 'turn_end', turn: 'r003-t01', cursor: { epoch: 0, seq: 53 }, at: t0 + 303 }
+            ],
+            pending_inputs: [],
+            more: true
+          })
+        }
+        if (before === '60') {
+          // Pure overlap chunk (same v2 wire events already loaded) -> must auto-advance to before=40!
+          return jsonResponse({
+            items: [
+              { n: 40, v: 2, agent: 'manager', kind: 'turn_start', turn: 'r003-t01', cursor: { epoch: 0, seq: 50 }, at: t0 + 300 },
+              { n: 41, v: 2, agent: 'manager', kind: 'input', turn: 'r003-t01', message_id: 'm-r003', sender: 'user', sender_role: 'user', text: 'Round 3 user prompt', cursor: { epoch: 0, seq: 51 }, at: t0 + 301 }
+            ],
+            pending_inputs: [],
+            more: true
+          })
+        }
+        if (before === '40') {
+          // Cursorless v1_prefix round r002
+          return jsonResponse({
+            items: [
+              { n: 20, v: 2, v1_prefix: true, agent: 'manager', kind: 'turn_start', turn: 'r002-t01', at: t0 + 200 },
+              { n: 21, v: 2, v1_prefix: true, agent: 'manager', kind: 'input', turn: 'r002-t01', message_id: 'm-r002', sender: 'user', sender_role: 'user', text: 'Round 2 historical prompt', at: t0 + 201 },
+              { n: 22, v: 2, v1_prefix: true, agent: 'manager', kind: 'text', turn: 'r002-t01', block_id: 'b2', text: 'Round 2 historical reply', at: t0 + 202 },
+              { n: 23, v: 2, v1_prefix: true, agent: 'manager', kind: 'turn_end', turn: 'r002-t01', at: t0 + 203 }
+            ],
+            pending_inputs: [],
+            more: true
+          })
+        }
+        if (before === '20') {
+          // Cursorless v1_prefix round r001 (oldest page)
+          return jsonResponse({
+            items: [
+              { n: 0, v: 2, v1_prefix: true, agent: 'manager', kind: 'turn_start', turn: 'r001-t01', at: t0 + 100 },
+              { n: 1, v: 2, v1_prefix: true, agent: 'manager', kind: 'input', turn: 'r001-t01', message_id: 'm-r001', sender: 'user', sender_role: 'user', text: 'Round 1 earliest prompt', at: t0 + 101 },
+              { n: 2, v: 2, v1_prefix: true, agent: 'manager', kind: 'text', turn: 'r001-t01', block_id: 'b1', text: 'Round 1 earliest reply', at: t0 + 102 },
+              { n: 3, v: 2, v1_prefix: true, agent: 'manager', kind: 'turn_end', turn: 'r001-t01', at: t0 + 103 }
+            ],
+            pending_inputs: [],
+            more: false
+          })
+        }
+        return jsonResponse({ items: [], pending_inputs: [], more: false })
+      }
+      if (url.pathname.includes('api/skills')) return jsonResponse({ skills: [] })
+      return jsonResponse({ ok: true })
+    }) as typeof fetch
+
+    setActiveOrchProjectId(pid)
+    await refreshOrchHubWorkspaces()
+    await refreshOrchProjectState(pid)
+
+    const runtime = createOrchRuntimeApi()
+    const sessionId = `orch:${pid}:manager`
+
+    const tailRes = (await runtime.call!({
+      method: 'agentSession.history',
+      params: { sessionId, direction: 'tail' }
+    })) as { ok: true; result: { ok: boolean; page: AgentSessionHistoryPage } }
+    const tailPage = tailRes.result.page
+    expect(tailPage.hasOlder).toBe(true)
+    const seq0 = tailPage.window.oldest!.sequence
+
+    // First "Load earlier messages" click: skips overlap chunk (before=60) and loads r002 (before=40)
+    const before1Res = (await runtime.call!({
+      method: 'agentSession.history',
+      params: { sessionId, direction: 'before' }
+    })) as { ok: true; result: { ok: boolean; page: AgentSessionHistoryPage } }
+    const before1 = before1Res.result.page
+    expect(before1.hasOlder).toBe(true)
+    const seq1 = before1.window.oldest!.sequence
+    expect(seq1).toBeLessThan(seq0)
+    expect(liveRequests.map((r) => r.before)).toEqual([null, '60', '40'])
+
+    // Second "Load earlier messages" click: loads r001 (before=20) and exhausts history
+    const before2Res = (await runtime.call!({
+      method: 'agentSession.history',
+      params: { sessionId, direction: 'before' }
+    })) as { ok: true; result: { ok: boolean; page: AgentSessionHistoryPage } }
+    const before2 = before2Res.result.page
+    expect(before2.hasOlder).toBe(false)
+    const seq2 = before2.window.oldest!.sequence
+    expect(seq2).toBeLessThan(seq1)
+
+    // Verify strict chronological order: Round 1 < Round 2 < Round 3 (cursorless v1_prefix never appended at bottom!)
+    const userTexts = before2.items
+      .filter((it) => it.body.kind === 'message' && it.body.role === 'user')
+      .map((it) =>
+        it.body.kind === 'message' && it.body.blocks[0]?.type === 'text' ? it.body.blocks[0].text : ''
+      )
+    expect(userTexts).toEqual([
+      'Round 1 earliest prompt',
+      'Round 2 historical prompt',
+      'Round 3 user prompt'
+    ])
+    const assistantTexts = before2.items
+      .filter((it) => it.body.kind === 'message' && it.body.role === 'assistant')
+      .map((it) =>
+        it.body.kind === 'message' && it.body.blocks[0]?.type === 'text' ? it.body.blocks[0].text : ''
+      )
+    expect(assistantTexts).toEqual([
+      'Round 1 earliest reply',
+      'Round 2 historical reply',
+      'Round 3 assistant reply'
+    ])
+  })
+
+  it('reconciles stale hasOlderWs=true to false when /api/live?tail=500 already loaded wire seq 1..250', async () => {
+    const pid = 'proj-pass3-reconcile-has-older'
+    const t0 = 1_766_910_000
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://127.0.0.1:8774')
+      if (url.pathname.includes('api/hub/workspaces')) {
+        return jsonResponse(makePass3WorkspacesPayload(pid))
+      }
+      if (url.pathname.includes('api/state')) {
+        return jsonResponse({
+          version: 2,
+          rev: 8,
+          paused: false,
+          run: { id: '20261227-030000', project: pid, workspace: `/tmp/${pid}` },
+          agents: {
+            manager: {
+              id: 'manager',
+              role: 'manager',
+              status: 'idle',
+              choice: { backend: 'claude', model: 'claude-opus-4-6', effort: 'max' }
+            }
+          }
+        })
+      }
+      if (url.pathname.includes('api/live')) {
+        // /api/live?tail=500 already includes wire seq 1 through 250 with more=false
+        return jsonResponse({
+          items: [
+            { n: 0, v: 2, agent: 'manager', kind: 'turn_start', turn: 'r001-t01', cursor: { epoch: 0, seq: 1 }, at: t0 },
+            { n: 1, v: 2, agent: 'manager', kind: 'input', turn: 'r001-t01', message_id: 'm-1', sender: 'user', sender_role: 'user', text: 'First wire message', cursor: { epoch: 0, seq: 2 }, at: t0 + 1 },
+            { n: 2, v: 2, agent: 'manager', kind: 'text', turn: 'r001-t01', block_id: 'b1', text: 'First wire reply', cursor: { epoch: 0, seq: 3 }, at: t0 + 2 },
+            { n: 3, v: 2, agent: 'manager', kind: 'turn_end', turn: 'r001-t01', cursor: { epoch: 0, seq: 4 }, at: t0 + 3 },
+            { n: 247, v: 2, agent: 'manager', kind: 'turn_start', turn: 'r002-t01', cursor: { epoch: 0, seq: 247 }, at: t0 + 200 },
+            { n: 248, v: 2, agent: 'manager', kind: 'input', turn: 'r002-t01', message_id: 'm-250', sender: 'user', sender_role: 'user', text: 'Latest wire message', cursor: { epoch: 0, seq: 248 }, at: t0 + 201 },
+            { n: 249, v: 2, agent: 'manager', kind: 'text', turn: 'r002-t01', block_id: 'b250', text: 'Latest wire reply', cursor: { epoch: 0, seq: 249 }, at: t0 + 202 },
+            { n: 250, v: 2, agent: 'manager', kind: 'turn_end', turn: 'r002-t01', cursor: { epoch: 0, seq: 250 }, at: t0 + 203 }
+          ],
+          pending_inputs: [],
+          more: false
+        })
+      }
+      if (url.pathname.includes('api/skills')) return jsonResponse({ skills: [] })
+      return jsonResponse({ ok: true })
+    }) as typeof fetch
+
+    setActiveOrchProjectId(pid)
+    await refreshOrchHubWorkspaces()
+    await refreshOrchProjectState(pid)
+
+    const runtime = createOrchRuntimeApi()
+    const sessionId = `orch:${pid}:manager`
+
+    // First, WS snapshot arrives with limit=200 (seq 247..250) and hasOlder=true
+    injectOrchStreamFrameForTests(sessionId, 'snapshot', {
+      hasOlder: true,
+      working: false,
+      cursor: { epoch: 0, seq: 250 },
+      events: [
+        { agent: 'manager', kind: 'turn_start', turn: 'r002-t01', cursor: { epoch: 0, seq: 247 }, at: t0 + 200 },
+        { agent: 'manager', kind: 'input', turn: 'r002-t01', message_id: 'm-250', sender: 'user', sender_role: 'user', text: 'Latest wire message', cursor: { epoch: 0, seq: 248 }, at: t0 + 201 },
+        { agent: 'manager', kind: 'text', turn: 'r002-t01', block_id: 'b250', text: 'Latest wire reply', cursor: { epoch: 0, seq: 249 }, at: t0 + 202 },
+        { agent: 'manager', kind: 'turn_end', turn: 'r002-t01', cursor: { epoch: 0, seq: 250 }, at: t0 + 203 }
+      ]
+    })
+
+    // Then tail load fetches /api/live?tail=500 which already contains wire seq 1..250 -> hasOlder MUST reconcile to false!
+    const tailRes = (await runtime.call!({
+      method: 'agentSession.history',
+      params: { sessionId, direction: 'tail' }
+    })) as { ok: true; result: { ok: boolean; page: AgentSessionHistoryPage } }
+    expect(tailRes.result.page.hasOlder).toBe(false)
+
+    // Even if another WS snapshot repeats hasOlder=true, wire seq 1 is already present so hasOlder stays false
+    injectOrchStreamFrameForTests(sessionId, 'snapshot', {
+      hasOlder: true,
+      working: false,
+      cursor: { epoch: 0, seq: 250 },
+      events: []
+    })
+    const beforeRes = (await runtime.call!({
+      method: 'agentSession.history',
+      params: { sessionId, direction: 'before' }
+    })) as { ok: true; result: { ok: boolean; page: AgentSessionHistoryPage } }
+    expect(beforeRes.result.page.hasOlder).toBe(false)
+  })
+
+  it('renders NativeChatSessionOptionPickerTrigger optionsLabel and chevron with high-contrast text-chat-foreground/80', () => {
+    render(
+      <TooltipProvider>
+        <Popover>
+          <NativeChatSessionOptionPickerTrigger
+            modelLabel="Claude Opus 4.6"
+            optionsLabel="High"
+            accessibleName="Model and effort"
+            tooltipLabel="Claude Opus 4.6 · High"
+            disabled={false}
+            disabledReason={null}
+            dispatched={false}
+            triggerRef={createRef<HTMLButtonElement>()}
+            onKeyDown={() => {}}
+          />
+        </Popover>
+      </TooltipProvider>
+    )
+
+    const effortSpan = screen.getByText('High')
+    expect(effortSpan.className).toContain('text-chat-foreground/80')
+    const button = screen.getByRole('button', { name: 'Model and effort' })
+    const chevron = button.querySelector('svg.lucide-chevron-down')
+    expect(chevron).not.toBeNull()
+    expect(chevron?.getAttribute('class') ?? '').toContain('text-chat-foreground/80')
   })
 })

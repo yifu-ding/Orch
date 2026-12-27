@@ -1,5 +1,7 @@
+import { useEffect, useState } from 'react'
 import { MessageSquarePlus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { cn } from '@/lib/class-names'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useTranslate } from '@/i18n/use-translate'
 import { useAppStore } from '@/store'
@@ -26,6 +28,69 @@ const HEADER_STYLE: React.CSSProperties & Record<'--orca-pane-title-bg', string>
   '--orca-pane-title-bg': 'var(--chat-canvas)'
 }
 
+const ORCH_PANE_ACTIONS_STYLE = {
+  '--orca-pane-title-button-fg': 'color-mix(in srgb, var(--foreground) 82%, transparent)',
+  '--orca-pane-title-button-hover-fg': 'var(--foreground)'
+} as React.CSSProperties
+
+function readHtmlDarkClass(): boolean {
+  if (typeof document === 'undefined') return false
+  return document.documentElement.classList.contains('dark')
+}
+
+function useHtmlDarkClass(enabled: boolean): boolean {
+  const [htmlDark, setHtmlDark] = useState<boolean>(() => (enabled ? readHtmlDarkClass() : false))
+  useEffect(() => {
+    if (!enabled || typeof document === 'undefined') return
+    const sync = (): void => setHtmlDark(readHtmlDarkClass())
+    sync()
+    if (typeof MutationObserver === 'undefined') return
+    const observer = new MutationObserver(sync)
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['class']
+    })
+    return () => observer.disconnect()
+  }, [enabled])
+  return enabled && htmlDark
+}
+
+function isOrchWebShell(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__)
+  )
+}
+
+function readIsMobileViewport(): boolean {
+  if (typeof window === 'undefined') return false
+  if (typeof window.matchMedia === 'function') {
+    const mq = window.matchMedia('(max-width: 767.98px)')
+    if (mq && typeof mq.matches === 'boolean') {
+      return mq.matches || (window.innerWidth > 0 && window.innerWidth < 768)
+    }
+  }
+  return window.innerWidth > 0 && window.innerWidth < 768
+}
+
+function useIsOrchMobileViewport(enabled: boolean): boolean {
+  const [isMobile, setIsMobile] = useState<boolean>(() => (enabled ? readIsMobileViewport() : false))
+  useEffect(() => {
+    if (!enabled || typeof window === 'undefined') return
+    const sync = (): void => setIsMobile(readIsMobileViewport())
+    sync()
+    const mq =
+      typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 767.98px)') : null
+    mq?.addEventListener?.('change', sync)
+    window.addEventListener('resize', sync)
+    return () => {
+      mq?.removeEventListener?.('change', sync)
+      window.removeEventListener('resize', sync)
+    }
+  }, [enabled])
+  return enabled && isMobile
+}
+
 export type NativeChatHeaderHandOff = { open: () => void; disabled: boolean }
 
 export function NativeChatPaneHeader({
@@ -44,7 +109,7 @@ export function NativeChatPaneHeader({
   focused: boolean
   colorScheme: React.CSSProperties['colorScheme']
   handOff?: NativeChatHeaderHandOff
-}): React.JSX.Element {
+}): React.JSX.Element | null {
   const t = useTranslate()
   const actions = useStructuredChatPaneActions(tabId, worktreeId, groupId)
   const tabHostId = useAppStoreEntry(
@@ -70,7 +135,11 @@ export function NativeChatPaneHeader({
     (settings) => settings?.nativeChatContinueInTerminalButton !== false
   )
   const documentDark = useDocumentDarkTheme()
-  const light = colorScheme ? colorScheme === 'light' : !documentDark
+  const orchWeb = isOrchWebShell()
+  const htmlDark = useHtmlDarkClass(orchWeb)
+  const isOrchMobile = useIsOrchMobileViewport(orchWeb)
+  const effectiveDark = documentDark || htmlDark
+  const light = effectiveDark ? false : colorScheme ? colorScheme === 'light' : true
   const handOffLabel = t(
     'components.agentSessionContinuation.handOffToAnotherAgent',
     'Hand Off to Agent'
@@ -88,9 +157,12 @@ export function NativeChatPaneHeader({
         : sharedHost
           ? t('bots.share.sharedBy', 'Shared by {{name}}', { name: sharedHost.ownerName })
           : undefined
+  if (orchWeb && isOrchMobile) {
+    return null
+  }
   return (
     <div
-      className="pane-title-bar z-20"
+      className={cn('pane-title-bar z-20', orchWeb && 'max-md:hidden!')}
       data-chromeless=""
       data-active-pane={focused ? '' : undefined}
       data-pane-title-surface={light ? 'light' : 'dark'}
@@ -99,7 +171,14 @@ export function NativeChatPaneHeader({
       {homeOf !== null && bot ? (
         <BotHomeBanner bot={bot} note={homeNote} opensPage={sharedHost === null} />
       ) : null}
-      <div className="pane-title-actions ml-auto flex shrink-0 items-center gap-0">
+      <div
+        className={cn(
+          'pane-title-actions ml-auto flex shrink-0 items-center gap-0',
+          orchWeb &&
+            'rounded-md border border-border/50 bg-background/85 px-0.5 text-foreground/80 [&_button]:text-foreground/80 [&_button:hover]:text-foreground backdrop-blur-xs shadow-2xs'
+        )}
+        style={orchWeb ? ORCH_PANE_ACTIONS_STYLE : undefined}
+      >
         {handOff && focused ? (
           <Tooltip>
             <TooltipTrigger asChild>

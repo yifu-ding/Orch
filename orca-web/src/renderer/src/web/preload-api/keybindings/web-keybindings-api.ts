@@ -14,6 +14,10 @@ import {
   resolveKeybindingOverrides
 } from '../../../../../shared/keybindings/profile-defaults'
 import { normalizeKeybindingArrayForAction } from '../../../../../shared/keybindings/normalization'
+import {
+  getOrchWebHiddenActionIds,
+  ORCH_WEB_DEFAULT_OVERRIDES
+} from '../../../../../shared/keybindings/web-defaults'
 import type {
   KeybindingActionId,
   KeybindingFileDiagnostic,
@@ -41,6 +45,7 @@ import {
   writeJson
 } from '../web-storage'
 import { isWebBrowserShellMode } from '@/lib/keyboard/shortcut-platform'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
 import { isPlainRecord } from '../../../../../shared/validation/plain-record'
 
 export type WebKeybindingsApi = NonNullable<PreloadApi['keybindings']>
@@ -71,51 +76,26 @@ function migrateWebSearchKeybindings(): void {
   window.localStorage.setItem(storageKey, legacySearchDefaults ? 'legacy' : 'done')
 }
 
-function isBrowserReservedChordString(binding: string): boolean {
-  const clean = binding.trim().toLowerCase()
-  // Never bind Mod/Cmd/Ctrl + R (reload) or Mod/Cmd/Ctrl + 1..9 (browser tab switch) in Web mode
-  if (/^(?:mod|cmd|meta|ctrl|control)\+(?:shift\+)?r$/.test(clean)) {
-    return true
-  }
-  if (/^(?:mod|cmd|meta|ctrl|control)\+[1-9]$/.test(clean)) {
-    return true
-  }
-  return false
+function isOrchWebRuntime(): boolean {
+  return isWebBrowserShellMode() || isWebClientLocation()
 }
 
-function stripWebReservedBrowserChords(overrides: KeybindingOverrides): KeybindingOverrides {
-  if (!isWebBrowserShellMode()) {
-    return overrides
+function getWebInactiveActionIds(): readonly KeybindingActionId[] {
+  const base = inactiveFloatingWorkspaceActionIds(false)
+  if (!isOrchWebRuntime()) {
+    return base
   }
-  const cleaned: KeybindingOverrides = { ...overrides }
-  for (const [actionId, bindings] of Object.entries(cleaned) as Array<
-    [KeybindingActionId, string[] | undefined]
-  >) {
-    if (!Array.isArray(bindings)) continue
-    if (actionId === 'browser.reload' || actionId === 'browser.hardReload') continue
-    const filtered = bindings.filter((b) => !isBrowserReservedChordString(b))
-    if (filtered.length !== bindings.length) {
-      cleaned[actionId] = filtered
-    }
-  }
-  if (!cleaned['tab.rename']) {
-    cleaned['tab.rename'] = []
-  }
-  if (!cleaned['workspace.selectByIndex']) {
-    cleaned['workspace.selectByIndex'] = []
-  }
-  return cleaned
+  return Array.from(new Set<KeybindingActionId>([...base, ...getOrchWebHiddenActionIds()]))
 }
 
 function getWebDefaultOverrides(): KeybindingOverrides {
   const base = legacySearchDefaults ? getLegacySearchBindings(getWebKeybindingPlatform()) : {}
-  if (!isWebBrowserShellMode()) {
+  if (!isOrchWebRuntime()) {
     return base
   }
   return {
     ...base,
-    'tab.rename': [],
-    'workspace.selectByIndex': []
+    ...ORCH_WEB_DEFAULT_OVERRIDES
   }
 }
 
@@ -148,8 +128,6 @@ export function readWebKeybindingDocument(): WebKeybindingDocument {
   }
 }
 
-// A browser tab cannot host the floating workspace, so its actions are always inert here.
-const WEB_INACTIVE_ACTION_IDS = inactiveFloatingWorkspaceActionIds(false)
 let webSnapshotGeneration = 0
 
 export function getWebKeybindingSnapshot(): KeybindingFileSnapshot {
@@ -162,29 +140,29 @@ export function getWebKeybindingSnapshot(): KeybindingFileSnapshot {
     diagnostics
   )
   const platformOverrides = normalizeWebPlatformOverrides(document.platforms, diagnostics)
-  const overrides = stripWebReservedBrowserChords(
-    removeConflictingWebOverrides(
+  const inactiveActionIds = getWebInactiveActionIds()
+  const defaultOverrides = getWebDefaultOverrides()
+  const overrides = removeConflictingWebOverrides(
+    platform,
+    resolveKeybindingOverrides(
       platform,
-      resolveKeybindingOverrides(
-        platform,
-        { ...commonOverrides, ...platformOverrides[platform] },
-        getWebDefaultOverrides(),
-        WEB_INACTIVE_ACTION_IDS
-      ),
-      diagnostics,
-      WEB_INACTIVE_ACTION_IDS
-    )
+      { ...commonOverrides, ...platformOverrides[platform] },
+      defaultOverrides,
+      inactiveActionIds
+    ),
+    diagnostics,
+    inactiveActionIds
   )
   webSnapshotGeneration += 1
 
   return {
-    path: 'Browser local storage',
+    path: isOrchWebRuntime() ? 'Orch Web browser storage' : 'Browser local storage',
     platform,
     exists: window.localStorage.getItem(KEYBINDINGS_STORAGE_KEY) !== null,
     overrides,
     floatingWorkspaceShortcutsActive: false,
     generation: webSnapshotGeneration,
-    defaultOverrides: getWebDefaultOverrides(),
+    defaultOverrides,
     commonOverrides,
     platformOverrides,
     diagnostics
@@ -222,15 +200,16 @@ export function writeWebKeybindingAction(
   } else {
     candidateOverrides[actionId] = normalizedBindings
   }
+  const inactiveActionIds = getWebInactiveActionIds()
   const blockingConflict = findKeybindingConflicts(
     platform,
     resolveKeybindingOverrides(
       platform,
       candidateOverrides,
       getWebDefaultOverrides(),
-      WEB_INACTIVE_ACTION_IDS
+      inactiveActionIds
     ),
-    { includeMainProcessInterception: true, ignoredActionIds: WEB_INACTIVE_ACTION_IDS }
+    { includeMainProcessInterception: true, ignoredActionIds: inactiveActionIds }
   ).find((conflict) => conflict.actionIds.includes(actionId))
   if (blockingConflict) {
     throw new Error(formatKeybindingWriteConflict(blockingConflict, actionId, platform))

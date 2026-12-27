@@ -2,6 +2,11 @@ import {
   findKeybindingConflictsForDefinitions,
   formatKeybindingList
 } from '../../../../../shared/keybindings/formatting'
+import { getEffectiveKeybindingsForDefinition } from '../../../../../shared/keybindings/effective'
+import {
+  getOrchWebHiddenActionIds,
+  isBrowserReservedWebChord
+} from '../../../../../shared/keybindings/web-defaults'
 import type {
   KeybindingActionId,
   KeybindingDefinition,
@@ -21,6 +26,10 @@ import type { Translate } from '@/i18n/use-translate'
 import { groupDefinitions, type ShortcutGroup } from './shortcut-groups'
 import { hiddenKeybindingActionIds } from '../../../../../shared/keybindings/hidden-actions'
 import { inactiveFloatingWorkspaceActionIds } from '../../../../../shared/settings/floating-workspace-cohort'
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { isWebBrowserShellMode } from '@/lib/keyboard/shortcut-platform'
+import { getCachedOrchAccounts } from '@/web/orch-bridge/orch-skills-accounts-api'
 
 export type ShortcutDefinitionCatalog = {
   groups: ShortcutGroup[]
@@ -41,28 +50,45 @@ export function buildShortcutDefinitionCatalog(
     floatingWorkspaceShortcutsActive: boolean
     /** Fail-open like the setting: only a profile stamped as new drops the board row. */
     workspaceBoardAvailable?: boolean
+    /** Explicitly override Orch Web pruning/warning mode (defaults to runtime detection). */
+    orchWebMode?: boolean
   },
   t: Translate = translate
 ): ShortcutDefinitionCatalog {
+  const orchWeb =
+    options.orchWebMode ?? (isOrchWeb() || isWebBrowserShellMode() || isWebClientLocation())
+  const cachedAccounts = orchWeb ? getCachedOrchAccounts() : null
+  const installedBackends =
+    cachedAccounts && cachedAccounts.providers.length > 0
+      ? new Set(cachedAccounts.providers.filter((p) => p.installed).map((p) => p.backend))
+      : null
   // An inert floating alias never fires, so it gets no row and cannot block a chord here.
-  const pluginDefinitions = buildPluginCommandKeybindingDefinitions(
-    options.pluginCommands.filter(
-      (command) =>
-        !isPluginCommandInactiveFloatingWorkspaceAlias(
-          command,
-          options.floatingWorkspaceShortcutsActive
-        ) &&
-        // Likewise a board alias in a profile without the board.
-        !isPluginCommandUnavailableBoardAlias(command, options.workspaceBoardAvailable !== false)
-    )
+  const pluginDefinitions = orchWeb
+    ? []
+    : buildPluginCommandKeybindingDefinitions(
+        options.pluginCommands.filter(
+          (command) =>
+            !isPluginCommandInactiveFloatingWorkspaceAlias(
+              command,
+              options.floatingWorkspaceShortcutsActive
+            ) &&
+            // Likewise a board alias in a profile without the board.
+            !isPluginCommandUnavailableBoardAlias(
+              command,
+              options.workspaceBoardAvailable !== false
+            )
+        )
+      )
+  const inactiveActionIds: KeybindingActionId[] = Array.from(
+    new Set<KeybindingActionId>([
+      ...inactiveFloatingWorkspaceActionIds(options.floatingWorkspaceShortcutsActive),
+      ...hiddenKeybindingActionIds({
+        disabledTuiAgents: options.disabledTuiAgents,
+        workspaceBoardAvailable: options.workspaceBoardAvailable
+      }),
+      ...(orchWeb ? getOrchWebHiddenActionIds(installedBackends) : [])
+    ])
   )
-  const inactiveActionIds: KeybindingActionId[] = [
-    ...inactiveFloatingWorkspaceActionIds(options.floatingWorkspaceShortcutsActive),
-    ...hiddenKeybindingActionIds({
-      disabledTuiAgents: options.disabledTuiAgents,
-      workspaceBoardAvailable: options.workspaceBoardAvailable
-    })
-  ]
   // Rows, conflicts and the live map agree: an inactive action is neither listed nor checked.
   const groups = groupDefinitions(pluginDefinitions, inactiveActionIds)
   const definitions = groups.flatMap((group) => group.items)
@@ -113,6 +139,29 @@ export function buildShortcutDefinitionCatalog(
       ...(conflictByAction.get(conflict.actionId) ?? []),
       options.missionControlConflictMessage
     ])
+  }
+  if (orchWeb) {
+    for (const definition of definitions) {
+      const effective = getEffectiveKeybindingsForDefinition(
+        definition,
+        options.platform,
+        options.keybindings,
+        definitions
+      )
+      for (const binding of effective) {
+        if (!isBrowserReservedWebChord(binding)) {
+          continue
+        }
+        conflictByAction.set(definition.id, [
+          ...(conflictByAction.get(definition.id) ?? []),
+          t(
+            'orch.settings.shortcuts.browserReservedWarning',
+            '{{binding}} is reserved by your browser and may close, open, reload, or switch browser tabs instead.',
+            { binding: formatKeybindingList([binding], options.platform) }
+          )
+        ])
+      }
+    }
   }
   return {
     groups,

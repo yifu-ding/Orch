@@ -27,6 +27,22 @@ import {
   useAgentPermissionOverrideNotice,
   type SelectPermissionOverrides
 } from '../permissions/agent-permission-override-notice'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { refreshOrchProjectState, useOrchHubStore } from '@/web/orch-bridge/orch-hub-store'
+import { sendOrchCommand } from '@/web/orch-bridge/orch-url'
+import {
+  mapOrcaChoiceToOrchPermissionMode,
+  mapOrchPermissionModeToChatMode,
+  mapOrchPermissionModeToOrcaChoice
+} from '../../orch/OrchContextCompactionCard'
+
+function isOrchWebMode(): boolean {
+  return (
+    isWebClientLocation() ||
+    (typeof window !== 'undefined' &&
+      Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__))
+  )
+}
 
 export function AgentLaunchSettingsSection({
   settings,
@@ -79,6 +95,24 @@ function LocalAgentLaunchSettings({
   renderPermissions: AgentPermissionsRenderer
 }): React.JSX.Element {
   const t = useTranslate()
+  const orchWebMode = isOrchWebMode()
+  const { activeProjectId, stateSnapshotsByProject } = useOrchHubStore()
+  const snapSettings = (
+    activeProjectId ? stateSnapshotsByProject[activeProjectId]?.settings : undefined
+  ) as { default_permission_mode?: string } | undefined
+  const orchDefaultPermissionChoice = orchWebMode
+    ? mapOrchPermissionModeToOrcaChoice(snapSettings?.default_permission_mode)
+    : undefined
+  const effectiveSettings: GlobalSettings =
+    orchWebMode && orchDefaultPermissionChoice
+      ? {
+          ...settings,
+          agentPermissionDefault: orchDefaultPermissionChoice,
+          nativeChatPermissionMode:
+            mapOrchPermissionModeToChatMode(snapSettings?.default_permission_mode) ??
+            settings.nativeChatPermissionMode
+        }
+      : settings
   const notify = useAgentPermissionOverrideNotice()
   const chatOwnSupported = useChatSettingsOwnPermissions()
   const tail = useRef<Promise<void> | null>(null)
@@ -87,7 +121,7 @@ function LocalAgentLaunchSettings({
     tail.current = write
     return write
   }
-  const current = () => useAppStore.getState().settings ?? settings
+  const current = () => useAppStore.getState().settings ?? effectiveSettings
   const permissions = (latest = current()) => {
     return latest.agentPermissionDefault
       ? { default: latest.agentPermissionDefault, overrides: latest.agentPermissionOverrides ?? {} }
@@ -164,8 +198,35 @@ function LocalAgentLaunchSettings({
       }
       const after = await write(
         mutation.type !== 'default' && 'agent' in mutation ? mutation.agent : undefined,
-        (latest, platform) => agentLaunchSettingsMutationUpdates(latest, mutation, platform)
+        (latest, platform) => {
+          const base = agentLaunchSettingsMutationUpdates(latest, mutation, platform)
+          if (orchWebMode && (mutation.type === 'permission' || mutation.type === 'permissions')) {
+            const rawChoice = mutation.type === 'permission' ? mutation.choice : mutation.mode
+            const chatMode = mapOrchPermissionModeToChatMode(rawChoice)
+            const orcaChoice = mapOrchPermissionModeToOrcaChoice(rawChoice)
+            return {
+              ...base,
+              ...(orcaChoice ? { agentPermissionDefault: orcaChoice } : {}),
+              ...(chatMode ? { nativeChatPermissionMode: chatMode } : {})
+            }
+          }
+          return base
+        }
       )
+      if (orchWebMode && (mutation.type === 'permission' || mutation.type === 'permissions')) {
+        const rawChoice = mutation.type === 'permission' ? mutation.choice : mutation.mode
+        const orchMode = mapOrcaChoiceToOrchPermissionMode(rawChoice)
+        if (orchMode) {
+          await sendOrchCommand(
+            'ConfigureRun',
+            { default_permission_mode: orchMode },
+            activeProjectId || undefined
+          ).catch(() => {})
+          if (activeProjectId) {
+            await refreshOrchProjectState(activeProjectId).catch(() => {})
+          }
+        }
+      }
       notify(before, permissions(after), mutation, follow)
     })
   const saveEnvironment = (agent: TuiAgent, requested: Record<string, string>): Promise<void> =>
@@ -175,14 +236,14 @@ function LocalAgentLaunchSettings({
 
   return (
     <AgentLaunchSettingsCatalog
-      settings={projectAgentLaunchSettings(settings, window.api.platform.get().platform)}
+      settings={projectAgentLaunchSettings(effectiveSettings, window.api.platform.get().platform)}
       mutate={mutate}
       detectionTarget={LOCAL_DETECTION_TARGET}
       hostName={null}
       renderPermissions={renderPermissions}
       nativeChatPermissionsSupported
       chatOwnSupported={chatOwnSupported}
-      local={{ settings, updateSettings, saveEnvironment }}
+      local={{ settings: effectiveSettings, updateSettings, saveEnvironment }}
     />
   )
 }

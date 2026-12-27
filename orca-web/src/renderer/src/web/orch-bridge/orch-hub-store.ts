@@ -82,10 +82,10 @@ let unreadNormalizer: OrchUnreadNormalizer | null = null
 export function isOrchUnreadEligibleRole(role: string | undefined, agentId?: string): boolean {
   const r = (role ?? '').trim().toLowerCase()
   if (r) {
-    return r === 'manager' || r === 'fixer'
+    return r === 'manager' || r === 'fixer' || r === 'advisor'
   }
   const id = (agentId ?? '').trim().toLowerCase()
-  return id === 'manager' || /^fixer(?:-\d+)?$/.test(id)
+  return id === 'manager' || /^(?:fixer|advisor)(?:-\d+)?$/.test(id)
 }
 
 export function registerOrchUnreadNormalizer(fn: OrchUnreadNormalizer | null): void {
@@ -253,6 +253,12 @@ async function synthesizeFromSingleProjectState(): Promise<{
     id: projectName,
     name: projectName,
     workspace: workspaceFromRunDir,
+    goal:
+      typeof run.goal === 'string'
+        ? run.goal
+        : typeof state.goal === 'string'
+          ? state.goal
+          : '',
     run_id: typeof run.id === 'string' ? run.id : '',
     run_dir: runDir,
     is_git: true,
@@ -347,12 +353,23 @@ export async function refreshOrchProjectState(
       }
       return { ...m, unread: prevUnreadById.get(m.id) ?? m.unread ?? 0 }
     })
+    const hasAgentsMap = Boolean(state.agents && typeof state.agents === 'object')
+    const runObj = (state.run && typeof state.run === 'object' ? state.run : undefined) as
+      | Record<string, unknown>
+      | undefined
+    const stateGoal =
+      typeof state.goal === 'string'
+        ? state.goal
+        : typeof runObj?.goal === 'string'
+          ? runObj.goal
+          : undefined
     const nextProjects = storeState.projects.map((p) => {
       if (p.id !== target) return p
       return {
         ...p,
+        ...(stateGoal !== undefined ? { goal: stateGoal } : {}),
         paused: typeof state.paused === 'boolean' ? state.paused : p.paused,
-        roster: updatedRoster.length > 0 ? updatedRoster : p.roster
+        roster: updatedRoster.length > 0 || hasAgentsMap ? updatedRoster : p.roster
       }
     })
     recomputeDerived(nextProjects, storeState.activeProjectId, {
@@ -465,8 +482,17 @@ export async function addOrchHubProject(
       project: added.id,
       body: { path: '.orch/goal.md', content: goal }
     })
+    updateOrchProjectGoalLocal(added.id, goal)
   }
-  return added
+  return storeState.projects.find((p) => p.id === added.id) ?? added
+}
+
+export function updateOrchProjectGoalLocal(projectId: string, goal: string): void {
+  const idx = storeState.projects.findIndex((p) => p.id === projectId)
+  if (idx < 0) return
+  const nextProjects = [...storeState.projects]
+  nextProjects[idx] = { ...nextProjects[idx]!, goal }
+  recomputeDerived(nextProjects, storeState.activeProjectId)
 }
 
 export async function removeOrchHubProject(projectId: string): Promise<void> {

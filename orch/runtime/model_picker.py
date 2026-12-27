@@ -25,13 +25,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Collection, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
-from .contracts import JobState, ModelInfo, redact
+from .contracts import Choice, JobState, ModelInfo, redact
 from .models import FIXED_EFFORTS
 
 AGENT_PICKER_SEARCH_LIMIT = 60
 MAX_DEAD_MODEL_EXCERPT_BYTES = 48 * 1024  # 49,152 bytes
 MAX_EXCERPT_SCAN_TURNS = 64
 MAX_SINGLE_TURN_BYTES = 12 * 1024
+INTERNAL_BACKENDS = frozenset({"command", "mock"})
+_CLI_DEFAULT_EFFORT_BACKENDS = frozenset({"qwen", "qoder", "opencode"})
+_CLI_DEFAULT_EFFORTS: Tuple[str, ...] = ("low", "medium", "high")
 
 _AGY_LEVEL_RE = re.compile(r"-(low|medium|high|xhigh|max)$", re.IGNORECASE)
 _EXTRA_HIGH_RE = re.compile(r"extra[\s_-]*high", re.IGNORECASE)
@@ -258,21 +261,44 @@ def _check_backend_available(
     return (True, "") if found else (False, f"CLI binary '{exe}' is not installed on PATH")
 
 
+def _agy_family_efforts(model_name: str, cli_info: Optional[ModelInfo] = None) -> Tuple[str, ...]:
+    """Resolve selectable reasoning efforts for an AGY model (including suffixed level-variant families)."""
+    if cli_info is not None and cli_info.efforts:
+        return tuple(cli_info.efforts)
+    m_low = (model_name or "").strip().lower()
+    if _AGY_LEVEL_RE.search(m_low):
+        if m_low.startswith("claude-") or "carbon" in m_low:
+            return ("low", "medium", "high")
+        return ("low", "medium", "high", "xhigh")
+    return tuple(FIXED_EFFORTS.get("agy", ("low", "medium", "high", "xhigh", "max")))
+
+
+def _build_picker_model_id_slug(raw: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "-", (raw or "").strip().lower()).strip("-.")
+    return cleaned or "default"
+
+
 def build_picker_catalog(
     settings: Optional[Mapping[str, Any]],
     listed: Optional[Mapping[str, Sequence[ModelInfo]]] = None,
     *,
     include_discovered: bool = False,
+    include_internal: bool = False,
+    active_ids: Collection[str] = (),
     which_fn: Callable[[str], Optional[str]] = shutil.which,
 ) -> List[PickerModel]:
     """Build enriched `PickerModel` entries from `settings.yaml` (`models:`) and optional CLI probes."""
+    from . import accounts as rt_accounts
+
     raw_models = (settings or {}).get("models")
     entries_map = raw_models if isinstance(raw_models, Mapping) else {}
     listed_map = listed or {}
     availability_cache: Dict[Tuple[str, str], Tuple[bool, str]] = {}
+    active_set = {str(x).strip() for x in (active_ids or ()) if str(x or "").strip()}
 
     out: List[PickerModel] = []
-    configured_pairs: Set[Tuple[str, str]] = set()
+    configured_keys: Set[Tuple[str, str, str]] = set()
+    configured_no_prov: Set[Tuple[str, str]] = set()
 
     for raw_id, entry in entries_map.items():
         if not isinstance(entry, Mapping):
@@ -284,6 +310,8 @@ def build_picker_catalog(
         if "channel_placeholder" in raw_tags:
             continue
         backend = str(entry.get("backend") or "claude").strip().lower()
+        if backend in INTERNAL_BACKENDS and not include_internal and mid not in active_set:
+            continue
         opts = entry.get("backend_options")
         raw_opts = opts if isinstance(opts, Mapping) else {}
         h_meta = HARNESS_METADATA.get(backend, {"label": backend.title(), "exe": backend, "aliases": ()})
@@ -294,29 +322,56 @@ def build_picker_catalog(
         available, unavailable_reason = availability_cache[exe_key]
 
         provider, model_name, cfg_effort = _infer_provider_and_model(mid, backend, raw_opts)
-        configured_pairs.add((backend, model_name.lower()))
+        configured_keys.add((backend, provider.lower(), model_name.lower()))
+        if not provider:
+            configured_no_prov.add((backend, model_name.lower()))
 
         cli_info = next(
             (
                 m for m in listed_map.get(backend, ())
-                if m.model == model_name and (not provider or not m.provider or m.provider == provider)
+                if m.model == model_name and (not provider or not m.provider or m.provider.lower() == provider.lower())
             ),
             None,
         )
+        if cli_info is None and backend == "agy":
+            stem = _AGY_LEVEL_RE.sub("", model_name).lower()
+            cli_info = next(
+                (
+                    m for m in listed_map.get("agy", ())
+                    if _AGY_LEVEL_RE.sub("", m.model).lower() == stem
+                ),
+                None,
+            )
 
         level_match = _AGY_LEVEL_RE.search(model_name) if backend == "agy" else None
         level_variants = bool(level_match)
         baked_effort = level_match.group(1).lower() if level_match else ""
 
-        if backend in FIXED_EFFORTS:
-            efforts = () if level_variants else tuple(FIXED_EFFORTS[backend])
+        if backend == "agy":
+            efforts = _agy_family_efforts(model_name, cli_info)
+        elif backend == "qwen":
+            raw_efforts = _split_str_seq(entry.get("efforts"))
+            if raw_efforts:
+                efforts = raw_efforts
+            elif cli_info is not None and cli_info.efforts:
+                efforts = tuple(cli_info.efforts)
+            else:
+                q_effs, _ = rt_accounts.qwen_efforts_for_model(model_name)
+                efforts = tuple(q_effs)
+        elif backend in FIXED_EFFORTS:
+            efforts = tuple(FIXED_EFFORTS[backend])
         elif cli_info is not None and cli_info.efforts:
             efforts = tuple(cli_info.efforts)
         else:
             raw_efforts = _split_str_seq(entry.get("efforts"))
             efforts = raw_efforts
 
+        if not efforts and backend in _CLI_DEFAULT_EFFORT_BACKENDS:
+            efforts = _CLI_DEFAULT_EFFORTS
+
         default_effort = cfg_effort or baked_effort or (cli_info.default_effort if cli_info else "")
+        if not default_effort and efforts and backend in (*_CLI_DEFAULT_EFFORT_BACKENDS, "agy"):
+            default_effort = "high" if "high" in efforts else efforts[0]
         if efforts and default_effort and default_effort not in efforts:
             efforts = (default_effort, *efforts)
 
@@ -365,6 +420,8 @@ def build_picker_catalog(
     if include_discovered:
         for backend, infos in listed_map.items():
             b_low = str(backend).strip().lower()
+            if b_low in INTERNAL_BACKENDS and not include_internal:
+                continue
             h_meta = HARNESS_METADATA.get(b_low, {"label": b_low.title(), "exe": b_low, "aliases": ()})
             exe_key = (b_low, "")
             if exe_key not in availability_cache:
@@ -373,24 +430,43 @@ def build_picker_catalog(
 
             for info in infos:
                 m_name = (info.model or info.id).strip()
-                if not m_name or (b_low, m_name.lower()) in configured_pairs:
+                prov = (info.provider or "").strip()
+                if not m_name:
                     continue
-                configured_pairs.add((b_low, m_name.lower()))
-                disc_id = f"discovered:{b_low}:{info.provider + '/' if info.provider else ''}{m_name}"
+                if (b_low, prov.lower(), m_name.lower()) in configured_keys:
+                    continue
+                if not prov and (b_low, m_name.lower()) in configured_no_prov:
+                    continue
+                configured_keys.add((b_low, prov.lower(), m_name.lower()))
+                disc_id = f"discovered:{b_low}:{prov + '/' if prov else ''}{m_name}"
                 level_match = _AGY_LEVEL_RE.search(m_name) if b_low == "agy" else None
                 level_variants = bool(level_match)
-                efforts = () if level_variants else tuple(info.efforts or FIXED_EFFORTS.get(b_low, ()))
+                if b_low == "agy":
+                    efforts = _agy_family_efforts(m_name, info)
+                elif b_low == "qwen":
+                    if info.efforts:
+                        efforts = tuple(info.efforts)
+                    else:
+                        q_effs, _ = rt_accounts.qwen_efforts_for_model(m_name)
+                        efforts = tuple(q_effs)
+                else:
+                    efforts = tuple(info.efforts or FIXED_EFFORTS.get(b_low, ()))
+                if not efforts and b_low in _CLI_DEFAULT_EFFORT_BACKENDS:
+                    efforts = _CLI_DEFAULT_EFFORTS
+                def_eff = info.default_effort or (level_match.group(1).lower() if level_match else "")
+                if not def_eff and efforts and b_low in (*_CLI_DEFAULT_EFFORT_BACKENDS, "agy"):
+                    def_eff = "high" if "high" in efforts else efforts[0]
                 out.append(
                     PickerModel(
                         id=disc_id,
                         backend=b_low,
                         harness_label=str(h_meta.get("label") or b_low),
-                        provider=info.provider,
+                        provider=prov,
                         model=m_name,
                         label=info.label or m_name,
                         aliases=tuple(h_meta.get("aliases", ())),
                         efforts=efforts,
-                        default_effort=info.default_effort or (level_match.group(1).lower() if level_match else ""),
+                        default_effort=def_eff,
                         level_variants=level_variants,
                         tier=infer_model_tier(disc_id, m_name),
                         available=available,
@@ -402,11 +478,90 @@ def build_picker_catalog(
     return out
 
 
+def resolve_discovered_model_map(
+    settings: Optional[Mapping[str, Any]] = None,
+    *,
+    home_dir: Optional[Path] = None,
+    which_fn: Callable[[str], Optional[str]] = shutil.which,
+    run_fn: Optional[Callable[[Sequence[str], float], Tuple[int, str]]] = None,
+    probe_cli: bool = True,
+) -> Dict[str, Choice]:
+    """Build a lookup map of synthesized `cli_discovered` model IDs -> `Choice` (including non-secret
+    Qwen provider routing hints). Supports both `discovered:<backend>:<prov>/<model>` and
+    `<backend>.<prov_slug>.<model>` ID formats so SwitchModel/ChooseModel/WorkerAdd/restart work seamlessly."""
+    from . import accounts as rt_accounts
+
+    discovered = rt_accounts.discover_cli_models(
+        home_dir=home_dir,
+        which_fn=which_fn,
+        run_fn=run_fn,
+        probe_cli=probe_cli,
+    )
+    qwen_routes = rt_accounts.discover_qwen_provider_routes(home_dir=home_dir)
+    out: Dict[str, Choice] = {}
+
+    for backend, infos in discovered.items():
+        b_low = str(backend).strip().lower()
+        for info in infos:
+            m_name = (info.model or info.id).strip()
+            if not m_name:
+                continue
+            prov = (info.provider or "").strip()
+            prov_slug = _build_picker_model_id_slug(prov) if prov else ""
+            m_slug = _build_picker_model_id_slug(m_name)
+            disc_id = f"discovered:{b_low}:{prov + '/' if prov else ''}{m_name}"
+
+            opts: Dict[str, Any] = {}
+            if b_low == "qwen":
+                hint = (
+                    qwen_routes.get(disc_id)
+                    or qwen_routes.get(disc_id.lower())
+                    or (qwen_routes.get(f"qwen.{prov_slug}.{m_slug}") if prov_slug else None)
+                )
+                if isinstance(hint, Mapping):
+                    if hint.get("auth_type"):
+                        opts["auth_type"] = str(hint["auth_type"])
+                    if hint.get("base_url"):
+                        opts["base_url"] = str(hint["base_url"])
+                    if hint.get("env_key"):
+                        opts["env_key"] = str(hint["env_key"])
+
+            def_eff = info.default_effort or ""
+            if not def_eff and b_low == "agy":
+                lm = _AGY_LEVEL_RE.search(m_name)
+                if lm:
+                    def_eff = lm.group(1).lower()
+
+            keys = [disc_id]
+            if prov_slug:
+                keys.append(f"{b_low}.{prov_slug}.{m_name}")
+                if m_slug != m_name:
+                    keys.append(f"{b_low}.{prov_slug}.{m_slug}")
+            else:
+                keys.append(f"{b_low}.{m_name}")
+
+            for k in keys:
+                if k not in out:
+                    out[k] = Choice(
+                        backend=b_low,
+                        provider=prov,
+                        model=m_name,
+                        effort=def_eff,
+                        model_id=k,
+                        options=dict(opts),
+                        env={},
+                    )
+
+    return out
+
+
 def build_unified_picker_catalog(
     settings: Optional[Mapping[str, Any]],
     listed: Optional[Mapping[str, Sequence[ModelInfo]]] = None,
     *,
     home_dir: Optional[Path] = None,
+    include_internal: bool = False,
+    active_ids: Collection[str] = (),
     which_fn: Callable[[str], Optional[str]] = shutil.which,
     run_fn: Optional[Callable[[Sequence[str], float], Tuple[int, str]]] = None,
     probe_cli: bool = True,
@@ -440,6 +595,8 @@ def build_unified_picker_catalog(
         settings,
         merged_listed,
         include_discovered=True,
+        include_internal=include_internal,
+        active_ids=active_ids,
         which_fn=which_fn,
     )
 

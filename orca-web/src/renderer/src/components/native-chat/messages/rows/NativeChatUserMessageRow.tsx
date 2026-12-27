@@ -24,8 +24,10 @@ import { NativeChatBotFindUnfoldedContext } from '../../viewport/find/native-cha
 import { NativeChatAgentMessageCard } from './NativeChatAgentMessageCard'
 import {
   OrchInputAttributionCard,
+  OrchSystemReminderDisclosure,
   extractOrchIncomingAttributionFromSource
 } from '@/web/orch-ui/OrchInputAttribution'
+import { useOrchMessageReminders } from '@/web/orch-bridge/orch-chat-runtime'
 import { NativeChatAgentMessageSenders } from '../agent-senders/NativeChatAgentMessageSenders'
 import { NativeChatConnectorAskerTag } from '../../NativeChatConnectorAskerTag'
 import { NativeChatTypedByTag, useOtherPersonTypist } from '../../NativeChatTypedByTag'
@@ -153,6 +155,7 @@ export function NativeChatUserMessageRow({
   // Agent-authored input belongs to the turn but uses a left-aligned sender row instead of the person’s bubble.
   const from = message.from
   const orchIncomingAttribution = from ? extractOrchIncomingAttributionFromSource(from) : null
+  const orchReminders = useOrchMessageReminders(message.id)
   const sending = deliveryNotice?.sending === true
   const temporary = isNativeChatTemporaryUserMessage(message)
   // Only the transcript's own message keeps its id: a pending send or launch prompt loses it on
@@ -220,6 +223,7 @@ export function NativeChatUserMessageRow({
             attribution={orchIncomingAttribution}
             messageId={message.id}
             timestamp={message.timestamp}
+            reminders={orchReminders}
             onToggleExpand={() => requestAnimationFrame(onRefolded)}
           />
         ) : (
@@ -232,44 +236,53 @@ export function NativeChatUserMessageRow({
           />
         )
       ) : (
-        <NativeChatUserBubble className="select-text">
-          {temporary ? (
-            <PendingUserBubbleContent
-              messageId={message.id}
-              prose={prose}
-              markdown={markdown}
-              shownMarkdown={shownMarkdown}
-              drawn={drawn}
-              replyQuote={replyQuote}
-              structuredAttachments={structuredAttachments}
-              runtimeContext={runtimeContext}
-              onRefolded={onRefolded}
-            />
-          ) : markdown ? (
-            <>
+        <>
+          <NativeChatUserBubble className="select-text">
+            {temporary ? (
+              <PendingUserBubbleContent
+                messageId={message.id}
+                prose={prose}
+                markdown={markdown}
+                shownMarkdown={shownMarkdown}
+                drawn={drawn}
+                replyQuote={replyQuote}
+                structuredAttachments={structuredAttachments}
+                runtimeContext={runtimeContext}
+                onRefolded={onRefolded}
+              />
+            ) : markdown ? (
+              <>
+                <NativeChatImageAttachments
+                  blocks={prose}
+                  runtimeContext={runtimeContext}
+                  enablePreview={runtimeContext !== undefined}
+                />
+                {replyQuote ? <NativeChatReplyQuoteChip quote={replyQuote} /> : null}
+                <NativeChatUserMessageBody
+                  messageId={message.id}
+                  markdown={shownMarkdown}
+                  drawnMarkdown={drawn}
+                  structuredAttachments={structuredAttachments}
+                  runtimeContext={runtimeContext}
+                  onRefolded={onRefolded}
+                />
+              </>
+            ) : (
               <NativeChatImageAttachments
                 blocks={prose}
                 runtimeContext={runtimeContext}
                 enablePreview={runtimeContext !== undefined}
               />
-              {replyQuote ? <NativeChatReplyQuoteChip quote={replyQuote} /> : null}
-              <NativeChatUserMessageBody
-                messageId={message.id}
-                markdown={shownMarkdown}
-                drawnMarkdown={drawn}
-                structuredAttachments={structuredAttachments}
-                runtimeContext={runtimeContext}
-                onRefolded={onRefolded}
-              />
-            </>
-          ) : (
-            <NativeChatImageAttachments
-              blocks={prose}
-              runtimeContext={runtimeContext}
-              enablePreview={runtimeContext !== undefined}
+            )}
+          </NativeChatUserBubble>
+          {orchReminders.length > 0 ? (
+            <OrchSystemReminderDisclosure
+              reminders={orchReminders}
+              onToggleExpand={() => requestAnimationFrame(onRefolded)}
+              className="max-w-[85%] self-end"
             />
-          )}
-        </NativeChatUserBubble>
+          ) : null}
+        </>
       )}
       {message.sentAs === 'goal' ? (
         <div className="flex items-center gap-1 text-xs text-chat-foreground-faint">

@@ -154,8 +154,8 @@ export function TerminalThemeCatalogSection({
     : t('auto.components.settings.TerminalThemeSections.44a006ab99', 'Dark theme')
   const pickerDescription = isLightTarget
     ? t(
-        'auto.components.settings.TerminalThemeSections.d56af60e6f',
-        'Choose the theme used when Orca is in light mode.'
+        'orch.settings.terminal.lightThemeDescription',
+        'Choose the theme used when Orch is in light mode.'
       )
     : t(
         'auto.components.settings.TerminalThemeSections.7add204bd5',

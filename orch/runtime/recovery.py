@@ -49,6 +49,16 @@ _AUTH_ERROR = re.compile(r"\b(?:401|403|unauthorized|unauthenticated|authenticat
                          r"invalid[_ ](?:api[_ ]?key|access[_ ]token)|incorrect api key)\b", re.I)
 
 
+_USAGE_LIMIT_ERROR = re.compile(
+    r"rate[\s_-]*limit|usage[\s_-]*limit|quota|too many requests|\b429\b|overloaded|capacity",
+    re.IGNORECASE,
+)
+
+
+def _is_usage_limit_error(error: ErrorClass, why: str, after: float = 0.0) -> bool:
+    return error == ErrorClass.BILLING or after > 0 or bool(_USAGE_LIMIT_ERROR.search(why or ""))
+
+
 def _failure_class(error: ErrorClass, why: str) -> ErrorClass:
     if error in (ErrorClass.OTHER, ErrorClass.BILLING, ErrorClass.TRANSIENT) and _AUTH_ERROR.search(why or ""):
         return ErrorClass.AUTH
@@ -186,11 +196,14 @@ class _Decide:
         return [m for m in self.s.messages.values() if m.recipient == a.id and m.open]
 
     def unfinished(self, a: Agent) -> Optional[Turn]:
+        if a.resume_idle or not a.is_open:
+            return None
         t = self.s.turns.get(a.id)
         if t is None or t.cancelled or t.status not in (TurnStatus.ERROR, TurnStatus.STOPPED) or TextKey.HANDOVER_WRITE in t.keys:
             return None
-        if not (t.started_by or t.joined or t.jobs) and t.triggers == [Trigger.USER_CHAT]:
-            return None  # the user stopped it in a terminal
+        if not (t.started_by or t.joined or t.jobs):
+            if t.triggers == [Trigger.USER_CHAT] or t.status == TurnStatus.STOPPED:
+                return None  # user stopped in a terminal, or synthetic idle stop with no active turn inputs
         return t
 
     def cut(self, a: Agent) -> str:
@@ -314,6 +327,10 @@ class _Decide:
                 return self.retry(a, replace(state, until=self.now))
             return self.new_session(a, state)
         if error in (ErrorClass.AUTH, ErrorClass.BILLING, ErrorClass.MISSING_CLI):
+            return self.choice_failed(a, state)
+        if not getattr(self.s.settings, "resume_on_usage_reset", True) and _is_usage_limit_error(error, why, after):
+            # When auto-resume on usage reset is disabled, still fail over to any untried backup,
+            # but do NOT schedule automatic timed retries; open an operational gate for manual resume.
             return self.choice_failed(a, state)
         if why == FailCause.FROZEN.value:  # SIL-4: frozen again after its one restart: no retry here, a backup or failed
             return self.choice_failed(a, state)

@@ -4,6 +4,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { SearchableSetting } from '../section-layout/SearchableSetting'
 import { SettingsRow } from '../form-controls/SettingsFormControls'
 import { useTranslate } from '@/i18n/use-translate'
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { isWebBrowserShellMode } from '@/lib/keyboard/shortcut-platform'
+
+function isOrchWebRuntime(): boolean {
+  return isOrchWeb() || isWebBrowserShellMode() || isWebClientLocation()
+}
 
 export function ShortcutTerminalPolicyControl({
   terminalShortcutPolicy,
@@ -18,6 +25,20 @@ export function ShortcutTerminalPolicyControl({
 }): React.JSX.Element {
   const t = useTranslate()
   const labelId = useId()
+  const orchWeb = isOrchWebRuntime()
+  const description = orchWeb
+    ? t(
+        'orch.settings.shortcuts.terminalPolicyDescription',
+        'Let Orch handle workspace shortcuts before the terminal.'
+      )
+    : t(
+        'auto.components.settings.ShortcutTerminalPolicyControl.0f55c6f15c',
+        'Choose who handles a shortcut when both Orca and the terminal use it.'
+      )
+  const appFirstLabel = orchWeb
+    ? t('orch.settings.shortcuts.orchFirst', 'Orch-first')
+    : t('auto.components.settings.ShortcutTerminalPolicyControl.63308571d8', 'Orca first')
+
   return (
     <SearchableSetting
       id="terminal-shortcut-policy"
@@ -25,10 +46,7 @@ export function ShortcutTerminalPolicyControl({
         'auto.components.settings.ShortcutTerminalPolicyControl.7d81bebd89',
         'Terminal shortcuts'
       )}
-      description={t(
-        'auto.components.settings.ShortcutTerminalPolicyControl.0f55c6f15c',
-        'Choose who handles a shortcut when both Orca and the terminal use it.'
-      )}
+      description={description}
       keywords={keywords}
       className="max-w-none"
     >
@@ -38,10 +56,14 @@ export function ShortcutTerminalPolicyControl({
           'auto.components.settings.ShortcutTerminalPolicyControl.7d81bebd89',
           'Terminal shortcuts'
         )}
-        description={t(
-          'auto.components.settings.ShortcutTerminalPolicyControl.c43c7ff5f9',
-          'Shortcut priority'
-        )}
+        description={
+          orchWeb
+            ? description
+            : t(
+                'auto.components.settings.ShortcutTerminalPolicyControl.c43c7ff5f9',
+                'Shortcut priority'
+              )
+        }
         control={
           <Select
             value={terminalShortcutPolicy}
@@ -55,12 +77,7 @@ export function ShortcutTerminalPolicyControl({
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="orca-first">
-                {t(
-                  'auto.components.settings.ShortcutTerminalPolicyControl.63308571d8',
-                  'Orca first'
-                )}
-              </SelectItem>
+              <SelectItem value="orca-first">{appFirstLabel}</SelectItem>
               <SelectItem value="terminal-first">
                 {t(
                   'auto.components.settings.ShortcutTerminalPolicyControl.0762983d13',

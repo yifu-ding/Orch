@@ -296,6 +296,8 @@ class _Change:
                     ref.post_compact_memory_pending = False
             if a.discussion_end_notice and a.discussion_end_notice == m.given.get("discussion_end"):
                 a.discussion_end_notice = ""
+            if m.given.get("board_ui_dirty"):
+                self.s.board_ui_dirty = False
 
     def _answered(self, t: Turn, at: float) -> bool:
         """The turn went on: everything it took in is answered. A notice ends at delivered (MSG-4)."""
@@ -435,6 +437,7 @@ class _Change:
         self.owned.add((id(self.s.turns), a.id))
         self._answered(t, at)
         a.writing_since, a.idle_since, a.last_output, a.tools = at, 0.0, at, []
+        a.resume_idle = False
         ref = self._session(a)
         if ref:
             ref.last_used = at
@@ -989,6 +992,15 @@ class _Change:
         g.lifecycle = a.lifecycle
         if not g.is_open:
             g.queued_model = None
+            if self.open_turn(g.id) is None:
+                g.resume_idle = True
+            if a.lifecycle == Lifecycle.DELETED and g.sessions:
+                g.archived_sessions.extend(g.sessions.values())
+                g.sessions = {}
+        elif a.restore and not g.sessions and g.archived_sessions:
+            for sess in g.archived_sessions:
+                key = sess.session_key or g.session_key or g.choice.session_key
+                g.sessions[key] = sess
         for j in self.s.open_jobs(g.id):
             if not g.is_open and j.state != JobState.RUNNING:
                 self.job(j.id).woke = True
@@ -1020,8 +1032,10 @@ class _Change:
 
     def _do_FixerSchedule(self, action: FixerSchedule) -> None:
         a = self.agent(action.agent)
-        if a and a.role == Role.FIXER:
+        if a and a.role in (Role.FIXER, Role.ADVISOR):
             a.check_minutes, a.next_check = action.minutes, action.due
+            if action.prompt is not None:
+                a.check_prompt = action.prompt
 
     def _do_AssignmentSummary(self, action: AssignmentSummary) -> None:
         a = self.agent(action.agent)
@@ -1414,7 +1428,64 @@ class Store:
 
     # Native controller tools. A board and its rubric history live in the same
     # atomic .orch/runs/<project>/<run>/state.json as their notifications.
-    def upsert_assignment(self, assignment_id="", **patch) -> C.WorkItem:
+    def _run_dir_path(self) -> Optional[Path]:
+        run_dir = getattr(self, "run_dir", None) or (self.path.parent if getattr(self, "path", None) else None)
+        if not run_dir:
+            return None
+        p = Path(run_dir)
+        return p if p.is_dir() else None
+
+    def _sync_task_board_file(self, snap: Snapshot) -> Optional[Path]:
+        run_dir = self._run_dir_path()
+        if run_dir is None:
+            return None
+        tb_path = Path(snap.task_board.path) if snap.task_board.path else (run_dir / "task-board.md")
+        if tb_path.is_symlink():
+            return None
+        try:
+            existing = tb_path.read_text(encoding="utf-8") if tb_path.is_file() else ""
+        except OSError:
+            existing = ""
+        rendered = B.sync_work_board_markdown(existing, snap.work_board)
+        tb_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=tb_path.parent, delete=False)
+        try:
+            with tmp:
+                tmp.write(rendered)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+            os.replace(tmp.name, tb_path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+        snap.task_board = replace(
+            snap.task_board,
+            path=str(tb_path),
+            digest=B.digest(rendered),
+            chars=len(rendered),
+        )
+        return tb_path
+
+    def set_board_ui_dirty(self, dirty: bool = True) -> None:
+        with self._mutex, self._change() as c:
+            c.s.board_ui_dirty = bool(dirty)
+
+    def notify_manager_work_board(self, note: str = "") -> Tuple[bool, Optional[Path]]:
+        with self._mutex, self._change() as c:
+            tb_path = self._sync_task_board_file(c.s)
+            c.s.board_ui_dirty = False
+            mgr = c.s.manager
+            if mgr is None:
+                return False, tb_path
+            path_str = str(tb_path) if tb_path else str(Path(c.s.run.run_dir or ".") / "task-board.md")
+            body = f"The Assignment Board was updated. Review the current cards and dependencies in `{path_str}`."
+            clean_note = (note or "").strip()
+            if clean_note:
+                body += f"\n\nNote: {clean_note}"
+            mid = f"work-board-notify-{int(c.now * 1000)}-{c.s.assignment_updates}"
+            c.actions([Send(Message(C.new_id("board", C.EngineEvent(uid=mid)), C.ORCH, mgr.id, body, urgent=True))])
+            return True, tb_path
+
+    def upsert_assignment(self, assignment_id="", *, mark_ui_dirty: bool = False, **patch) -> C.WorkItem:
         with self._mutex, self._change() as c:
             if patch.get("milestone_id"):
                 snap = self._sync_files(c.s)
@@ -1423,21 +1494,27 @@ class Store:
             c.s.assignment_updates += 1
             old = c.s.work_board
             c.s.work_board = B.upsert_assignment(old, assignment_id, now=c.now, **patch)
+            if mark_ui_dirty:
+                c.s.board_ui_dirty = True
+            self._sync_task_board_file(c.s)
             key = assignment_id or next(k for k in c.s.work_board.items if k not in old.items)
             return copy.deepcopy(c.s.work_board.items[key])
 
-    def update_flow(self, ids, dependencies, base) -> C.WorkBoard:
+    def update_flow(self, ids, dependencies, base, *, mark_ui_dirty: bool = False) -> C.WorkBoard:
         with self._mutex, self._change() as c:
             c.s.assignment_updates += 1
             c.s.work_board = B.update_flow(c.s.work_board, ids, dependencies, base)
+            if mark_ui_dirty:
+                c.s.board_ui_dirty = True
+            self._sync_task_board_file(c.s)
             return copy.deepcopy(c.s.work_board)
 
-    def move_stage(self, source, target, mode, base) -> C.WorkBoard:
+    def move_stage(self, source, target, mode, base, *, mark_ui_dirty: bool = False) -> C.WorkBoard:
         with self._mutex:
             board = self.state.snap.work_board
             edges = B.flow_dependencies(board.items.values())
             ids, after = B.move_stage(list(board.items), edges, source, target, mode)
-            return self.update_flow(ids, after, base)
+            return self.update_flow(ids, after, base, mark_ui_dirty=mark_ui_dirty)
 
     @staticmethod
     def _rubric(c, assignment_id):
@@ -1447,62 +1524,240 @@ class Store:
         rid = card.rubric_id or f"rubric-{assignment_id}"
         return c.s.rubrics.get(rid, C.MindMapRubric(rid, assignment_id))
 
+    def _write_rubric_markdown(
+        self,
+        card_id: str,
+        nodes: Dict[str, C.RubricNode],
+        heading: str,
+        reason: str = "",
+    ) -> Optional[Path]:
+        run_dir = self._run_dir_path()
+        if run_dir is None:
+            return None
+        directory = run_dir / "rubrics"
+        if directory.is_symlink() or not re.fullmatch(r"[\w.-]+", card_id):
+            raise ValueError("Unsafe rubric path")
+        directory.mkdir(parents=True, exist_ok=True)
+        rubric_md_path = directory / f"{card_id}.md"
+        markdown = B.format_rubric_markdown(nodes)
+        reason_block = f"\n\nReason: {reason.strip()}" if (reason or "").strip() else ""
+        tmp = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False)
+        try:
+            with tmp:
+                tmp.write(f"{heading}{reason_block}\n\n{markdown}\n")
+                tmp.flush()
+                os.fsync(tmp.fileno())
+            os.replace(tmp.name, rubric_md_path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+        return rubric_md_path
+
     def _save_rubric(self, c, rubric, event):
         card = c.s.work_board.items[rubric.assignment_id]
         c.s.work_board = replace(c.s.work_board, items={**c.s.work_board.items,
                                  card.id: replace(card, rubric_id=rubric.id, updated=c.now)})
         c.s.rubrics = {**c.s.rubrics, rubric.id: rubric}
         v = rubric.versions[-1]
-        recipient = USER if event in ("proposed", "night") else c.s.manager.id
+        recipient = USER if event in ("proposed", "night") else (c.s.manager.id if c.s.manager else None)
         label = {"proposed": "awaiting approval", "night": "activated in Night Mode",
                  "approved": "approved by user", "edited": "edited by user"}[event]
-        markdown = B.format_rubric_markdown(v.nodes)
-        run_dir = getattr(self, "run_dir", None) or (self.path.parent if getattr(self, "path", None) else None)
-        rubric_md_path = None
-        if run_dir and Path(run_dir).is_dir():
-            directory = Path(run_dir) / "rubrics"
-            if directory.is_symlink() or not re.fullmatch(r"[\w.-]+", card.id):
-                raise ValueError("Unsafe rubric path")
-            directory.mkdir(parents=True, exist_ok=True)
-            rubric_md_path = directory / f"{card.id}.md"
-            heading = f"# Rubric: {card.id} (v{v.rubric_version} — {label})"
-            reason = f"\n\nReason: {v.reason}" if v.reason else ""
-            # Keep the previous version intact until the entire document is written.
-            tmp = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False)
-            try:
-                with tmp:
-                    tmp.write(f"{heading}{reason}\n\n{markdown}\n")
-                os.replace(tmp.name, rubric_md_path)
-            finally:
-                Path(tmp.name).unlink(missing_ok=True)
-
-        body = f"{card.id} rubric v{v.rubric_version} {label} ({B.format_rubric_diff_summary(v.diff)})."
-        if v.reason:
-            body += f" {v.reason}"
-        if recipient != USER:
-            body += f"\n\nRubric file: {rubric_md_path}\n" if rubric_md_path else "\n\n"
-            body += markdown
-        mid = f"{rubric.id}-{v.rubric_version}-{event}"
-        c.actions([Send(Message(C.new_id("rubric", C.EngineEvent(uid=mid)), C.ORCH, recipient, body, urgent=True))])
+        rubric_md_path = self._write_rubric_markdown(
+            card.id,
+            v.nodes,
+            f"# Rubric: {card.id} (v{v.rubric_version} — {label})",
+            v.reason,
+        )
+        if recipient is not None:
+            body = f"{card.id} rubric v{v.rubric_version} {label} ({B.format_rubric_diff_summary(v.diff)})."
+            if v.reason:
+                body += f" {v.reason}"
+            if recipient != USER:
+                markdown = B.format_rubric_markdown(v.nodes)
+                body += f"\n\nRubric file: {rubric_md_path}\n" if rubric_md_path else "\n\n"
+                body += markdown
+            mid = f"{rubric.id}-{v.rubric_version}-{event}"
+            c.actions([Send(Message(C.new_id("rubric", C.EngineEvent(uid=mid)), C.ORCH, recipient, body, urgent=True))])
         return copy.deepcopy(v)
+
+    def save_rubric_draft(
+        self,
+        assignment_id: str,
+        markdown: str,
+        reason: str = "",
+        *,
+        base_version: Optional[int] = None,
+    ) -> Tuple[C.RubricDraft, Optional[Path]]:
+        with self._mutex, self._change() as c:
+            rubric = self._rubric(c, assignment_id)
+            if base_version is not None and base_version != len(rubric.versions):
+                raise ValueError("Rubric changed. Reload the latest version")
+            previous = rubric.draft.nodes if rubric.draft is not None else (
+                rubric.versions[-1].nodes if rubric.versions else {}
+            )
+            used_ids = [k for v in rubric.versions for k in v.nodes]
+            if rubric.draft is not None:
+                used_ids.extend(rubric.draft.nodes.keys())
+            nodes = B.parse_rubric(markdown, previous, used_ids=used_ids)
+            md_path = self._write_rubric_markdown(
+                assignment_id,
+                nodes,
+                f"# Rubric: {assignment_id} (draft)",
+                reason,
+            )
+            draft = C.RubricDraft(
+                nodes=nodes,
+                base_version=base_version if base_version is not None else len(rubric.versions),
+                reason=reason,
+                updated_at=c.now,
+                markdown_path=str(md_path) if md_path else "",
+            )
+            card = c.s.work_board.items[assignment_id]
+            c.s.work_board = replace(
+                c.s.work_board,
+                items={**c.s.work_board.items, card.id: replace(card, rubric_id=rubric.id, updated=c.now)},
+            )
+            c.s.rubrics = {**c.s.rubrics, rubric.id: replace(rubric, draft=draft, updated=c.now)}
+            return copy.deepcopy(draft), md_path
+
+    def notify_manager_rubric(
+        self,
+        assignment_id: str,
+        *,
+        markdown: Optional[str] = None,
+        reason: str = "",
+        base_version: Optional[int] = None,
+    ) -> Tuple[bool, Optional[Path]]:
+        with self._mutex, self._change() as c:
+            rubric = self._rubric(c, assignment_id)
+            if markdown is not None:
+                if base_version is not None and base_version != len(rubric.versions):
+                    raise ValueError("Rubric changed. Reload the latest version")
+                previous = rubric.draft.nodes if rubric.draft is not None else (
+                    rubric.versions[-1].nodes if rubric.versions else {}
+                )
+                used_ids = [k for v in rubric.versions for k in v.nodes]
+                if rubric.draft is not None:
+                    used_ids.extend(rubric.draft.nodes.keys())
+                nodes = B.parse_rubric(markdown, previous, used_ids=used_ids)
+                md_path = self._write_rubric_markdown(
+                    assignment_id,
+                    nodes,
+                    f"# Rubric: {assignment_id} (draft)",
+                    reason,
+                )
+                draft = C.RubricDraft(
+                    nodes=nodes,
+                    base_version=base_version if base_version is not None else len(rubric.versions),
+                    reason=reason,
+                    updated_at=c.now,
+                    markdown_path=str(md_path) if md_path else "",
+                )
+                rubric = replace(rubric, draft=draft, updated=c.now)
+                card = c.s.work_board.items[assignment_id]
+                c.s.work_board = replace(
+                    c.s.work_board,
+                    items={**c.s.work_board.items, card.id: replace(card, rubric_id=rubric.id, updated=c.now)},
+                )
+                c.s.rubrics = {**c.s.rubrics, rubric.id: rubric}
+            else:
+                if rubric.draft is not None:
+                    nodes = rubric.draft.nodes
+                    eff_reason = reason or rubric.draft.reason
+                    heading = f"# Rubric: {assignment_id} (draft)"
+                elif rubric.versions:
+                    latest = rubric.versions[-1]
+                    nodes = latest.nodes
+                    eff_reason = reason or latest.reason
+                    heading = f"# Rubric: {assignment_id} (v{latest.rubric_version})"
+                else:
+                    nodes = {}
+                    eff_reason = reason
+                    heading = f"# Rubric: {assignment_id} (draft)"
+                md_path = self._write_rubric_markdown(assignment_id, nodes, heading, eff_reason)
+                reason = eff_reason
+
+            mgr = c.s.manager
+            if mgr is None:
+                return False, md_path
+            path_str = str(md_path) if md_path else str(Path(c.s.run.run_dir or ".") / "rubrics" / f"{assignment_id}.md")
+            body = (
+                f"User updated the rubric draft for {assignment_id}.\n"
+                f"Rubric Markdown: {path_str}\n"
+                f"Read the Markdown file and revise using `propose_rubric`."
+            )
+            if (reason or "").strip():
+                body += f"\n\nUser note: {reason.strip()}"
+            mid = f"{rubric.id}-notify-{int(c.now * 1000)}"
+            c.actions([Send(Message(C.new_id("rubric", C.EngineEvent(uid=mid)), C.ORCH, mgr.id, body, urgent=True))])
+            return True, md_path
 
     def propose_rubric(self, assignment_id, markdown, reason="", *, author=None, base=None) -> C.RubricVersion:
         with self._mutex, self._change() as c:
             rubric = self._rubric(c, assignment_id)
             manager = c.s.manager
-            if not manager or author not in (None, manager.id, USER):
+            if author != USER and (not manager or author not in (None, manager.id)):
                 raise ValueError("Only the manager or user can edit a rubric")
             night = c.s.night and author != USER
-            updated = B.propose_rubric(rubric, markdown, reason, author=author or manager.id,
+            updated = B.propose_rubric(rubric, markdown, reason, author=author or (manager.id if manager else USER),
                                        night=night, now=c.now, base=base)
+            updated = replace(updated, draft=None)
             return self._save_rubric(c, updated, "edited" if author == USER else "night" if night else "proposed")
 
-    def approve_rubric(self, assignment_id, version, *, actor=USER) -> C.RubricVersion:
+    def approve_rubric(
+        self,
+        assignment_id,
+        version: Optional[int] = None,
+        *,
+        actor=USER,
+        markdown: Optional[str] = None,
+        reason: str = "",
+        use_draft: bool = True,
+    ) -> C.RubricVersion:
         with self._mutex, self._change() as c:
-            if actor != USER or not c.s.manager:
+            if actor != USER:
                 raise ValueError("User approval required")
-            rubric = B.approve_rubric(self._rubric(c, assignment_id), version, c.now)
-            return self._save_rubric(c, rubric, "approved")
+            rubric = self._rubric(c, assignment_id)
+            promote_draft = (
+                markdown is not None
+                or (rubric.draft is not None and (use_draft or not rubric.pending_version or version != rubric.pending_version))
+            )
+            if promote_draft:
+                if markdown is not None:
+                    previous = rubric.draft.nodes if rubric.draft is not None else (
+                        rubric.versions[-1].nodes if rubric.versions else {}
+                    )
+                    used_ids = [k for v in rubric.versions for k in v.nodes]
+                    nodes = B.parse_rubric(markdown, previous, used_ids=used_ids)
+                    eff_reason = reason
+                else:
+                    assert rubric.draft is not None
+                    nodes = copy.deepcopy(rubric.draft.nodes)
+                    eff_reason = reason or rubric.draft.reason
+                number = len(rubric.versions) + 1
+                ver_obj = C.RubricVersion(
+                    rubric_version=number,
+                    nodes=nodes,
+                    base_version=rubric.active_version,
+                    diff=B.rubric_diff(rubric.nodes, nodes),
+                    author=USER,
+                    reason=eff_reason,
+                    night=False,
+                    created=c.now,
+                    approved_by=USER,
+                    approved_at=c.now,
+                )
+                updated = replace(
+                    rubric,
+                    versions=rubric.versions + [ver_obj],
+                    active_version=number,
+                    pending_version=0,
+                    draft=None,
+                    updated=c.now,
+                    edited_by=list(dict.fromkeys(rubric.edited_by + [USER])),
+                )
+                return self._save_rubric(c, updated, "approved")
+            updated = replace(B.approve_rubric(rubric, version, c.now), draft=None)
+            return self._save_rubric(c, updated, "approved")
 
     def record_verdict(self, assignment_id, rubric_version, node_id, verdict, critic, detail=""):
         with self._mutex, self._change() as c:
@@ -1626,6 +1881,8 @@ class Store:
                 used = {c.s.public_name(a.id).lower() for a in c.s.by_role(Role.WORKER) if a.lifecycle != Lifecycle.DELETED}
                 if "worker-1" not in used:
                     taken.display = "worker-1"
+            else:
+                taken.display = C.clean_display_name(taken.display, taken.role, taken.id)
             c._do_AddWorker(AddWorker(agent=taken))
             c.st.slots_assigned = True
 
@@ -1654,8 +1911,11 @@ class Store:
                 if k not in ("caps", "choices", "display", "cwd", "fresh_session", "route_digest",
                              "tier", "compact_pending", "context_usage_pct", "context_tokens_used",
                              "context_window", "permission_mode", "compact_request",
-                             "skills", "unresolved_skills", "skills_dirty", "pending_backups"):
+                             "skills", "unresolved_skills", "skills_dirty", "pending_backups",
+                             "resume_idle"):
                     raise StoreError(f"not the engine's: {k}")
+                if k == "display":
+                    v = C.clean_display_name(str(v or ""), a.role, a.id)
                 if k == "skills" and list(v) != a.skills:
                     a.skills_dirty = True
                 if k in ("choices", "pending_backups") and v is not None:

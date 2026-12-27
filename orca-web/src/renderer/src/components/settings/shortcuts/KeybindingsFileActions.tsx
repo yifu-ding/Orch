@@ -14,6 +14,9 @@ import { useTranslate, type Translate } from '@/i18n/use-translate'
 import { appStoreActions } from '@/store/actions'
 import { readIpcErrorDetail } from '@/runtime/errors/ipc-error'
 import { useEditConfigFileInOrca } from '../config-file/use-edit-config-file-in-orca'
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { isWebBrowserShellMode } from '@/lib/keyboard/shortcut-platform'
 
 function openFailureMessage(reason: string, t: Translate): string {
   switch (reason) {
@@ -54,6 +57,7 @@ export function KeybindingsFileActions(): React.JSX.Element {
     return snapshot?.path ?? keybindingSnapshot?.path ?? null
   }
 
+  const orchWeb = isOrchWeb() || isWebBrowserShellMode() || isWebClientLocation()
   const editKeybindingsInOrca = async (): Promise<void> => {
     try {
       await editInOrca('keybindings.json', async () => {
@@ -71,10 +75,12 @@ export function KeybindingsFileActions(): React.JSX.Element {
     } catch (error) {
       toast.error(
         readIpcErrorDetail(error) ??
-          t(
-            'auto.components.settings.KeybindingsFileActions.dd532a01ce',
-            'Failed to open keybindings in Orca.'
-          )
+          (orchWeb
+            ? t('orch.settings.shortcuts.openInEditorFailed', 'Failed to open keybindings in Orch.')
+            : t(
+                'auto.components.settings.KeybindingsFileActions.dd532a01ce',
+                'Failed to open keybindings in Orca.'
+              ))
       )
     }
   }
@@ -120,7 +126,9 @@ export function KeybindingsFileActions(): React.JSX.Element {
         onClick={() => void editKeybindingsInOrca()}
       >
         <FileText className="size-3" />
-        {t('auto.components.settings.KeybindingsFileActions.ad58206841', 'Edit file in Orca')}
+        {orchWeb
+          ? t('orch.settings.shortcuts.editFileInOrch', 'Edit file in Orch')
+          : t('auto.components.settings.KeybindingsFileActions.ad58206841', 'Edit file in Orca')}
       </Button>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>

@@ -1,18 +1,14 @@
-import { ClipboardList, X } from 'lucide-react'
-import { Button } from '@/components/ui/button'
-import { SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { isOrchWorkspaceBoard } from '../../../../../../shared/settings/workspace-board-availability'
 import { DEFAULT_STATUS_VISUALS } from '../../../../../../shared/workspace/status/workspace-status-defaults'
-import { useOrchHubStore } from '@/web/orch-bridge/orch-hub-store'
 import { openOrchCenterViewTab } from '@/web/orch-ui/orch-tab-actions'
-import { useBoardTranslation } from '@/web/orch-ui/phase2/OrchAssignmentBoardTab'
 import type { Assignment } from '@/web/orch-ui/phase2/assignment-dag'
 import { useOrchKanbanProjection } from '../projection/use-workspace-kanban-board-projection'
 import { useOrchKanbanStatusActions } from './use-workspace-kanban-status-actions'
 import { WorkspaceKanbanLaneFrame } from '../viewport/WorkspaceKanbanStatusLane'
 import { WorkspaceKanbanAssignmentCard } from './WorkspaceKanbanCard'
-import WorkspaceKanbanSheet from './WorkspaceKanbanSheet'
-import React, { useCallback, useMemo, useRef } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef } from 'react'
+import { getUiLanguageTag } from '@/i18n/i18n'
+import { useTranslate } from '@/i18n/use-translate'
 import { useAppStore } from '@/store'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
 import { selectWorkspaceListOpen } from '@/components/app-rail/app-rail-layout'
@@ -306,25 +302,32 @@ function WorktreeDrawerContent({
   )
 }
 
-export default function WorkspaceKanbanDrawerContent(props: WorkspaceKanbanDrawerProps) {
-  return isOrchWorkspaceBoard() ? <OrchDrawer {...props} /> : <WorktreeDrawerContent {...props} />
+function useKanbanTranslation() {
+  const translate = useTranslate()
+  const chinese = getUiLanguageTag()?.startsWith('zh')
+  return (key: string, english: string, zh: string) =>
+    translate('orch.kanban.' + key, chinese ? zh : english)
 }
 
-function OrchDrawer(props: WorkspaceKanbanDrawerProps) {
-  const { activeProjectId } = useOrchHubStore()
-  return <OrchProjectDrawer key={activeProjectId} project={activeProjectId} {...props} />
-}
-
-function OrchProjectDrawer({ project, ...props }: WorkspaceKanbanDrawerProps & { project: string }) {
-  const t = useBoardTranslation('kanban')
+export function OrchNativeKanbanBoard({
+  project,
+  hideDone = false,
+  onOpenDetails,
+  onOpenRubric,
+  onStatusMoved
+}: {
+  project: string
+  hideDone?: boolean
+  onOpenDetails?: (item: Assignment) => void
+  onOpenRubric?: (item: Assignment) => void
+  onStatusMoved?: () => void
+}): React.JSX.Element {
+  const t = useKanbanTranslation()
   const boardRef = useRef<HTMLDivElement>(null)
-  const sidebarOpen = useAppStore(selectWorkspaceListOpen)
-  const sidebarWidth = useAppStoreKey('sidebarWidth')
   const resize = useWorkspaceKanbanColumnResize(
-    useAppStoreKey('workspaceBoardColumnWidth'), appStoreActions.setWorkspaceBoardColumnWidth
+    useAppStoreKey('workspaceBoardColumnWidth'),
+    appStoreActions.setWorkspaceBoardColumnWidth
   )
-  useWorkspaceKanbanOutsideDismiss({ ...props, boardRef })
-  const [showDone, setShowDone] = React.useState(true)
   const [drag, setDrag] = React.useState<Assignment>()
   const [target, setTarget] = React.useState('')
   const { lanes, revision } = useOrchKanbanProjection(project)
@@ -334,60 +337,107 @@ function OrchProjectDrawer({ project, ...props }: WorkspaceKanbanDrawerProps & {
     { id: 'current', label: t('current', 'In Progress', '进行中'), ...DEFAULT_STATUS_VISUALS['in-progress'] },
     { id: 'done', label: t('done', 'Done', '已完成'), ...DEFAULT_STATUS_VISUALS.completed }
   ] as const
-  function activate(targetId?: string) {
-    props.onOpenChange(false)
-    if (targetId) openOrchCenterViewTab('rubrics', { targetId })
-    else openOrchCenterViewTab('board')
+
+  const handleMove = (item: Assignment, next: 'pending' | 'current' | 'done') => {
+    void move(item, next).then(() => onStatusMoved?.())
   }
+
   return (
-    <WorkspaceKanbanSheet {...props} sidebarOpen={sidebarOpen} sidebarWidth={sidebarWidth} boardRef={boardRef}>
-      <SheetHeader className="flex-row flex-wrap items-center gap-2 border-b px-4 py-2">
-        <SheetTitle className="mr-auto text-sm">{t('kanban', 'Kanban', '看板')}</SheetTitle>
-        <SheetDescription className="sr-only">{t('dragHint', 'Drag assignments between columns.', '在列之间拖动任务。')}</SheetDescription>
-        <Button size="sm" variant="outline" onClick={() => activate()}>
-          <ClipboardList /> {t('title', 'Assignment Board', '任务板')}
-        </Button>
-        <Button size="sm" variant="outline" aria-pressed={showDone} onClick={() => setShowDone(!showDone)}>
-          {showDone ? t('hideDone', 'Hide Done', '隐藏已完成') : t('showDone', 'Show Done', '显示已完成')}
-        </Button>
-        <Button size="icon-xs" variant="ghost" aria-label={t('close', 'Close', '关闭')}
-          onClick={() => props.onOpenChange(false)}><X /></Button>
-      </SheetHeader>
-      {error && <p role="alert" className="px-3 text-xs text-destructive">{error === 'Could not refresh assignments.' ? t('refreshFailed', 'Could not refresh assignments.', '无法刷新任务。') : error}</p>}
-      <div ref={boardRef} data-workspace-board-lane-grid="" aria-busy={busy}
-        className="scrollbar-sleek flex min-h-0 flex-1 gap-3 overflow-x-auto p-3">
-        {statuses.map(status => {
+    <div className="flex min-h-0 flex-1 flex-col bg-muted/10">
+      {error && (
+        <p role="alert" className="px-4 pt-2 text-xs text-destructive">
+          {error === 'Could not refresh assignments.'
+            ? t('refreshFailed', 'Could not refresh assignments.', '无法刷新任务。')
+            : error}
+        </p>
+      )}
+      <div
+        ref={boardRef}
+        data-testid="orch-board-inline-kanban"
+        data-workspace-board-lane-grid=""
+        aria-busy={busy}
+        className="scrollbar-sleek flex min-h-0 flex-1 justify-start gap-3 overflow-x-auto px-4 py-3"
+      >
+        {statuses.map((status) => {
           const id = status.id
-          if (!showDone && id === 'done') return null
+          if (hideDone && id === 'done') return null
           return (
-            <div key={id} className="h-full min-w-[14.5rem] flex-1" style={{ maxWidth: resize.columnWidth }}>
-              <WorkspaceKanbanLaneFrame {...resize} status={status} statusLabel={status.label}
-                count={lanes[id].length} isDragTarget={target === id}
-                onDragOver={event => {
+            <div
+              key={id}
+              data-testid={`orch-kanban-lane-${id}`}
+              data-kanban-lane={id}
+              className="h-full min-w-[14rem] flex-1"
+              style={{ maxWidth: Math.max(resize.columnWidth, 320) }}
+            >
+              <WorkspaceKanbanLaneFrame
+                {...resize}
+                status={status}
+                statusLabel={status.label}
+                count={lanes[id].length}
+                isDragTarget={target === id}
+                onDragOver={(event) => {
                   if (!drag) return
                   event.preventDefault()
                   setTarget(id)
                 }}
                 onDragLeave={() => setTarget('')}
-                onDrop={event => {
+                onDrop={(event) => {
                   if (!drag) return
                   event.preventDefault()
                   event.stopPropagation()
-                  void move(drag, id)
+                  handleMove(drag, id)
                   setDrag(undefined)
                   setTarget('')
-                }}>
-                {lanes[id].map((item, index) => (
-                  <WorkspaceKanbanAssignmentCard key={item.id} item={item} index={index} busy={busy}
-                    destinations={statuses.filter(other => other.id !== id)}
-                    onMove={next => void move(item, next)} onActivate={() => activate(item.id)}
-                    onDrag={item => { setDrag(item); setTarget('') }} />
-                ))}
+                }}
+              >
+                {lanes[id].length === 0 ? (
+                  <p className="py-6 text-center text-xs text-muted-foreground">
+                    {t('none', 'None', '无')}
+                  </p>
+                ) : (
+                  lanes[id].map((item, index) => (
+                    <WorkspaceKanbanAssignmentCard
+                      key={item.id}
+                      item={item}
+                      index={index}
+                      busy={busy}
+                      destinations={statuses.filter((other) => other.id !== id)}
+                      detailsLabel={t('details', 'Details', '详情')}
+                      rubricLabel={t('rubric', 'Rubric', '评分标准')}
+                      openRubricPrefix={t('openRubric', 'Open rubric for ', '打开评分标准 ')}
+                      onMove={(next) => handleMove(item, next)}
+                      onOpenDetails={onOpenDetails ? () => onOpenDetails(item) : undefined}
+                      onOpenRubric={
+                        onOpenRubric
+                          ? () => onOpenRubric(item)
+                          : () => openOrchCenterViewTab('rubrics', { targetId: item.id })
+                      }
+                      onDrag={(dragged) => {
+                        setDrag(dragged)
+                        setTarget('')
+                      }}
+                    />
+                  ))
+                )}
               </WorkspaceKanbanLaneFrame>
             </div>
           )
         })}
       </div>
-    </WorkspaceKanbanSheet>
+    </div>
   )
+}
+
+export default function WorkspaceKanbanDrawerContent(props: WorkspaceKanbanDrawerProps) {
+  return isOrchWorkspaceBoard() ? <OrchDrawer {...props} /> : <WorktreeDrawerContent {...props} />
+}
+
+/** Redirects any legacy drawer open trigger in Orch Web mode to the unified Assignment Board Kanban view. */
+function OrchDrawer({ open, onOpenChange }: WorkspaceKanbanDrawerProps) {
+  useEffect(() => {
+    if (!open) return
+    onOpenChange(false)
+    openOrchCenterViewTab('board', { boardViewMode: 'kanban' })
+  }, [open, onOpenChange])
+  return null
 }

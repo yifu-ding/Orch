@@ -1,16 +1,17 @@
 import type { SkillSourceKind } from '../../../../../shared/skills/discovery/skills'
-import { translate } from '@/i18n/i18n'
+import { getUiLanguageTag, translate } from '@/i18n/i18n'
 import type { Translate } from '@/i18n/use-translate'
 
-// Repo-scoped roots also include folder workspaces; call them Workspace consistently with eligibility copy.
+// Simplified Orch skill scopes: Global (home), Project (repo), Built-in (bundled).
 export function sourceKindLabel(kind: SkillSourceKind, t: Translate = translate): string {
+  const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
   switch (kind) {
     case 'home':
-      return t('auto.components.skills.sourceKind.home', 'Home')
+      return t('orch.skills.scope.global', isZh ? '全局' : 'Global')
     case 'repo':
-      return t('auto.components.skills.sourceKind.workspace', 'Workspace')
+      return t('orch.skills.scope.project', isZh ? '项目' : 'Project')
     case 'bundled':
-      return t('auto.components.skills.sourceKind.bundled', 'Bundled')
+      return t('orch.skills.scope.builtin', isZh ? '内置' : 'Built-in')
     case 'plugin':
       return t('auto.components.skills.sourceKind.plugin', 'Plugin')
   }

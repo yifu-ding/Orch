@@ -16,7 +16,9 @@ vi.mock('@/store/actions', () => ({ appStoreActions: { closeArtifactsPage: vi.fn
 vi.mock('@/web/orch-ui/orch-tab-actions', () => ({
   OPEN_ORCH_ADD_PROJECT_EVENT: 'orch:add',
   openOrchWorkspaceFileTab: vi.fn(),
-  openOrchAgentChatTab: vi.fn()
+  openOrchAgentChatTab: vi.fn(),
+  consumeRequestedOrchBoardViewMode: vi.fn(() => null),
+  subscribeRequestedOrchBoardViewMode: vi.fn(() => () => {})
 }))
 
 const project = { id: 'pkg', name: 'Example', workspace: '/demo', roster: [] }
@@ -72,7 +74,7 @@ afterEach(() => {
 
 it('leaves modified keys to the browser, exits fullscreen on Escape and refreshes mode', async () => {
   const { container } = render(<TooltipProvider><OrchRubricTab /></TooltipProvider>)
-  expect(screen.queryByLabelText('Reason')).toBeNull()
+  expect(screen.getByLabelText('Reason')).toBeTruthy()
   const map = container.querySelector('.map-container')!
   for (const modifier of ['metaKey', 'ctrlKey', 'altKey']) {
     expect(fireEvent.keyDown(map, { key: 'r', [modifier]: true })).toBe(true)
@@ -118,7 +120,7 @@ it('sends the initial goal to the hub and saves it in the added workspace', asyn
     body: { path: '.orch/goal.md', content: 'Publish results' } })
 })
 
-it.each([false, true])('tracks snapshots and creates assignments with Notify Manager = %s', async (notify) => {
+it('tracks snapshots, creates assignments without auto-notifying Manager, and notifies via explicit toolbar button', async () => {
   render(<OrchAssignmentBoardTab />)
   screen.getByRole('heading', { name: 'Assignment Board' })
   screen.getByText('current')
@@ -126,14 +128,13 @@ it.each([false, true])('tracks snapshots and creates assignments with Notify Man
   await act(async () => { await refreshOrchProjectState('pkg') })
   screen.getByText('done')
   click('New assignment')
+  const dialog = screen.getByRole('dialog')
+  expect(dialog.querySelector('input[type="checkbox"]')).toBeNull()
   fireEvent.change(screen.getByLabelText('Assignment title'), { target: { value: 'Review' } })
-  if (notify) fireEvent.click(screen.getByLabelText('Notify Manager'))
   click('Save assignment')
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-  expect(writes.map((w) => w.route)).toEqual(notify ? ['assignments', 'command'] : ['assignments'])
+  expect(writes.map((w) => w.route)).toEqual(['assignments'])
   expect(writes[0]?.body.action).toBe('upsert')
-  if (notify) expect(writes[1]).toMatchObject({ project: 'pkg',
-    body: { type: 'Chat', agent: 'manager', text: 'New assignment created on Assignment Board: Review' } })
 })
 
 it('shares marks with the editor, filters files and previews sandboxed HTML and Markdown', async () => {
@@ -175,7 +176,6 @@ it('does not notify Manager when the assignment write fails', async () => {
   render(<OrchAssignmentBoardTab />)
   click('New assignment')
   fireEvent.change(screen.getByLabelText('Assignment title'), { target: { value: 'Review' } })
-  fireEvent.click(screen.getByLabelText('Notify Manager'))
   click('Save assignment')
   await screen.findByText('Invalid title')
   expect(post).toHaveBeenCalledTimes(1)

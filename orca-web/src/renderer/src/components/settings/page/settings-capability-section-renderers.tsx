@@ -16,6 +16,15 @@ import { translate } from '@/i18n/i18n'
 import type { Translate } from '@/i18n/use-translate'
 import { getSettingsHostServerName, type SettingsRenderContext } from './settings-render-context'
 import { OrchProviderAccountsSection } from '@/web/orch-ui/OrchProviderAccountsSection'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+
+function isOrchWebMode(): boolean {
+  return (
+    isWebClientLocation() ||
+    (typeof window !== 'undefined' &&
+      Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__))
+  )
+}
 
 export function renderAgentsSettingsSection(
   context: SettingsRenderContext,
@@ -34,8 +43,9 @@ export function renderAgentsSettingsSection(
     >
       {view.isSectionMounted('agents') ? (
         <div className="space-y-10">
-          {/* A web page's server is set from a desktop; its caption names "this computer". */}
-          {model.showDesktopOnlySettings || model.settingsHostScope.target.kind === 'local' ? (
+          {/* A web page's server is set from a desktop; its caption names "this computer". Hidden in Orch Web mode. */}
+          {!isOrchWebMode() &&
+          (model.showDesktopOnlySettings || model.settingsHostScope.target.kind === 'local') ? (
             <AgentDefaultSurfaceSection
               key={runtimeTargetEnvironmentId(model.settingsHostScope.target) ?? 'local'}
               settings={model.settings}

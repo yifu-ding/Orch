@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { toast } from 'sonner'
 import type { PreloadApi } from '../../../../preload/api-types'
+import { AGENT_CLI_UPDATE_RUNTIME_CAPABILITY } from '../../../../shared/agent-launch/installation/agent-cli-update'
 import { MANAGED_RUNTIME_INSTALL_RUNTIME_CAPABILITY } from '../../../../shared/agent-launch/installation/managed-runtime-install'
 import type { AgentChatPermissionMode } from '../../../../shared/agent-launch/permissions/agent-chat-permission-mode'
 import { AGENT_CHAT_PERMISSION_MODE_OPTION_ID } from '../../../../shared/agent-launch/permissions/agent-chat-permission-mode-option-id'
@@ -15,6 +16,11 @@ import {
 } from '../../../../shared/agent-session/options/permissions/agent-session-permission-modes-capability'
 import type { AgentSessionContextUsage } from '../../../../shared/agent-session/conversation-context/agent-session-context-usage'
 import type { SessionOptionDescriptor } from '../../../../shared/native-chat/input/native-chat-session-options'
+import {
+  formatOrchSendMessageBody,
+  isOrchSendMessageToolName,
+  parseOrchSendMessageInput
+} from '../../../../shared/native-chat/tools/native-chat-tool-line-label'
 import {
   decodeAgentSessionQuestionAnswers
 } from '../../../../shared/agent-session/requests/prompts/agent-session-question-answer'
@@ -88,12 +94,17 @@ import {
   parseOrchSessionId
 } from './orch-roster'
 import {
+  clearOrchModelsCache,
   createOrchSkillsPreloadApi,
   fetchOrchAccounts,
   fetchOrchModels,
   fetchOrchSkills,
   type OrchModelEntry
 } from './orch-skills-accounts-api'
+import {
+  agentLaunchSettingsMutationUpdates,
+  type AgentLaunchSettingsMutation
+} from '../../../../shared/agent-launch/choices/agent-launch-settings'
 import {
   applyOrchLayoutCommand,
   applyOrchRenameTabsCommand,
@@ -145,6 +156,20 @@ type OrchWireEvent = {
   options?: string[]
 }
 
+type OrchSendMessageMeta = {
+  callKey: string
+  to: string
+  body: string
+  bodyTruncated: boolean
+  review: boolean
+  criticInstructions: string
+  skills: string[]
+  messageId?: string
+  turnKey?: string
+  observedAt: number
+  rawToolOutput?: string
+}
+
 type SessionState = {
   sessionId: string
   projectId: string
@@ -172,6 +197,7 @@ type SessionState = {
   pendingInputIds: Set<string>
   lastKnownPaused: boolean
   blobByItemId: Map<string, string>
+  sendMessageMetaByItemId: Map<string, OrchSendMessageMeta>
   subscribers: Map<number, (frame: AgentSessionSubscribeEvent) => void>
   wsSubId: number
   pendingBeforeResolvers: Array<(page: AgentSessionHistoryPage) => void>
@@ -867,6 +893,7 @@ function getOrCreateSessionState(sessionId: string): SessionState {
       pendingInputIds: new Set(),
       lastKnownPaused: false,
       blobByItemId: new Map(),
+      sendMessageMetaByItemId: new Map(),
       subscribers: new Map(),
       wsSubId: 0,
       pendingBeforeResolvers: [],
@@ -918,13 +945,132 @@ function isV2WireStreamItem(raw: Record<string, unknown>): boolean {
   )
 }
 
-function stripTrailingSystemReminders(rawText: string): string {
-  let bodyText = rawText.trim()
-  const marker = '\n\n<system-reminder>\n'
-  while (bodyText.includes(marker) && bodyText.trimEnd().endsWith('</system-reminder>')) {
-    bodyText = bodyText.slice(0, bodyText.lastIndexOf(marker)).trimEnd()
+const EMPTY_MESSAGE_REMINDERS: readonly string[] = []
+const messageRemindersByItemId = new Map<string, readonly string[]>()
+const messageReminderListeners = new Set<() => void>()
+
+function emitMessageRemindersChanged(): void {
+  for (const listener of messageReminderListeners) {
+    listener()
   }
-  return bodyText
+}
+
+export function subscribeOrchMessageReminders(listener: () => void): () => void {
+  messageReminderListeners.add(listener)
+  return () => messageReminderListeners.delete(listener)
+}
+
+export function getOrchMessageReminders(itemId?: string | null): readonly string[] {
+  if (!itemId) return EMPTY_MESSAGE_REMINDERS
+  return messageRemindersByItemId.get(itemId) ?? EMPTY_MESSAGE_REMINDERS
+}
+
+export function useOrchMessageReminders(itemId?: string | null): readonly string[] {
+  return useSyncExternalStore(
+    subscribeOrchMessageReminders,
+    () => getOrchMessageReminders(itemId),
+    () => getOrchMessageReminders(itemId)
+  )
+}
+
+function setOrchMessageReminders(itemId: string, reminders: readonly string[]): void {
+  if (!itemId || reminders.length === 0) return
+  const prev = messageRemindersByItemId.get(itemId)
+  if (
+    prev &&
+    prev.length === reminders.length &&
+    prev.every((entry, idx) => entry === reminders[idx])
+  ) {
+    return
+  }
+  messageRemindersByItemId.set(itemId, [...reminders])
+  emitMessageRemindersChanged()
+}
+
+export function extractOrchSystemReminders(
+  rawText: string,
+  evReminders?: readonly unknown[]
+): { cleanText: string; reminders: string[] } {
+  const seen = new Set<string>()
+  const reminders: string[] = []
+  const pushUnique = (value: unknown): void => {
+    if (typeof value !== 'string') return
+    const trimmed = value.trim()
+    if (!trimmed || seen.has(trimmed)) return
+    seen.add(trimmed)
+    reminders.push(trimmed)
+  }
+
+  if (Array.isArray(evReminders)) {
+    for (const entry of evReminders) {
+      pushUnique(entry)
+    }
+  }
+
+  const withoutXml = (rawText ?? '')
+    .replace(/<system-reminder>\s*([\s\S]*?)\s*<\/system-reminder>/gi, (_match, inner: string) => {
+      pushUnique(inner)
+      return ''
+    })
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+
+  return { cleanText: withoutXml, reminders }
+}
+
+function getMinLoadedWireSeq(session: SessionState): number | null {
+  let minCurrentEpoch: number | null = null
+  let minAnyEpoch: number | null = null
+  for (const key of session.appliedWireSeqs) {
+    const colon = key.lastIndexOf(':')
+    if (colon < 0) continue
+    const ep = key.slice(0, colon)
+    const seq = Number(key.slice(colon + 1))
+    if (!Number.isFinite(seq) || seq < 1) continue
+    if (minAnyEpoch === null || seq < minAnyEpoch) {
+      minAnyEpoch = seq
+    }
+    if (ep === session.epoch && (minCurrentEpoch === null || seq < minCurrentEpoch)) {
+      minCurrentEpoch = seq
+    }
+  }
+  if (minCurrentEpoch !== null) return minCurrentEpoch
+  if (minAnyEpoch !== null) return minAnyEpoch
+
+  let minItemWireSeq: number | null = null
+  for (const [id, item] of session.itemsById.entries()) {
+    if (
+      id.startsWith('msg:user:local:') ||
+      id.startsWith('status:paused:local:') ||
+      id.startsWith('question:') ||
+      id.startsWith('live:')
+    ) {
+      continue
+    }
+    if (item.sequence > SEQUENCE_BASE_OFFSET) {
+      const wireSeq = item.sequence - SEQUENCE_BASE_OFFSET
+      if (minItemWireSeq === null || wireSeq < minItemWireSeq) {
+        minItemWireSeq = wireSeq
+      }
+    }
+  }
+  return minItemWireSeq
+}
+
+function reconcileSessionHasOlder(session: SessionState): boolean {
+  const minWireSeq = getMinLoadedWireSeq(session)
+  if (session.hasOlderWs) {
+    if (minWireSeq !== null && (minWireSeq <= 1 || session.wireLatestSeq <= 1)) {
+      session.hasOlderWs = false
+    }
+  }
+  if (session.hasOlderLive && (session.oldestLineIndex === null || session.oldestLineIndex <= 0)) {
+    session.hasOlderLive = false
+  }
+  const nextHasOlder = Boolean(session.hasOlderWs || session.hasOlderLive)
+  const changed = nextHasOlder !== session.hasOlder
+  session.hasOlder = nextHasOlder
+  return changed
 }
 
 function convertLiveApiItemsToRenderItems(
@@ -1027,15 +1173,24 @@ function convertLiveApiItemsToRenderItems(
     }
 
     const isUser = kind === 'message' && (raw.role === 'user' || raw.sender === 'user')
-    const text =
+    const rawText =
       (typeof raw.s === 'string' ? raw.s : undefined) ??
       (typeof raw.text === 'string' ? raw.text : undefined) ??
       (typeof raw.body === 'string' ? raw.body : undefined) ??
       ''
-    const trimmed = text.trim()
-    if (!trimmed) continue
-
     const itemId = `${idPrefix}:msg:${rowKey}`
+    const extracted = isUser
+      ? extractOrchSystemReminders(
+          rawText,
+          Array.isArray(raw.reminders) ? (raw.reminders as readonly unknown[]) : undefined
+        )
+      : { cleanText: rawText.trim(), reminders: [] }
+    if (isUser && extracted.reminders.length > 0) {
+      setOrchMessageReminders(itemId, extracted.reminders)
+    }
+    const trimmed = extracted.cleanText
+    if (!trimmed && extracted.reminders.length === 0) continue
+
     const seq = seqCursor++
     const item: AgentJournalRenderItem = {
       itemId,
@@ -1046,7 +1201,7 @@ function convertLiveApiItemsToRenderItems(
       body: {
         kind: 'message',
         role: isUser ? 'user' : kind === 'reasoning' ? 'reasoning' : 'assistant',
-        blocks: [{ type: 'text', text: isUser ? trimmed : text }],
+        blocks: [{ type: 'text', text: isUser ? trimmed : rawText }],
         state: 'completed',
         completedAt: observedAt
       }
@@ -1055,7 +1210,11 @@ function convertLiveApiItemsToRenderItems(
   }
 
   const v2Items =
-    v2Events.length > 0 ? convertOrchEventsToRenderItems(session, v2Events) : []
+    v2Events.length > 0
+      ? convertOrchEventsToRenderItems(session, v2Events, {
+          cursorlessStartSeq: seqCursor
+        })
+      : []
   return { legacyItems: legacyOut, v2Items, minLineIndex }
 }
 
@@ -1076,8 +1235,10 @@ async function ensureSessionLiveTailLoaded(session: SessionState): Promise<boole
       const pendingInputs = Array.isArray(res.pending_inputs)
         ? (res.pending_inputs as OrchWireEvent[])
         : []
-      // Convert legacy rows with sequences immediately below SEQUENCE_BASE_OFFSET; v2 events map onto SEQUENCE_BASE_OFFSET + cursor.seq
-      const startSeq = Math.max(1, SEQUENCE_BASE_OFFSET - Math.max(rawItems.length, 1))
+      // Place legacy and cursorless historical (v1_prefix) items strictly below SEQUENCE_BASE_OFFSET; v2 wire events map onto SEQUENCE_BASE_OFFSET + cursor.seq
+      const existingSorted = sortedSessionItems(session)
+      const anchorSeq = Math.min(existingSorted[0]?.sequence ?? SEQUENCE_BASE_OFFSET, SEQUENCE_BASE_OFFSET)
+      const startSeq = Math.max(1, anchorSeq - Math.max(rawItems.length, 1) - 2)
       const { legacyItems, v2Items, minLineIndex } = convertLiveApiItemsToRenderItems(
         session,
         rawItems,
@@ -1104,9 +1265,7 @@ async function ensureSessionLiveTailLoaded(session: SessionState): Promise<boole
       }
       session.oldestLineIndex = minLineIndex ?? 0
       session.hasOlderLive = Boolean(res.more) && (session.oldestLineIndex ?? 0) > 0
-      const nextHasOlder = Boolean(session.hasOlderWs || session.hasOlderLive)
-      if (nextHasOlder !== session.hasOlder) {
-        session.hasOlder = nextHasOlder
+      if (reconcileSessionHasOlder(session)) {
         changed = true
       }
       // Populate legacy synthetic tail items only if no authoritative v2 rows exist yet
@@ -1140,6 +1299,7 @@ async function fetchOlderSessionLivePage(session: SessionState): Promise<boolean
     await ensureSessionLiveTailLoaded(session)
   }
   if (!session.hasOlderLive || session.oldestLineIndex === null || session.oldestLineIndex <= 0) {
+    reconcileSessionHasOlder(session)
     return false
   }
   const beforeCursor = session.oldestLineIndex
@@ -1155,12 +1315,13 @@ async function fetchOlderSessionLivePage(session: SessionState): Promise<boolean
   if (rawItems.length === 0) {
     session.oldestLineIndex = 0
     session.hasOlderLive = false
-    session.hasOlder = Boolean(session.hasOlderWs)
+    reconcileSessionHasOlder(session)
     return false
   }
   const existingSorted = sortedSessionItems(session)
   const currentOldestSeq = existingSorted[0]?.sequence ?? SEQUENCE_BASE_OFFSET
-  const startSeq = Math.max(1, currentOldestSeq - rawItems.length - 1)
+  const anchorSeq = Math.min(currentOldestSeq, SEQUENCE_BASE_OFFSET)
+  const startSeq = Math.max(1, anchorSeq - rawItems.length - 2)
   const { legacyItems, v2Items, minLineIndex } = convertLiveApiItemsToRenderItems(
     session,
     rawItems,
@@ -1171,7 +1332,7 @@ async function fetchOlderSessionLivePage(session: SessionState): Promise<boolean
     minLineIndex !== null ? Math.min(beforeCursor - 1, minLineIndex) : Math.max(0, beforeCursor - rawItems.length)
   session.oldestLineIndex = Math.max(0, nextOldest)
   session.hasOlderLive = Boolean(res.more) && session.oldestLineIndex > 0
-  session.hasOlder = Boolean(session.hasOlderWs || session.hasOlderLive)
+  reconcileSessionHasOlder(session)
   for (const it of legacyItems) {
     session.itemsById.set(it.itemId, it)
   }
@@ -1194,12 +1355,16 @@ function sameQuestionOptions(
 function convertOrchEventsToRenderItems(
   session: SessionState,
   events: OrchWireEvent[],
-  opts?: { isPendingInput?: boolean }
+  opts?: { isPendingInput?: boolean; cursorlessStartSeq?: number }
 ): AgentJournalRenderItem[] {
   const produced: AgentJournalRenderItem[] = []
   const snap = getOrchHubSnapshot()
   const project = snap.projects.find((p) => p.id === session.projectId) ?? snap.activeProject
   const roster = project?.roster ?? []
+  let cursorlessSeqCursor =
+    typeof opts?.cursorlessStartSeq === 'number' && Number.isFinite(opts.cursorlessStartSeq)
+      ? Math.max(1, Math.trunc(opts.cursorlessStartSeq))
+      : undefined
 
   for (const ev of events) {
     const kind = ev.kind ?? ev.type ?? 'writing'
@@ -1221,7 +1386,9 @@ function convertOrchEventsToRenderItems(
     const seq =
       rawWireSeq > 0
         ? SEQUENCE_BASE_OFFSET + rawWireSeq
-        : Math.max(SEQUENCE_BASE_OFFSET + 1, ++session.latestSeq)
+        : cursorlessSeqCursor !== undefined
+          ? cursorlessSeqCursor++
+          : Math.max(SEQUENCE_BASE_OFFSET + 1, ++session.latestSeq)
     if (seq > session.latestSeq) {
       session.latestSeq = seq
     }
@@ -1383,12 +1550,18 @@ function convertOrchEventsToRenderItems(
       kind === 'user_input' ||
       (kind === 'message' && (ev.role === 'user' || ev.sender === 'user'))
     ) {
-      const bodyText = stripTrailingSystemReminders(ev.text ?? ev.body ?? '')
-      if (!bodyText) continue
+      const { cleanText: bodyText, reminders } = extractOrchSystemReminders(
+        ev.text ?? ev.body ?? '',
+        Array.isArray(ev.reminders) ? ev.reminders : undefined
+      )
+      if (!bodyText && reminders.length === 0) continue
       const msgKey =
         typeof ev.message_id === 'string' && ev.message_id.trim()
           ? `msg:input:${ev.message_id.trim()}`
           : `msg:user:${turnKey || 'turn'}:${rawWireSeq || seq}`
+      if (reminders.length > 0) {
+        setOrchMessageReminders(msgKey, reminders)
+      }
       if (turnKey && !opts?.isPendingInput) {
         if (!session.turnOpenerByTurn.has(turnKey)) {
           session.turnOpenerByTurn.set(turnKey, msgKey)
@@ -1524,7 +1697,12 @@ function convertOrchEventsToRenderItems(
         )
       }
       const prevTool = prev?.body.kind === 'tool-call' ? prev.body : null
-      const toolName = ev.tool ?? ev.name ?? ev.label ?? prevTool?.name ?? 'command'
+      const toolName =
+        (typeof ev.tool === 'string' && ev.tool.trim()) ||
+        (typeof ev.name === 'string' && ev.name.trim()) ||
+        (typeof ev.label === 'string' && ev.label.trim()) ||
+        prevTool?.name ||
+        'command'
       const rawOut =
         ev.output_head ??
         (kind !== 'tool_start' ? ev.text : undefined) ??
@@ -1547,11 +1725,104 @@ function convertOrchEventsToRenderItems(
             : kind === 'tool_output' && prevTool?.state === 'running'
               ? 'running'
               : 'completed'
+      const itemSeq = ensureAfterTurnSeq(prev?.sequence ?? seq)
+
+      if (isOrchSendMessageToolName(toolName)) {
+        const prevMeta = session.sendMessageMetaByItemId.get(id)
+        const parsedSend = parseOrchSendMessageInput(ev.input ?? prevTool?.input, ev.call)
+        const to = parsedSend.to || prevMeta?.to || ''
+        const candidateBody = parsedSend.body ?? ''
+        const body =
+          candidateBody.length >= (prevMeta?.body.length ?? 0)
+            ? candidateBody
+            : (prevMeta?.body ?? candidateBody)
+        const review =
+          parsedSend.review !== undefined ? parsedSend.review : (prevMeta?.review ?? false)
+        const criticInstructions =
+          parsedSend.critic_instructions ?? prevMeta?.criticInstructions ?? ''
+        const skills = parsedSend.skills ?? prevMeta?.skills ?? []
+        const bodyTruncated =
+          Boolean(parsedSend.body && !parsedSend.truncated)
+            ? false
+            : prevMeta && prevMeta.body && !prevMeta.bodyTruncated
+              ? false
+              : !body || Boolean(parsedSend.truncated)
+
+        let messageId = prevMeta?.messageId
+        if (!messageId && rawOut.trim().startsWith('{')) {
+          try {
+            const parsedOut = JSON.parse(rawOut) as Record<string, unknown>
+            const mid =
+              typeof parsedOut.message_id === 'string'
+                ? parsedOut.message_id.trim()
+                : typeof parsedOut.id === 'string'
+                  ? parsedOut.id.trim()
+                  : ''
+            if (mid) messageId = mid
+          } catch {
+            // ignore non-JSON tool result
+          }
+        }
+
+        const meta: OrchSendMessageMeta = {
+          callKey: String(callKey),
+          to,
+          body,
+          bodyTruncated,
+          review,
+          criticInstructions,
+          skills,
+          ...(messageId ? { messageId } : {}),
+          ...(turnKey || prevMeta?.turnKey ? { turnKey: turnKey || prevMeta?.turnKey } : {}),
+          observedAt: prevMeta?.observedAt ?? observedAt,
+          ...(rawOut ? { rawToolOutput: rawOut } : prevMeta?.rawToolOutput ? { rawToolOutput: prevMeta.rawToolOutput } : {})
+        }
+        session.sendMessageMetaByItemId.set(id, meta)
+
+        const formattedBody = formatOrchSendMessageBody({
+          body: meta.body,
+          review: meta.review,
+          critic_instructions: meta.criticInstructions,
+          skills: meta.skills
+        })
+        const structuredInput: Record<string, unknown> = {
+          ...(meta.to ? { to: meta.to } : {}),
+          ...(meta.body ? { body: meta.body } : {}),
+          ...(meta.review ? { review: true } : {}),
+          ...(meta.criticInstructions ? { critic_instructions: meta.criticInstructions } : {}),
+          ...(meta.skills.length > 0 ? { skills: meta.skills } : {})
+        }
+        const sendDigest = `orch-send:${String(callKey)}`
+        const item: AgentJournalRenderItem = {
+          itemId: id,
+          revision: (prev?.revision ?? 0) + 1,
+          sequence: itemSeq,
+          observedAt: prev?.observedAt ?? observedAt,
+          turnScope,
+          shortened: true as const,
+          body: {
+            kind: 'tool-call',
+            name: toolName,
+            input: structuredInput,
+            callId: String(callKey),
+            state,
+            output: {
+              head: '',
+              byteLength: Math.max(1, formattedBody.length),
+              digest: sendDigest,
+              truncated: true
+            }
+          }
+        }
+        session.itemsById.set(id, item)
+        produced.push(item)
+        continue
+      }
+
       const resolvedInput =
         ev.input ??
         prevTool?.input ??
         (ev.call ? { command: ev.call } : ev.label ? { command: ev.label } : {})
-      const itemSeq = ensureAfterTurnSeq(prev?.sequence ?? seq)
       const item: AgentJournalRenderItem = {
         itemId: id,
         revision: (prev?.revision ?? 0) + 1,
@@ -1907,7 +2178,7 @@ function reconcileSessionQueueAndTurnState(
       const senderLower = (ev.sender ?? ev.sender_role ?? ev.role ?? '').trim().toLowerCase()
       if (!senderLower || senderLower === 'user' || senderLower === 'human') {
         const cleanTxt = normalizeQueuedPromptText(
-          stripTrailingSystemReminders(ev.text ?? ev.body ?? '')
+          extractOrchSystemReminders(ev.text ?? ev.body ?? '').cleanText
         )
         if (cleanTxt) consumedUserTexts.push(cleanTxt)
       }
@@ -2112,6 +2383,8 @@ function resetSessionClientJournalAndEmit(session: SessionState): void {
   session.assistantSegmentByTurn.clear()
   session.turnOpenerByTurn.clear()
   session.pendingInputIds.clear()
+  session.blobByItemId.clear()
+  session.sendMessageMetaByItemId.clear()
   session.queuedMessages = []
   session.isWorking = false
   session.wireLatestSeq = 0
@@ -2181,6 +2454,10 @@ export function resetOrchChatRuntimeSessionsForTests(): void {
   }
   projectHubs.clear()
   statusSubscribers.clear()
+  if (messageRemindersByItemId.size > 0) {
+    messageRemindersByItemId.clear()
+    emitMessageRemindersChanged()
+  }
 }
 
 async function loadAndPublishSessionCommands(
@@ -2251,6 +2528,8 @@ function handleAgentStreamFrame(
     session.assistantSegmentByTurn.clear()
     session.turnOpenerByTurn.clear()
     session.pendingInputIds.clear()
+    session.blobByItemId.clear()
+    session.sendMessageMetaByItemId.clear()
     session.queuedMessages = []
     session.wireLatestSeq = typeof cursor?.seq === 'number' ? cursor.seq : 0
     session.oldestLineIndex = null
@@ -2269,6 +2548,12 @@ function handleAgentStreamFrame(
     }
   }
   const changed = convertOrchEventsToRenderItems(session, events)
+  if (kind === 'before') {
+    const minWireSeq = getMinLoadedWireSeq(session)
+    session.hasOlderWs =
+      Boolean(msg.hasOlder) && events.length > 0 && (minWireSeq === null || minWireSeq > 1)
+  }
+  reconcileSessionHasOlder(session)
   if (pendingInputs.length > 0) {
     const pendingChanged = convertOrchEventsToRenderItems(session, pendingInputs, {
       isPendingInput: true
@@ -2707,6 +2992,195 @@ function okMutation<T>(session: SessionState, value: T): AgentSessionMutationRes
   }
 }
 
+function toEpochMs(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return 0
+  return raw > 1e12 ? raw : Math.round(raw * 1000)
+}
+
+async function lookupFullSendMessageFromApi(
+  session: SessionState,
+  meta: OrchSendMessageMeta
+): Promise<Record<string, unknown> | null> {
+  try {
+    const query: Record<string, string | number> = { limit: 100 }
+    if (meta.to) {
+      query.agent = meta.to
+    }
+    const res = await orchFetchJson<{ messages?: Array<Record<string, unknown>> }>('messages', {
+      project: session.projectId,
+      query
+    })
+    const rows = Array.isArray(res.messages) ? res.messages : []
+    if (rows.length === 0) return null
+
+    // 1. Exact message_id match
+    if (meta.messageId) {
+      const byId = rows.find((r) => typeof r.id === 'string' && r.id === meta.messageId)
+      if (byId) return byId
+    }
+
+    const fromSender = rows.filter((r) => {
+      const sender = typeof r.sender === 'string' ? r.sender.trim() : ''
+      const recipient = typeof r.recipient === 'string' ? r.recipient.trim() : ''
+      const recipientMatches = !meta.to || recipient === meta.to
+      return recipientMatches && (!sender || sender === session.agentId)
+    })
+    const pool =
+      fromSender.length > 0
+        ? fromSender
+        : rows.filter((r) => {
+            const recipient = typeof r.recipient === 'string' ? r.recipient.trim() : ''
+            return !meta.to || recipient === meta.to
+          })
+    if (pool.length === 0) return null
+
+    // 2. Match by body prefix (stripping trailing ellipsis from truncated wire `call`)
+    const cleanPrefix = meta.body.replace(/(?:\.\.\.|…)+$/, '').trim()
+    if (cleanPrefix.length >= 8) {
+      const byPrefix = pool.find(
+        (r) => typeof r.body === 'string' && r.body.trim().startsWith(cleanPrefix)
+      )
+      if (byPrefix) return byPrefix
+    }
+
+    // 3. Match by turn id
+    if (meta.turnKey) {
+      const byTurn = pool.find((r) => typeof r.turn === 'string' && r.turn === meta.turnKey)
+      if (byTurn) return byTurn
+    }
+
+    // 4. Closest timestamp to observedAt
+    let best: Record<string, unknown> | null = null
+    let bestDelta = Number.POSITIVE_INFINITY
+    for (const row of pool) {
+      const ts = toEpochMs(row.sent_at) || toEpochMs(row.created)
+      const delta = ts > 0 ? Math.abs(ts - meta.observedAt) : Number.MAX_SAFE_INTEGER
+      if (delta < bestDelta) {
+        bestDelta = delta
+        best = row
+      }
+    }
+    return best ?? pool[pool.length - 1] ?? null
+  } catch {
+    return null
+  }
+}
+
+async function readToolOutput(
+  session: SessionState,
+  itemId: string
+): Promise<AgentJournalRenderItem | null> {
+  const existing = session.itemsById.get(itemId)
+  if (!existing) return null
+  if (existing.body.kind !== 'tool-call') return existing
+
+  const sha = session.blobByItemId.get(itemId) || existing.body.output?.digest
+  const isOrchSend =
+    Boolean(sha && sha.startsWith('orch-send:')) ||
+    session.sendMessageMetaByItemId.has(itemId) ||
+    isOrchSendMessageToolName(existing.body.name)
+
+  if (isOrchSend) {
+    let meta = session.sendMessageMetaByItemId.get(itemId)
+    if (!meta) {
+      const parsed = parseOrchSendMessageInput(existing.body.input)
+      meta = {
+        callKey: existing.body.callId ?? itemId,
+        to: parsed.to,
+        body: parsed.body ?? '',
+        bodyTruncated: !parsed.body || Boolean(parsed.truncated),
+        review: Boolean(parsed.review),
+        criticInstructions: parsed.critic_instructions ?? '',
+        skills: parsed.skills ?? [],
+        observedAt: existing.observedAt
+      }
+      session.sendMessageMetaByItemId.set(itemId, meta)
+    }
+
+    const needsMessagesLookup =
+      !meta.body || meta.bodyTruncated || (meta.review && !meta.criticInstructions)
+    if (needsMessagesLookup) {
+      const matched = await lookupFullSendMessageFromApi(session, meta)
+      if (matched) {
+        if (typeof matched.body === 'string' && matched.body.trim().length >= meta.body.length) {
+          meta.body = matched.body
+          meta.bodyTruncated = false
+        }
+        if (
+          typeof matched.critic_instructions === 'string' &&
+          matched.critic_instructions.trim()
+        ) {
+          meta.criticInstructions = matched.critic_instructions
+        }
+        if (typeof matched.review === 'boolean') {
+          meta.review = matched.review
+        }
+        if (Array.isArray(matched.skills) && matched.skills.length > 0 && meta.skills.length === 0) {
+          meta.skills = matched.skills
+            .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+            .map((s) => s.trim())
+        }
+        session.sendMessageMetaByItemId.set(itemId, meta)
+      }
+    }
+
+    let fullText = formatOrchSendMessageBody({
+      body: meta.body,
+      review: meta.review,
+      critic_instructions: meta.criticInstructions,
+      skills: meta.skills
+    })
+    if (!fullText && existing.body.state === 'failed' && meta.rawToolOutput) {
+      fullText = meta.rawToolOutput
+    }
+    const hydrated: AgentJournalRenderItem = {
+      ...existing,
+      revision: existing.revision + 1,
+      shortened: undefined,
+      body: {
+        ...existing.body,
+        output: {
+          head: fullText,
+          byteLength: fullText.length,
+          digest: sha || `orch-send:${meta.callKey}`,
+          truncated: false
+        }
+      }
+    }
+    session.itemsById.set(itemId, hydrated)
+    return hydrated
+  }
+
+  if (sha && !sha.startsWith('inline-')) {
+    try {
+      const blobUrl = orchApiUrl(`blob/${sha}`, undefined, { project: session.projectId })
+      const resp = await fetch(blobUrl)
+      if (resp.ok) {
+        const fullText = await resp.text()
+        const hydrated: AgentJournalRenderItem = {
+          ...existing,
+          revision: existing.revision + 1,
+          shortened: undefined,
+          body: {
+            ...existing.body,
+            output: {
+              head: fullText,
+              byteLength: fullText.length,
+              digest: sha,
+              truncated: false
+            }
+          }
+        }
+        session.itemsById.set(itemId, hydrated)
+        return hydrated
+      }
+    } catch {
+      // fall through to cached item
+    }
+  }
+  return existing
+}
+
 export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime']> {
   const localSkillsApi = createOrchSkillsPreloadApi()
   const localFsApi = createOrchFileApi()
@@ -2725,6 +3199,7 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
     capabilities: Array.from(
       new Set([
         ...RUNTIME_CAPABILITIES.filter((cap) => cap !== 'mcp-servers.v1'),
+        AGENT_CLI_UPDATE_RUNTIME_CAPABILITY,
         MANAGED_RUNTIME_INSTALL_RUNTIME_CAPABILITY,
         AGENT_SESSION_COHERENT_MODEL_CATALOG_CAPABILITY,
         AGENT_SESSION_PERMISSION_MODES_RUNTIME_CAPABILITY,
@@ -2889,7 +3364,8 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
 
       if (
         method === 'agentSession.subscribeTurnCompletions' ||
-        method === 'accounts.subscribe'
+        method === 'accounts.subscribe' ||
+        method === 'agentCliUpdate.subscribe'
       ) {
         return { sendBinary: () => {}, unsubscribe: () => {} }
       }
@@ -3142,7 +3618,130 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
       }
 
       if (method === 'agentCliUpdate.check') {
-        return okRpc({ updates: [] })
+        try {
+          const res = await orchFetchJson<Record<string, unknown>>('hub/cli-updates', {
+            method: 'POST',
+            body: { action: 'check', ...p }
+          })
+          return okRpc({
+            updates: Array.isArray(res?.updates) ? res.updates : [],
+            current: Array.isArray(res?.current) ? res.current : [],
+            ...(Array.isArray(res?.channelLags) ? { channelLags: res.channelLags } : {})
+          })
+        } catch {
+          return okRpc({ updates: [], current: [] })
+        }
+      }
+
+      if (method === 'agentCliUpdate.run' || method === 'agentCliUpdate.install') {
+        const action = method === 'agentCliUpdate.install' ? 'install' : 'run'
+        try {
+          const res = await orchFetchJson<Record<string, unknown>>('hub/cli-updates', {
+            method: 'POST',
+            body: { action, ...p }
+          })
+          if (res?.ok === true) {
+            clearOrchModelsCache()
+            return okRpc({
+              ok: true,
+              ...(typeof res?.output === 'string' ? { output: res.output } : {})
+            })
+          }
+          return okRpc({
+            ok: false,
+            output:
+              typeof res?.output === 'string'
+                ? res.output
+                : typeof res?.error === 'string'
+                  ? res.error
+                  : action === 'install'
+                    ? 'Install failed'
+                    : 'Update failed',
+            ...(typeof res?.command === 'string' ? { command: res.command } : {}),
+            ...(typeof res?.latestVersion === 'string' ? { latestVersion: res.latestVersion } : {})
+          })
+        } catch (err) {
+          return okRpc({
+            ok: false,
+            output: err instanceof Error ? err.message : String(err)
+          })
+        }
+      }
+
+      if (method === 'settings.mutateAgentLaunch') {
+        try {
+          const mutation = p as unknown as AgentLaunchSettingsMutation
+          const settingsApi = typeof window !== 'undefined' ? window.api?.settings : undefined
+          const latest = settingsApi ? await settingsApi.get() : null
+          const platform =
+            typeof window !== 'undefined' && typeof window.api?.platform?.get === 'function'
+              ? window.api.platform.get().platform
+              : ('linux' as NodeJS.Platform)
+          if (latest && settingsApi) {
+            const updates = agentLaunchSettingsMutationUpdates(latest, mutation, platform)
+            const extraUpdates: Record<string, unknown> = { ...updates }
+            const choice =
+              mutation.type === 'permission'
+                ? mutation.choice
+                : mutation.type === 'permissions'
+                  ? mutation.mode
+                  : undefined
+            if (choice) {
+              const orchMode =
+                choice === 'ask' || choice === 'default'
+                  ? 'default'
+                  : choice === 'auto'
+                    ? 'fullAuto'
+                    : choice === 'full-access' || choice === 'yolo'
+                      ? 'bypassPermissions'
+                      : undefined
+              if (orchMode) {
+                const chatMode =
+                  orchMode === 'default'
+                    ? 'ask'
+                    : orchMode === 'fullAuto'
+                      ? 'auto'
+                      : 'full-access'
+                extraUpdates.nativeChatPermissionMode = chatMode
+                const pid = getOrchHubSnapshot().activeProjectId
+                await sendOrchCommand(
+                  'ConfigureRun',
+                  { default_permission_mode: orchMode },
+                  pid || undefined
+                ).catch(() => {})
+                if (pid) {
+                  await refreshOrchProjectState(pid).catch(() => {})
+                }
+              }
+            }
+            if (Object.keys(extraUpdates).length > 0) {
+              await settingsApi.set(extraUpdates as never)
+            }
+          }
+          return okRpc({ ok: true })
+        } catch (err) {
+          return okRpc({ ok: false, error: err instanceof Error ? err.message : String(err) })
+        }
+      }
+
+      if (method === 'pty.listSessions' || method === 'resources.listSessions') {
+        try {
+          const res = await orchFetchJson<Record<string, unknown>>('hub/resources')
+          const sessions = Array.isArray(res?.ptySessions)
+            ? res.ptySessions
+            : Array.isArray(res?.sessions)
+              ? res.sessions
+              : []
+          const observedAt =
+            typeof res?.observedAt === 'number'
+              ? res.observedAt
+              : typeof res?.collectedAt === 'number'
+                ? res.collectedAt
+                : Date.now()
+          return okRpc({ sessions, observedAt })
+        } catch {
+          return okRpc({ sessions: [], observedAt: Date.now() })
+        }
       }
 
       if (method === 'orchestration.sessionActiveRuns') {
@@ -3217,25 +3816,56 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           if (!session.liveTailLoaded) {
             await ensureSessionLiveTailLoaded(session)
           }
+          const prevOldestSeq = sortedSessionItems(session)[0]?.sequence ?? null
           if (session.hasOlderLive && session.oldestLineIndex !== null && session.oldestLineIndex > 0) {
             try {
-              await fetchOlderSessionLivePage(session)
-              return okRpc({
-                ok: true,
-                page: buildHistoryPage(session, 'before')
-              } satisfies AgentSessionHistoryResult)
+              let attempts = 0
+              while (
+                attempts < 5 &&
+                session.hasOlderLive &&
+                session.oldestLineIndex !== null &&
+                session.oldestLineIndex > 0
+              ) {
+                attempts += 1
+                const beforeCursor = session.oldestLineIndex
+                await fetchOlderSessionLivePage(session)
+                const nextOldestSeq = sortedSessionItems(session)[0]?.sequence ?? null
+                if (
+                  nextOldestSeq !== null &&
+                  (prevOldestSeq === null || nextOldestSeq < prevOldestSeq)
+                ) {
+                  return okRpc({
+                    ok: true,
+                    page: buildHistoryPage(session, 'before')
+                  } satisfies AgentSessionHistoryResult)
+                }
+                if (session.oldestLineIndex === null || session.oldestLineIndex >= beforeCursor) {
+                  session.hasOlderLive = false
+                  reconcileSessionHasOlder(session)
+                  break
+                }
+              }
             } catch {
               // Fall through to WS before fallback if /api/live fails
             }
           }
+          reconcileSessionHasOlder(session)
           if (session.hasOlderWs) {
             const hub = getOrCreateProjectHub(session.projectId)
+            const minLoadedWireSeq = getMinLoadedWireSeq(session)
             const items = sortedSessionItems(session)
             const oldestRenderSeq = items[0]?.sequence ?? SEQUENCE_BASE_OFFSET + 1
-            const oldestWireSeq = Math.max(1, oldestRenderSeq - SEQUENCE_BASE_OFFSET)
+            const oldestWireSeq =
+              minLoadedWireSeq !== null
+                ? minLoadedWireSeq
+                : Math.max(1, oldestRenderSeq - SEQUENCE_BASE_OFFSET)
             if (hub.ws?.readyState === WebSocket.OPEN && oldestWireSeq > 1) {
               const page = await new Promise<AgentSessionHistoryPage>((resolve) => {
-                const timer = setTimeout(() => resolve(buildHistoryPage(session, 'before')), 1500)
+                const timer = setTimeout(() => {
+                  session.hasOlderWs = false
+                  reconcileSessionHasOlder(session)
+                  resolve(buildHistoryPage(session, 'before'))
+                }, 1500)
                 session.pendingBeforeResolvers.push((res) => {
                   clearTimeout(timer)
                   resolve(res)
@@ -3254,6 +3884,19 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
               })
               return okRpc({ ok: true, page } satisfies AgentSessionHistoryResult)
             }
+            session.hasOlderWs = false
+            reconcileSessionHasOlder(session)
+          }
+          const finalOldestSeq = sortedSessionItems(session)[0]?.sequence ?? null
+          if (
+            !(
+              finalOldestSeq !== null &&
+              (prevOldestSeq === null || finalOldestSeq < prevOldestSeq)
+            ) &&
+            !session.hasOlderLive
+          ) {
+            session.hasOlderWs = false
+            session.hasOlder = false
           }
         }
         return okRpc({
@@ -3276,45 +3919,12 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         })
       }
 
-      if (method === 'agentSession.item') {
+      if (method === 'agentSession.item' || method === 'agentSession.readToolOutput') {
         const sid = typeof p.sessionId === 'string' ? p.sessionId : 'manager'
         const itemId = typeof p.itemId === 'string' ? p.itemId : ''
         const session = getOrCreateSessionState(sid)
-        const existing = session.itemsById.get(itemId)
-        if (!existing) {
-          return okRpc({ item: null })
-        }
-        const sha =
-          session.blobByItemId.get(itemId) ||
-          (existing.body.kind === 'tool-call' ? existing.body.output?.digest : undefined)
-        if (sha && !sha.startsWith('inline-') && existing.body.kind === 'tool-call') {
-          try {
-            const blobUrl = orchApiUrl(`blob/${sha}`, undefined, { project: session.projectId })
-            const resp = await fetch(blobUrl)
-            if (resp.ok) {
-              const fullText = await resp.text()
-              const hydrated: AgentJournalRenderItem = {
-                ...existing,
-                revision: existing.revision + 1,
-                shortened: undefined,
-                body: {
-                  ...existing.body,
-                  output: {
-                    head: fullText,
-                    byteLength: fullText.length,
-                    digest: sha,
-                    truncated: false
-                  }
-                }
-              }
-              session.itemsById.set(itemId, hydrated)
-              return okRpc({ item: hydrated })
-            }
-          } catch {
-            // fall through to cached item
-          }
-        }
-        return okRpc({ item: existing })
+        const item = await readToolOutput(session, itemId)
+        return okRpc({ item })
       }
 
       if (method === 'agentSession.commands') {
@@ -3396,10 +4006,9 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         const windowTokens =
           agentWindow || settingsWindow || defaultContextWindowForModel(currentModel)
         const thresholdPct =
-          typeof rawSettings.auto_compact_threshold_pct === 'number' &&
-          rawSettings.auto_compact_threshold_pct > 0
-            ? rawSettings.auto_compact_threshold_pct
-            : 80
+          typeof rawSettings.context_compact_threshold_pct === 'number'
+            ? rawSettings.context_compact_threshold_pct
+            : 85
         const reportedTokens =
           typeof rawAgent?.context_tokens_used === 'number' && rawAgent.context_tokens_used > 0
             ? Math.trunc(rawAgent.context_tokens_used)
@@ -3433,7 +4042,9 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
             usedTokens,
             windowTokens,
             percentage,
-            autoCompactAtTokens: Math.round((thresholdPct / 100) * windowTokens),
+            ...(thresholdPct > 0
+              ? { autoCompactAtTokens: Math.round((thresholdPct / 100) * windowTokens) }
+              : {}),
             categories: [
               {
                 id: 'messages',
@@ -4286,15 +4897,35 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
       }
 
       if (method === 'preflight.detectAgents' || method === 'preflight.check') {
+        const pid = getOrchHubSnapshot().activeProjectId
+        const acc = await fetchOrchAccounts(pid).catch(() => ({
+          ok: false,
+          providers: [],
+          channels: []
+        }))
+        const rawProviders = Array.isArray(acc.providers)
+          ? acc.providers
+          : Object.entries(
+              (acc.providers ?? {}) as Record<string, { backend?: string; installed?: boolean; logged_in?: boolean; binary_path?: string }>
+            ).map(([k, v]) => ({ ...v, backend: v?.backend || k }))
+        const byAgent = new Map<string, { installed: boolean; authenticated: boolean }>()
+        for (const prov of rawProviders) {
+          const mapped = mapOrchBackendToOrcaAgent(prov.backend)
+          byAgent.set(mapped, {
+            installed: Boolean(prov.installed || prov.logged_in || prov.binary_path),
+            authenticated: Boolean(prov.logged_in)
+          })
+        }
+        const harnesses = ['claude', 'codex', 'opencode', 'antigravity', 'qwen-code', 'qoder'] as const
         return okRpc({
-          agents: [
-            { agent: 'claude', installed: true, authenticated: true },
-            { agent: 'codex', installed: true, authenticated: true },
-            { agent: 'opencode', installed: true, authenticated: true },
-            { agent: 'antigravity', installed: true, authenticated: true },
-            { agent: 'qwen-code', installed: true, authenticated: true },
-            { agent: 'qoder', installed: true, authenticated: true }
-          ]
+          agents: harnesses.map((agent) => {
+            const info = byAgent.get(agent)
+            return {
+              agent,
+              installed: info ? info.installed : rawProviders.length === 0,
+              authenticated: info ? info.authenticated : false
+            }
+          })
         })
       }
 

@@ -1,4 +1,6 @@
 import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { isWebBrowserShellMode } from '@/lib/keyboard/shortcut-platform'
 import type { GlobalSettings } from '../../../../../shared/settings/global-settings-types'
 import type { SourceControlGroupOrder } from '../../../../../shared/ui-chrome/ui-chrome-types'
 import type { SourceControlAiSettingsPatch } from '../../../../../shared/source-control/ai/settings/source-control-ai-settings-types'
@@ -117,11 +119,12 @@ export function GitPane({
   settingsSearchQuery
 }: GitPaneProps): React.JSX.Element | null {
   useUiLanguageRevision()
+  const orchWeb = isOrchWeb() || isWebBrowserShellMode() || isWebClientLocation()
   const storeSearchQuery = useAppStoreKey('settingsSearchQuery')
   const searchQuery = settingsSearchQuery ?? storeSearchQuery
 
   const visibleSections = [
-    matchesSettingsSearch(searchQuery, getBranchPrefixSearchEntry()) ? (
+    !orchWeb && matchesSettingsSearch(searchQuery, getBranchPrefixSearchEntry()) ? (
       <BranchPrefixSetting
         // A fresh row per host, so one host's unsaved draft never shows on another.
         key={`branch-prefix:${runtimeTargetEnvironmentId(hostScope.target) ?? 'local'}`}
@@ -131,14 +134,14 @@ export function GitPane({
         displayedGitUsername={displayedGitUsername}
       />
     ) : null,
-    matchesSettingsSearch(searchQuery, getJiraIssueKeyCasingSearchEntry()) ? (
+    !orchWeb && matchesSettingsSearch(searchQuery, getJiraIssueKeyCasingSearchEntry()) ? (
       <JiraIssueKeyCasingSetting
         key="jira-issue-key-casing"
         settings={settings}
         updateSettings={updateSettings}
       />
     ) : null,
-    matchesSettingsSearch(searchQuery, getKeepLocalMainUpToDateSearchEntry()) ? (
+    !orchWeb && matchesSettingsSearch(searchQuery, getKeepLocalMainUpToDateSearchEntry()) ? (
       <KeepLocalMainUpToDateSetting
         key={`refresh-base-ref:${runtimeTargetEnvironmentId(hostScope.target) ?? 'local'}`}
         hostScope={hostScope}
@@ -160,7 +163,7 @@ export function GitPane({
         updateSettings={updateSettings}
       />
     ) : null,
-    !isOrchWeb() && shouldShowAutoRenameBranchSetting(searchQuery, hasUnsavedBranchPromptChanges) ? (
+    !orchWeb && shouldShowAutoRenameBranchSetting(searchQuery, hasUnsavedBranchPromptChanges) ? (
       <AutoRenameBranchFromWorkSetting
         key="auto-rename-branch-from-work"
         settings={settings}

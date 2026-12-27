@@ -13,7 +13,7 @@ export type InputSourceOverride =
   | 'unknown'
 
 export function classifyInputSourceId(id: string | null | undefined): InputSourceOverride {
-  if (!id) {
+  if (typeof id !== 'string' || !id) {
     return 'unknown'
   }
   const normalized = id.toLowerCase()

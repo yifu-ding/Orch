@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "General-purpose orchestrator for teams of CLI coding agents"
 readme = "README.md"
 requires-python = ">=3.9"
-dependencies = ["pyyaml>=5.4", "tomli>=1; python_version < '3.11'"]
+dependencies = ["aiohttp>=3.8", "pyyaml>=5.4", "tomli>=1; python_version < '3.11'"]
 
 [project.scripts]
 orch = "orch.cli:main"
@@ -18,4 +18,5 @@ packages = ["orch", "orch.runtime", "orch.runtime.adapters"]
 
 [tool.setuptools.package-data]
 orch = ["example_config.yaml"]
-"orch.runtime" = ["prompts/*", "prompts/*/*", "page/*", "page/*/*"]
+"orch.runtime" = ["prompts/*", "prompts/*/*", "prompts/*/*/*", "page/*", "page/*/*", "page/dist/*", "page/dist/assets/*", "page/dist/cmaps/*", "page/dist/standard_fonts/*", "page/dist/wasm/*", "page/dist/*/*", "page/dist/*/*/*"]
+"orch.runtime.adapters" = ["*.json"]

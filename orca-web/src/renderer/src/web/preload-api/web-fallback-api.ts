@@ -3,8 +3,14 @@ import { noopUnsubscribe } from './web-storage'
 export function withFallback<T extends object>(target: T, path: string[]): T {
   return new Proxy(target, {
     get(current, property, receiver) {
+      if (property === 'then' || typeof property === 'symbol') {
+        return Reflect.get(current, property, receiver)
+      }
       if (property in current) {
         const value = Reflect.get(current, property, receiver) as unknown
+        if (value === undefined) {
+          return createFallbackProxy([...path, String(property)])
+        }
         if (value && typeof value === 'object' && !Array.isArray(value)) {
           return withFallback(value as object, [...path, String(property)])
         }
@@ -23,7 +29,7 @@ export function createFallbackProxy(
   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the proxy answers every property and call, so it stands in for any API member.
   return new Proxy(fn, {
     get(_target, property) {
-      if (property === 'then') {
+      if (property === 'then' || typeof property === 'symbol') {
         return undefined
       }
       return createFallbackProxy([...path, String(property)], applyOverride)
@@ -74,6 +80,14 @@ export function getFallbackResult(path: string[], args: unknown[]): unknown {
   }
   if (args.length === 0 && (name === 'getZoomLevel' || name === 'declarePendingPaneSerializer')) {
     return 0
+  }
+  if (
+    name.startsWith('get') ||
+    name.startsWith('read') ||
+    name.startsWith('fetch') ||
+    name.startsWith('check')
+  ) {
+    return Promise.resolve({})
   }
   return Promise.resolve(undefined)
 }

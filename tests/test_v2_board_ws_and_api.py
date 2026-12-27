@@ -846,17 +846,28 @@ class TestV2RestEndpoints(unittest.TestCase):
         self.assertFalse(by_key[("native", "native-one")]["editable"])
         self.assertNotIn("content", by_key[("native", "native-one")])
 
-        # Global skill SKILL.md is readable via GET /api/file (read-only) and blocked on /api/file-save
+        # Editable global Orch skill SKILL.md is readable via GET /api/file and writable via /api/file-save
         global_path = by_key[("global", "shared-skill")]["path"]
         cf, rf, _ = http_call(self.port, "GET", f"/api/file?path={quote(global_path, safe='')}")
         self.assertEqual(cf, 200)
         self.assertIn("Global body", rf["content"])
         cfs, _, _ = http_call(self.port, "POST", "/api/file-save", {
             "path": global_path,
-            "content": "hacked",
+            "content": rf["content"] + "\nEdited via file-save\n",
             "expected_sha256": rf["sha256"],
         })
-        self.assertEqual(cfs, 403)
+        self.assertEqual(cfs, 200)
+
+        # Read-only native skill SKILL.md is readable via GET /api/file and blocked (403) on /api/file-save
+        native_path = by_key[("native", "native-one")]["path"]
+        cfn, rfn, _ = http_call(self.port, "GET", f"/api/file?path={quote(native_path, safe='')}")
+        self.assertEqual(cfn, 200)
+        cfs_n, _, _ = http_call(self.port, "POST", "/api/file-save", {
+            "path": native_path,
+            "content": "hacked",
+            "expected_sha256": rfn["sha256"],
+        })
+        self.assertEqual(cfs_n, 403)
 
         # Attempting to edit/delete native skill -> 403
         self.assertEqual(

@@ -131,6 +131,24 @@ export function AppSection({
   onToggle: () => void
 }): React.JSX.Element {
   const t = useTranslate()
+  const isOrch =
+    typeof window !== 'undefined' &&
+    Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__)
+  const expandLabel = isOrch
+    ? t('auto.components.status.bar.ResourceUsageStatusSegment.e419d27083', 'Expand Orch').replace(
+        /\bOrca\b/g,
+        'Orch'
+      )
+    : t('auto.components.status.bar.ResourceUsageStatusSegment.e419d27083', 'Expand Orca')
+  const collapseLabel = isOrch
+    ? t(
+        'auto.components.status.bar.ResourceUsageStatusSegment.53dd5560ae',
+        'Collapse Orch'
+      ).replace(/\bOrca\b/g, 'Orch')
+    : t('auto.components.status.bar.ResourceUsageStatusSegment.53dd5560ae', 'Collapse Orca')
+  const appName = isOrch
+    ? 'Orch'
+    : t('auto.components.status.bar.ResourceUsageStatusSegment.288a4dd177', 'Orca')
   return (
     <>
       <div className={cn(RESOURCE_ROW_CLS, 'cursor-pointer')} onClick={onToggle}>
@@ -140,17 +158,7 @@ export function AppSection({
             <button
               type="button"
               className="-m-1 flex p-1"
-              aria-label={
-                isCollapsed
-                  ? t(
-                      'auto.components.status.bar.ResourceUsageStatusSegment.e419d27083',
-                      'Expand Orca'
-                    )
-                  : t(
-                      'auto.components.status.bar.ResourceUsageStatusSegment.53dd5560ae',
-                      'Collapse Orca'
-                    )
-              }
+              aria-label={isCollapsed ? expandLabel : collapseLabel}
               aria-expanded={!isCollapsed}
             >
               {isCollapsed ? (
@@ -161,9 +169,7 @@ export function AppSection({
             </button>
           }
         >
-          <span className="min-w-0 flex-1 truncate font-medium">
-            {t('auto.components.status.bar.ResourceUsageStatusSegment.288a4dd177', 'Orca')}
-          </span>
+          <span className="min-w-0 flex-1 truncate font-medium">{appName}</span>
         </ResourceRowLead>
         <MetricPair cpu={app.cpu} memory={app.memory} />
       </div>

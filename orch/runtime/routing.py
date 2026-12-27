@@ -77,7 +77,7 @@ def resolve(snap: Snapshot, sender: str, to: str) -> Tuple[Optional[str], Option
         found = snap.workers[0] if len(snap.workers) == 1 else None
     if found is None:
         return None, None
-    if found.id == sender or found.role in (Role.MONITOR, Role.AUDITOR, Role.FIXER):
+    if found.id == sender or found.role in (Role.MONITOR, Role.AUDITOR, Role.FIXER, Role.ADVISOR):
         return None, Problem.NO_RECIPIENT
     if role != Role.MANAGER:  # workers and critics answer the manager only, in plain text
         return None, Problem.NO_RECIPIENT
@@ -130,7 +130,7 @@ def _user_chat_only(turn) -> bool:
 def _reply(snap: Snapshot, ev: TurnEnded) -> List[Action]:
     agent, turn = snap.agents.get(ev.agent), snap.turns.get(ev.agent)
     if (agent is None or turn is None or turn.reply is None or turn.status != TurnStatus.OK
-            or agent.role not in (Role.MANAGER, Role.CRITIC, Role.WORKER, Role.FIXER)):
+            or agent.role not in (Role.MANAGER, Role.CRITIC, Role.WORKER, Role.FIXER, Role.ADVISOR)):
         return []
     out = _Out(ev)
     if agent.role == Role.MANAGER and not turn.text.strip() and ev.meta.get("denied_tools"):
@@ -140,7 +140,7 @@ def _reply(snap: Snapshot, ev: TurnEnded) -> List[Action]:
         return out.actions
     if TextKey.HANDOVER_WRITE in turn.keys:
         return []
-    if agent.role == Role.FIXER:
+    if agent.role in (Role.FIXER, Role.ADVISOR):
         text = turn.reply.text.strip()
         if text and text != "<silent/>":
             out.add(ToUser, out.message(agent.id, USER, text, turn=turn.id))
@@ -379,7 +379,7 @@ def native_reply(snap: Snapshot, ev: TurnEnded) -> List[Action]:
     if a.role in (Role.MONITOR, Role.AUDITOR):
         if not user_direct:
             return []
-    elif a.role not in (Role.WORKER, Role.CRITIC, Role.MANAGER, Role.FIXER):
+    elif a.role not in (Role.WORKER, Role.CRITIC, Role.MANAGER, Role.FIXER, Role.ADVISOR):
         return []
     body = turn.text or turn.detail
     failed = turn.status != TurnStatus.OK
@@ -388,7 +388,7 @@ def native_reply(snap: Snapshot, ev: TurnEnded) -> List[Action]:
     if not body.strip():
         return []
     out = _Out(ev)
-    if (a.role in (Role.MANAGER, Role.FIXER, Role.MONITOR, Role.AUDITOR) or user_direct or not snap.manager):
+    if (a.role in (Role.MANAGER, Role.FIXER, Role.ADVISOR, Role.MONITOR, Role.AUDITOR) or user_direct or not snap.manager):
         out.add(ToUser, out.message(a.id, USER, body, turn=turn.id))
         return out.actions
 

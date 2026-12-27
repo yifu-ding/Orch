@@ -64,7 +64,7 @@ function defaultInputSourceIdReader(): InputSourceIdReader {
     if (snapshotReader) {
       try {
         const snapshot = await snapshotReader()
-        if (snapshot?.inputSourceId) {
+        if (typeof snapshot?.inputSourceId === 'string' && snapshot.inputSourceId) {
           return snapshot.inputSourceId
         }
       } catch {
@@ -76,7 +76,8 @@ function defaultInputSourceIdReader(): InputSourceIdReader {
       return null
     }
     try {
-      return await reader()
+      const resolved = await reader()
+      return typeof resolved === 'string' && resolved ? resolved : null
     } catch {
       // Missing identity stays conservative on macOS, including during teardown.
       return null

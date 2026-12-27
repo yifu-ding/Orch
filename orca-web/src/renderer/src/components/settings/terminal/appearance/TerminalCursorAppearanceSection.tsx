@@ -28,8 +28,8 @@ export function TerminalCursorAppearanceSection({
       <SearchableSetting
         title={t('auto.components.settings.TerminalAppearanceSection.4adb9364f4', 'Cursor shape')}
         description={t(
-          'auto.components.settings.TerminalAppearanceSection.d455f2ef4f',
-          'Default cursor appearance for Orca terminal panes.'
+          'orch.settings.terminal.cursorAppearanceDescription',
+          'Default cursor appearance for Orch terminal panes.'
         )}
         keywords={searchKeywords(
           [

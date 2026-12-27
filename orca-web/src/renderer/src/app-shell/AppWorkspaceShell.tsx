@@ -180,18 +180,23 @@ export function AppWorkspaceShell(props: {
   )
 
   const leftListOpen = layout.showSidebar && layout.sidebarOpen
-  // Without a docked left rail or open sidebar, inset the card's left edge so its rounded corners stay framed.
+  const physicalLeftPanelOpen = layout.panelsSwapped
+    ? layout.showRightSidebarControls && layout.rightSidebarOpen
+    : leftListOpen
+  // Without a docked left rail or open left panel, inset the card's left edge so its rounded corners stay framed.
   const insetCardLeft =
-    layout.appRailWidth === 0 && !leftListOpen && layout.activeView !== 'settings'
+    layout.appRailWidth === 0 && !physicalLeftPanelOpen && layout.activeView !== 'settings'
   const cardLeftTint: LeftSidebarStyleVariables | undefined =
-    leftListOpen && layout.leftSidebarStyle
+    !layout.panelsSwapped && leftListOpen && layout.leftSidebarStyle
       ? { '--shell-card-left-tint': layout.leftSidebarStyle['--worktree-sidebar'] }
       : undefined
-  // With a docked rail and collapsed sidebar, keep the top 36px on the frame so traffic lights and left controls
+  // With a docked rail and collapsed left panel, keep the top 36px on the frame so traffic lights and left controls
   // never cross the card edge; the rounded card starts cleanly below the header row.
   const cardBelowHeader = layout.appRailWidth > 0 && layout.leftTitlebarChromeLayout.isFloating
-  // Keep the workspace panel flush against the open right sidebar's 1px seam instead of separating them.
-  const connectedToRightSidebar = layout.showRightSidebarControls && layout.rightSidebarOpen
+  // Keep the workspace panel flush against the open right-side panel's 1px seam instead of separating them.
+  const connectedToRightSidebar = layout.panelsSwapped
+    ? leftListOpen
+    : layout.showRightSidebarControls && layout.rightSidebarOpen
   // Defer fetching RightSidebar until opened, then retain it when closed so plugin panels survive toggles.
   const [hasOpenedRightSidebar, setHasOpenedRightSidebar] = useState(layout.rightSidebarOpen)
   if (layout.rightSidebarOpen && !hasOpenedRightSidebar) {
@@ -201,10 +206,31 @@ export function AppWorkspaceShell(props: {
     layout.showRightSidebarControls && (layout.rightSidebarOpen || hasOpenedRightSidebar)
 
   const { activeProject } = useOrchHubStore()
+  const activeWorktreeId = useAppStoreKey('activeWorktreeId')
   const focusedCenterView = useAppStore(() => getFocusedOrchCenterViewKind(activeProject))
   const activeFileId = useAppStore((s) =>
     s.activeWorktreeId ? (s.activeFileIdByWorktree[s.activeWorktreeId] ?? null) : null
   )
+  const rightSidebarHost = shouldMountRightSidebar ? (
+    <RightSidebarLazyHost layout={layout}>
+      <RecoverableRenderErrorBoundary
+        boundaryId="right-sidebar"
+        surface="right-sidebar"
+        resetKey={
+          layout.rightSidebarTab === 'explorer'
+            ? `${layout.rightSidebarTab}:${layout.rightSidebarExplorerView}`
+            : layout.rightSidebarTab
+        }
+        title={t('auto.App.ed6b168d00', 'The right sidebar hit an error.')}
+        description={t(
+          'auto.App.8d1e160ed1',
+          'Retry the sidebar or switch tabs to reload this surface.'
+        )}
+      >
+        <RightSidebar />
+      </RecoverableRenderErrorBoundary>
+    </RightSidebarLazyHost>
+  ) : null
   const mobileBootCollapsedRef = useRef(false)
   const prevMobileFileIdRef = useRef<string | null>(activeFileId)
 
@@ -277,6 +303,7 @@ export function AppWorkspaceShell(props: {
       <div
         className="app-shell-frame relative flex flex-row flex-1 min-h-0 overflow-hidden"
         data-shell-card=""
+        data-panels-swapped={layout.panelsSwapped ? 'true' : undefined}
         data-shell-card-no-status-bar={layout.statusBarShown === false ? '' : undefined}
         data-workspace-window={layout.workspaceWindowMode ? '' : undefined}
         data-bot-window={layout.botWindowMode ? '' : undefined}
@@ -316,6 +343,7 @@ export function AppWorkspaceShell(props: {
               titlebarLeftControls={titlebarLeftControls}
               rail={<AppRail listVisible={leftListOpen} style={layout.leftSidebarStyle} />}
               list={<WorktreeSidebar layout={layout} scrollRefs={sidebarScrollRefs} />}
+              swappedPanel={layout.panelsSwapped ? rightSidebarHost : undefined}
             />
             {/* Keeps the card's frame-colored shadow off the sidebar (main.css). */}
             <div
@@ -366,7 +394,7 @@ export function AppWorkspaceShell(props: {
                           <RecoverableRenderErrorBoundary
                             boundaryId="terminal.workbench"
                             surface="terminal-workbench"
-                            resetKey="terminal"
+                            resetKey={`${layout.activeView}:${activeWorktreeId ?? ''}:${activeFileId ?? ''}:${focusedCenterView ?? ''}`}
                             title={t(
                               'auto.App.5a9519aef0',
                               'The workspace workbench hit an error.'
@@ -402,27 +430,26 @@ export function AppWorkspaceShell(props: {
             </div>
           </div>
         </div>
-        {/* Retain the shell for stable layout while heavy panels disconnect; tasks can unmount it. */}
-        {shouldMountRightSidebar ? (
-          <RightSidebarLazyHost layout={layout}>
-            <RecoverableRenderErrorBoundary
-              boundaryId="right-sidebar"
-              surface="right-sidebar"
-              resetKey={
-                layout.rightSidebarTab === 'explorer'
-                  ? `${layout.rightSidebarTab}:${layout.rightSidebarExplorerView}`
-                  : layout.rightSidebarTab
-              }
-              title={t('auto.App.ed6b168d00', 'The right sidebar hit an error.')}
-              description={t(
-                'auto.App.8d1e160ed1',
-                'Retry the sidebar or switch tabs to reload this surface.'
+        {/* Retain the shell for stable layout while heavy panels disconnect; when swapped on desktop, the Left Panel (WorktreeSidebar) sits on the right side of the center workspace card. */}
+        {layout.panelsSwapped ? (
+          layout.showSidebar ? (
+            <div
+              key="swapped-worktree-sidebar"
+              data-swapped-right-panel="worktree-sidebar"
+              className={cn(
+                'flex min-h-0 shrink-0',
+                leftListOpen
+                  ? 'border-l border-sidebar-border bg-worktree-sidebar'
+                  : 'w-0 overflow-hidden'
               )}
+              style={leftListOpen ? layout.leftSidebarStyle : undefined}
             >
-              <RightSidebar />
-            </RecoverableRenderErrorBoundary>
-          </RightSidebarLazyHost>
-        ) : null}
+              <WorktreeSidebar layout={layout} scrollRefs={sidebarScrollRefs} />
+            </div>
+          ) : null
+        ) : (
+          rightSidebarHost
+        )}
         {/* Why: outside the content column so the parked launcher stays above the right sidebar too; hide while Settings is shown (unless open) so it never covers Settings switches. */}
         {floatingWorkspace.showToggleButton &&
         !capturingPluginShot &&

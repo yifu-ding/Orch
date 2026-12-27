@@ -397,11 +397,12 @@ class TestMultiProjectHubAndApis(unittest.TestCase):
         self.assertIn("proj_beta", names)
         self.assertFalse(names["proj_beta"]["has_orch"])
 
-        # 4. Add workspace-only (beta), saved-run (gamma), and sibling proxy (sibling)
+        # 4. Add fresh workspace (beta -> auto-bootstrapped paused local run), saved-run (gamma), and sibling proxy (sibling)
         c_b, r_b, _ = _http_call(self.port, "POST", "/api/hub/workspaces", {"action": "add", "path": str(self.ws_b), "name": "beta"})
         self.assertEqual(c_b, 200)
-        self.assertEqual(r_b["project"]["mode"], "workspace_only")
-        self.assertFalse(r_b["project"]["has_orch_run"])
+        self.assertEqual(r_b["project"]["mode"], "local")
+        self.assertTrue(r_b["project"]["has_orch_run"])
+        self.assertTrue(r_b["project"]["paused"])
 
         c_c, r_c, _ = _http_call(self.port, "POST", "/api/hub/workspaces", {"action": "add", "path": str(self.ws_c), "name": "gamma"})
         self.assertEqual(c_c, 200)

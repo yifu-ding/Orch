@@ -1,3 +1,5 @@
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
 import { getAmbiguousCharactersSearchEntry } from './EditorAmbiguousCharactersSetting'
 import { getAutoSaveSearchEntry } from './GeneralAutoSaveSetting'
 import { GENERAL_SETTING_ANCHORS, generalSetting } from '../general/general-setting-anchors'
@@ -12,7 +14,13 @@ import { getEditorKeybindingsSearchEntry } from './EditorKeybindingsSetting'
 import { getJsonSchemasSearchEntry } from './EditorJsonSchemasSetting'
 import { getDiffEncodingSearchEntries } from './DiffFileEncodingSettings'
 
-export const getGeneralEditorSearchDescriptors = createLocalizedCatalog(() => [
+const ORCH_WEB_HIDDEN_EDITOR_ANCHORS = new Set<string>([
+  GENERAL_SETTING_ANCHORS.formatOnSave,
+  GENERAL_SETTING_ANCHORS.inlineBlame,
+  GENERAL_SETTING_ANCHORS.reviewNotes
+])
+
+const getAllGeneralEditorSearchDescriptors = createLocalizedCatalog(() => [
   generalSetting(GENERAL_SETTING_ANCHORS.formatOnSave, getFormatOnSaveSearchEntry()),
   generalSetting(GENERAL_SETTING_ANCHORS.finalNewline, getInsertFinalNewlineSearchEntry()),
   generalSetting(GENERAL_SETTING_ANCHORS.endOfLine, getEndOfLineSearchEntry()),
@@ -227,17 +235,17 @@ export const getGeneralEditorSearchDescriptors = createLocalizedCatalog(() => [
   })
 ])
 
-export const getGeneralEditorSearchEntries = createLocalizedCatalog(() =>
-  getGeneralEditorSearchDescriptors().map(({ entry }) => entry)
-)
+export function getGeneralEditorSearchDescriptors() {
+  const all = getAllGeneralEditorSearchDescriptors()
+  if (isOrchWeb() || isWebClientLocation()) {
+    return all.filter((descriptor) => !ORCH_WEB_HIDDEN_EDITOR_ANCHORS.has(descriptor.sectionId))
+  }
+  return all
+}
 
-const getGeneralEditorSearchKeywordsByAnchor = createLocalizedCatalog(
-  () =>
-    new Map(
-      getGeneralEditorSearchDescriptors().map(({ sectionId, entry }) => [sectionId, entry.keywords])
-    )
-)
+export const getGeneralEditorSearchEntries = () =>
+  getGeneralEditorSearchDescriptors().map(({ entry }) => entry)
 
 export function getGeneralEditorSettingKeywords(sectionId: string): string[] | undefined {
-  return getGeneralEditorSearchKeywordsByAnchor().get(sectionId)
+  return getAllGeneralEditorSearchDescriptors().find((d) => d.sectionId === sectionId)?.entry.keywords
 }

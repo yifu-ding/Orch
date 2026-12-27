@@ -90,6 +90,7 @@ class Engine:
         self._closed = True
         self._stop_requested = False
         self.update_requested = False  # UpdateOrch: the CLI takes in the new code and restarts; agents carry on
+        self._last_auto_update_check = 0.0
         self._last_tick = clock.now()
         self.tick_s = settings.get("tick_s", 5)
         self.jobs_check_s = settings.get("jobs_check_s", 60)
@@ -602,22 +603,40 @@ class Engine:
             norm_pm: Optional[str] = None
             if ev.permission_mode is not None:
                 norm_pm = normalize_permission_mode(ev.permission_mode)
+            norm_default_pm: Optional[str] = None
+            if ev.default_permission_mode is not None:
+                norm_default_pm = normalize_permission_mode(ev.default_permission_mode)
             norm_cw: Optional[int] = None
             if ev.context_window is not None:
                 if type(ev.context_window) is not int or ev.context_window < 0 or (0 < ev.context_window < 1000):
                     raise ValueError("Invalid context_window")
                 norm_cw = ev.context_window
             patch = {k: getattr(ev, k) for k in ("delegated_review", "idle_compact_after",
-                     "auto_compact_threshold_pct", "batch_window_s") if getattr(ev, k) is not None}
-            for key, value in patch.items():
-                if key != "delegated_review" and (not math.isfinite(value) or value < 0 or
+                     "auto_compact_threshold_pct", "context_compact_threshold_pct", "stop_idle_after",
+                     "auto_update", "resume_on_usage_reset", "batch_window_s") if getattr(ev, k) is not None}
+            for key, value in list(patch.items()):
+                if key in ("delegated_review", "auto_update", "resume_on_usage_reset"):
+                    patch[key] = bool(value)
+                elif key == "context_compact_threshold_pct":
+                    if type(value) is not int or value < 0 or value > 100:
+                        raise ValueError(f"Invalid {key}")
+                elif (not math.isfinite(value) or value < 0 or
                         (key == "auto_compact_threshold_pct" and value > 100)):
                     raise ValueError(f"Invalid {key}")
+            if norm_default_pm is not None:
+                patch["default_permission_mode"] = norm_default_pm
             if norm_cw is not None and not ev.agent:
                 patch["context_window"] = norm_cw
             options = {k: getattr(ev, k) for k in ("night", "milestone_mode") if getattr(ev, k) is not None}
             if patch or options:
                 self.store.configure(settings=replace(snap.settings, **patch), **options)
+            if norm_default_pm is not None and ev.apply_to_existing:
+                for ag in snap.agents.values():
+                    if ag.is_open:
+                        prev_pm = ag.permission_mode
+                        self.store.set_agent(ag.id, permission_mode=norm_default_pm)
+                        if norm_default_pm != prev_pm and ag.proc:
+                            self._refresh_mcp.add(ag.id)
             target_agent_id = ev.agent or (snap.manager.id if (norm_pm is not None and snap.manager) else "")
             if target_agent_id:
                 target_agent = snap.agents.get(target_agent_id)
@@ -672,7 +691,7 @@ class Engine:
         raise ValueError("Unknown command")
 
     def _switch_model(self, snap, a, cmd):
-        catalog = models.catalog_choices(self.settings)
+        catalog = models.catalog_choices(self.settings, include_discovered=True)
         primary = a.choices[0] if a.choices else a.choice
         mid = cmd.model or primary.model_id
         unchanged = (not a.on_backup and not a.queued_model and not a.switch and mid == a.choice.model_id
@@ -1198,6 +1217,12 @@ class Engine:
                         and C.HoldReason.STOPPED in snap.agents[i].holds] + [
                             C.ReleaseAgent(i, C.HoldReason.STOPPED) for i in agents if i in snap.agents
                         ] + [C.CommandReply(ev.id)]
+            for i in agents:
+                a = snap.agents.get(i)
+                if a is not None:
+                    t = snap.turns.get(i)
+                    if not (t and t.status == C.TurnStatus.RUNNING):
+                        self.store.set_agent(i, resume_idle=True)
             return [C.HoldAgent(i, C.HoldReason.STOPPED) for i in agents if i in snap.agents] + [
                 C.CommandReply(ev.id)]
         if isinstance(ev, C.UpdateOrch):
@@ -1664,10 +1689,22 @@ class Engine:
         changed = False
         snap = self.store.snapshot()
         for agent in snap.agents.values():
+            if agent.lifecycle == C.Lifecycle.DELETED:
+                if agent.id in self._side_engines:
+                    try:
+                        self._end_side_chat(agent.id)
+                        changed = True
+                    except Exception as exc:
+                        LOG.warning("Could not close side chat for deleted agent %s: %s", agent.id, C.redact(str(exc)))
+                if self._host:
+                    self._host.revoke_agent(agent.id)
             if agent.id not in self.adapters or agent.id in self._closing_workers:
                 continue
             active_jobs = [j for j in snap.running_jobs(agent.id) if not j.stopped_by_user]
             if agent.stopped_by_user or (not agent.is_open and not active_jobs):
+                turn = snap.turns.get(agent.id)
+                if not (turn and turn.status == C.TurnStatus.RUNNING):
+                    self.store.set_agent(agent.id, resume_idle=True)
                 self._closing_workers.add(agent.id)
                 try:
                     self._stop(agent.id)
@@ -1738,11 +1775,15 @@ class Engine:
                         generation += 1
                         ev = replace(ev, uid=f"{uid}/{generation}")
             happened = self._event(ev, record_live=not catching_up) or happened
+            if isinstance(ev, C.TurnEnded) and not catching_up and ev.status == C.TurnStatus.OK:
+                self._maybe_context_threshold_compact(name, ev.key)
             if isinstance(ev, C.SessionChanged) and ev.change in (C.SessionChange.COMPACTED, C.SessionChange.COMPACT_FAILED):
                 self._release_compact(name, ev.key)
                 idle = self._idle_compactions.pop(name, None)
                 if idle and ev.change == C.SessionChange.COMPACTED and ev.session_id == idle[0]:
-                    self._release_idle(name, idle)
+                    cur_snap = self.store.snapshot()
+                    if cur_snap.settings.stop_idle_after > 0:
+                        self._release_idle(name, idle)
             if isinstance(ev, C.ProcessExited):
                 agent = self.store.snapshot().agents[name]
                 if agent.proc is None and self.adapters.get(name) is adapter:
@@ -1883,21 +1924,52 @@ class Engine:
                 and not snap.waiting_for(a.id) and self._commands.empty()
                 and not any(m.recipient == a.id and m.open for m in snap.messages.values()))
 
+    def _maybe_context_threshold_compact(self, name: str, turn_key: str) -> None:
+        """Context-Threshold Auto-Compact: immediately compact at turn boundary when context_usage_pct >= threshold."""
+        snap = self.store.snapshot()
+        thresh = int(getattr(snap.settings, "context_compact_threshold_pct", 0) or 0)
+        if thresh <= 0:
+            return
+        a = snap.agents.get(name)
+        if (a is None or not a.is_open or not a.proc or not a.session or not a.caps.compacts
+                or a.compact_pending or a.switch or snap.compact_unavailable(name)
+                or self._effect_path("compact", name).exists()):
+            return
+        if (a.context_usage_pct or 0) < thresh:
+            return
+        cmd = C.CompactWorker(name, self.clock.now(), f"ctx-compact/{name}/{turn_key}")
+        if not self.store.handled(cmd.key):
+            self._event(cmd)
+
     def _idle_tick(self, snap, a, now):
         since = max([a.idle_since] + [j.ended for j in snap.jobs.values() if j.agent == a.id])
-        if (not since or now - since < snap.settings.idle_compact_after or not self._idle_safe(snap, a)
-                or self._effect_path("compact", a.id).exists()):
+        if not since or not self._idle_safe(snap, a) or self._effect_path("compact", a.id).exists():
             return
+        idle_s = now - since
+        idle_compact_after = float(snap.settings.idle_compact_after or 0.0)
+        stop_idle_after = float(getattr(snap.settings, "stop_idle_after", 0.0) or 0.0)
+        idle_compact_enabled = idle_compact_after > 0
+        stop_enabled = stop_idle_after > 0
+        # Non-conflict guarantee: when both idle compact and idle stop are enabled, effective stop delay >= idle compact delay.
+        eff_stop_after = max(stop_idle_after, idle_compact_after) if (stop_enabled and idle_compact_enabled) else stop_idle_after
         fence = (a.session.session_id, self._input_generation, a.proc.stream, a.idle_since)
-        if (a.context_usage_pct or 0) <= snap.settings.auto_compact_threshold_pct:
+        compact_key = f"idle-compact/{a.id}/{a.session.session_id}/{since}"
+        compact_due = (
+            idle_compact_enabled
+            and idle_s >= idle_compact_after
+            and (a.context_usage_pct or 0) > snap.settings.auto_compact_threshold_pct
+            and a.caps.compacts
+            and not self.store.handled(compact_key)
+        )
+        if compact_due and a.id not in self._idle_compactions:
+            cmd = C.CompactWorker(a.id, now, compact_key)
+            self._idle_compactions[a.id] = fence
+            self._event(cmd)
+            if not self._effect_path("compact", a.id).exists():
+                self._idle_compactions.pop(a.id, None)
+            return
+        if stop_enabled and idle_s >= eff_stop_after and a.id not in self._idle_compactions and not a.compact_pending:
             self._release_idle(a.id, fence)
-        elif a.caps.compacts and a.id not in self._idle_compactions:
-            cmd = C.CompactWorker(a.id, now, f"idle-compact/{a.id}/{a.session.session_id}/{since}")
-            if not self.store.handled(cmd.key):
-                self._idle_compactions[a.id] = fence
-                self._event(cmd)
-                if not self._effect_path("compact", a.id).exists():
-                    self._idle_compactions.pop(a.id, None)
 
     def _release_idle(self, name, fence):
         def safe():
@@ -1919,10 +1991,33 @@ class Engine:
             LOG.warning("Could not save %s. Keeping its process open.", name)
             return
         if safe():
+            self.store.set_agent(name, resume_idle=True)
             self._stop(name)
+
+    def _check_auto_update(self, snap: C.Snapshot, now: float) -> None:
+        if not getattr(snap.settings, "auto_update", False) or self.update_requested:
+            return
+        if self._last_auto_update_check and (now - self._last_auto_update_check) < 1800.0:
+            return
+        # Only check at a safe idle/paused point: no running turns and no running jobs.
+        if any(t.ended == 0.0 for t in snap.turns.values()):
+            return
+        if any(j.state == C.JobState.RUNNING for j in snap.jobs.values()):
+            return
+        self._last_auto_update_check = now
+        try:
+            from .. import update as orch_update
+            status = "paused" if snap.paused else "awaiting_approval"
+            res = orch_update.check(status)
+            if res.get("update") is True:
+                self.update_requested = True
+                orch_update.write_status(self.run_dir, {"state": "requested", "message": "auto-update requested"})
+        except Exception:
+            LOG.debug("auto-update check skipped", exc_info=True)
 
     def _compact_idle(self, now: float) -> None:
         snap = self.store.snapshot()
+        self._check_auto_update(snap, now)
         for a in snap.agents.values():
             if snap.file_backed:
                 self._idle_tick(snap, a, now)

@@ -32,6 +32,7 @@ import {
 import {
   agentIsBusy,
   groupAndSortOrchRoster,
+  normalizeOrchDisplayName,
   openJobIds,
   stripOrchMarkdown,
   waitingForJob,
@@ -183,9 +184,119 @@ function buildManagerCoordinatorSummary(
   return zh ? '协调项目运行' : 'Coordinating project run'
 }
 
+type ActiveStatusJob = {
+  id: string
+  agent: string
+  label: string
+  command: string
+  startedMs: number
+  elapsedSec: number
+}
+
+const TERMINAL_JOB_STATE_RE =
+  /^(ended|lost|done|failed|stopped|completed|cancelled|canceled|exited|finished|killed|succeeded|success|terminated|timed_out)$/i
+
+function parseJobTimestampMs(value: unknown): number {
+  if (value === null || value === undefined || value === '' || value === false) return 0
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value > 0 ? (value < 1e12 ? value * 1000 : value) : 0
+  }
+  const str = String(value).trim()
+  if (!str) return 0
+  const n = Number(str)
+  if (Number.isFinite(n)) {
+    return n > 0 ? (n < 1e12 ? n * 1000 : n) : 0
+  }
+  const parsed = Date.parse(str)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+}
+
+function formatElapsedDuration(totalSeconds: number, zh: boolean): string {
+  const secs = Math.max(0, Math.floor(totalSeconds))
+  if (secs < 60) return zh ? `${secs}秒` : `${secs}s`
+  const mins = Math.floor(secs / 60)
+  const remSecs = secs % 60
+  if (mins < 60) return zh ? `${mins}分${remSecs}秒` : `${mins}m ${remSecs}s`
+  const hours = Math.floor(mins / 60)
+  const remMins = mins % 60
+  return zh ? `${hours}时${remMins}分` : `${hours}h ${remMins}m`
+}
+
+function collectActiveJobs(
+  snapshot: Record<string, unknown> | undefined,
+  roster: readonly OrchRosterMember[],
+  nowMs: number
+): ActiveStatusJob[] {
+  const rawById = new Map<string, Record<string, unknown>>()
+  if (snapshot) {
+    for (const source of [snapshot.jobs, snapshot.open_jobs]) {
+      if (!isRecord(source) && !Array.isArray(source)) continue
+      for (const [key, entry] of Object.entries(source)) {
+        if (!isRecord(entry) && typeof entry !== 'string') continue
+        const fields = isRecord(entry) ? entry : {}
+        const id = String(fields.id ?? fields.job_id ?? (typeof entry === 'string' ? entry : key))
+        if (!id) continue
+        rawById.set(id, { ...rawById.get(id), ...fields })
+      }
+    }
+  }
+
+  for (const member of roster) {
+    for (const job of member.jobs ?? []) {
+      if (!job?.id) continue
+      rawById.set(job.id, {
+        ...rawById.get(job.id),
+        id: job.id,
+        agent: job.agent || member.id,
+        label: job.label,
+        command: job.command,
+        state: job.state,
+        started: job.started,
+        ended: job.ended,
+        elapsed_sec: job.elapsed_sec,
+        exit_code: job.exit_code
+      })
+    }
+    for (const id of openJobIds(member)) {
+      if (!id || rawById.has(id)) continue
+      rawById.set(id, { id, agent: member.id, label: id, state: 'running' })
+    }
+  }
+
+  const active: ActiveStatusJob[] = []
+  for (const [id, job] of rawById.entries()) {
+    const startedMs = parseJobTimestampMs(job.started)
+    const endedMs = parseJobTimestampMs(job.ended)
+    const reported = String(job.state || job.status || 'running')
+    const isRunning =
+      !endedMs &&
+      !job.stopped_by_user &&
+      typeof job.exit_code !== 'number' &&
+      !TERMINAL_JOB_STATE_RE.test(reported)
+    if (!isRunning) continue
+    const elapsedSec =
+      startedMs > 0
+        ? Math.max(0, Math.floor((nowMs - startedMs) / 1000))
+        : Math.max(0, Math.floor(Number(job.elapsed_sec) || 0))
+    active.push({
+      id,
+      agent: String(job.agent || job.owner || ''),
+      label: String(job.label || id),
+      command: String(job.command || ''),
+      startedMs,
+      elapsedSec
+    })
+  }
+  return active.sort((a, b) => b.startedMs - a.startedMs || a.id.localeCompare(b.id))
+}
+
 function standingDutySummary(role: string): string | null {
   const zh = isZhLocale()
   switch (role.toLowerCase()) {
+    case 'advisor':
+      return zh
+        ? '顾问评审、策略建议与定期巡检'
+        : 'Advisory review, strategy & periodic check-ins'
     case 'monitor':
       return zh
         ? '监控活跃执行者与后台任务'
@@ -307,6 +418,7 @@ export function resolveAgentAssignmentSummary(
 
 function roleBadgeLabel(member: OrchRosterMember, t: Translate): string {
   const role = (member.role || 'worker').toLowerCase()
+  if (role === 'advisor') return tr(t, 'orch.roles.advisor', 'Advisor', '顾问')
   if (role === 'manager') return tr(t, 'orch.roles.manager', 'Manager', '管理者')
   if (role === 'worker') {
     const isDeep = (member.tier || '').toLowerCase() === 'deep'
@@ -323,6 +435,8 @@ function roleBadgeLabel(member: OrchRosterMember, t: Translate): string {
 
 function roleDotColor(role: string): string {
   switch (role.toLowerCase()) {
+    case 'advisor':
+      return 'bg-indigo-500'
     case 'manager':
       return 'bg-emerald-500'
     case 'worker':
@@ -389,12 +503,14 @@ function resolveStatusPresentation(member: OrchRosterMember, t: Translate): Stat
 function AgentStatusRow({
   member,
   assignmentSummary,
+  activeJobs = [],
   indented = false,
   onOpenChat,
   t
 }: {
   member: OrchRosterMember
   assignmentSummary: string | null
+  activeJobs?: readonly ActiveStatusJob[]
   indented?: boolean
   onOpenChat: (member: OrchRosterMember) => void
   t: Translate
@@ -402,7 +518,10 @@ function AgentStatusRow({
   const zh = isZhLocale()
   const status = resolveStatusPresentation(member, t)
   const jobs = openJobIds(member)
-  const isSupportRole = member.group === 'support' || ['monitor', 'fixer', 'auditor'].includes((member.role || '').toLowerCase())
+  const displayName = normalizeOrchDisplayName(member.display, member.id, member.role)
+  const isSupportRole =
+    member.group === 'support' ||
+    ['advisor', 'monitor', 'fixer', 'auditor'].includes((member.role || '').toLowerCase())
 
   const rawSecondary = cleanText(member.last_report || member.summary_phrase || '', 220)
   const normAssign = normalizeForDedup(assignmentSummary)
@@ -439,7 +558,7 @@ function AgentStatusRow({
             aria-hidden
           />
           <span className="truncate text-[13px] font-semibold text-foreground">
-            {member.display || member.id}
+            {displayName}
           </span>
         </span>
         <Badge variant="compactOutline" className="text-[10px]">
@@ -499,6 +618,31 @@ function AgentStatusRow({
             tr(t, 'orch.teamStatus.noActiveAssignment', 'No active assignment', '暂无活动任务')}
         </p>
       </div>
+
+      {activeJobs.length > 0 ? (
+        <div
+          data-orch-agent-active-jobs={member.id}
+          className="space-y-1 pl-4"
+        >
+          {activeJobs.map((job) => (
+            <div
+              key={job.id}
+              className="flex flex-wrap items-center gap-1.5 rounded-md border border-orange-500/25 bg-orange-500/[0.06] px-2 py-1 text-[11px]"
+            >
+              <Briefcase className="size-3 shrink-0 text-orange-600 dark:text-orange-400" aria-hidden />
+              <span className="font-medium text-foreground">{job.label}</span>
+              {job.command ? (
+                <code className="max-w-72 truncate font-mono text-[10px] text-muted-foreground">
+                  {job.command}
+                </code>
+              ) : null}
+              <span className="ml-auto font-mono text-[10px] tabular-nums text-orange-700 dark:text-orange-300">
+                {formatElapsedDuration(job.elapsedSec, zh)}
+              </span>
+            </div>
+          ))}
+        </div>
+      ) : null}
 
       {secondaryPhrase ? (
         <div
@@ -572,6 +716,35 @@ export function OrchTeamStatusModal({
     [project?.roster]
   )
 
+  const serverNowMs = parseJobTimestampMs(snapshot?.now)
+  const [clockMs, setClockMs] = useState(Date.now)
+  const serverNowAnchorMs = useMemo(() => Date.now(), [serverNowMs])
+  const effectiveNowMs = serverNowMs
+    ? serverNowMs + Math.max(0, clockMs - serverNowAnchorMs)
+    : clockMs
+
+  const activeJobs = useMemo(
+    () => collectActiveJobs(snapshot, grouped.ordered, effectiveNowMs),
+    [snapshot, grouped.ordered, effectiveNowMs]
+  )
+
+  useEffect(() => {
+    if (!open || activeJobs.length === 0) return
+    const timer = window.setInterval(() => setClockMs(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [open, activeJobs.length])
+
+  const activeJobsByAgent = useMemo(() => {
+    const map = new Map<string, ActiveStatusJob[]>()
+    for (const job of activeJobs) {
+      if (!job.agent) continue
+      const list = map.get(job.agent)
+      if (list) list.push(job)
+      else map.set(job.agent, [job])
+    }
+    return map
+  }, [activeJobs])
+
   const runMeta = useMemo(() => {
     const run = isRecord(snapshot?.run) ? snapshot.run : undefined
     const discussion = isRecord(snapshot?.discussion) ? snapshot.discussion : undefined
@@ -614,9 +787,11 @@ export function OrchTeamStatusModal({
     [project, setOpen]
   )
 
+  const advisorHeading = tr(t, 'orch.teamStatus.advisor', 'Advisor', '顾问')
   const managerHeading = tr(t, 'orch.teamStatus.manager', 'Manager', '管理者')
   const workersHeading = tr(t, 'orch.teamStatus.workersAndCritics', 'Workers & Critics', '执行者与评审者')
   const supportHeading = tr(t, 'orch.teamStatus.support', 'Support', '支持角色')
+  const activeJobsHeading = tr(t, 'orch.teamStatus.activeJobs', 'Active Jobs', '运行中任务')
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -676,6 +851,49 @@ export function OrchTeamStatusModal({
         </DialogHeader>
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4 scrollbar-sleek">
+          {activeJobs.length > 0 ? (
+            <section
+              aria-label={activeJobsHeading}
+              data-testid="orch-team-status-active-jobs"
+              className="space-y-1.5 rounded-lg border border-orange-500/30 bg-orange-500/[0.06] px-3 py-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <Briefcase className="size-3.5 text-orange-600 dark:text-orange-400" aria-hidden />
+                  <h3 className="text-[11px] font-semibold tracking-wider text-orange-800 uppercase dark:text-orange-200">
+                    {activeJobsHeading}
+                  </h3>
+                </div>
+                <Badge variant="compactWarning" className="tabular-nums text-[10px]">
+                  {activeJobs.length}
+                </Badge>
+              </div>
+              <div className="space-y-1">
+                {activeJobs.map((job) => (
+                  <div
+                    key={job.id}
+                    className="flex flex-wrap items-center gap-2 rounded-md bg-background/70 px-2 py-1 text-xs"
+                  >
+                    <span className="font-medium text-foreground">{job.label}</span>
+                    {job.agent ? (
+                      <Badge variant="compactOutline" className="text-[10px]">
+                        {job.agent}
+                      </Badge>
+                    ) : null}
+                    {job.command ? (
+                      <code className="max-w-sm truncate font-mono text-[11px] text-muted-foreground">
+                        {job.command}
+                      </code>
+                    ) : null}
+                    <span className="ml-auto font-mono text-[11px] tabular-nums text-orange-700 dark:text-orange-300">
+                      {formatElapsedDuration(job.elapsedSec, zh)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ) : null}
+
           {grouped.ordered.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-border py-10 text-center">
               <Users className="size-5 text-muted-foreground" aria-hidden />
@@ -693,8 +911,28 @@ export function OrchTeamStatusModal({
             </div>
           ) : (
             <>
+              {grouped.advisor.length > 0 ? (
+                <section aria-label={advisorHeading} data-status-section="advisor" className="space-y-2">
+                  <h3 className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                    {advisorHeading}
+                  </h3>
+                  <div className="space-y-2">
+                    {grouped.advisor.map((member) => (
+                      <AgentStatusRow
+                        key={member.id}
+                        member={member}
+                        assignmentSummary={resolveAgentAssignmentSummary(member, snapshot, project?.goal)}
+                        activeJobs={activeJobsByAgent.get(member.id)}
+                        onOpenChat={handleOpenChat}
+                        t={t}
+                      />
+                    ))}
+                  </div>
+                </section>
+              ) : null}
+
               {grouped.manager.length > 0 ? (
-                <section aria-label={managerHeading} className="space-y-2">
+                <section aria-label={managerHeading} data-status-section="manager" className="space-y-2">
                   <h3 className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
                     {managerHeading}
                   </h3>
@@ -704,6 +942,7 @@ export function OrchTeamStatusModal({
                         key={member.id}
                         member={member}
                         assignmentSummary={resolveAgentAssignmentSummary(member, snapshot, project?.goal)}
+                        activeJobs={activeJobsByAgent.get(member.id)}
                         onOpenChat={handleOpenChat}
                         t={t}
                       />
@@ -713,7 +952,7 @@ export function OrchTeamStatusModal({
               ) : null}
 
               {grouped.workerPairs.length > 0 ? (
-                <section aria-label={workersHeading} className="space-y-2">
+                <section aria-label={workersHeading} data-status-section="workers" className="space-y-2">
                   <h3 className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
                     {workersHeading}
                   </h3>
@@ -727,6 +966,7 @@ export function OrchTeamStatusModal({
                           <AgentStatusRow
                             member={pair.worker}
                             assignmentSummary={resolveAgentAssignmentSummary(pair.worker, snapshot, project?.goal)}
+                            activeJobs={activeJobsByAgent.get(pair.worker.id)}
                             onOpenChat={handleOpenChat}
                             t={t}
                           />
@@ -735,6 +975,7 @@ export function OrchTeamStatusModal({
                           <AgentStatusRow
                             member={pair.critic}
                             assignmentSummary={resolveAgentAssignmentSummary(pair.critic, snapshot, project?.goal)}
+                            activeJobs={activeJobsByAgent.get(pair.critic.id)}
                             indented={Boolean(pair.worker)}
                             onOpenChat={handleOpenChat}
                             t={t}
@@ -747,7 +988,7 @@ export function OrchTeamStatusModal({
               ) : null}
 
               {grouped.support.length > 0 ? (
-                <section aria-label={supportHeading} className="space-y-2">
+                <section aria-label={supportHeading} data-status-section="support" className="space-y-2">
                   <h3 className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
                     {supportHeading}
                   </h3>
@@ -757,6 +998,7 @@ export function OrchTeamStatusModal({
                         key={member.id}
                         member={member}
                         assignmentSummary={resolveAgentAssignmentSummary(member, snapshot, project?.goal)}
+                        activeJobs={activeJobsByAgent.get(member.id)}
                         onOpenChat={handleOpenChat}
                         t={t}
                       />

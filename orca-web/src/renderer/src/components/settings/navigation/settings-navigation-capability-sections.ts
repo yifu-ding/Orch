@@ -1,4 +1,5 @@
 import { LinearIcon } from '@/components/icons/LinearIcon'
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
 import { getAccountsPaneSearchEntries } from '@/components/settings/accounts/accounts-search'
 import { getAgentsPaneSearchEntries } from '@/components/settings/agents/agents-search'
 import { getComputerUsePaneSearchEntries } from '@/components/settings/computer-use/computer-use-search'
@@ -30,6 +31,57 @@ import {
 } from 'lucide-react'
 import type { SettingsNavigationBuildOptions } from './settings-navigation-build-options'
 
+function getOrchWebAccountsSearchEntries(
+  t: Translate = translate
+): SettingsNavSection['searchEntries'] {
+  return [
+    {
+      title: t('auto.hooks.useSettingsNavigationMetadata.f70ac54d38', 'AI Provider Accounts'),
+      description: t(
+        'orch.accounts.navDescription',
+        'Manage local CLI harnesses, login accounts, API key proxy channels, and failover models.'
+      ),
+      keywords: [
+        'cli harnesses',
+        'claude',
+        'codex',
+        'opencode',
+        'agy',
+        'antigravity',
+        'qwen',
+        'qoder',
+        'login',
+        'accounts',
+        'provider'
+      ]
+    },
+    {
+      title: t('orch.accounts.customChannelsTitle', 'Custom API Keys & Proxy Channels'),
+      description: t(
+        'orch.accounts.customChannelsDesc',
+        'Configure custom API keys, *_BASE_URL proxy endpoints, and workspace model overlays.'
+      ),
+      keywords: ['api key', 'proxy channel', 'BASE_URL', 'base_url', 'endpoint', 'channel']
+    },
+    {
+      title: t('orch.agentControls.auxiliaryNamingModel', 'Auxiliary Naming Model'),
+      description: t(
+        'orch.accounts.namingModelDesc',
+        'Choose or disable the lightweight model used for thread titles and short summaries.'
+      ),
+      keywords: ['auxiliary naming model', 'naming', 'title', 'summary', 'model']
+    },
+    {
+      title: t('orch.accounts.backupFailoverTitle', 'Backup Failover & Model Catalog'),
+      description: t(
+        'orch.accounts.backupFailoverDesc',
+        'Inspect auto-discovered models, reasoning efforts, and backup failover chains.'
+      ),
+      keywords: ['backup failover', 'failover', 'model catalog', 'models', 'effort']
+    }
+  ]
+}
+
 export function buildCapabilitySettingsSections(
   {
     isLocalWindowsHost,
@@ -42,6 +94,7 @@ export function buildCapabilitySettingsSections(
   t: Translate = translate
 ): SettingsNavSection[] {
   const showDesktopOnlySettings = !isWebClient
+  const orchWeb = isOrchWeb() || isWebClient
   return [
     {
       id: 'agents',
@@ -80,12 +133,19 @@ export function buildCapabilitySettingsSections(
     {
       id: 'accounts',
       title: t('auto.hooks.useSettingsNavigationMetadata.f70ac54d38', 'AI Provider Accounts'),
-      description: t(
-        'settings.navigation.accounts.description',
-        'Switch AI accounts and track provider usage.'
-      ),
+      description: orchWeb
+        ? t(
+            'orch.accounts.navDescription',
+            'Manage local CLI harnesses, login accounts, API key proxy channels, and failover models.'
+          )
+        : t(
+            'settings.navigation.accounts.description',
+            'Switch AI accounts and track provider usage.'
+          ),
       icon: UserCog,
-      searchEntries: getAccountsPaneSearchEntries({ includeZcodeCliSetup: showZcodeCliSetup }),
+      searchEntries: orchWeb
+        ? getOrchWebAccountsSearchEntries(t)
+        : getAccountsPaneSearchEntries({ includeZcodeCliSetup: showZcodeCliSetup }),
       group: 'capabilities'
     },
     {

@@ -23,6 +23,7 @@ import {
   isRecoverableRemoteRuntimeConnectionError,
   toRemoteRuntimeClientErrorLike
 } from '../../../../../shared/remote-runtime/remote-runtime-client-error-classification'
+import { parseOrchChatSessionTarget } from '@/web/orch-ui/orch-tab-actions'
 
 const QUEUED_PROMPTS_READ_TIMEOUT_MS = 10_000
 // Keep recent tail items so a just-admitted prompt stays in page.submissions after its turn opens.
@@ -183,6 +184,9 @@ export async function confirmNativeChatCliForkQueuedPrompts(args: {
   confirmLabel?: string
   confirm: ConfirmationDialogContextValue | null
 }): Promise<boolean> {
+  if (parseOrchChatSessionTarget(args.sessionId) !== null) {
+    return true
+  }
   if (!args.confirm) {
     return true
   }

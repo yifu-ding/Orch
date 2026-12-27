@@ -260,8 +260,56 @@ function buildOrchModelsCacheKey(
   ].join('::')
 }
 
-export function clearOrchModelsCacheForTests(): void {
+export function clearOrchModelsCache(): void {
   cachedModelsByQuery.clear()
+  cachedAccountsByProject.clear()
+}
+
+export function clearOrchModelsCacheForTests(): void {
+  clearOrchModelsCache()
+}
+
+export type OrchCliUpdateActionResult = {
+  ok: boolean
+  output?: string
+  error?: string
+  command?: string
+  latestVersion?: string
+  updates?: unknown[]
+  current?: unknown[]
+}
+
+export async function runOrchCliAction(
+  action: 'check' | 'run' | 'install',
+  agent?: string
+): Promise<OrchCliUpdateActionResult> {
+  try {
+    const res = await orchFetchJson<OrchCliUpdateActionResult>('hub/cli-updates', {
+      method: 'POST',
+      body: {
+        action,
+        ...(agent ? { agent } : {}),
+        ...(action === 'check' ? { refresh: true } : {})
+      }
+    })
+    if (action === 'run' || action === 'install') {
+      clearOrchModelsCache()
+    }
+    return {
+      ok: res?.ok !== false,
+      ...(typeof res?.output === 'string' ? { output: res.output } : {}),
+      ...(typeof res?.error === 'string' ? { error: res.error } : {}),
+      ...(typeof res?.command === 'string' ? { command: res.command } : {}),
+      ...(typeof res?.latestVersion === 'string' ? { latestVersion: res.latestVersion } : {}),
+      ...(Array.isArray(res?.updates) ? { updates: res.updates } : {}),
+      ...(Array.isArray(res?.current) ? { current: res.current } : {})
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err)
+    }
+  }
 }
 
 export function setCachedOrchModels(
@@ -312,25 +360,25 @@ export async function fetchOrchModels(
   query?: { agent?: string; q?: string; includeDiscovered?: boolean }
 ): Promise<OrchModelsResponse> {
   const pid = projectId ?? getOrchHubSnapshot().activeProjectId
+  const includeDiscovered = query?.includeDiscovered ?? true
+  const effectiveQuery = { ...query, includeDiscovered }
   try {
     const res = await orchFetchJson<OrchModelsResponse>('models', {
       project: pid,
       query: {
         ...(query?.agent ? { agent: query.agent } : {}),
         ...(query?.q ? { q: query.q } : {}),
-        ...(query?.includeDiscovered !== undefined
-          ? { include_discovered: query.includeDiscovered ? 1 : 0 }
-          : {})
+        include_discovered: includeDiscovered ? 1 : 0
       }
     })
     const normalized: OrchModelsResponse = {
       models: Array.isArray(res.models) ? res.models : [],
       backup_preview: res.backup_preview
     }
-    setCachedOrchModels(pid, query, normalized)
+    setCachedOrchModels(pid, effectiveQuery, normalized)
     return normalized
   } catch {
-    return getCachedOrchModels(pid, query)?.data ?? { models: [] }
+    return getCachedOrchModels(pid, effectiveQuery)?.data ?? { models: [] }
   }
 }
 
@@ -386,7 +434,7 @@ export function createOrchSkillsPreloadApi(): NonNullable<Partial<PreloadApi>['s
         },
         {
           id: 'orch-native',
-          label: 'Harness Built-in Skills',
+          label: 'Built-in Skills',
           path: nativeRoot,
           sourceKind: 'bundled'
         }
@@ -420,17 +468,29 @@ export function createOrchSkillsPreloadApi(): NonNullable<Partial<PreloadApi>['s
         return true
       })
 
+      const normalizedWorkspace = workspacePath.replace(/\/+$/, '')
       const skills: DiscoveredSkill[] = dedupedRaw.map((s) => {
         const isHarnessBuiltin = isOrchHarnessBuiltinSkill(s)
         const isOrchBuiltin =
           !isHarnessBuiltin && (s.source_tag === 'orch_builtin' || s.scope === 'orch_builtin')
-        const isProj = !isHarnessBuiltin && !isOrchBuiltin && s.scope === 'project'
-        const isGlobal = !isHarnessBuiltin && !isOrchBuiltin && s.scope === 'global'
-        const rootPath = isHarnessBuiltin
-          ? nativeRoot
-          : isProj
-            ? projectRoot
-            : globalRoot
+        const normalizedPath = s.path ? s.path.replace(/\\/g, '/') : ''
+        const pathUnderWorkspace = Boolean(
+          normalizedPath &&
+            normalizedWorkspace &&
+            (normalizedPath === normalizedWorkspace ||
+              normalizedPath.startsWith(`${normalizedWorkspace}/`))
+        )
+        const isProj =
+          !isHarnessBuiltin &&
+          !isOrchBuiltin &&
+          (s.scope === 'project' || (s.source_tag === 'user' && pathUnderWorkspace))
+        const isGlobal = !isHarnessBuiltin && !isOrchBuiltin && !isProj
+        const rootPath =
+          isHarnessBuiltin || isOrchBuiltin
+            ? nativeRoot
+            : isProj
+              ? projectRoot
+              : globalRoot
         const directoryPath = s.path
           ? s.path.replace(/\/SKILL\.md$/i, '')
           : `${rootPath}/${s.name}`
@@ -444,7 +504,7 @@ export function createOrchSkillsPreloadApi(): NonNullable<Partial<PreloadApi>['s
           name: s.name,
           description: s.description ?? null,
           providers: ['claude', 'codex', 'agent-skills'],
-          sourceKind: isHarnessBuiltin ? 'bundled' : isProj ? 'repo' : 'home',
+          sourceKind: isHarnessBuiltin || isOrchBuiltin ? 'bundled' : isProj ? 'repo' : 'home',
           sourceLabel: isHarnessBuiltin
             ? s.source || 'Harness Built-in'
             : isOrchBuiltin

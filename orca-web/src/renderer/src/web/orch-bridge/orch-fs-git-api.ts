@@ -158,6 +158,12 @@ function inferMimeType(path: string): { mimeType: string; isImage: boolean; isBi
   }
 }
 
+function isOrchVirtualViewPath(rawPath?: string | null): boolean {
+  if (typeof rawPath !== 'string') return false
+  const trimmed = rawPath.trim()
+  return trimmed.startsWith('orch-view::') || trimmed.includes('/orch-view::')
+}
+
 function cacheKey(projectId: string, relPath: string): string {
   return `${projectId}\u0000${relPath}`
 }
@@ -243,6 +249,15 @@ export function createOrchFileApi(): NonNullable<Partial<PreloadApi>['fs']> {
       }
     },
     readFile: async ({ filePath }) => {
+      if (isOrchVirtualViewPath(filePath)) {
+        return {
+          content: '',
+          isBinary: false,
+          isImage: false,
+          mimeType: 'text/plain',
+          size: 0
+        }
+      }
       const { projectId, relPath } = resolveProjectAndRelPath(filePath)
       const mime = inferMimeType(relPath)
       const rawUrl = orchApiUrl('file-raw', { path: relPath }, { project: projectId })
@@ -290,6 +305,14 @@ export function createOrchFileApi(): NonNullable<Partial<PreloadApi>['fs']> {
       }
     },
     readFileChunk: async ({ filePath, offset, length }) => {
+      if (isOrchVirtualViewPath(filePath)) {
+        return {
+          content: '',
+          bytesRead: 0,
+          totalSize: 0,
+          eof: true
+        } as never
+      }
       const { projectId, relPath } = resolveProjectAndRelPath(filePath)
       const res = await orchFetchJson<{ content?: string }>('file', {
         project: projectId,
@@ -414,6 +437,15 @@ export function createOrchFileApi(): NonNullable<Partial<PreloadApi>['fs']> {
     },
     stat: async (args) => {
       const filePath = args?.filePath ?? ''
+      if (isOrchVirtualViewPath(filePath)) {
+        return {
+          isFile: true,
+          isDirectory: false,
+          isSymbolicLink: false,
+          size: 0,
+          mtimeMs: Date.now()
+        } as never
+      }
       const { projectId, relPath } = resolveProjectAndRelPath(
         filePath,
         extractWorktreeHintFromArgs(args)
@@ -439,6 +471,9 @@ export function createOrchFileApi(): NonNullable<Partial<PreloadApi>['fs']> {
       } as never
     },
     pathExists: async ({ filePath }) => {
+      if (isOrchVirtualViewPath(filePath)) {
+        return true
+      }
       const { projectId, relPath } = resolveProjectAndRelPath(filePath)
       try {
         const res = await orchFetchJson<{ exists?: boolean }>('hub/fs', {
@@ -700,6 +735,9 @@ export function createOrchFileApi(): NonNullable<Partial<PreloadApi>['fs']> {
       return () => fsChangedListeners.delete(cb)
     },
     watchFile: async (args: FileWatchArgs) => {
+      if (isOrchVirtualViewPath(args.filePath)) {
+        return { status: 'watching' as const }
+      }
       const { projectId, relPath } = resolveProjectAndRelPath(args.filePath)
       if (relPath) {
         fileWatchById.set(args.id, { projectId, relPath })

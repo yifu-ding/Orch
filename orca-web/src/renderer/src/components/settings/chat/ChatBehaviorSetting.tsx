@@ -1,5 +1,17 @@
+import { useEffect, useState } from 'react'
 import type { GlobalSettings } from '../../../../../shared/settings/global-settings-types'
 import { useTranslate } from '@/i18n/use-translate'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { refreshOrchProjectState, useOrchHubStore } from '@/web/orch-bridge/orch-hub-store'
+import { sendOrchCommand } from '@/web/orch-bridge/orch-url'
+import {
+  OrchResumeOnUsageResetRow,
+  mapOrchPermissionModeToChatMode,
+  mapOrchPermissionModeToOrcaChoice,
+  normalizeOrchPermissionMode,
+  type OrchDefaultPermissionMode
+} from '../orch/OrchContextCompactionCard'
+import { SettingsRow, SettingsSegmentedControl } from '../form-controls/SettingsFormControls'
 import type { RuntimeClientTarget } from '../../../../../shared/remote-runtime/host-catalog/runtime-client-target'
 import { AGENT_SESSION_USAGE_LIMIT_AUTO_CONTINUE_RUNTIME_CAPABILITY } from '../../../../../shared/agent-session/lifecycle/operations/agent-session-create-capabilities'
 import {
@@ -32,6 +44,111 @@ import { matchesSettingsSearch } from '../search/settings-search'
 // Edit this machine’s runtime; older paired hosts ignore queueing and send follow-ups immediately.
 const STRUCTURED_CHAT_HOST: RuntimeClientTarget = { kind: 'local' }
 
+function isOrchWebMode(): boolean {
+  return (
+    isWebClientLocation() ||
+    (typeof window !== 'undefined' &&
+      Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__))
+  )
+}
+
+function OrchDefaultPermissionSetting({
+  settings,
+  updateSettings,
+  forceVisible
+}: {
+  settings: GlobalSettings
+  updateSettings: (updates: Partial<GlobalSettings>) => void
+  forceVisible: boolean
+}): React.JSX.Element {
+  const t = useTranslate()
+  const { activeProjectId, stateSnapshotsByProject } = useOrchHubStore()
+  const snapSettings = (
+    activeProjectId ? stateSnapshotsByProject[activeProjectId]?.settings : undefined
+  ) as { default_permission_mode?: string } | undefined
+  const serverMode: OrchDefaultPermissionMode =
+    normalizeOrchPermissionMode(snapSettings?.default_permission_mode) ??
+    normalizeOrchPermissionMode(settings.agentPermissionDefault) ??
+    normalizeOrchPermissionMode(settings.nativeChatPermissionMode) ??
+    'bypassPermissions'
+
+  const [mode, setMode] = useState<OrchDefaultPermissionMode>(serverMode)
+  const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    setMode(serverMode)
+  }, [activeProjectId, serverMode])
+
+  const handleChange = async (next: OrchDefaultPermissionMode): Promise<void> => {
+    if (saving) return
+    setMode(next)
+    setSaving(true)
+    const orcaChoice = mapOrchPermissionModeToOrcaChoice(next)
+    const chatMode = mapOrchPermissionModeToChatMode(next)
+    updateSettings({
+      ...(orcaChoice ? { agentPermissionDefault: orcaChoice } : {}),
+      ...(chatMode ? { nativeChatPermissionMode: chatMode } : {})
+    })
+    try {
+      await sendOrchCommand(
+        'ConfigureRun',
+        { default_permission_mode: next },
+        activeProjectId || undefined
+      )
+      if (activeProjectId) {
+        await refreshOrchProjectState(activeProjectId).catch(() => {})
+      }
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const entry = getChatPermissionSearchEntry(true)
+  return (
+    <SearchableSetting
+      {...entry}
+      id="chat-permissions"
+      forceVisible={forceVisible}
+      className="max-w-none"
+    >
+      <div data-testid="orch-chat-default-permission-row">
+        <SettingsRow
+          label={t('orch.settings.permissions.label', 'Permissions for new chats')}
+          description={t(
+            'orch.settings.permissions.description',
+            'Default permission mode applied to newly started Orch agent sessions.'
+          )}
+          control={
+            <SettingsSegmentedControl<OrchDefaultPermissionMode>
+              size="sm"
+              ariaLabel={t('orch.settings.permissions.label', 'Permissions for new chats')}
+              value={mode}
+              onChange={(next) => void handleChange(next)}
+              options={[
+                {
+                  value: 'default',
+                  label: t('orch.settings.permissions.ask', 'Ask'),
+                  disabled: saving
+                },
+                {
+                  value: 'fullAuto',
+                  label: t('orch.settings.permissions.auto', 'Auto'),
+                  disabled: saving
+                },
+                {
+                  value: 'bypassPermissions',
+                  label: t('orch.settings.permissions.fullAccess', 'Full Access'),
+                  disabled: saving
+                }
+              ]}
+            />
+          }
+        />
+      </div>
+    </SearchableSetting>
+  )
+}
+
 type ChatBehaviorSettingProps = {
   settings: GlobalSettings
   updateSettings: (updates: Partial<GlobalSettings>) => void
@@ -47,6 +164,7 @@ export function ChatBehaviorSetting({
   forceVisible = false
 }: ChatBehaviorSettingProps): React.JSX.Element | null {
   const t = useTranslate()
+  const orchWebMode = isOrchWebMode()
   const typedPermissions = useChatSettingsOwnPermissions()
   const query = useAppStoreKey('settingsSearchQuery')
   // A host without the capability ignores the preference; the choice would do nothing.
@@ -60,29 +178,43 @@ export function ChatBehaviorSetting({
   const automaticSwitchingOn =
     hostScope.target.kind === 'local' && settings.automaticAccountSwitching === true
   const entries = getChatBehaviorEntriesByKey()
-  const rows = [
-    ...(settings.nativeChatPermissionMode !== undefined
-      ? [getChatPermissionSearchEntry(typedPermissions)]
-      : []),
-    entries.resumeOnRestart,
-    entries.idleStop,
-    ...(hostContinuesUsageLimits ? [entries.autoContinueAfterUsageLimit] : []),
-    entries.idleCompaction,
-    entries.backgroundCompaction,
-    entries.claudeArtifactTool,
-    entries.sendShortcut,
-    ...(hostQueuesMessages ? [entries.queueFollowUps] : []),
-    entries.scrollToLatestOnSend,
-    entries.markNewMessages,
-    entries.linkPreviews,
-    entries.bareGitHubReferences,
-    entries.composerSpellcheck,
-    entries.composerMarkdown,
-    entries.composerDetails,
-    entries.continueInTerminalButton,
-    entries.promptSuggestions,
-    entries.shellEnvironment
-  ]
+  const rows = orchWebMode
+    ? [
+        getChatPermissionSearchEntry(true),
+        entries.autoContinueAfterUsageLimit,
+        entries.sendShortcut,
+        ...(hostQueuesMessages ? [entries.queueFollowUps] : []),
+        entries.scrollToLatestOnSend,
+        entries.markNewMessages,
+        entries.bareGitHubReferences,
+        entries.composerSpellcheck,
+        entries.composerMarkdown,
+        entries.composerDetails,
+        entries.continueInTerminalButton
+      ]
+    : [
+        ...(settings.nativeChatPermissionMode !== undefined
+          ? [getChatPermissionSearchEntry(typedPermissions)]
+          : []),
+        entries.resumeOnRestart,
+        entries.idleStop,
+        ...(hostContinuesUsageLimits ? [entries.autoContinueAfterUsageLimit] : []),
+        entries.idleCompaction,
+        entries.backgroundCompaction,
+        entries.claudeArtifactTool,
+        entries.sendShortcut,
+        ...(hostQueuesMessages ? [entries.queueFollowUps] : []),
+        entries.scrollToLatestOnSend,
+        entries.markNewMessages,
+        entries.linkPreviews,
+        entries.bareGitHubReferences,
+        entries.composerSpellcheck,
+        entries.composerMarkdown,
+        entries.composerDetails,
+        entries.continueInTerminalButton,
+        entries.promptSuggestions,
+        entries.shellEnvironment
+      ]
   if (!forceVisible && !matchesSettingsSearch(query, rows)) {
     return null
   }
@@ -98,44 +230,65 @@ export function ChatBehaviorSetting({
   const continueInTerminalButtonShown = settings.nativeChatContinueInTerminalButton !== false
   return (
     <SettingsGroup id="chat-behavior" title={getChatBehaviorTitle(t)}>
-      <ChatPermissionSetting
-        settings={settings}
-        updateSettings={updateSettings}
-        forceVisible={forceVisible}
-      />
-      <SearchableSetting
-        {...entries.resumeOnRestart}
-        id={entries.resumeOnRestart.targetSectionId}
-        forceVisible={forceVisible}
-        className="max-w-none"
-      >
-        <NativeChatHostSwitchSetting
-          settings={settings}
-          hostScope={hostScope}
-          settingKey="nativeChatResumeWorkOnRestart"
-          label={entries.resumeOnRestart.title}
-          description={entries.resumeOnRestart.description}
-          ariaLabel={t(
-            'auto.components.settings.ExperimentalPane.nativeChat.resumeToggleLabel',
-            'Toggle automatic resume after a restart'
-          )}
-        />
-      </SearchableSetting>
-      <SearchableSetting
-        {...entries.idleStop}
-        id={entries.idleStop.targetSectionId}
-        forceVisible={forceVisible}
-        className="max-w-none"
-      >
-        <NativeChatIdleStopSetting
+      {orchWebMode ? (
+        <OrchDefaultPermissionSetting
           settings={settings}
           updateSettings={updateSettings}
-          hostScope={hostScope}
-          title={entries.idleStop.title}
-          description={entries.idleStop.description}
+          forceVisible={forceVisible}
         />
-      </SearchableSetting>
-      {hostContinuesUsageLimits ? (
+      ) : (
+        <ChatPermissionSetting
+          settings={settings}
+          updateSettings={updateSettings}
+          forceVisible={forceVisible}
+        />
+      )}
+      {!orchWebMode ? (
+        <>
+          <SearchableSetting
+            {...entries.resumeOnRestart}
+            id={entries.resumeOnRestart.targetSectionId}
+            forceVisible={forceVisible}
+            className="max-w-none"
+          >
+            <NativeChatHostSwitchSetting
+              settings={settings}
+              hostScope={hostScope}
+              settingKey="nativeChatResumeWorkOnRestart"
+              label={entries.resumeOnRestart.title}
+              description={entries.resumeOnRestart.description}
+              ariaLabel={t(
+                'auto.components.settings.ExperimentalPane.nativeChat.resumeToggleLabel',
+                'Toggle automatic resume after a restart'
+              )}
+            />
+          </SearchableSetting>
+          <SearchableSetting
+            {...entries.idleStop}
+            id={entries.idleStop.targetSectionId}
+            forceVisible={forceVisible}
+            className="max-w-none"
+          >
+            <NativeChatIdleStopSetting
+              settings={settings}
+              updateSettings={updateSettings}
+              hostScope={hostScope}
+              title={entries.idleStop.title}
+              description={entries.idleStop.description}
+            />
+          </SearchableSetting>
+        </>
+      ) : null}
+      {orchWebMode ? (
+        <SearchableSetting
+          {...entries.autoContinueAfterUsageLimit}
+          id={entries.autoContinueAfterUsageLimit.targetSectionId}
+          forceVisible={forceVisible}
+          className="max-w-none"
+        >
+          <OrchResumeOnUsageResetRow />
+        </SearchableSetting>
+      ) : hostContinuesUsageLimits ? (
         <SearchableSetting
           {...entries.autoContinueAfterUsageLimit}
           id={entries.autoContinueAfterUsageLimit.targetSectionId}
@@ -169,57 +322,61 @@ export function ChatBehaviorSetting({
           )}
         </SearchableSetting>
       ) : null}
-      <SearchableSetting
-        {...entries.idleCompaction}
-        id={entries.idleCompaction.targetSectionId}
-        forceVisible={forceVisible}
-        className="max-w-none"
-      >
-        <NativeChatHostSwitchSetting
-          settings={settings}
-          hostScope={hostScope}
-          settingKey="nativeChatIdleCompaction"
-          label={entries.idleCompaction.title}
-          description={entries.idleCompaction.description}
-          ariaLabel={t(
-            'components.settings.nativeChat.idleCompactionToggleLabel',
-            'Toggle compacting idle Claude chats'
-          )}
-        />
-      </SearchableSetting>
-      <SearchableSetting
-        {...entries.backgroundCompaction}
-        id={entries.backgroundCompaction.targetSectionId}
-        forceVisible={forceVisible}
-        className="max-w-none"
-      >
-        <NativeChatHostSwitchSetting
-          settings={settings}
-          hostScope={hostScope}
-          settingKey="nativeChatBackgroundCompaction"
-          label={entries.backgroundCompaction.title}
-          description={entries.backgroundCompaction.description}
-          ariaLabel={t(
-            'components.settings.nativeChat.backgroundCompactionToggleLabel',
-            'Toggle background compaction'
-          )}
-        />
-      </SearchableSetting>
-      <SearchableSetting
-        {...entries.claudeArtifactTool}
-        id={entries.claudeArtifactTool.targetSectionId}
-        forceVisible={forceVisible}
-        className="max-w-none"
-      >
-        <NativeChatHostSwitchSetting
-          settings={settings}
-          hostScope={hostScope}
-          settingKey="nativeChatClaudeArtifactTool"
-          label={entries.claudeArtifactTool.title}
-          description={entries.claudeArtifactTool.description}
-          ariaLabel={entries.claudeArtifactTool.title}
-        />
-      </SearchableSetting>
+      {!orchWebMode ? (
+        <>
+          <SearchableSetting
+            {...entries.idleCompaction}
+            id={entries.idleCompaction.targetSectionId}
+            forceVisible={forceVisible}
+            className="max-w-none"
+          >
+            <NativeChatHostSwitchSetting
+              settings={settings}
+              hostScope={hostScope}
+              settingKey="nativeChatIdleCompaction"
+              label={entries.idleCompaction.title}
+              description={entries.idleCompaction.description}
+              ariaLabel={t(
+                'components.settings.nativeChat.idleCompactionToggleLabel',
+                'Toggle compacting idle Claude chats'
+              )}
+            />
+          </SearchableSetting>
+          <SearchableSetting
+            {...entries.backgroundCompaction}
+            id={entries.backgroundCompaction.targetSectionId}
+            forceVisible={forceVisible}
+            className="max-w-none"
+          >
+            <NativeChatHostSwitchSetting
+              settings={settings}
+              hostScope={hostScope}
+              settingKey="nativeChatBackgroundCompaction"
+              label={entries.backgroundCompaction.title}
+              description={entries.backgroundCompaction.description}
+              ariaLabel={t(
+                'components.settings.nativeChat.backgroundCompactionToggleLabel',
+                'Toggle background compaction'
+              )}
+            />
+          </SearchableSetting>
+          <SearchableSetting
+            {...entries.claudeArtifactTool}
+            id={entries.claudeArtifactTool.targetSectionId}
+            forceVisible={forceVisible}
+            className="max-w-none"
+          >
+            <NativeChatHostSwitchSetting
+              settings={settings}
+              hostScope={hostScope}
+              settingKey="nativeChatClaudeArtifactTool"
+              label={entries.claudeArtifactTool.title}
+              description={entries.claudeArtifactTool.description}
+              ariaLabel={entries.claudeArtifactTool.title}
+            />
+          </SearchableSetting>
+        </>
+      ) : null}
       <SearchableSetting
         {...entries.sendShortcut}
         id={entries.sendShortcut.targetSectionId}
@@ -285,23 +442,25 @@ export function ChatBehaviorSetting({
           onChange={() => updateSettings({ nativeChatMarkNewMessages: !markNewMessages })}
         />
       </SearchableSetting>
-      <SearchableSetting
-        {...entries.linkPreviews}
-        id={entries.linkPreviews.targetSectionId}
-        forceVisible={forceVisible}
-        className="max-w-none"
-      >
-        <SettingsSwitchRow
-          label={entries.linkPreviews.title}
-          description={entries.linkPreviews.description}
-          checked={linkPreviewsEnabled}
-          ariaLabel={t(
-            'components.settings.nativeChat.linkPreviewsToggleLabel',
-            'Toggle link previews'
-          )}
-          onChange={() => updateSettings({ nativeChatLinkPreviews: !linkPreviewsEnabled })}
-        />
-      </SearchableSetting>
+      {!orchWebMode ? (
+        <SearchableSetting
+          {...entries.linkPreviews}
+          id={entries.linkPreviews.targetSectionId}
+          forceVisible={forceVisible}
+          className="max-w-none"
+        >
+          <SettingsSwitchRow
+            label={entries.linkPreviews.title}
+            description={entries.linkPreviews.description}
+            checked={linkPreviewsEnabled}
+            ariaLabel={t(
+              'components.settings.nativeChat.linkPreviewsToggleLabel',
+              'Toggle link previews'
+            )}
+            onChange={() => updateSettings({ nativeChatLinkPreviews: !linkPreviewsEnabled })}
+          />
+        </SearchableSetting>
+      ) : null}
       <SearchableSetting
         {...entries.bareGitHubReferences}
         id={entries.bareGitHubReferences.targetSectionId}
@@ -374,32 +533,36 @@ export function ChatBehaviorSetting({
           }
         />
       </SearchableSetting>
-      <SearchableSetting
-        {...entries.promptSuggestions}
-        id={entries.promptSuggestions.targetSectionId}
-        forceVisible={forceVisible}
-        className="max-w-none"
-      >
-        <ChatPromptSuggestionsSetting
-          settings={settings}
-          updateSettings={updateSettings}
-          hostScope={hostScope}
-          title={entries.promptSuggestions.title}
-          description={entries.promptSuggestions.description}
-        />
-      </SearchableSetting>
-      <SearchableSetting
-        {...entries.shellEnvironment}
-        id={entries.shellEnvironment.targetSectionId}
-        forceVisible={forceVisible}
-        className="max-w-none"
-      >
-        <NativeChatShellEnvironmentSetting
-          settings={settings}
-          updateSettings={updateSettings}
-          hostScope={hostScope}
-        />
-      </SearchableSetting>
+      {!orchWebMode ? (
+        <>
+          <SearchableSetting
+            {...entries.promptSuggestions}
+            id={entries.promptSuggestions.targetSectionId}
+            forceVisible={forceVisible}
+            className="max-w-none"
+          >
+            <ChatPromptSuggestionsSetting
+              settings={settings}
+              updateSettings={updateSettings}
+              hostScope={hostScope}
+              title={entries.promptSuggestions.title}
+              description={entries.promptSuggestions.description}
+            />
+          </SearchableSetting>
+          <SearchableSetting
+            {...entries.shellEnvironment}
+            id={entries.shellEnvironment.targetSectionId}
+            forceVisible={forceVisible}
+            className="max-w-none"
+          >
+            <NativeChatShellEnvironmentSetting
+              settings={settings}
+              updateSettings={updateSettings}
+              hostScope={hostScope}
+            />
+          </SearchableSetting>
+        </>
+      ) : null}
     </SettingsGroup>
   )
 }

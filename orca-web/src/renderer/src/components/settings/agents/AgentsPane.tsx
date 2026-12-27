@@ -61,7 +61,10 @@ import { SettingsGroup } from '../section-layout/SettingsGroup'
 import { useTranslate } from '@/i18n/use-translate'
 import { AgentWorkspaceTrustSetting } from './behavior/AgentWorkspaceTrustSetting'
 import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
-import { OrchContextCompactionCard } from '../orch/OrchContextCompactionCard'
+import {
+  OrchContextCompactionCard,
+  OrchResumeOnUsageResetRow
+} from '../orch/OrchContextCompactionCard'
 
 function isOrchWebMode(): boolean {
   return (
@@ -102,7 +105,11 @@ export function AgentsPane({
   if (orchWebMode) {
     return (
       <div className="space-y-10">
-        <OrchContextCompactionCard />
+        <OrchContextCompactionCard
+          cacheTimer={
+            <AgentCacheTimerSection settings={settings} updateSettings={updateSettings} />
+          }
+        />
         <AgentLaunchSettingsSection
           settings={settings}
           updateSettings={updateSettings}
@@ -110,14 +117,9 @@ export function AgentsPane({
           renderPermissions={renderAgentPermissions}
         />
         <SettingsGroup>
-          <CodexHistorySharingSetting
-            settings={settings}
-            updateSettings={updateSettings}
-            hostScope={hostScope}
-          />
+          <OrchResumeOnUsageResetRow />
           <AgentGeneratedTabTitlesSetting settings={settings} updateSettings={updateSettings} />
         </SettingsGroup>
-        <AgentCacheTimerSection settings={settings} updateSettings={updateSettings} />
       </div>
     )
   }

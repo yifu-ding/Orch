@@ -27,6 +27,8 @@ import { getGeneralWorkspaceSearchDescriptors } from '../general/general-search'
 import { getGeneralEditorSearchDescriptors } from '../editor/general-editor-search'
 import { GENERAL_SUB_PAGE_ENTRY_ANCHORS } from '../general/general-setting-anchors'
 import { getGeneralSubPageTitle } from '../general/general-sub-pages'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
 import { translate } from '@/i18n/i18n'
 import { useTranslate } from '@/i18n/use-translate'
 import { createSettingsProjectHeaderRepoLookup } from './settings-project-tree'
@@ -155,12 +157,14 @@ export function useSettingsNavigationModel(
     [navSections]
   )
   const searchCandidates = useMemo(() => {
+    const orchWeb = isOrchWeb() || isWebClientLocation()
     // General sub-page rows carry anchors in descriptors, not in their search entries.
     const generalAnchorByTitle = new Map<string, string>([
-      ...[...getGeneralWorkspaceSearchDescriptors(), ...getGeneralEditorSearchDescriptors()].map(
-        (descriptor) => [descriptor.entry.title, descriptor.sectionId] as const
-      ),
-      ...GENERAL_SUB_PAGE_ENTRY_ANCHORS.map(
+      ...[
+        ...(orchWeb ? [] : getGeneralWorkspaceSearchDescriptors()),
+        ...getGeneralEditorSearchDescriptors()
+      ].map((descriptor) => [descriptor.entry.title, descriptor.sectionId] as const),
+      ...GENERAL_SUB_PAGE_ENTRY_ANCHORS.filter(([page]) => !orchWeb || page === 'editor').map(
         ([page, anchor]) => [getGeneralSubPageTitle(page, translate), anchor] as const
       )
     ])

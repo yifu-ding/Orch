@@ -567,6 +567,7 @@ class PtyHost:
         session_id: Optional[str] = None,
         label: str = "",
         agent_takeover: bool = False,
+        initial_command: Optional[str] = None,
     ) -> PtySession:
         """Open a fresh independent workspace shell PTY (`OQ-4`: rejects agent CLI takeover)."""
         if agent_takeover:
@@ -607,7 +608,13 @@ class PtyHost:
                 label=label,
             )
             self._sessions[sid] = session
-            return session
+        init_cmd = (initial_command or "").strip()
+        if init_cmd:
+            try:
+                session.write((init_cmd + "\n").encode("utf-8"))
+            except Exception:
+                pass
+        return session
 
     def get_session(self, session_id: str) -> PtySession:
         with self._lock:

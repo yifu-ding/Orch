@@ -4,14 +4,17 @@ import {
   Blocks,
   BookOpen,
   CalendarClock,
+  Compass,
   Files,
   Layers,
   List,
   PanelLeftDashed,
+  Settings,
   Smartphone
 } from 'lucide-react'
 import { useAppStore } from '@/store/index'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
+import { getUiLanguageTag } from '@/i18n/i18n'
 import { useTranslate } from '@/i18n/use-translate'
 import { useHelpMenuController } from '@/components/sidebar/chrome/help-menu-controller'
 import { useSetupGuideProgressSnapshot } from '@/components/setup-guide/setup-guide-progress-snapshot'
@@ -27,7 +30,12 @@ import {
 } from './app-rail-list-state'
 import { ActivityRailButton } from './ActivityRailButton'
 import { RevealCurrentRailButton } from './RevealCurrentRailButton'
-import { OrchAssignmentBoardRailButton, WorkspaceBoardRailButton } from './WorkspaceBoardRailButton'
+import {
+  OrchAssignmentBoardRailButton,
+  OrchMessageLogRailButton,
+  OrchMirrorRailButton,
+  WorkspaceBoardRailButton
+} from './WorkspaceBoardRailButton'
 import { isWorkspaceBoardAvailable, isOrchWorkspaceBoard } from '../../../../shared/settings/workspace-board-availability'
 import {
   APP_RAIL_ICON_SIZE,
@@ -122,13 +130,15 @@ export function AppRail({
   )
   // Hidden destinations are left out before partitioning; hidden is never folded.
   const shownDestinations = shownRailDestinationsFromKey(shownDestinationsKey)
-  // Reveal current sits above the account button only while the Workspaces list is in front (its rows are what it
-  // scrolls to). Like Activity, it never folds, so each takes one slot before partitioning.
-  const revealCurrentShown = workspacesActive && listVisible
   const orchWebMode = isOrchWorkspaceBoard()
-  const workspaceBoardShown = (orchWebMode || revealCurrentShown) && workspaceBoardAvailable
+  // Reveal current and duplicate workspaceBoard drawer icon are hidden in Orch Web mode (unified under orchAssignmentBoard).
+  const revealCurrentShown = !orchWebMode && workspacesActive && listVisible
+  const workspaceBoardShown = !orchWebMode && revealCurrentShown && workspaceBoardAvailable
   const fixedExtraSlots =
-    (activityInbox ? 1 : 0) + (revealCurrentShown ? 1 : 0) + (workspaceBoardShown ? 1 : 0) + (orchWebMode ? 1 : 0)
+    (activityInbox ? 1 : 0) +
+    (revealCurrentShown ? 1 : 0) +
+    (workspaceBoardShown ? 1 : 0) +
+    (orchWebMode ? 4 : 0)
   const partition = partitionAppRail(
     shownDestinations.length,
     Math.max(0, capacity - fixedExtraSlots)
@@ -143,9 +153,11 @@ export function AppRail({
     ...railDestinations,
     partition.more ? 'more' : 'customize',
     ...(revealCurrentShown ? (['revealCurrent'] as const) : []),
-    ...(orchWebMode ? (['orchAssignmentBoard'] as const) : []),
+    ...(orchWebMode
+      ? (['orchAssignmentBoard', 'orchMirror', 'orchLog'] as const)
+      : []),
     ...(workspaceBoardShown ? (['workspaceBoard'] as const) : []),
-    'account'
+    ...(orchWebMode ? (['orchGuide', 'orchSettings'] as const) : (['account'] as const))
   ]
   const shownCurrentDestination =
     currentDestination && shownDestinations.includes(currentDestination) ? currentDestination : null
@@ -158,7 +170,9 @@ export function AppRail({
           ? shownCurrentDestination
           : 'more'
         : settingsActive
-          ? 'account'
+          ? orchWebMode
+            ? 'orchSettings'
+            : 'account'
           : null
   const [lastFocusedItem, setLastFocusedItem] = useState<AppRailItemId | null>(null)
   const tabStopItem =
@@ -293,7 +307,17 @@ export function AppRail({
       appStoreActions.updateAppRailPreferences({ appRailAutoHide: !autoHide })
     }
   })
-  const openSettings = (): void => useAppStore.getState().openSettingsPage()
+  const openSettings = (): void => appStoreActions.openSettingsPage()
+  const toggleOrchSettings = (): void => {
+    if (settingsActive) {
+      navigateFromRail(() => appStoreActions.closeSettingsPage())
+    } else {
+      appStoreActions.openSettingsPage()
+    }
+  }
+  const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
+  const orchGuideLabel = t('orch.help.orchGuide', isZh ? 'Orch 指南' : 'Orch Guide')
+  const settingsLabel = t('auto.components.sidebar.SidebarSettingsHelpMenu.a428c25998', 'Settings')
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
     const items = Array.from(
@@ -417,17 +441,59 @@ export function AppRail({
           {revealCurrentShown ? (
             <RevealCurrentRailButton tabStop={tabStopItem === 'revealCurrent'} />
           ) : null}
-          {orchWebMode && <OrchAssignmentBoardRailButton tabStop={tabStopItem === 'orchAssignmentBoard'} />}
+          {orchWebMode ? (
+            <>
+              <OrchAssignmentBoardRailButton tabStop={tabStopItem === 'orchAssignmentBoard'} />
+              <OrchMirrorRailButton tabStop={tabStopItem === 'orchMirror'} />
+              <OrchMessageLogRailButton tabStop={tabStopItem === 'orchLog'} />
+            </>
+          ) : null}
           {workspaceBoardShown ? (
             <WorkspaceBoardRailButton tabStop={tabStopItem === 'workspaceBoard'} />
           ) : null}
-          <AppRailAccountMenu
-            help={help}
-            milestones={milestones}
-            settingsActive={settingsActive}
-            onOpenSettings={openSettings}
-            tabStop={tabStopItem === 'account'}
-          />
+          {orchWebMode ? (
+            <>
+              <RailItem tooltip={orchGuideLabel}>
+                <AppRailButton
+                  itemId="orchGuide"
+                  icon={
+                    <Compass
+                      size={APP_RAIL_ICON_SIZE}
+                      strokeWidth={APP_RAIL_ICON_STROKE_WIDTH}
+                      aria-hidden
+                    />
+                  }
+                  label={orchGuideLabel}
+                  tabStop={tabStopItem === 'orchGuide'}
+                  onClick={() => window.dispatchEvent(new CustomEvent('orch:open-onboarding'))}
+                />
+              </RailItem>
+              <RailItem tooltip={settingsLabel}>
+                <AppRailButton
+                  itemId="orchSettings"
+                  icon={
+                    <Settings
+                      size={APP_RAIL_ICON_SIZE}
+                      strokeWidth={APP_RAIL_ICON_STROKE_WIDTH}
+                      aria-hidden
+                    />
+                  }
+                  label={settingsLabel}
+                  active={settingsActive}
+                  tabStop={tabStopItem === 'orchSettings'}
+                  onClick={toggleOrchSettings}
+                />
+              </RailItem>
+            </>
+          ) : (
+            <AppRailAccountMenu
+              help={help}
+              milestones={milestones}
+              settingsActive={settingsActive}
+              onOpenSettings={openSettings}
+              tabStop={tabStopItem === 'account'}
+            />
+          )}
         </div>
         {/* Rendered outside the account menu so Send Feedback's dialog survives the menu closing. */}
         {help.dialog}

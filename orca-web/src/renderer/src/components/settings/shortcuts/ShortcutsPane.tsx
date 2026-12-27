@@ -1,4 +1,6 @@
 import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { isWebBrowserShellMode } from '@/lib/keyboard/shortcut-platform'
 import { shallow } from '@/store/shallow'
 import { useAppStoreWithHostStatuses } from '@/store/slices/runtime-status/views/use-runtime-status-view'
 import React, { useMemo, useRef, useState } from 'react'
@@ -39,10 +41,12 @@ export function ShortcutsPane(): React.JSX.Element {
   )
   const updateSettings = appStoreActions.updateSettings
   const disableKeybindingAction = appStoreActions.disableKeybindingAction
+  const orchWeb = isOrchWeb() || isWebBrowserShellMode() || isWebClientLocation()
   const {
     platform,
     catalog,
     keybindings,
+    defaultOverrides,
     keybindingSnapshot,
     errors,
     setErrors,
@@ -88,12 +92,13 @@ export function ShortcutsPane(): React.JSX.Element {
           groups,
           keybindings,
           commonOverrides,
+          defaultOverrides,
           conflictByAction,
           terminalShortcutPolicy,
           platform,
-          managedBrowserCreationEnabled,
-          mobileEmulatorCreationEnabled,
-          agentDashboardEnabled,
+          managedBrowserCreationEnabled: orchWeb ? false : managedBrowserCreationEnabled,
+          mobileEmulatorCreationEnabled: orchWeb ? false : mobileEmulatorCreationEnabled,
+          agentDashboardEnabled: orchWeb ? false : agentDashboardEnabled,
           settingsSearchQuery: searchQuery,
           shortcutQuery,
           shortcutFilter
@@ -104,10 +109,12 @@ export function ShortcutsPane(): React.JSX.Element {
       agentDashboardEnabled,
       commonOverrides,
       conflictByAction,
+      defaultOverrides,
       groups,
       keybindings,
       managedBrowserCreationEnabled,
       mobileEmulatorCreationEnabled,
+      orchWeb,
       platform,
       searchQuery,
       shortcutFilter,
@@ -140,7 +147,7 @@ export function ShortcutsPane(): React.JSX.Element {
     const restoreFocus =
       !agentDashboardEnabled && actionId === 'dashboard.toggle' && document.activeElement === button
     if (
-      (await saveBindings(actionId, effectiveBindingsForAction(actionId, {}))) &&
+      (await saveBindings(actionId, effectiveBindingsForAction(actionId, defaultOverrides))) &&
       restoreFocus &&
       (document.activeElement === button || document.activeElement === document.body)
     ) {
@@ -194,22 +201,29 @@ export function ShortcutsPane(): React.JSX.Element {
         <SettingsSubsectionHeader
           title={t('auto.components.settings.ShortcutsPane.9a3a3ca03d', 'Keyboard shortcuts')}
           description={
-            <>
-              {t(
-                'auto.components.settings.ShortcutsPane.38e86e206a',
-                'Customize shortcuts visually or edit'
-              )}{' '}
-              <span className="font-mono text-[11px]">
-                {keybindingSnapshot?.path ??
-                  t(
-                    'auto.components.settings.ShortcutsPane.d8c988dab4',
-                    '~/.orca/keybindings.json'
-                  )}
-              </span>{' '}
-              {t('auto.components.settings.ShortcutsPane.4b7ae34062', 'directly.')}
-            </>
+            orchWeb ? (
+              t(
+                'orch.settings.shortcuts.browserStorageDescription',
+                'Customize shortcuts visually; overrides are saved automatically in your browser for Orch Web.'
+              )
+            ) : (
+              <>
+                {t(
+                  'auto.components.settings.ShortcutsPane.38e86e206a',
+                  'Customize shortcuts visually or edit'
+                )}{' '}
+                <span className="font-mono text-[11px]">
+                  {keybindingSnapshot?.path ??
+                    t(
+                      'auto.components.settings.ShortcutsPane.d8c988dab4',
+                      '~/.orca/keybindings.json'
+                    )}
+                </span>{' '}
+                {t('auto.components.settings.ShortcutsPane.4b7ae34062', 'directly.')}
+              </>
+            )
           }
-          action={isOrchWeb() ? undefined : <KeybindingsFileActions />}
+          action={orchWeb ? undefined : <KeybindingsFileActions />}
         />
 
         <KeybindingFileDiagnostics diagnostics={keybindingSnapshot?.diagnostics ?? []} />

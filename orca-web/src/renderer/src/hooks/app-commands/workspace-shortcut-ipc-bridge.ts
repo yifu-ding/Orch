@@ -18,6 +18,11 @@ import { canNavigateWorktreeHistory } from '../../app-shell/chrome/titlebar-work
 import { registerUnmountedWorkspaceCycleShortcutListener } from './unmounted-workspace-cycle-shortcut'
 import { moveActiveTabToNewWindow } from '@/lib/workspace/ownership/move-active-tab-to-new-window'
 import { isModalBackdropShown } from '@/lib/overlay-interaction/visible-overlay'
+import {
+  goBackOrchTabHistory,
+  goForwardOrchTabHistory,
+  isOrchWebMode
+} from '@/web/orch-ui/orch-tab-history'
 
 export function toggleQuickCommandsMenuFromShortcut(): void {
   window.dispatchEvent(new CustomEvent(TOGGLE_QUICK_COMMANDS_MENU_EVENT))
@@ -85,6 +90,21 @@ export function jumpToTabIndexFromShortcut(index: number): void {
 
 export function navigateWorktreeHistoryFromShortcut(direction: 'back' | 'forward'): void {
   const store = useAppStore.getState()
+  if (isOrchWebMode()) {
+    if (selectWorktreeCreationSurfaceShown(store) || store.activeModal === 'bot-templates') {
+      return
+    }
+    if (direction === 'back') {
+      runBuiltInOrReplacement('worktree.history.back', () => {
+        goBackOrchTabHistory()
+      })
+    } else {
+      runBuiltInOrReplacement('worktree.history.forward', () => {
+        goForwardOrchTabHistory()
+      })
+    }
+    return
+  }
   // Why: mirror the title-bar arrows and in-renderer shortcut availability across all platforms.
   if (selectWorktreeCreationSurfaceShown(store) || !canNavigateWorktreeHistory(store)) {
     return

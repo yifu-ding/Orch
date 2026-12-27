@@ -115,7 +115,7 @@ it('only offers paired model inheritance for critics', async () => {
     fireEvent.click(dialog.getByRole('radio',{name}))
     if (name !== 'Critic') {
       expect(dialog.queryByText(/Inherit/)).toBeNull()
-      dialog.getByText('Use default model')
+      expect(dialog.getByTestId('orch-add-agent-worker-model')).toBeTruthy()
     }
   }
   fireEvent.click(dialog.getByRole('radio',{name:'worker'}))
@@ -132,7 +132,10 @@ it('discovers record providers, resolves preview by model and commits the newly 
   expect(document.body.textContent).not.toContain(primary)
   expect(getAccountsPaneSearchEntries().map(e=>e.title)).toContain('Auxiliary Naming Model')
   click('Change')
-  fireEvent.click(await screen.findByRole('radio',{name:'codex'}))
+  const namingPicker = await screen.findByTestId('orch-naming-model-picker')
+  fireEvent.click(within(namingPicker).getByRole('button'))
+  fireEvent.click(await screen.findByRole('tab', { name: /Codex/i }))
+  fireEvent.click(await screen.findByRole('option', { name: /gpt-5\.4/ }))
   click('Save naming model')
   await waitFor(()=>expect(request).toHaveBeenCalledWith('hub/accounts',{project:'p',body:{
     action:'set_naming_model',naming_model:{backend:'codex',model:'gpt-5.4',effort:'low'}
@@ -177,10 +180,16 @@ it('labels backup, switching and queued models independently in the native picke
   screen.getByText('已排队 · gpt-5.4')
 })
 
-it('translates tab titles and Kanban moves without changing the assignment title', async () => {
+it('translates tab titles and unified Kanban moves without changing the assignment title', async () => {
   Object.assign(snapshot.work_board.items, {a:{id:'a',title:'Authored Ω',status:'pending',order:0}})
-  mount(<WorkspaceKanbanDrawer open dragPreview={false} statusBarVisible={false}
+  // Separate WorkspaceKanbanDrawer is suppressed in Orch Web mode (unified into Assignment Board Kanban view)
+  const drawer = mount(<WorkspaceKanbanDrawer open dragPreview={false} statusBarVisible={false}
     preserveOpenForMenu={false} onOpenChange={vi.fn()} onMenuOpenChange={vi.fn()} />)
+  expect(drawer.container.firstChild).toBeNull()
+  drawer.unmount()
+
+  mount(<OrchAssignmentBoardTab />)
+  fireEvent.click(screen.getByRole('radio', { name: 'Kanban' }))
   await screen.findByRole('button',{name:'a → Done'}, {timeout: 4000})
   await language('zh')
   expect(parseOrchCenterViewEntityId('orch-view::board')?.title).toBe('任务板')
@@ -242,7 +251,9 @@ it('shows Loading instead of No available models on cold NamingPicker open and r
   await act(async () => {
     resolveDiscovered?.({ models })
   })
-  expect(await within(dlg).findByRole('option', { name: /claude-haiku-5-5/ })).toBeTruthy()
+  const pickerWrap = within(dlg).getByTestId('orch-naming-model-picker')
+  fireEvent.click(within(pickerWrap).getByRole('button'))
+  expect(await screen.findByRole('option', { name: /claude-haiku-5-5/ })).toBeTruthy()
   expect(within(dlg).getByRole('button', { name: 'Save naming model' }).hasAttribute('disabled')).toBe(false)
 
   // 2. With initialModels passed (as from OrchProviderAccountsSection), options render on frame 0 even while include_discovered=1 is pending
@@ -254,6 +265,8 @@ it('shows Loading instead of No available models on cold NamingPicker open and r
   fireEvent.click(seededBtn)
   const seededDlg = await screen.findByRole('dialog')
   expect(seededDlg.textContent).not.toContain('No available models')
-  expect(within(seededDlg).getByRole('option', { name: /claude-haiku-5-5/ })).toBeTruthy()
+  const seededPickerWrap = within(seededDlg).getByTestId('orch-naming-model-picker')
+  fireEvent.click(within(seededPickerWrap).getByRole('button'))
+  expect(await screen.findByRole('option', { name: /claude-haiku-5-5/ })).toBeTruthy()
   expect(within(seededDlg).getByRole('button', { name: 'Save naming model' }).hasAttribute('disabled')).toBe(false)
 })

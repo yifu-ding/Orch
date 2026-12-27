@@ -88,7 +88,7 @@ class _Text:
             return "you" if self.role is None else "me"
         if a is None:
             return agent_id
-        if a.role in (Role.WORKER, Role.CRITIC, Role.FIXER):
+        if a.role in (Role.WORKER, Role.CRITIC, Role.FIXER, Role.ADVISOR):
             return self.snap.public_name(agent_id)
         if a.display and a.display != agent_id:
             return a.display
@@ -664,6 +664,8 @@ def system_prompt(snap: Snapshot, agent: str, backend: Optional[str] = None) -> 
     a = snap.agents[agent]
     if a.role == Role.FIXER:
         return _prompt("fixer.md", {}) + f"\nThe active run is at {snap.run.run_dir}.\n"
+    if a.role == Role.ADVISOR:
+        return _prompt("advisor.md", {}) + f"\nThe active run is at {snap.run.run_dir}.\n"
     if snap.file_backed and a.role in (Role.MANAGER, Role.WORKER, Role.CRITIC, Role.MONITOR):
         harness = backend or a.choice.backend
         parts = [_prompt(f"v2/{a.role}.md", {})]

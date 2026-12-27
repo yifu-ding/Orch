@@ -18,6 +18,7 @@ import { ArtifactMark } from '../artifacts/ArtifactMark'
 import { isArtifactPath } from '@/web/orch-bridge/orch-artifacts-api'
 import { EditorRevealFlash } from './editor-reveal/EditorRevealFlash'
 import { PaneCard } from './panel/PaneCard'
+import { RecoverableRenderErrorBoundary } from '../error-boundaries/RecoverableRenderErrorBoundary'
 import { useUnparkedEditorSlotPresence } from '../terminal/workbench/unparked-editor-slot-presence'
 import { projectForWorktreePathOrId } from '@/web/orch-bridge/orch-hub-store'
 import {
@@ -25,8 +26,30 @@ import {
   openOrchCenterViewTab,
   openOrchWorkspaceFileTab,
   ORCH_VIEW_ENTITY_PREFIX,
-  parseOrchCenterViewEntityId
+  parseOrchCenterViewEntityId,
+  type ParsedOrchCenterView
 } from '@/web/orch-ui/orch-tab-actions'
+import { parseOwnedEditorFileId } from '../../../../shared/workspace-session/workspace-session-pane-ownership'
+
+export function resolveOrchCenterView(
+  activeFileId: string,
+  openFilePath?: string | null
+): ParsedOrchCenterView | null {
+  if (activeFileId.startsWith(ORCH_VIEW_ENTITY_PREFIX)) {
+    const parsed = parseOrchCenterViewEntityId(activeFileId)
+    if (parsed) return parsed
+  }
+  if (openFilePath && openFilePath.startsWith(ORCH_VIEW_ENTITY_PREFIX)) {
+    const parsed = parseOrchCenterViewEntityId(openFilePath)
+    if (parsed) return parsed
+  }
+  const owned = parseOwnedEditorFileId(activeFileId)
+  if (owned?.filePath?.startsWith(ORCH_VIEW_ENTITY_PREFIX)) {
+    const parsed = parseOrchCenterViewEntityId(owned.filePath)
+    if (parsed) return parsed
+  }
+  return null
+}
 
 const EditorPanel = lazy(() => import('../editor/EditorPanel'))
 const OrchAssignmentBoardTab = lazy(() =>
@@ -161,12 +184,23 @@ export function TabGroupEditorSlot({
     (state) => firstOpenFileById(state.openFiles, activeFileId)?.isDirty === true,
     false
   )
-  const relativePath = useAppStoreFieldsWhen(
-    isVisible && !activeFileId.startsWith(ORCH_VIEW_ENTITY_PREFIX),
+  const openFilePath = useAppStoreFieldsWhen(
+    isVisible,
+    ['openFiles'],
+    (state) => firstOpenFileById(state.openFiles, activeFileId)?.filePath,
+    undefined
+  )
+  const openRelativePath = useAppStoreFieldsWhen(
+    isVisible,
     ['openFiles'],
     (state) => firstOpenFileById(state.openFiles, activeFileId)?.relativePath,
     undefined
   )
+  const resolvedOpenFilePath =
+    openFilePath ??
+    firstOpenFileById(useAppStore.getState().openFiles, activeFileId)?.filePath
+  const orchCenterView = resolveOrchCenterView(activeFileId, resolvedOpenFilePath)
+  const relativePath = orchCenterView ? undefined : openRelativePath
   const trackMonaco = shouldTrackParking && !isDirty && !hasDiffCommentDraft
   const subscribeWarmScope = useCallback(
     (notify: () => void) => {
@@ -233,10 +267,6 @@ export function TabGroupEditorSlot({
     }
   }, [activeFileId, activeViewStateId, hasDiffCommentDraft, isDirty, isWarmMru, shouldTrackParking])
 
-  const orchCenterView = activeFileId.startsWith(ORCH_VIEW_ENTITY_PREFIX)
-    ? parseOrchCenterViewEntityId(activeFileId)
-    : null
-
   useEffect(() => {
     if (isVisible || !parked || !hasMountedEditorRef.current) {
       return
@@ -262,53 +292,60 @@ export function TabGroupEditorSlot({
         className={isVisible ? 'absolute inset-0 flex min-h-0 min-w-0' : 'hidden'}
       >
         <PaneCard surfaceClassName="bg-background">
-          <Suspense
-            fallback={
-              <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
-                {t('auto.components.tab.group.TabGroupPanel.814fb04c43', 'Loading view...')}
-              </div>
-            }
+          <RecoverableRenderErrorBoundary
+            boundaryId={`tab-slot.${activeViewStateId}`}
+            surface="editor"
+            resetKey={`${activeViewStateId}:${activeFileId}`}
           >
-            {orchCenterView.kind === 'board' ? (
-              <OrchAssignmentBoardTab
-                projectId={project?.id}
-                onOpenRubric={(assignmentId) => {
-                  openOrchCenterViewTab('rubrics', { project, targetId: assignmentId })
-                }}
-                onOpenMirror={(opts) => {
-                  openOrchCenterViewTab('mirror', {
-                    project,
-                    targetId: opts?.workerId,
-                    assignmentId: opts?.assignmentId
-                  })
-                }}
-                onOpenFile={(relPath) => openOrchWorkspaceFileTab(relPath, { project })}
-                onOpenAgentChat={(agentId) => openOrchAgentChatById(agentId, project)}
-              />
-            ) : orchCenterView.kind === 'rubrics' ? (
-              <OrchRubricTab
-                projectId={project?.id}
-                initialAssignmentId={orchCenterView.targetId}
-                onOpenAssignmentBoard={() => {
-                  openOrchCenterViewTab('board', { project })
-                }}
-              />
-            ) : orchCenterView.kind === 'mirror' ? (
-              <OrchMirrorTab
-                projectId={project?.id}
-                initialWorkerId={orchCenterView.targetId}
-                initialAssignmentId={orchCenterView.assignmentId}
-                onOpenFile={(relPath) => openOrchWorkspaceFileTab(relPath, { project })}
-                onOpenAgentChat={(agentId) => openOrchAgentChatById(agentId, project)}
-              />
-            ) : (
-              <OrchMessageLogTab
-                projectId={project?.id}
-                initialAgentFilter={orchCenterView.targetId}
-                onOpenAgentChat={(agentId) => openOrchAgentChatById(agentId, project)}
-              />
-            )}
-          </Suspense>
+            <Suspense
+              fallback={
+                <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
+                  {t('auto.components.tab.group.TabGroupPanel.814fb04c43', 'Loading view...')}
+                </div>
+              }
+            >
+              {orchCenterView.kind === 'board' ? (
+                <OrchAssignmentBoardTab
+                  projectId={project?.id}
+                  onOpenRubric={(assignmentId) => {
+                    openOrchCenterViewTab('rubrics', { project, targetId: assignmentId })
+                  }}
+                  onOpenMirror={(opts) => {
+                    openOrchCenterViewTab('mirror', {
+                      project,
+                      targetId: opts?.workerId,
+                      assignmentId: opts?.assignmentId
+                    })
+                  }}
+                  onOpenFile={(relPath) => openOrchWorkspaceFileTab(relPath, { project })}
+                  onOpenAgentChat={(agentId) => openOrchAgentChatById(agentId, project)}
+                />
+              ) : orchCenterView.kind === 'rubrics' ? (
+                <OrchRubricTab
+                  projectId={project?.id}
+                  initialAssignmentId={orchCenterView.targetId}
+                  onOpenAssignmentBoard={() => {
+                    openOrchCenterViewTab('board', { project })
+                  }}
+                />
+              ) : orchCenterView.kind === 'mirror' ? (
+                <OrchMirrorTab
+                  projectId={project?.id}
+                  initialWorkerId={orchCenterView.targetId}
+                  initialAssignmentId={orchCenterView.assignmentId}
+                  onOpenFile={(relPath) => openOrchWorkspaceFileTab(relPath, { project })}
+                  onOpenAgentChat={(agentId) => openOrchAgentChatById(agentId, project)}
+                  onOpenAssignmentBoard={() => openOrchCenterViewTab('board', { project })}
+                />
+              ) : (
+                <OrchMessageLogTab
+                  projectId={project?.id}
+                  initialAgentFilter={orchCenterView.targetId}
+                  onOpenAgentChat={(agentId) => openOrchAgentChatById(agentId, project)}
+                />
+              )}
+            </Suspense>
+          </RecoverableRenderErrorBoundary>
         </PaneCard>
       </div>
     )
@@ -328,21 +365,27 @@ export function TabGroupEditorSlot({
           <ArtifactMark key={JSON.stringify([artifactProject.id, relativePath])}
             project={artifactProject.id} path={relativePath} />
         )}
-        <Suspense
-          fallback={
-            <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
-              {t('auto.components.tab.group.TabGroupPanel.814fb04c43', 'Loading editor...')}
-            </div>
-          }
+        <RecoverableRenderErrorBoundary
+          boundaryId={`tab-slot.${activeViewStateId}`}
+          surface="editor"
+          resetKey={`${activeViewStateId}:${activeFileId}`}
         >
-          <EditorPanel
-            activeFileId={activeFileId}
-            activeViewStateId={activeViewStateId}
-            isVisible={isVisible}
-            isCmdSaveOwner={isFocused}
-            markdownAnnotationsEnabled={markdownAnnotationsEnabled}
-          />
-        </Suspense>
+          <Suspense
+            fallback={
+              <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
+                {t('auto.components.tab.group.TabGroupPanel.814fb04c43', 'Loading editor...')}
+              </div>
+            }
+          >
+            <EditorPanel
+              activeFileId={activeFileId}
+              activeViewStateId={activeViewStateId}
+              isVisible={isVisible}
+              isCmdSaveOwner={isFocused}
+              markdownAnnotationsEnabled={markdownAnnotationsEnabled}
+            />
+          </Suspense>
+        </RecoverableRenderErrorBoundary>
         <EditorRevealFlash viewStateId={activeViewStateId} />
       </PaneCard>
     </div>

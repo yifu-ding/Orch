@@ -39,7 +39,7 @@ RETRY_WAITS = [60.0, 120.0, 240.0]
 # B8: the project's model list: `.orch/settings.yaml` (a project folder) or `models:` at the top of a config file
 SETTINGS_FILES = ("settings.yaml", "settings.yml", "settings.json")
 SETTINGS_KEYS = ("models", "retry_waits", "fallback_cooldown", "runtime", "agy_dangerously_skip_permissions",
-                 "summarizer", "skill_roots", "delegated_review", "idle_compact_after",
+                 "summarizer", "naming_model", "skill_roots", "delegated_review", "idle_compact_after",
                  "auto_compact_threshold_pct", "batch_window_s", "milestone_mode")
 MODEL_KEYS = ("backend", "backend_options", "env", "retries", "label", "description", "aliases", "tier",
               "tags", "legacy", "default_backup", "context_window", "efforts")  # a model is shown by its id
@@ -151,7 +151,8 @@ class AgentConfig:
 
     @property
     def called(self) -> str:
-        return self.display_name or f"the {self.name}"  # by role, e.g. "the critic", unless a name is given
+        from .runtime.contracts import clean_display_name
+        return clean_display_name(self.display_name or self.name, agent_id=self.name)
 
     def current_system_prompt(self) -> str:
         """The system prompt as it is on disk right now, followed by the agent's memory notes."""
@@ -646,7 +647,7 @@ def _build_agent(raw: Dict[str, Any], defaults: Dict[str, Any], base: Path, mon_
 
 ROLE_ALIASES = {"critic": "verifier", "reviewer": "verifier", "writer": "worker"}
 DEFAULT_PROMPT = {"manager": "manager.md", "verifier": "critic.md", "worker": "worker.md", "auditor": "auditor.md",
-                  "monitor": "monitor.md", "fixer": "fixer.md"}
+                  "monitor": "monitor.md", "fixer": "fixer.md", "advisor": "advisor.md"}
 # workflow settings an agent.yaml may carry (usually: the manager's goal and approvals, the critic's checklist
 # and rounds, the worker's snapshot). Two agents setting the same one differently is an error.
 MONITOR_KEYS = ("goal", "goal_file", "max_rounds", "output_dir", "workspace", "runtime")
@@ -762,7 +763,7 @@ def _project_raw(orch_dir: Path) -> Dict[str, Any]:
     owner: Dict[str, str] = {}
     ctrl: Dict[str, Any] = {}
     agents = []
-    order = {"manager": 0, "verifier": 1, "worker": 2, "monitor": 3}
+    order = {"advisor": -1, "manager": 0, "verifier": 1, "worker": 2, "monitor": 3}
     folders = [x for x in sorted((orch_dir / "agents").iterdir()) if (x / "agent.yaml").is_file()]
     for d in folders:
         raw = _agent_folder(d)
@@ -1048,17 +1049,19 @@ def validate(cfg: Config, check_paths: bool = False) -> List[str]:
                     if ref not in workers:
                         raise ConfigError(f"{where}: verifier {v.name!r} references unknown worker {ref!r}")
         if c.mode == "managed":
-            mgr, ver, wrk = m.by_role("manager"), m.by_role("verifier"), m.by_role("worker")
-            # one critic per worker is fine (docs/pairs.md); the runtime adds critic-<worker> when a run starts
-            if len(mgr) != 1 or not ver or not wrk:
-                raise ConfigError(f"{where}: managed mode needs exactly one agent with role: manager, at least one "
-                                  f"with role: verifier (the critic) and at least one with role: worker")
+            mgr = m.by_role("manager")
+            if len(mgr) > 1:
+                raise ConfigError(f"{where}: managed mode allows at most one agent with role: manager")
+            runnable = [a for a in m.agents if a.role in ("manager", "worker", "fixer", "advisor")]
+            if not runnable:
+                raise ConfigError(f"{where}: managed mode needs at least one runnable agent "
+                                  f"(manager, worker, fixer, or advisor)")
             if c.milestone_rounds < 1:
                 raise ConfigError(f"{where}: controller.milestone_rounds must be >= 1")
             if m.max_rounds <= c.milestone_rounds:
                 warnings.append(f"{where}: max_rounds ({m.max_rounds}) counts rounds over all milestones; at or below "
                                 f"milestone_rounds ({c.milestone_rounds}) the run can stop in the middle of a milestone")
-            others = [a.name for a in m.agents if a.role not in ("worker", "verifier", "manager", "auditor", "monitor", "fixer")]
+            others = [a.name for a in m.agents if a.role not in ("worker", "verifier", "manager", "auditor", "monitor", "fixer", "advisor")]
             if others:
                 warnings.append(f"{where}: managed mode ignores agents with custom roles: {', '.join(others)}")
             if len(m.by_role("auditor")) > 1:

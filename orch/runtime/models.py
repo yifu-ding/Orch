@@ -25,14 +25,14 @@ from .contracts import (Action, Adapter, Agent, AgentSpec, ChooseModel, Choice, 
                         Lifecycle, ModelInfo, ModelReported, ProcessExited, QueueModel, Refusal, SaveChoice, SmokeResult, Snapshot,
                         StartSwitch, Switch, SwitchReason, SwitchStep, TextKey, TextRef, TurnEnded, TurnStatus)
 
-# fixed levels of the CLIs that list none per model (docs/probes); Codex and OpenCode list them, Qwen has none (MOD-2)
+# fixed levels of the CLIs that list none per model (docs/probes); Codex and OpenCode list them (MOD-2)
 FIXED_EFFORTS: Dict[str, List[str]] = {
     "claude": ["low", "medium", "high", "xhigh", "max"],
     "agy": ["low", "medium", "high", "xhigh", "max"],
     "qoder": ["auto", "none", "low", "medium", "high", "xhigh", "max", "ultracode"],
-    "qwen": [],
+    "qwen": ["low", "medium", "high", "xhigh"],
 }
-_AGY_LEVEL = re.compile(r"-(low|medium|high|xhigh|max)$")
+_AGY_LEVEL = re.compile(r"-(low|medium|high|xhigh|max)$", re.IGNORECASE)
 _KEY_VARS = re.compile(r"_(BASE_URL|AUTH_TOKEN|API_KEY|TOKEN|MODEL)$")
 
 SMOKE_TEXT = "Reply with the single word OK."
@@ -65,10 +65,10 @@ def choices(settings: Dict[str, Any], agent_yaml: Dict[str, Any]) -> List[Choice
     """The agent's main choice and its backups in order, complete (env and options). Raises config.ConfigError."""
     models = config.parse_models((settings or {}).get("models"))
     y = agent_yaml or {}
-    main = _listed(models, str(y["model"]), y, True) if y.get("model") else _inline(y)
+    main = _listed(models, str(y["model"]), y, True, settings=settings) if y.get("model") else _inline(y)
     out = [main]
     for bid in config.backup_ids(y):
-        out.append(_listed(models, bid, y, False, main.backend))
+        out.append(_listed(models, bid, y, False, main.backend, settings=settings))
     if y.get("fallback") and len(out) == 1:
         primary = {"backend": main.backend, "backend_options": _with_model(main), "env": main.env, "retries": 0}
         for f in config._build_fallback(y["fallback"], primary, "fallback"):
@@ -99,9 +99,22 @@ def _resolve_choice(choice: Choice, settings: Dict[str, Any], agent_yaml: Dict[s
             return c
     c: Optional[Choice] = None
     if choice.model_id in models:
-        c = _listed(models, choice.model_id, y, not choice.name, known[0].backend if known else "")
+        c = _listed(models, choice.model_id, y, not choice.name, known[0].backend if known else "", settings=settings)
         if c.session_key != choice.session_key or c.backend != choice.backend:
             c = None  # the list changed: a session is reopened where it is (REC-8)
+    elif choice.model_id:
+        disc = _resolve_discovered_choice(choice.model_id, settings)
+        if disc is not None and disc.backend == choice.backend:
+            merged_opts = config._deep_merge(disc.options, dict(choice.options))
+            c = Choice(
+                disc.backend,
+                choice.provider or disc.provider,
+                choice.model or disc.model,
+                choice.effort or disc.effort,
+                choice.model_id,
+                options=merged_opts,
+                env={**_own_env(y), **disc.env, **choice.env},
+            )
     if c is None:
         own = _inline(y)
         same = own.backend == choice.backend and not y.get("model")
@@ -113,17 +126,76 @@ def _resolve_choice(choice: Choice, settings: Dict[str, Any], agent_yaml: Dict[s
     return c
 
 
-def _listed(models: Dict[str, Dict[str, Any]], mid: str, y: Dict[str, Any], main: bool, main_backend: str = "") -> Choice:
-    e = config._model(models, mid, "model")
-    own = dict(y.get("backend_options") or {})
-    own.pop("model", None)
-    if not main:
-        own = own if e["backend"] == main_backend else {}
-        if e["backend_options"].get("effort") or "#" in str(e["backend_options"].get("model") or ""):
-            own.pop("effort", None)
-    c = _choice(e["backend"], config._deep_merge(e["backend_options"], own), {**_own_env(y), **e["env"]}, mid)
-    c.name = "" if main else mid
-    return c
+def _resolve_discovered_choice(
+    mid: str,
+    settings: Optional[Dict[str, Any]] = None,
+    *,
+    home_dir: Optional[Path] = None,
+) -> Optional[Choice]:
+    """Resolve a synthesized `cli_discovered` model ID dynamically against the unified CLI catalog."""
+    if not mid:
+        return None
+    low = mid.strip().lower()
+    is_discovered_shape = low.startswith("discovered:") or (
+        "." in low and low.split(".", 1)[0] in ("claude", "codex", "opencode", "agy", "qwen", "qoder")
+    )
+    if not is_discovered_shape:
+        return None
+    from . import model_picker
+
+    disc = model_picker.resolve_discovered_model_map(settings, home_dir=home_dir, probe_cli=False)
+    found = disc.get(mid)
+    if found is None and low.startswith("discovered:"):
+        disc = model_picker.resolve_discovered_model_map(settings, home_dir=home_dir, probe_cli=True)
+        found = disc.get(mid)
+    if found is not None:
+        return copy.deepcopy(found)
+    return None
+
+
+def _listed(
+    models: Dict[str, Dict[str, Any]],
+    mid: str,
+    y: Dict[str, Any],
+    main: bool,
+    main_backend: str = "",
+    *,
+    settings: Optional[Dict[str, Any]] = None,
+    home_dir: Optional[Path] = None,
+) -> Choice:
+    if mid in models:
+        e = config._model(models, mid, "model")
+        own = dict(y.get("backend_options") or {})
+        own.pop("model", None)
+        if not main:
+            own = own if e["backend"] == main_backend else {}
+            if e["backend_options"].get("effort") or "#" in str(e["backend_options"].get("model") or ""):
+                own.pop("effort", None)
+        c = _choice(e["backend"], config._deep_merge(e["backend_options"], own), {**_own_env(y), **e["env"]}, mid)
+        c.name = "" if main else mid
+        return c
+    disc = _resolve_discovered_choice(mid, settings, home_dir=home_dir)
+    if disc is not None:
+        own = dict(y.get("backend_options") or {})
+        own.pop("model", None)
+        if not main and disc.backend != main_backend:
+            own = {}
+        eff = str(own.pop("effort", "") or "") if main else ""
+        merged_opts = config._deep_merge(disc.options, own)
+        c = Choice(
+            backend=disc.backend,
+            provider=disc.provider,
+            model=disc.model,
+            effort=eff or disc.effort,
+            model_id=mid,
+            options=merged_opts,
+            env={**_own_env(y), **disc.env},
+            name="" if main else mid,
+        )
+        return c
+    # Fall through to standard config._model error when truly unknown.
+    config._model(models, mid, "model")
+    raise config.ConfigError(f"Unknown model id: {mid}")
 
 
 def _inline(y: Dict[str, Any]) -> Choice:
@@ -161,18 +233,38 @@ def _with_model(c: Choice) -> Dict[str, Any]:
 
 def catalog(settings: Dict[str, Any], listed: Dict[str, List[ModelInfo]]) -> List[ModelInfo]:
     """The models of the settings file with their effort levels; `listed` is what the CLIs say (by backend). No keys."""
+    from . import accounts as rt_accounts
+
     out = []
     for mid, e in config.parse_models((settings or {}).get("models")).items():
         c = _choice(e["backend"], e["backend_options"], {}, mid)
         info = next((m for m in listed.get(c.backend, []) if m.model == c.model
                      and (not c.provider or not m.provider or m.provider == c.provider)), None)
-        if c.backend in FIXED_EFFORTS:
+        if info is None and c.backend == "agy":
+            stem = _AGY_LEVEL.sub("", c.model).lower()
+            info = next((m for m in listed.get("agy", []) if _AGY_LEVEL.sub("", m.model).lower() == stem), None)
+        level_match = _AGY_LEVEL.search(c.model) if c.backend == "agy" else None
+        if c.backend == "agy":
+            if info and info.efforts:
+                efforts = list(info.efforts)
+            elif level_match:
+                m_low = c.model.lower()
+                efforts = ["low", "medium", "high"] if (m_low.startswith("claude-") or "carbon" in m_low) else ["low", "medium", "high", "xhigh"]
+            else:
+                efforts = list(FIXED_EFFORTS["agy"])
+        elif c.backend == "qwen":
+            if info and info.efforts:
+                efforts = list(info.efforts)
+            else:
+                efforts, _ = rt_accounts.qwen_efforts_for_model(c.model)
+        elif c.backend in FIXED_EFFORTS:
             efforts = list(FIXED_EFFORTS[c.backend])
-            if c.backend == "agy" and _AGY_LEVEL.search(c.model):
-                efforts = []  # the level is in the model id: never both
         else:
             efforts = list(info.efforts) if info else []
-        default = c.effort or (info.default_effort if info else "")
+        baked = level_match.group(1).lower() if level_match else ""
+        default = c.effort or baked or (info.default_effort if info else "")
+        if not default and efforts and c.backend in ("agy", "qwen"):
+            default = "high" if "high" in efforts else efforts[0]
         raw_entry = ((settings or {}).get("models") or {}).get(mid) or {}
         label = str(raw_entry.get("label") or "").strip() if isinstance(raw_entry, dict) else ""
         out.append(ModelInfo(mid, c.backend, c.provider, c.model, label or mid, efforts, default if efforts else ""))
@@ -248,16 +340,29 @@ def plan_coupled_backups(
 # ------------------------------------------------------------------------------------------------ the module
 
 
-def catalog_choices(settings: Optional[Dict[str, Any]]) -> Dict[str, Choice]:
-    """The models of the catalog by id, as Choices."""
+def catalog_choices(
+    settings: Optional[Dict[str, Any]],
+    *,
+    include_discovered: bool = False,
+    home_dir: Optional[Path] = None,
+) -> Dict[str, Choice]:
+    """The models of the catalog by id, as Choices (optionally including discovered CLI models)."""
     models = config.parse_models((settings or {}).get("models"))
-    return {mid: _choice(e["backend"], e["backend_options"], e["env"], mid) for mid, e in models.items()}
+    out = {mid: _choice(e["backend"], e["backend_options"], e["env"], mid) for mid, e in models.items()}
+    if include_discovered:
+        from . import model_picker
+
+        for mid, ch in model_picker.resolve_discovered_model_map(settings, home_dir=home_dir).items():
+            out.setdefault(mid, ch)
+    return out
 
 
 class _Module:
     name = "models"
 
-    def __init__(self, settings: Dict[str, Any]):
+    def __init__(self, settings: Dict[str, Any], *, home_dir: Optional[Path] = None):
+        self._settings = settings
+        self._home_dir = home_dir
         self.models = catalog_choices(settings)
 
     def decide(self, snap: Snapshot, event: Event, prior: Sequence[Action] = ()) -> List[Action]:
@@ -307,11 +412,15 @@ class _Module:
             return a.choices[0] if a.choices else None
         base = self.models.get(cmd.model_id)
         if base is None:
+            base = _resolve_discovered_choice(cmd.model_id, self._settings, home_dir=self._home_dir)
+            if base is not None:
+                self.models[cmd.model_id] = base
+        if base is None:
             return None
         c = copy.deepcopy(base)
         if cmd.effort:
             info = next((m for m in snap.catalog if m.id == cmd.model_id), None)
-            if info is not None and cmd.effort not in info.efforts:
+            if info is not None and info.efforts and cmd.effort not in info.efforts:
                 return None
             c.effort = cmd.effort
         return c
@@ -388,7 +497,10 @@ def same_model(choice: Choice, reported: str) -> bool:
     if re.fullmatch(re.escape(want) + r"-(\d{8}|\d{4}-\d{2}-\d{2}|latest)", got):
         return True
     if choice.backend == "agy":
-        return bool(choice.effort) and got == f"{want}-{choice.effort.lower()}"
+        stem = _AGY_LEVEL.sub("", want)
+        if choice.effort:
+            return got == f"{stem}-{choice.effort.lower()}" or got == want
+        return got == want
     if choice.backend == "qoder":
         # Qoder's selector displays model names while its stream reports internal IDs.
         return {"gfmodel": "glm-5.3-flash", "qmodel_latest": "qwen4-max"}.get(got) == want

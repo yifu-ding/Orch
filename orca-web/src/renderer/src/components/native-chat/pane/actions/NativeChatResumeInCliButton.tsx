@@ -22,9 +22,8 @@ import {
   type NativeChatTabSession
 } from '../../../tab-bar/session-actions/tab-session-history-switch'
 import {
-  openOrchTerminalTab,
-  parseOrchChatSessionTarget,
-  resolveOrchTerminalTargetForSession
+  openOrchAgentTerminalCopyTab,
+  parseOrchChatSessionTarget
 } from '@/web/orch-ui/orch-tab-actions'
 
 function createExecutionHostSelector(
@@ -107,8 +106,7 @@ export function NativeChatResumeInCliButton({
           onClick={(event) => {
             event.stopPropagation()
             if (isOrchWebSession) {
-              const target = resolveOrchTerminalTargetForSession(nativeChat.sessionId, worktreeId)
-              openOrchTerminalTab(target.project, target.cwd ? { cwd: target.cwd } : undefined)
+              void openOrchAgentTerminalCopyTab(nativeChat.sessionId, worktreeId)
               return
             }
             const subject = resolveTabSessionHistorySubject(useAppStore.getState(), {

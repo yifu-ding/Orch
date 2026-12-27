@@ -1,11 +1,13 @@
 import type React from 'react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { useAppStore } from '../../../store/index'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
 import { appStoreActions } from '@/store/actions'
 import { SearchableSetting } from '../section-layout/SearchableSetting'
 import { SettingsGroup } from '../section-layout/SettingsGroup'
+import { SettingsSwitchRow } from '../form-controls/SettingsFormControls'
+import { getUiLanguageTag } from '@/i18n/i18n'
 import { useTranslate } from '@/i18n/use-translate'
 import { readIpcErrorDetail } from '@/runtime/errors/ipc-error'
 import { GeneralRemoteServerUpdates } from './GeneralRemoteServerUpdates'
@@ -27,8 +29,14 @@ import { getGeneralUpdatesTitleSearchEntries } from '../general/general-search'
 import { getCheckForUpdatesSearchEntry } from './updates-search'
 import { Button } from '@/components/ui/button'
 import { Loader2, RefreshCw, RotateCw } from 'lucide-react'
-import { getLastOrchUpdateCheck } from '@/web/preload-api/app/web-updater-api'
-import { useOrchHubStore } from '@/web/orch-bridge/orch-hub-store'
+import {
+  getLastOrchUpdateCheck,
+  setOrchAutoUpdatePreference
+} from '@/web/preload-api/app/web-updater-api'
+import {
+  refreshOrchProjectState,
+  useOrchHubStore
+} from '@/web/orch-bridge/orch-hub-store'
 
 function isOrchWebMode(): boolean {
   return (
@@ -44,44 +52,125 @@ function OrchMainBranchUpdatesSection({
   showAllRows: boolean
 }): React.JSX.Element {
   const t = useTranslate()
+  const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
   const updateStatus = useAppStoreKey('updateStatus')
   const { activeProjectId, stateSnapshotsByProject } = useOrchHubStore()
-  const stateUpdate = (
-    activeProjectId
-      ? (stateSnapshotsByProject[activeProjectId] as
-          | {
-              update?: {
-                version?: string
-                commit?: string
-                status?: { state?: string; message?: string; at?: string }
-              }
+  const activeSnapshot = activeProjectId
+    ? (stateSnapshotsByProject[activeProjectId] as
+        | {
+            settings?: { auto_update?: boolean }
+            update?: {
+              version?: string
+              commit?: string
+              status?: { state?: string; message?: string; at?: string }
             }
-          | undefined)
-      : undefined
-  )?.update
+          }
+        | undefined)
+    : undefined
+  const stateUpdate = activeSnapshot?.update
   const [checking, setChecking] = useState(false)
   const [applying, setApplying] = useState(false)
+  const [savingAutoUpdate, setSavingAutoUpdate] = useState(false)
+  const [autoUpdateFeedback, setAutoUpdateFeedback] = useState<string | null>(null)
+  const [localAutoUpdate, setLocalAutoUpdate] = useState<boolean | null>(null)
   const [localError, setLocalError] = useState<string | null>(null)
   const [checkInfo, setCheckInfo] = useState(() => getLastOrchUpdateCheck())
+  const didAutoCheckRef = useRef(false)
+
+  useEffect(() => {
+    if (didAutoCheckRef.current || checkInfo !== null) {
+      return
+    }
+    const updaterCheck = window.api?.updater?.check
+    if (typeof updaterCheck !== 'function') {
+      return
+    }
+    didAutoCheckRef.current = true
+    let cancelled = false
+    setChecking(true)
+    void updaterCheck()
+      .then(() => {
+        if (!cancelled) {
+          setCheckInfo(getLastOrchUpdateCheck())
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setCheckInfo(getLastOrchUpdateCheck())
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setChecking(false)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [checkInfo])
 
   const version = checkInfo?.version || stateUpdate?.version || 'v2'
   const commit = checkInfo?.current || stateUpdate?.commit || ''
   const branch = checkInfo?.branch || 'main'
+  const autoUpdateEnabled =
+    localAutoUpdate ?? activeSnapshot?.settings?.auto_update ?? checkInfo?.auto_update ?? false
   const canApply =
     Boolean(checkInfo?.update) ||
     updateStatus.state === 'available' ||
     (updateStatus.state === 'downloaded' && !updateStatus.installing)
+
+  const handleToggleAutoUpdate = async (): Promise<void> => {
+    if (savingAutoUpdate) return
+    const next = !autoUpdateEnabled
+    setSavingAutoUpdate(true)
+    setLocalAutoUpdate(next)
+    setLocalError(null)
+    setAutoUpdateFeedback(null)
+    try {
+      const updated = await setOrchAutoUpdatePreference(next, activeProjectId || undefined)
+      if (updated) {
+        setCheckInfo(updated)
+      }
+      if (activeProjectId) {
+        void refreshOrchProjectState(activeProjectId).catch(() => {})
+      }
+      setAutoUpdateFeedback(
+        next
+          ? branch !== 'main'
+            ? t(
+                'orch.updater.autoUpdateEnabledDev',
+                isZh
+                  ? `已开启自动更新（当前分支 ${branch} 为开发分支，将保持安全暂停，仅在干净的 main 分支自动拉取）。`
+                  : `Auto-update enabled (safely paused on development branch ${branch}; applies only on a clean main checkout).`
+              )
+            : t(
+                'orch.updater.autoUpdateEnabled',
+                isZh
+                  ? '已开启自动更新：将在空闲或暂停的安全时机检查 origin/main 并自动重启恢复。'
+                  : 'Auto-update enabled: Orch will check origin/main at safe idle/paused points and restart with --resume.'
+              )
+          : t(
+              'orch.updater.autoUpdateDisabled',
+              isZh ? '已关闭自动更新。' : 'Auto-update disabled.'
+            )
+      )
+    } catch (error) {
+      setLocalAutoUpdate(!next)
+      setLocalError(
+        readIpcErrorDetail(error) ??
+          t('orch.updater.autoUpdateError', isZh ? '保存自动更新设置失败。' : 'Could not update auto-update preference.')
+      )
+    } finally {
+      setSavingAutoUpdate(false)
+    }
+  }
 
   const handleCheck = async (): Promise<void> => {
     setChecking(true)
     setLocalError(null)
     try {
       await window.api.updater.check()
-      const latest = getLastOrchUpdateCheck()
-      setCheckInfo(latest)
-      if (latest && latest.ok === false) {
-        setLocalError(latest.error || t('orch.updater.originError', 'Could not check origin/main.'))
-      }
+      setCheckInfo(getLastOrchUpdateCheck())
     } catch (error) {
       setLocalError(readIpcErrorDetail(error) ?? t('orch.updater.checkError', 'Could not check for updates.'))
     } finally {
@@ -126,6 +215,12 @@ function OrchMainBranchUpdatesSection({
     statusLine = localError
   } else if (updateStatus.state === 'error') {
     statusLine = updateStatus.message || t('orch.updater.error', 'Update check failed.')
+  } else if (checkInfo?.branch && checkInfo.branch !== 'main') {
+    statusLine = t(
+      'orch.updater.nonMain',
+      'On branch {{branch}} ({{current}}). Main-branch auto-pull applies only on clean main.',
+      { branch: checkInfo.branch, current: checkInfo.current ?? commit }
+    )
   } else if (checkInfo?.checked === false && checkInfo.reason) {
     statusLine = checkInfo.reason
   } else if (checkInfo?.update) {
@@ -135,21 +230,25 @@ function OrchMainBranchUpdatesSection({
       { behind: checkInfo.behind ?? 1, latest: checkInfo.latest ?? 'origin/main' }
     )
   } else if (checkInfo?.checked) {
-    statusLine =
-      checkInfo.branch && checkInfo.branch !== 'main'
-        ? t(
-            'orch.updater.nonMain',
-            'On branch {{branch}} ({{current}}). Main-branch auto-pull applies only on clean main.',
-            { branch: checkInfo.branch, current: checkInfo.current ?? '' }
-          )
-        : checkInfo.dirty
-          ? t('orch.updater.dirty', 'Checkout has uncommitted changes; pull manually.')
-          : t('orch.updater.upToDate', 'Up to date with origin/main ({{current}}).', {
-              current: checkInfo.current ?? commit
-            })
+    statusLine = checkInfo.dirty
+      ? t('orch.updater.dirty', 'Checkout has uncommitted changes; pull manually.')
+      : t('orch.updater.upToDate', 'Up to date with origin/main ({{current}}).', {
+          current: checkInfo.current ?? commit
+        })
   } else if (stateUpdate?.status?.message) {
     statusLine = `${stateUpdate.status.state ?? 'update'}: ${stateUpdate.status.message}`
   }
+
+  const autoUpdateTitle = t(
+    'orch.updater.autoUpdateTitle',
+    isZh ? '从 origin/main 自动更新 Orch' : 'Auto-update Orch from origin/main'
+  )
+  const autoUpdateDescription = t(
+    'orch.updater.autoUpdateDescription',
+    isZh
+      ? '在干净的 main 分支空闲或暂停时自动检查 origin/main 并快进重启（--resume）；在 v2-dev 等开发分支上自动拉取保持安全暂停。'
+      : 'When enabled on a clean main checkout, checks origin/main at safe idle/paused points and fast-forwards with --resume. Safely paused on development branches such as v2-dev.'
+  )
 
   return (
     <SettingsGroup
@@ -171,7 +270,9 @@ function OrchMainBranchUpdatesSection({
           'main',
           'git',
           'pull',
-          'orch'
+          'orch',
+          'auto-update',
+          'automatic'
         ]}
         forceVisible={showAllRows}
       >
@@ -230,6 +331,33 @@ function OrchMainBranchUpdatesSection({
               </Button>
             ) : null}
           </div>
+        </div>
+      </SearchableSetting>
+
+      <SearchableSetting
+        title={autoUpdateTitle}
+        description={autoUpdateDescription}
+        keywords={['auto-update', 'automatic updates', 'origin/main', 'resume', 'orch', '自动更新']}
+        forceVisible={showAllRows}
+      >
+        <div className="space-y-1.5">
+          <SettingsSwitchRow
+            label={autoUpdateTitle}
+            description={autoUpdateDescription}
+            checked={autoUpdateEnabled}
+            disabled={savingAutoUpdate}
+            onChange={() => void handleToggleAutoUpdate()}
+            ariaLabel={autoUpdateTitle}
+          />
+          {autoUpdateFeedback ? (
+            <p
+              role="status"
+              data-testid="orch-auto-update-feedback"
+              className="text-xs text-muted-foreground"
+            >
+              {autoUpdateFeedback}
+            </p>
+          ) : null}
         </div>
       </SearchableSetting>
     </SettingsGroup>

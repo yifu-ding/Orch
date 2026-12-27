@@ -1,8 +1,16 @@
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
 import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
 import { useState } from 'react'
+import { Check, Folder, GitBranch, Loader2, Plus, Trash2, Users } from 'lucide-react'
+import { getUiLanguageTag, translate } from '@/i18n/i18n'
 import { useTranslate } from '@/i18n/use-translate'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { removeOrchHubProject, useOrchHubStore } from '@/web/orch-bridge/orch-hub-store'
+import {
+  removeOrchHubProject,
+  switchOrchHubProject,
+  useOrchHubStore
+} from '@/web/orch-bridge/orch-hub-store'
 import { requestOpenOrchAddProjectModal } from '@/web/orch-ui/orch-tab-actions'
 import { isMainWindow } from '@/lib/workspace/ownership/window-ownership-identity'
 import { AddSettingsProjectButton } from '../repository/project/AddSettingsProjectButton'
@@ -26,7 +34,6 @@ import {
   getSettingsProjectHostRepo
 } from '../navigation/settings-project-list'
 import { getSettingsGroupSectionId } from '../navigation/settings-project-tree'
-import { translate } from '@/i18n/i18n'
 import type { Translate } from '@/i18n/use-translate'
 import type { SettingsRenderContext } from './settings-render-context'
 
@@ -35,7 +42,7 @@ export function renderProjectSettingsSections(
   t: Translate = translate
 ): React.ReactNode {
   const { model, navigation, terminal, view, interactions, actions } = context
-  if (isOrchWeb()) return <HubSettings context={context} />
+  if (isOrchWeb() || isWebClientLocation()) return <HubSettings context={context} />
   const canAddProject = isMainWindow()
   const fallbackHostId = model.settingsHostScope
     ? getRuntimeTargetHostId(model.settingsHostScope.target)
@@ -187,33 +194,242 @@ export function renderProjectSettingsSections(
   )
 }
 
-function HubSettings({context}: {context: SettingsRenderContext}) {
+function HubSettings({ context }: { context: SettingsRenderContext }): React.JSX.Element {
   const t = useTranslate()
-  const {projects} = useOrchHubStore()
-  const [pending, setPending] = useState('')
+  const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
+  const { projects, activeProjectId } = useOrchHubStore()
+  const [switchingId, setSwitchingId] = useState('')
+  const [removingId, setRemovingId] = useState('')
   const [error, setError] = useState('')
-  const add = <Button size="sm" variant="outline" onClick={requestOpenOrchAddProjectModal}>
-    + {t('orch.projects.add', 'Add')}
-  </Button>
-  return <>
-    <SettingsSection id={PROJECT_SETTINGS_SECTION_ID} title={t('orch.projects.projects', 'Projects')} headerAction={add}>
-      {projects.map(project => <Button key={project.id} variant="outline"
-        onClick={() => void context.actions.scrollToSection('repo-' + project.id)}>{project.name}</Button>)}
-    </SettingsSection>
-    {projects.map(project => <SettingsSection key={project.id} id={'repo-' + project.id}
-      title={project.name} description={project.workspace} headerAction={add}>
-      <h3>{t('orch.projects.goal', 'Project Goal')}</h3>
-      <p className="whitespace-pre-wrap wrap-anywhere">{project.goal || '—'}</p>
-      <Button variant="destructive" disabled={!!pending} onClick={async () => {
-        if (!window.confirm(t('orch.projects.confirm', 'Detach {{name}} from the Hub?', {name: project.name}))) return
-        setPending(project.id)
-        setError('')
-        try {
-          await removeOrchHubProject(project.id)
-          void context.actions.scrollToSection(PROJECT_SETTINGS_SECTION_ID)
-        } catch (e) {setError(String(e))} finally {setPending('')}
-      }}>{t('orch.projects.detach', 'Detach')}</Button>
-      {error && <p role="alert">{error}</p>}
-    </SettingsSection>)}
-  </>
+
+  const handleSwitch = async (projectId: string): Promise<void> => {
+    if (switchingId || removingId || projectId === activeProjectId) return
+    setSwitchingId(projectId)
+    setError('')
+    try {
+      await switchOrchHubProject(projectId)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSwitchingId('')
+    }
+  }
+
+  const handleRemove = async (projectId: string, name: string): Promise<void> => {
+    if (switchingId || removingId) return
+    const confirmMsg = t(
+      'orch.projects.removeConfirmNoDelete',
+      isZh
+        ? `确定将「${name}」从 Hub 移除吗？这只会解除项目关联，不会删除磁盘上的工作区文件。`
+        : `Remove "${name}" from the Hub? This detaches the project from Orch without deleting any workspace files on disk.`,
+      { name }
+    )
+    if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm(confirmMsg)) {
+      return
+    }
+    setRemovingId(projectId)
+    setError('')
+    try {
+      await removeOrchHubProject(projectId)
+      void context.actions.scrollToSection(PROJECT_SETTINGS_SECTION_ID)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setRemovingId('')
+    }
+  }
+
+  const addButton = (
+    <Button
+      type="button"
+      size="xs"
+      variant="outline"
+      data-testid="orch-settings-add-project"
+      onClick={requestOpenOrchAddProjectModal}
+    >
+      <Plus className="size-3.5" aria-hidden />
+      <span>{t('orch.projects.addProject', isZh ? '添加项目' : 'Add Project')}</span>
+    </Button>
+  )
+
+  const activeSectionId = context?.model?.activeSectionId ?? ''
+  const repoSectionEntries = new Map<string, string | null>()
+  for (const project of projects) {
+    repoSectionEntries.set(`repo-${project.id}`, project.id)
+  }
+  for (const settingsProject of context?.model?.settingsProjectList ?? []) {
+    const repoSecId = `repo-${settingsProject.representativeRepoId}`
+    if (!repoSectionEntries.has(repoSecId)) {
+      const matched = projects.find(
+        (p) =>
+          p.id === settingsProject.representativeRepoId ||
+          p.name === settingsProject.project.displayName
+      )
+      repoSectionEntries.set(repoSecId, matched?.id ?? null)
+    }
+  }
+  const isUnmatchedRepoSection =
+    (activeSectionId.startsWith('repo-') || activeSectionId.startsWith('group-')) &&
+    !repoSectionEntries.has(activeSectionId)
+
+  const renderProjectsBody = (focusedProjectId: string | null): React.JSX.Element => (
+    <div className="space-y-3" data-testid="orch-settings-projects-list">
+      {error ? (
+        <div
+          role="alert"
+          className="rounded-md border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+        >
+          {error}
+        </div>
+      ) : null}
+
+      {projects.length === 0 ? (
+        <div className="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-border/80 bg-muted/20 px-6 py-8 text-center">
+          <Folder className="size-5 text-muted-foreground" aria-hidden />
+          <div className="space-y-1">
+            <p className="text-sm font-medium text-foreground">
+              {t('orch.projects.noProjectsTitle', isZh ? '暂无已添加的项目' : 'No projects attached yet')}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {t(
+                'orch.projects.noProjectsDescription',
+                isZh
+                  ? '添加一个本地工作区目录以开始使用 Orch 多智能体协作。'
+                  : 'Attach a local workspace directory to start running Orch agents.'
+              )}
+            </p>
+          </div>
+          {addButton}
+        </div>
+      ) : (
+        <div className="divide-y divide-border/70 rounded-lg border border-border/80 bg-card/60">
+          {projects.map((project) => {
+            const isCurrent = project.id === activeProjectId
+            const isFocused = focusedProjectId !== null && project.id === focusedProjectId
+            const agentCount = Array.isArray(project.roster) ? project.roster.length : 0
+            const busy = switchingId === project.id || removingId === project.id
+            return (
+              <div
+                key={project.id}
+                data-testid={`orch-settings-project-row-${project.id}`}
+                data-focused-project={isFocused ? 'true' : undefined}
+                className={
+                  isFocused
+                    ? 'flex flex-wrap items-center justify-between gap-3 bg-accent/35 px-4 py-3 ring-1 ring-inset ring-primary/35'
+                    : 'flex flex-wrap items-center justify-between gap-3 px-4 py-3'
+                }
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="truncate text-sm font-medium text-foreground">
+                      {project.name || project.id}
+                    </span>
+                    {isCurrent ? (
+                      <Badge variant="default" className="text-[10px]">
+                        {t('orch.projects.current', isZh ? '当前' : 'Current')}
+                      </Badge>
+                    ) : null}
+                    <Badge variant={project.paused ? 'warning' : 'success'} className="text-[10px]">
+                      {project.paused
+                        ? t('orch.status.paused', isZh ? '已暂停' : 'Paused')
+                        : t('orch.status.active', isZh ? '运行中' : 'Active')}
+                    </Badge>
+                    {project.is_git && project.branch ? (
+                      <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                        <GitBranch className="size-2.5" aria-hidden />
+                        {project.branch}
+                      </span>
+                    ) : null}
+                    <span className="inline-flex items-center gap-1 rounded bg-muted/70 px-1.5 py-0.5 text-[10px] text-muted-foreground tabular-nums">
+                      <Users className="size-2.5" aria-hidden />
+                      {isZh
+                        ? `${agentCount} 个智能体`
+                        : `${agentCount} ${agentCount === 1 ? 'agent' : 'agents'}`}
+                    </span>
+                  </div>
+                  <p className="truncate font-mono text-xs text-muted-foreground" title={project.workspace}>
+                    {project.workspace}
+                  </p>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant={isCurrent ? 'secondary' : 'outline'}
+                    data-testid={`orch-settings-project-switch-${project.id}`}
+                    disabled={isCurrent || Boolean(switchingId) || Boolean(removingId)}
+                    onClick={() => void handleSwitch(project.id)}
+                  >
+                    {switchingId === project.id ? (
+                      <Loader2 className="size-3 animate-spin" aria-hidden />
+                    ) : isCurrent ? (
+                      <Check className="size-3" aria-hidden />
+                    ) : null}
+                    <span>
+                      {isCurrent
+                        ? t('orch.projects.selected', isZh ? '已选中' : 'Selected')
+                        : t('orch.projects.switch', isZh ? '切换' : 'Switch')}
+                    </span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    data-testid={`orch-settings-project-remove-${project.id}`}
+                    className="text-muted-foreground hover:text-destructive"
+                    disabled={busy || Boolean(switchingId) || Boolean(removingId)}
+                    onClick={() => void handleRemove(project.id, project.name || project.id)}
+                  >
+                    {removingId === project.id ? (
+                      <Loader2 className="size-3 animate-spin" aria-hidden />
+                    ) : (
+                      <Trash2 className="size-3" aria-hidden />
+                    )}
+                    <span>{t('orch.projects.remove', isZh ? '移除' : 'Remove')}</span>
+                  </Button>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+
+  const sectionTitle = t(
+    'orch.projects.projectsAndWorkspaces',
+    isZh ? '项目与工作区' : 'Projects & Workspaces'
+  )
+  const sectionDescription = t(
+    'orch.projects.hubManageDescription',
+    isZh
+      ? '管理挂载到此 Orch Hub 的工作区项目。移除项目仅解除连接，不会删除磁盘文件。'
+      : 'Manage workspaces attached to this Orch Hub. Removing a project detaches it without deleting files on disk.'
+  )
+
+  return (
+    <>
+      <SettingsSection
+        id={PROJECT_SETTINGS_SECTION_ID}
+        isActive={isUnmatchedRepoSection ? true : undefined}
+        title={sectionTitle}
+        description={sectionDescription}
+        headerAction={addButton}
+      >
+        {renderProjectsBody(null)}
+      </SettingsSection>
+      {Array.from(repoSectionEntries.entries()).map(([repoSectionId, focusedProjectId]) => (
+        <SettingsSection
+          key={repoSectionId}
+          id={repoSectionId}
+          title={sectionTitle}
+          description={sectionDescription}
+          headerAction={addButton}
+        >
+          {renderProjectsBody(focusedProjectId)}
+        </SettingsSection>
+      ))}
+    </>
+  )
 }

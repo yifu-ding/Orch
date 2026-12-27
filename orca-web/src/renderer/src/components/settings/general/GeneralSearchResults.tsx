@@ -1,3 +1,4 @@
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
 import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
 import { useTranslate } from '@/i18n/use-translate'
 import { SettingsGroup } from '../section-layout/SettingsGroup'
@@ -15,11 +16,12 @@ export function GeneralSearchResults({
   onSelect: (page: GeneralSubPage, sectionId?: string) => void
 }): React.JSX.Element {
   const t = useTranslate()
+  const orchWeb = isOrchWeb() || isWebClientLocation()
   const descriptors = [
-    ...(isOrchWeb() ? [] : getGeneralWorkspaceSearchDescriptors()),
+    ...(orchWeb ? [] : getGeneralWorkspaceSearchDescriptors()),
     ...getGeneralEditorSearchDescriptors()
   ]
-  const pages: GeneralSubPage[] = isOrchWeb() ? ['editor'] : ['folder', 'worktrees', 'open-in', 'editor']
+  const pages: GeneralSubPage[] = orchWeb ? ['editor'] : ['folder', 'worktrees', 'open-in', 'editor']
   return (
     <>
       {pages.map((page) => {

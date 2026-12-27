@@ -89,15 +89,15 @@ class TestManaged(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
 
     def test_one_critic_per_worker_is_valid_and_no_critic_is_not(self):
-        # docs/pairs.md: several critics (critic-<worker>) are allowed; a managed team still needs one
+        # docs/pairs.md: several critics (critic-<worker>) are allowed; Pass-3 flexible teams also allow 0 critics
         pair = managed()
         pair["agents"].append({"name": "critic-writer-2", "role": "verifier", "display_name": "Jordan 2",
                                "backend_options": {}})
         load_config(make_cfg(self.tmp, [pair]))  # must not raise
         none = managed()
         none["agents"] = [a for a in none["agents"] if a["role"] != "verifier"]
-        with self.assertRaises(ConfigError):
-            load_config(make_cfg(self.tmp, [none]))
+        cfg = load_config(make_cfg(self.tmp, [none]))
+        self.assertEqual([a.role for a in cfg.monitors[0].agents], ["manager", "worker"])
 
 
     def test_a_system_process_whose_directory_cant_be_read_is_not_a_job(self):
@@ -267,10 +267,15 @@ class TestManaged(unittest.TestCase):
 
 
     def test_managed_validation(self):
+        # Pass-3 flexible teams allow 0 managers, while an empty agent list still raises ConfigError.
         m = managed()
         m["agents"] = m["agents"][1:]
+        cfg = load_config(make_cfg(self.tmp, [m]))
+        self.assertFalse(any(a.role == "manager" for a in cfg.monitors[0].agents))
+        empty = managed()
+        empty["agents"] = []
         with self.assertRaises(ConfigError):
-            load_config(make_cfg(self.tmp, [m]))
+            load_config(make_cfg(self.tmp, [empty]))
 
 
 class TestProjectFolder(unittest.TestCase):

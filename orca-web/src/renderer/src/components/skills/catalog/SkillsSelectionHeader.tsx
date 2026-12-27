@@ -45,11 +45,12 @@ export function SkillsSelectionHeader({
         <TooltipTrigger asChild>
           <Button
             variant="ghost"
-            size="icon-toolbar"
+            size="icon-xs"
+            className="size-7"
             onClick={onCancel}
             aria-label={t('auto.components.skills.SkillsSelectionHeader.exit', 'Exit selection')}
           >
-            <X className="size-4" />
+            <X className="size-3.5" />
           </Button>
         </TooltipTrigger>
         <TooltipContent side="bottom" sideOffset={6}>
@@ -93,7 +94,8 @@ export function SkillsSelectionHeader({
       {refresh}
       <Button
         type="button"
-        size="toolbar"
+        size="xs"
+        className="h-7 px-2.5 text-xs"
         aria-label={actionLabel}
         variant={destructive ? 'destructive' : 'default'}
         disabled={selectedCount === 0 || busy}

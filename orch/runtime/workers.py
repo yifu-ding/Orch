@@ -12,10 +12,10 @@ import re
 from typing import Any, Dict, List, Optional, Sequence
 
 from .contracts import (
-    Action, AdvanceSwitch, Agent, AddWorker, CommandReply, CriticAdd, Drop, DropReason, Event, JobsChoice, Lifecycle, MessageStatus,
+    Action, AdvanceSwitch, Agent, AddWorker, Choice, CommandReply, CriticAdd, Drop, DropReason, Event, JobsChoice, Lifecycle, MessageStatus,
     ORCH, Refusal, Role, SaveChoice, Send,
     SetLifecycle, Snapshot, StopJob, Switch, SwitchStep, TextKey, TextRef, USER, WorkerAdd, WorkerClose, WorkerDelete,
-    WorkerReopen, WorkerRestore)
+    WorkerReopen, WorkerRestore, clean_display_name)
 
 NAME = "workers"
 _ASK = {WorkerClose: TextKey.ASK_JOBS_CLOSE, WorkerDelete: TextKey.ASK_JOBS_DELETE}
@@ -91,7 +91,7 @@ def _worker(snap: Snapshot, cmd: Any) -> Optional[Agent]:
     a = snap.agents.get(cmd.agent)
     if a and a.role in (Role.CRITIC, Role.MONITOR, Role.AUDITOR) and isinstance(cmd, (WorkerDelete, WorkerRestore)):
         return a
-    return a if a is not None and a.role in (Role.WORKER, Role.FIXER) else None
+    return a if a is not None and a.role in (Role.WORKER, Role.FIXER, Role.ADVISOR) else None
 
 
 def _next_id(snap: Snapshot, role: Role = Role.WORKER) -> str:
@@ -100,15 +100,40 @@ def _next_id(snap: Snapshot, role: Role = Role.WORKER) -> str:
     return f"{role}-{max(nums, default=0) + 1}"
 
 
+def _default_choice(snap: Snapshot, models: Dict[str, Any]) -> Choice:
+    if models:
+        return copy.deepcopy(next(iter(models.values())))
+    if snap.catalog:
+        info = snap.catalog[0]
+        return Choice(backend=info.backend, provider=info.provider, model=info.model,
+                      effort=info.default_effort, model_id=info.id)
+    return Choice()
+
+
 def _add(snap: Snapshot, cmd: WorkerAdd, models: Optional[Dict[str, Any]] = None) -> List[Action]:
-    """WRK-2. Set up like worker `like`, or like the first one."""
-    like = snap.agents.get(cmd.like) if cmd.like else next(iter(snap.by_role(Role.WORKER)), None)
-    if like is None or like.role != Role.WORKER:
-        return _refuse(cmd, Refusal.UNKNOWN)
-    if cmd.role not in (Role.WORKER, Role.FIXER):
+    """WRK-2. Set up like worker `like`, or like the first one (or workspace/catalog defaults when empty)."""
+    if cmd.role not in (Role.WORKER, Role.CRITIC, Role.FIXER, Role.ADVISOR, Role.MANAGER):
         return _refuse(cmd, Refusal.WRONG_ROLE)
-    wid = cmd.agent or _next_id(snap, cmd.role)
-    display = cmd.agent or _next_display(snap, cmd.role)
+    if cmd.role == Role.MANAGER:
+        active_mgrs = [a for a in snap.by_role(Role.MANAGER) if a.lifecycle != Lifecycle.DELETED]
+        if active_mgrs:
+            return _refuse(cmd, Refusal.ALREADY)
+    like: Optional[Agent] = None
+    if cmd.like:
+        like = snap.agents.get(cmd.like)
+        if like is None or (cmd.role == Role.WORKER and like.role != Role.WORKER):
+            return _refuse(cmd, Refusal.UNKNOWN)
+    else:
+        if cmd.role == Role.CRITIC:
+            like = next(iter(snap.by_role(Role.CRITIC)), None) or next(iter(snap.by_role(Role.WORKER)), None)
+        else:
+            like = next(iter(snap.by_role(Role.WORKER)), None)
+    if cmd.role == Role.MANAGER:
+        wid = cmd.agent or ("manager" if "manager" not in snap.agents else _next_id(snap, Role.MANAGER))
+        display = clean_display_name(cmd.agent or "Manager", Role.MANAGER, wid)
+    else:
+        wid = cmd.agent or _next_id(snap, cmd.role)
+        display = clean_display_name(cmd.agent or _next_display(snap, cmd.role), cmd.role, wid)
     if cmd.worker_only and (cmd.role != Role.WORKER or f"critic-{wid}" in snap.agents):
         return _refuse(cmd, Refusal.NOT_POSSIBLE)
     reserved = {USER, ORCH} | {a.id for a in snap.agents.values() if a.role != Role.WORKER}
@@ -117,22 +142,53 @@ def _add(snap: Snapshot, cmd: WorkerAdd, models: Optional[Dict[str, Any]] = None
     active_names = {snap.public_name(a.id).lower() for a in snap.agents.values() if a.lifecycle != Lifecycle.DELETED}
     if wid in snap.agents or display.lower() in active_names:
         return _refuse(cmd, Refusal.ALREADY)
-    choices = [c for c in like.choices] or [like.choice]
+    models_map = models or {}
+    if like is not None:
+        choices = [copy.deepcopy(c) for c in like.choices] or [copy.deepcopy(like.choice)]
+        cwd = like.cwd
+        fresh = like.fresh_session if cmd.role == Role.WORKER else "never"
+        skills = list(like.skills)
+    else:
+        choices = [_default_choice(snap, models_map)]
+        cwd = snap.run.workspace or "."
+        fresh = "never"
+        skills = []
     picked = None
     if cmd.model_id:
-        picked = _picked(snap, cmd, models or {})
+        picked = _picked_choice(snap, cmd.model_id, cmd.effort, models_map)
         if picked is None:
             return _refuse(cmd, Refusal.UNKNOWN)
-        choices = [picked] + choices[1:]   # its own main model; the backups of `like` stay
-    agent = Agent(wid, cmd.role, display, like.cwd, like.fresh_session if cmd.role == Role.WORKER else "never", Lifecycle.OPEN, choice=choices[0],
-                  choices=list(choices), worker_only=cmd.worker_only, tier=cmd.tier, skills=list(like.skills))
-    acts: List[Action] = [AddWorker(agent, like.id)]
+        choices = [picked] + [c for c in choices[1:] if not c.model_id or c.model_id != picked.model_id]
+    critic_picked = None
+    if cmd.role == Role.WORKER and not cmd.worker_only and cmd.critic_model_id:
+        critic_picked = _picked_choice(snap, cmd.critic_model_id, cmd.critic_effort, models_map)
+        if critic_picked is None:
+            return _refuse(cmd, Refusal.UNKNOWN)
+    default_pm = getattr(snap.settings, "default_permission_mode", "bypassPermissions") or "bypassPermissions"
+    agent = Agent(wid, cmd.role, display, cwd, fresh, Lifecycle.OPEN, choice=choices[0],
+                  choices=list(choices), worker_only=cmd.worker_only, tier=cmd.tier, skills=skills,
+                  permission_mode=default_pm)
+    acts: List[Action] = [AddWorker(agent, like.id if like is not None else "")]
     if picked is not None:
         acts.append(SaveChoice(wid, picked))   # its agent.yaml names the chosen model
-    base = snap.critic_of(like.id) or next(iter(snap.by_role(Role.CRITIC)), None)
-    critic = critic_for(snap, agent, base) if cmd.role == Role.WORKER else None
-    if critic is not None and critic.id not in snap.agents:  # its own reviewer (docs/pairs.md)
-        acts.append(AddWorker(critic, base.id))
+    if cmd.role == Role.WORKER and not cmd.worker_only:
+        base = (snap.critic_of(like.id) if like is not None else None) or next(iter(snap.by_role(Role.CRITIC)), None)
+        critic = critic_for(snap, agent, base) if base is not None else None
+        if critic is None and critic_picked is not None:
+            cid = f"critic-{agent.id}"
+            cdisplay = _critic_display(agent.display or agent.id)
+            critic = Agent(cid, Role.CRITIC, cdisplay, agent.cwd, "never", Lifecycle.OPEN,
+                           choice=critic_picked, choices=[critic_picked], skills=[],
+                           permission_mode=default_pm)
+        elif critic is not None and critic_picked is not None:
+            critic.choice = critic_picked
+            critic.choices = [critic_picked] + [c for c in critic.choices[1:] if not c.model_id or c.model_id != critic_picked.model_id]
+        if critic is not None:
+            critic.permission_mode = default_pm
+        if critic is not None and critic.id not in snap.agents:  # its own reviewer (docs/pairs.md)
+            acts.append(AddWorker(critic, base.id if base is not None else agent.id))
+            if critic_picked is not None:
+                acts.append(SaveChoice(critic.id, critic_picked))
     return acts + [CommandReply(cmd.id, data={"agent": wid})]
 
 
@@ -176,18 +232,29 @@ def _add_critic(snap: Snapshot, cmd: CriticAdd) -> List[Action]:
     return actions + [CommandReply(cmd.id, data={"agent": cid})]
 
 
-def _picked(snap: Snapshot, cmd: WorkerAdd, models: Dict[str, Any]) -> Optional[Any]:
+def _picked_choice(snap: Snapshot, model_id: str, effort: str, models: Dict[str, Any]) -> Optional[Choice]:
     """The catalog model asked for, with its effort; None when it is not listed or the effort does not fit it."""
-    base = models.get(cmd.model_id)
+    base = models.get(model_id)
+    info = next((m for m in snap.catalog if m.id == model_id), None)
     if base is None:
-        return None
+        if info is not None:
+            base = Choice(backend=info.backend, provider=info.provider, model=info.model,
+                          effort=info.default_effort, model_id=info.id)
+        else:
+            from . import models as rt_models
+            base = rt_models._resolve_discovered_choice(model_id)
+            if base is None:
+                return None
     c = copy.deepcopy(base)
-    if cmd.effort:
-        info = next((m for m in snap.catalog if m.id == cmd.model_id), None)
-        if info is not None and cmd.effort not in info.efforts:
+    if effort:
+        if info is not None and info.efforts and effort not in info.efforts:
             return None
-        c.effort = cmd.effort
+        c.effort = effort
     return c
+
+
+def _picked(snap: Snapshot, cmd: WorkerAdd, models: Dict[str, Any]) -> Optional[Any]:
+    return _picked_choice(snap, cmd.model_id, cmd.effort, models)
 
 
 def _end(snap: Snapshot, cmd: Any) -> List[Action]:
@@ -245,7 +312,7 @@ def _reopen(snap: Snapshot, cmd: WorkerReopen) -> List[Action]:
     if a.is_open:
         return _refuse(cmd, Refusal.ALREADY)
     display = ""
-    if restoring and a.role in (Role.WORKER, Role.FIXER):
+    if restoring and a.role in (Role.WORKER, Role.FIXER, Role.ADVISOR):
         want = snap.public_name(a.id)
         taken = {snap.public_name(w.id).lower() for w in snap.by_role(a.role)
                  if w.lifecycle != Lifecycle.DELETED and w.id != a.id}

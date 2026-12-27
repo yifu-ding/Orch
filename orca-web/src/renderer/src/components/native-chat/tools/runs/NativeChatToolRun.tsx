@@ -19,8 +19,13 @@ import { nativeChatToolRunSentence } from './native-chat-tool-run-label'
 import { NATIVE_CHAT_TOOL_ACTIVITY_COPY } from '../../../../../../shared/native-chat/tools/native-chat-tool-activity'
 import { truncateToolDetail } from '../../../../../../shared/native-chat/tools/native-chat-tool-summary'
 import { nativeChatLoneRunCommand } from '../../../../../../shared/native-chat/tools/native-chat-tool-run-sentence'
-import { nativeChatToolLineLabel } from '../../../../../../shared/native-chat/tools/native-chat-tool-line-label'
+import {
+  isOrchSendMessageToolName,
+  nativeChatToolLineLabel
+} from '../../../../../../shared/native-chat/tools/native-chat-tool-line-label'
+import { pairToolBlocks } from '../../../../../../shared/native-chat/tools/native-chat-tool-pairs'
 import { nativeChatToolRunHeader } from '../../../../../../shared/native-chat/tools/native-chat-tool-run-header'
+import { NativeChatToolLine } from '../lines/NativeChatToolLine'
 import { nativeChatAskRunSubject } from '../../../../../../shared/native-chat/input/questions/native-chat-ask-row'
 import { NativeChatAwaitingInputRow } from '../../prompts/NativeChatAwaitingInputRow'
 import { NativeChatBackgroundTaskRun } from '../tasks/NativeChatBackgroundTaskRun'
@@ -165,11 +170,42 @@ export function NativeChatToolRun({
           defaultValue_one: '{{count}} tool call'
         })
 
+  const pairedHeaderCalls = useMemo(
+    () => (headerBlocks.length > 0 ? pairToolBlocks(headerBlocks) : []),
+    [headerBlocks]
+  )
+  const isPureSendMessageRun =
+    !hasAskCall &&
+    pairedHeaderCalls.length > 0 &&
+    pairedHeaderCalls.every(({ call }) => call !== undefined && isOrchSendMessageToolName(call.name))
+
   // Standalone rosters/tasks have no tool calls for a header to summarize.
   if (blocks.length === 0) {
     return standaloneRows.length > 0 ? (
       <div className={cn(spacing, WORK_ROWS_CLASS)}>{standaloneRows}</div>
     ) : null
+  }
+
+  // Render Orch `send_message` dispatches directly as collapsible attribution lines (never behind "Used N integrations").
+  if (isPureSendMessageRun) {
+    return (
+      <div className={cn(spacing, WORK_ROWS_CLASS)}>
+        {standaloneRows}
+        {pairedHeaderCalls.map(({ call, result }, idx) => (
+          <NativeChatToolLine
+            key={call?.callId ?? `${disclosureId ?? 'send'}-${idx}`}
+            block={call!}
+            result={result}
+            defaultOpen={false}
+            disclosureKey={
+              disclosureId === undefined
+                ? undefined
+                : `send:${disclosureId}:${call?.callId ?? idx}`
+            }
+          />
+        ))}
+      </div>
+    )
   }
 
   return (

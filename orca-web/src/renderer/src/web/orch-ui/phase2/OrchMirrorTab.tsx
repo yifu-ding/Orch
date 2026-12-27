@@ -1,8 +1,9 @@
 import { OrchRequestFeedback } from '@/components/settings/orch/OrchRequestFeedback'
+import { getUiLanguageTag } from '@/i18n/i18n'
 import { useTranslate } from '@/i18n/use-translate'
 import { cleanOrchModelName } from '../../orch-bridge/orch-roster'
 import { createContext, useContext, useEffect, useState } from 'react'
-import { Award, FileText, GitBranch, Minus, type LucideIcon } from 'lucide-react'
+import { ArrowLeft, Award, Columns2, FileText, GitBranch, Minus, type LucideIcon } from 'lucide-react'
 import { Button as OrcaButton } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -19,6 +20,7 @@ export type OrchMirrorTabProps = {
   initialAssignmentId?: string
   onOpenFile?: (relPath: string) => void
   onOpenAgentChat?: (agentId: string) => void
+  onOpenAssignmentBoard?: () => void
 }
 
 type Model = OrchModelEntry & { effort?: string }
@@ -103,6 +105,7 @@ function Choice({ label, value, options, change }: {
 
 export function OrchMirrorTab(props: OrchMirrorTabProps): React.JSX.Element {
   const tr = useTranslate()
+  const chinese = getUiLanguageTag()?.startsWith('zh')
   const { activeProjectId, stateSnapshotsByProject } = useOrchHubStore()
   const pid = props.projectId ?? activeProjectId
   const snapshot = stateSnapshotsByProject[pid]
@@ -111,23 +114,124 @@ export function OrchMirrorTab(props: OrchMirrorTabProps): React.JSX.Element {
   }, [pid, snapshot])
   if (!pid || !snapshot) return <p className="p-4 text-muted-foreground">{tr('orch.mirror.waitingForProjectState', "Waiting for project state…")}</p>
   const snap = { agents: {}, ...snapshot } as Snapshot
-  const groups = Object.values(snap.mirror_groups ?? {}).sort(
-    (a, b) => Number(activeMirror(b)) - Number(activeMirror(a)) || b.created_at - a.created_at
-  )
+  const initialAssignmentId = props.initialAssignmentId?.trim() || ''
+  const groups = Object.values(snap.mirror_groups ?? {}).sort((a, b) => {
+    if (initialAssignmentId) {
+      const aMatch = Number(a.assignment_id === initialAssignmentId)
+      const bMatch = Number(b.assignment_id === initialAssignmentId)
+      if (bMatch !== aMatch) return bMatch - aMatch
+    }
+    return Number(activeMirror(b)) - Number(activeMirror(a)) || b.created_at - a.created_at
+  })
+  const eligibleWorkers = Object.values(snap.agents).filter((a) => canMirror(a, snap))
+  const initialAssignment = initialAssignmentId
+    ? snap.work_board?.items?.[initialAssignmentId]
+    : undefined
+  const matchingGroups = initialAssignmentId
+    ? groups.filter((g) => g.assignment_id === initialAssignmentId)
+    : []
+  const showContextCard = Boolean(initialAssignmentId) || groups.length === 0
   return (
     <UI.Provider value={{ ...props, projectId: pid }}>
       <div key={JSON.stringify([pid, props.initialWorkerId, props.initialAssignmentId])}
         className="scrollbar-sleek h-full min-w-0 flex-1 space-y-3 overflow-auto bg-background p-4 text-foreground">
-        <header className="flex items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold">{tr('orch.mirror.mirrorComparisons', "Mirror comparisons")}</h2>
+        <header className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            {props.onOpenAssignmentBoard && (
+              <OrcaButton
+                type="button"
+                variant="ghost-muted"
+                size="xs"
+                onClick={props.onOpenAssignmentBoard}
+              >
+                <ArrowLeft className="size-3.5" aria-hidden="true" />
+                {tr('orch.rubrics.assignmentBoard', 'Assignment Board')}
+              </OrcaButton>
+            )}
+            <h2 className="text-sm font-semibold">{tr('orch.mirror.mirrorComparisons', "Mirror comparisons")}</h2>
+          </div>
           <Mirror snap={snap} worker={props.initialWorkerId} assignment={props.initialAssignmentId}
             label={tr('orch.mirror.configureMirror', "Configure Mirror")} />
         </header>
         <p className="text-xs leading-relaxed text-muted-foreground">
           {tr('orch.mirror.onlyYouCanActivateARound', "Only you can activate a round. The Manager selects a winner for integration. Losing branches and worktrees are preserved until you delete them. No automatic merge, cherry-pick or artifact copy.")}
         </p>
-        {!groups.length && <p className="py-10 text-center text-sm text-muted-foreground">{tr('orch.mirror.noMirrorRoundsYet', "No Mirror rounds yet")}</p>}
-        {groups.map((g) => <Audit key={g.id} g={g} snap={snap} />)}
+        {showContextCard && (
+          <section
+            data-testid="orch-mirror-context-card"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-3.5 shadow-2xs"
+          >
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Columns2 className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                <span className="text-xs font-semibold text-foreground">
+                  {initialAssignmentId
+                    ? [initialAssignmentId, initialAssignment?.title].filter(Boolean).join(' · ')
+                    : tr('orch.mirror.noMirrorRoundsYet', "No Mirror rounds yet")}
+                </span>
+                {initialAssignmentId && matchingGroups.length > 0 && (
+                  <Badge variant="default">
+                    {chinese
+                      ? `${matchingGroups.length} 个关联镜像轮次`
+                      : `${matchingGroups.length} matching ${matchingGroups.length === 1 ? 'round' : 'rounds'}`}
+                  </Badge>
+                )}
+              </div>
+              {eligibleWorkers.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  {tr(
+                    'orch.mirror.addOpenWorkerHint',
+                    'Add an open Worker in Team Roster to run a Mirror comparison'
+                  )}
+                </p>
+              ) : initialAssignmentId ? (
+                <p className="text-xs text-muted-foreground">
+                  {matchingGroups.length > 0
+                    ? tr(
+                        'orch.mirror.linkedRoundsHighlighted',
+                        'Rounds linked to this assignment are highlighted below.'
+                      )
+                    : tr(
+                        'orch.mirror.noRoundsForAssignmentHint',
+                        'No Mirror rounds recorded for this assignment yet. Configure a new round to compare 2–4 candidate models.'
+                      )}
+                </p>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  {tr(
+                    'orch.mirror.configureRoundHint',
+                    'Configure a Mirror round to compare 2–4 candidate models in isolated branches.'
+                  )}
+                </p>
+              )}
+            </div>
+            {eligibleWorkers.length > 0 && initialAssignmentId && (
+              <Mirror
+                snap={snap}
+                worker={props.initialWorkerId}
+                assignment={initialAssignmentId}
+                word={
+                  chinese
+                    ? `为 ${initialAssignmentId} 配置镜像`
+                    : `Configure Mirror for ${initialAssignmentId}`
+                }
+                label={
+                  chinese
+                    ? `为 ${initialAssignmentId} 配置镜像`
+                    : `Configure Mirror for ${initialAssignmentId}`
+                }
+              />
+            )}
+          </section>
+        )}
+        {groups.map((g) => (
+          <Audit
+            key={g.id}
+            g={g}
+            snap={snap}
+            highlighted={Boolean(initialAssignmentId) && g.assignment_id === initialAssignmentId}
+          />
+        ))}
       </div>
     </UI.Provider>
   )
@@ -156,6 +260,7 @@ type Setup = {
   assignment?: string
   review?: boolean
   label: string
+  word?: string
 }
 
 function Mirror(props: Setup) {
@@ -164,7 +269,7 @@ function Mirror(props: Setup) {
   return (
     <>
       <Button
-        word={tr('orch.mirror.mirror', "Mirror")}
+        word={props.word ?? tr('orch.mirror.mirror', "Mirror")}
         label={props.label}
         variant="outline"
         size="xs"
@@ -294,7 +399,7 @@ function Configuration({
               {models && (
                 <div className="space-y-2">
                   {rows.map((row, i) => {
-                    const model = models.find((m) => m.id === row.model)!
+                    const model = models.find((m) => m.id === row.model) ?? models[0]
                     const update = (next: typeof row) => setRows(rows.with(i, next))
                     return (
                       <div
@@ -306,9 +411,12 @@ function Configuration({
                         </span>
                         <Choice label={tr('orch.mirror.modelPrefix', "Model ") + (i + 1)} value={row.model}
                           options={models.map((m) => [m.id, cleanOrchModelName(m.model || m.id, m.default_effort)])}
-                          change={(id) => update(candidate(models.find((m) => m.id === id)!))} />
+                          change={(id) => {
+                            const nextModel = models.find((m) => m.id === id) ?? models[0]
+                            if (nextModel) update(candidate(nextModel))
+                          }} />
                         <Choice label={tr('orch.mirror.effortPrefix', "Effort ") + (i + 1)} value={row.effort}
-                          options={[...new Set(['', row.effort, ...(model.efforts ?? [])])]
+                          options={[...new Set(['', row.effort, ...(model?.efforts ?? [])])]
                             .map((v) => [v, v ? tr('orch.terms.' + (v ?? '').toLowerCase(), (v) ?? '') : tr('orch.mirror.default', "Default")])}
                           change={(effort) => update({ ...row, effort })} />
                         <Button
@@ -477,7 +585,7 @@ function Candidate({
   )
 }
 
-function Audit({ g, snap }: { g: MirrorGroup; snap: Snapshot }) {
+function Audit({ g, snap, highlighted = false }: { g: MirrorGroup; snap: Snapshot; highlighted?: boolean }) {
   const tr = useTranslate()
   const { busy, error, command } = useTask()
   const [removing, setRemoving] = useState('')
@@ -486,7 +594,11 @@ function Audit({ g, snap }: { g: MirrorGroup; snap: Snapshot }) {
     <section
       id={g.id}
       aria-label={tr('orch.mirror.mirrorPrefix', "Mirror ") + g.id}
-      className="rounded-xl border border-border bg-muted/25 p-3.5 shadow-2xs space-y-2.5"
+      data-assignment-match={highlighted ? 'true' : undefined}
+      className={cn(
+        'rounded-xl border bg-muted/25 p-3.5 shadow-2xs space-y-2.5',
+        highlighted ? 'border-primary/60 ring-1 ring-primary/25' : 'border-border'
+      )}
     >
       <div className="flex flex-wrap items-center gap-2">
         <strong className="text-sm font-semibold text-foreground">{g.id}</strong>

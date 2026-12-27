@@ -410,12 +410,11 @@ describe('Round 2 Package 3 — Notifications, Tab Bar Batch Close, Sidebar Sear
       )
 
       expect(document.querySelector('[data-orch-empty-tab-group-landing="true"]')).toBeTruthy()
-      expect(screen.getByText('Terminal')).toBeTruthy()
-      expect(screen.getByText('Assignment Board')).toBeTruthy()
-      expect(screen.getByText('Rubrics')).toBeTruthy()
-      expect(screen.getByText('Mirror')).toBeTruthy()
-      expect(screen.getByText('Message Log')).toBeTruthy()
-      expect(screen.getByText('Use + Add Agent in the Team Roster to create agents.')).toBeTruthy()
+      expect(screen.getByText('Open Assignment Board')).toBeTruthy()
+      expect(screen.getByText('Open Rubrics')).toBeTruthy()
+      expect(screen.getByText('Open Terminal')).toBeTruthy()
+      expect(screen.getByText('Open Skills')).toBeTruthy()
+      expect(screen.getByText('Inspector')).toBeTruthy()
       expect(screen.queryByText(/New Agent/i)).toBeNull()
       expect(screen.queryByText(/Claude Code/i)).toBeNull()
     } finally {

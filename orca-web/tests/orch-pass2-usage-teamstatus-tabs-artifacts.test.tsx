@@ -38,6 +38,7 @@ import {
 import { OrchActivityInbox } from '@/components/activity/inbox/OrchActivityInbox'
 import { OrchTabBarBatchCloseMenu } from '@/components/tab-bar/pane-actions/OrchCloseTabItems'
 import { TabGroupStripActions } from '@/components/tab-group/panel/TabGroupStripActions'
+import { NativeChatPaneHeader } from '@/components/native-chat/pane/actions/NativeChatPaneHeader'
 import ArtifactsPage from '@/components/artifacts/ArtifactsPage'
 import { ArtifactMark } from '@/components/artifacts/ArtifactMark'
 import { FileExplorerRowContextMenu } from '@/components/right-sidebar/file-explorer/panel/file-explorer-row-context-menu'
@@ -77,7 +78,7 @@ describe('Pass 2 Pkg 3 — Usage, Team Status, Roster/Backup, Single Mobile Menu
     window.history.replaceState({}, '', '/')
   })
 
-  it('maps rate-limit windows, apiSpend chips, and unavailable -- states truthfully and includes qwen-code skill owner', async () => {
+  it('maps 5h/7d rate-limit windows and unavailable states cleanly into native UsageRosterPanel and includes qwen-code skill owner', async () => {
     const state = mapOrchRateLimits({
       providers: [
         { backend: 'codex', label: 'Codex', installed: true, binary_path: '/bin/codex', version: '1', logged_in: true, active_account_id: 'a1', accounts: [{ id: 'a1', label: 'Main', active: true }] },
@@ -88,40 +89,46 @@ describe('Pass 2 Pkg 3 — Usage, Team Status, Roster/Backup, Single Mobile Menu
         { backend: 'qoder', label: 'Qoder', installed: true, binary_path: '/bin/qoder', version: '1', logged_in: true, active_account_id: '', accounts: [] }
       ],
       usage: {
-        codex: { plan: 'Plus', logged_in: true, session: { used_percent: 42 }, updated_at: 1000 },
-        claude: {
+        codex: {
+          plan: 'Plus',
           logged_in: true,
+          session: { used_percent: 42, window_minutes: 300 },
+          weekly: { used_percent: 18, window_minutes: 10080 },
+          updated_at: 1000
+        },
+        claude: {
+          plan: 'Max',
+          logged_in: true,
+          session: { used_percent: 61, window_minutes: 300 },
+          weekly: { used_percent: 25, window_minutes: 10080 },
+          // Subscription CLIs must not synthesize fake `tok today` apiSpend chips
           api_spend: { day: '2026-12-26', tokens: 482000, cost_usd: null, prices_known: false, turns_today: 5 }
         },
         agy: { logged_in: true },
         opencode: { logged_in: false },
-        qwen: {
-          logged_in: true,
-          api_spend: { day: '2026-12-26', tokens: 125000, cost_usd: null, prices_known: false }
-        },
+        qwen: { logged_in: true },
         qoder: { logged_in: true }
       }
     })
 
-    // Case A: real % window
+    // Case A: real 5h/7d % windows
     expect(state.codex?.status).toBe('ok')
     expect(state.codex?.session?.usedPercent).toBe(42)
+    expect(state.codex?.session?.windowMinutes).toBe(300)
+    expect(state.codex?.weekly?.usedPercent).toBe(18)
+    expect(state.codex?.weekly?.windowMinutes).toBe(10080)
     expect(state.codex?.apiSpend).toBeUndefined()
 
-    // Case B: api_spend -> ApiSpendChip
+    // Case B: Claude subscription quota windows without fake apiSpend chip
     expect(state.claude?.status).toBe('ok')
-    expect(state.claude?.apiSpend).toEqual({
-      day: '2026-12-26',
-      costUsd: null,
-      partlyUnpriced: true,
-      tokens: 482000,
-      pricesKnown: false
-    })
-    expect(state.claude?.usageMetadata?.apiKeyBilling).toBe(true)
+    expect(state.claude?.session?.usedPercent).toBe(61)
+    expect(state.claude?.weekly?.usedPercent).toBe(25)
+    expect(state.claude?.apiSpend).toBeUndefined()
+    expect(state.claude?.usageMetadata?.apiKeyBilling).toBeUndefined()
 
-    // Case C: logged in with 0 tokens -> status unavailable (never 'ok' with empty sections)
+    // Case C: logged in with no quota endpoint -> status unavailable (never 'ok' with empty sections)
     expect(state.antigravity?.status).toBe('unavailable')
-    expect(state.antigravity?.error).toContain('0 tokens recorded today')
+    expect(state.antigravity?.error).toBe('Quota unavailable')
     expect(state.antigravity?.usageMetadata?.failureKind).toBe('usage-unavailable')
 
     // Case D: not signed in -> status unavailable + missing-credentials
@@ -129,20 +136,18 @@ describe('Pass 2 Pkg 3 — Usage, Team Status, Roster/Backup, Single Mobile Menu
     expect(state.opencodeGo?.error).toBe('Not signed in')
     expect(state.opencodeGo?.usageMetadata?.failureKind).toBe('missing-credentials')
 
-    // Render ProviderSegments to verify real DOM output (ApiSpendChip & -- + tooltip)
+    // Render ProviderSegments to verify real DOM output (5h/7d % + --)
     const { container } = render(
       <div>
         <ProviderSegment p={state.claude} mode="compact" display="used" />
         <ProviderSegment p={state.antigravity} mode="compact" display="used" />
       </div>
     )
-    expect(container.textContent).toContain('482k')
-    expect(container.textContent).toContain('tok today')
+    expect(container.textContent).toContain('61%')
+    expect(container.textContent).not.toContain('tok today')
     expect(container.textContent).toContain('--')
-    const spansWithTitle = Array.from(container.querySelectorAll('span[title]'))
-    expect(spansWithTitle.length).toBeGreaterThanOrEqual(2)
 
-    // Verify StatusBarUsageMenuPanel hides "Usage details & history", keeps "Manage Accounts…", and shows 6-harness summary
+    // Verify StatusBarUsageMenuPanel renders native Orca UsageRosterPanel (zero custom orch panel / tok today)
     useAppStore.setState({ rateLimits: state })
     const manageSpy = vi.fn()
     cleanup()
@@ -164,7 +169,7 @@ describe('Pass 2 Pkg 3 — Usage, Team Status, Roster/Backup, Single Mobile Menu
                 ownerUsage: state,
                 remoteOwner: null,
                 rosterProviders: [state.codex!, state.claude!, state.antigravity!],
-                statusBarUsageMode: 'compact',
+                statusBarUsageMode: 'verbose',
                 usageMachine: undefined,
                 usagePercentageDisplay: 'used'
               } as never}
@@ -174,13 +179,12 @@ describe('Pass 2 Pkg 3 — Usage, Team Status, Roster/Backup, Single Mobile Menu
       </TooltipProvider>
     )
 
-    expect(screen.queryByText('Usage details & history')).toBeNull()
+    expect(document.querySelector('[data-orch-usage-menu-panel="true"]')).toBeNull()
+    expect(document.querySelector('[data-orch-local-cli-usage-summary="true"]')).toBeNull()
+    expect(document.body.textContent).not.toContain('tok today')
+    expect(document.body.textContent).toContain('42%')
+    expect(document.body.textContent).toContain('61%')
     expect(screen.getByText('Manage Accounts…')).toBeTruthy()
-    expect(document.querySelector('[data-orch-local-cli-usage-summary="true"]')).toBeTruthy()
-    expect(document.querySelector('[data-orch-cli-summary-row="qwen"]')?.textContent).toContain('Qwen Code')
-    expect(document.querySelector('[data-orch-cli-summary-row="qwen"]')?.textContent).toContain('125k tok today')
-    expect(document.querySelector('[data-orch-cli-summary-row="qoder"]')?.textContent).toContain('Qoder')
-    expect(document.querySelector('[data-orch-cli-summary-row="qoder"]')?.textContent).toContain('--')
 
     // Skill discovery includes 'qwen-code'
     globalThis.fetch = vi.fn(async () =>
@@ -220,7 +224,7 @@ describe('Pass 2 Pkg 3 — Usage, Team Status, Roster/Backup, Single Mobile Menu
           role: 'worker',
           tier: 'fast',
           status: 'idle',
-          choice: { backend: 'codex', model_id: 'codex.ali.gpt-5.4', name: 'backup-1' },
+          choice: { backend: 'codex', model_id: 'codex.ali.gpt-5.4', effort: 'high', name: 'backup-1' },
           summary_phrase: '*总判定：PASS',
           switch: { target: { model_id: 'claude/opus' }, reason: 'backup' },
           model_history: [
@@ -340,15 +344,23 @@ describe('Pass 2 Pkg 3 — Usage, Team Status, Roster/Backup, Single Mobile Menu
       await refreshOrchProjectState('demo')
     })
 
-    // 1. Roster shows stripped Markdown, Backup badge, and Switching to backup pill
+    // 1. Streamlined Pass-3 Model Card shows Harness Icon + Clean Model Name + Effort,
+    //    omits summary/input preview text, and preserves Backup + Switching to backup pills
     render(
       <TooltipProvider>
         <OrchTeamRosterSection />
       </TooltipProvider>
     )
     const w1Card = screen.getByTestId('orch-roster-agent-worker-1')
-    expect(w1Card.textContent).toContain('总判定：PASS')
+    expect(w1Card.textContent).not.toContain('总判定：PASS')
     expect(w1Card.textContent).not.toContain('*总判定：PASS')
+    const w1ModelRow = w1Card.querySelector('[data-orch-model-row="worker-1"]')
+    expect(w1ModelRow?.querySelector('[data-agent-icon="codex"]')).toBeTruthy()
+    expect(w1ModelRow?.textContent).toContain('gpt-5.4 high')
+    const w1EffortEl = w1ModelRow?.querySelector('[data-orch-model-effort="high"]')
+    expect(w1EffortEl).toBeTruthy()
+    expect(w1EffortEl?.className).toBe('')
+    expect(screen.getByTestId('orch-agent-status-worker-1').getAttribute('data-orch-status')).toBe('idle')
     expect(w1Card.querySelector('[data-orch-backup-badge="true"]')?.textContent).toBe('Backup')
     expect(w1Card.querySelector('[data-orch-switching-backup="true"]')?.textContent).toContain(
       'Switching to backup · opus'
@@ -377,6 +389,10 @@ describe('Pass 2 Pkg 3 — Usage, Team Status, Roster/Backup, Single Mobile Menu
     expect(screen.getAllByText('暂无活动任务')).toHaveLength(2)
     expect(screen.getByText('监控活跃执行者与后台任务')).toBeTruthy()
     expect(screen.getByText('worker-1 已切换至备用模型 gpt-5.4')).toBeTruthy()
+    // Team Status still displays stripped Markdown report text cleanly
+    const w1Report = document.querySelector('[data-orch-last-report="worker-1"]')
+    expect(w1Report?.textContent).toContain('总判定：PASS')
+    expect(w1Report?.textContent).not.toContain('*总判定：PASS')
 
     // Duplicate secondary line suppression: when manager assignment_summary equals prefix of last_report
     cleanup()
@@ -465,7 +481,7 @@ describe('Pass 2 Pkg 3 — Usage, Team Status, Roster/Backup, Single Mobile Menu
       closeUnifiedTab
     })
 
-    render(
+    const { rerender } = render(
       <TooltipProvider>
         <ConfirmationDialogProvider>
           <OrchTabBarBatchCloseMenu worktreeId="wt-m" groupId="g1" activeUnifiedTabId="tab-1" />
@@ -474,6 +490,14 @@ describe('Pass 2 Pkg 3 — Usage, Team Status, Roster/Backup, Single Mobile Menu
             groupId="g1"
             isFocused={true}
             hasSplitGroups={false}
+          />
+          <NativeChatPaneHeader
+            tabId="tab-1"
+            worktreeId="wt-m"
+            groupId="g1"
+            nativeChat={{ sessionId: 'orch:demo:manager', agent: 'claude' }}
+            focused={true}
+            colorScheme="light"
           />
         </ConfirmationDialogProvider>
       </TooltipProvider>
@@ -484,7 +508,31 @@ describe('Pass 2 Pkg 3 — Usage, Team Status, Roster/Backup, Single Mobile Menu
     expect(standaloneTrigger?.className).toContain('hidden')
     expect(standaloneTrigger?.className).toContain('md:inline-flex')
 
-    // Single Pane Actions trigger carries all 4 batch-close items + safety note
+    // On mobile (<768px) with single group, TabGroupStripActions hides so bottom `More` is the sole `...` trigger
+    const stripActions = document.querySelector('.group\\/strip-actions')
+    expect(stripActions?.className).toContain('max-md:hidden')
+    expect(document.querySelector('[data-pane-actions-menu-trigger]')).toBeNull()
+
+    // NativeChatPaneHeader hides on mobile (<768px) and adds pill backdrop on desktop
+    const paneHeader = document.querySelector('.pane-title-bar')
+    expect(paneHeader?.className).toContain('max-md:hidden')
+    const paneHeaderActions = document.querySelector('.pane-title-actions')
+    expect(paneHeaderActions?.className).toContain('bg-background/85')
+
+    // When split groups exist on desktop, Pane Actions trigger carries all 4 batch-close items + safety note
+    rerender(
+      <TooltipProvider>
+        <ConfirmationDialogProvider>
+          <OrchTabBarBatchCloseMenu worktreeId="wt-m" groupId="g1" activeUnifiedTabId="tab-1" />
+          <TabGroupStripActions
+            worktreeId="wt-m"
+            groupId="g1"
+            isFocused={true}
+            hasSplitGroups={true}
+          />
+        </ConfirmationDialogProvider>
+      </TooltipProvider>
+    )
     const paneTrigger = document.querySelector('[data-pane-actions-menu-trigger]') as HTMLButtonElement
     expect(paneTrigger).toBeTruthy()
     fireEvent.pointerDown(paneTrigger)
@@ -637,7 +685,6 @@ describe('Pass 2 Pkg 3 — Usage, Team Status, Roster/Backup, Single Mobile Menu
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
       if (url.includes('api/hub/accounts')) {
         accountsCalls += 1
-        const tokens = accountsCalls === 1 ? 0 : 750_000
         return new Response(
           JSON.stringify({
             ok: true,
@@ -654,10 +701,15 @@ describe('Pass 2 Pkg 3 — Usage, Team Status, Roster/Backup, Single Mobile Menu
               }
             ],
             usage: {
-              claude: {
-                logged_in: true,
-                api_spend: { day: '2026-12-26', tokens, cost_usd: null, prices_known: false }
-              }
+              claude:
+                accountsCalls === 1
+                  ? { logged_in: true }
+                  : {
+                      logged_in: true,
+                      plan: 'Pro',
+                      session: { used_percent: 35, window_minutes: 300 },
+                      weekly: { used_percent: 12, window_minutes: 10080 }
+                    }
             }
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -681,7 +733,8 @@ describe('Pass 2 Pkg 3 — Usage, Team Status, Roster/Backup, Single Mobile Menu
       })
       expect(accountsCalls).toBe(2)
       expect(received[received.length - 1]?.claude?.status).toBe('ok')
-      expect(received[received.length - 1]?.claude?.apiSpend?.tokens).toBe(750_000)
+      expect(received[received.length - 1]?.claude?.session?.usedPercent).toBe(35)
+      expect(received[received.length - 1]?.claude?.weekly?.usedPercent).toBe(12)
 
       // Once hydrated (or retried), does not spam extra 1.5s retries
       await act(async () => {

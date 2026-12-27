@@ -3,6 +3,8 @@ import { getGeneralConfirmationSearchEntries } from './general-confirmations-sea
 import type { GlobalSettings } from '../../../../../shared/settings/global-settings-types'
 import { useTranslate } from '@/i18n/use-translate'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
 import { SettingsGroup } from '../section-layout/SettingsGroup'
 import { SearchableSetting } from '../section-layout/SearchableSetting'
 import { SettingsSwitchRow } from '../form-controls/SettingsFormControls'
@@ -17,7 +19,52 @@ export function GeneralConfirmationsSection({
 }): React.JSX.Element | null {
   const t = useTranslate()
   const query = useAppStoreKey('settingsSearchQuery')
+  const orchWeb = isOrchWeb() || isWebClientLocation()
   const entries = getGeneralConfirmationSearchEntries()
+  const desktopRows: (SettingsSearchEntry & { id?: string; checked: boolean; onChange: () => void })[] =
+    orchWeb
+      ? []
+      : [
+          {
+            ...entries.running,
+            checked: !settings.skipCloseTerminalWithRunningProcessConfirm,
+            onChange: () =>
+              updateSettings({
+                skipCloseTerminalWithRunningProcessConfirm:
+                  !settings.skipCloseTerminalWithRunningProcessConfirm
+              })
+          },
+          {
+            ...entries.workspace,
+            checked: !settings.skipDeleteWorktreeConfirm,
+            onChange: () =>
+              updateSettings({ skipDeleteWorktreeConfirm: !settings.skipDeleteWorktreeConfirm })
+          },
+          {
+            ...entries.automation,
+            checked: !settings.skipDeleteAutomationConfirm,
+            onChange: () =>
+              updateSettings({ skipDeleteAutomationConfirm: !settings.skipDeleteAutomationConfirm })
+          },
+          {
+            ...entries.chat,
+            checked: !settings.skipDeleteChatConfirm,
+            onChange: () =>
+              updateSettings({ skipDeleteChatConfirm: !settings.skipDeleteChatConfirm })
+          },
+          {
+            ...entries.artifact,
+            checked: !settings.skipDeleteArtifactConfirm,
+            onChange: () =>
+              updateSettings({ skipDeleteArtifactConfirm: !settings.skipDeleteArtifactConfirm })
+          },
+          {
+            ...entries.phone,
+            checked: !settings.skipRemovePhoneConfirm,
+            onChange: () =>
+              updateSettings({ skipRemovePhoneConfirm: !settings.skipRemovePhoneConfirm })
+          }
+        ]
   const rows: (SettingsSearchEntry & { id?: string; checked: boolean; onChange: () => void })[] = [
     {
       ...entries.pinned,
@@ -25,43 +72,7 @@ export function GeneralConfirmationsSection({
       onChange: () =>
         updateSettings({ confirmClosePinnedTab: !(settings.confirmClosePinnedTab ?? true) })
     },
-    {
-      ...entries.running,
-      checked: !settings.skipCloseTerminalWithRunningProcessConfirm,
-      onChange: () =>
-        updateSettings({
-          skipCloseTerminalWithRunningProcessConfirm:
-            !settings.skipCloseTerminalWithRunningProcessConfirm
-        })
-    },
-    {
-      ...entries.workspace,
-      checked: !settings.skipDeleteWorktreeConfirm,
-      onChange: () =>
-        updateSettings({ skipDeleteWorktreeConfirm: !settings.skipDeleteWorktreeConfirm })
-    },
-    {
-      ...entries.automation,
-      checked: !settings.skipDeleteAutomationConfirm,
-      onChange: () =>
-        updateSettings({ skipDeleteAutomationConfirm: !settings.skipDeleteAutomationConfirm })
-    },
-    {
-      ...entries.chat,
-      checked: !settings.skipDeleteChatConfirm,
-      onChange: () => updateSettings({ skipDeleteChatConfirm: !settings.skipDeleteChatConfirm })
-    },
-    {
-      ...entries.artifact,
-      checked: !settings.skipDeleteArtifactConfirm,
-      onChange: () =>
-        updateSettings({ skipDeleteArtifactConfirm: !settings.skipDeleteArtifactConfirm })
-    },
-    {
-      ...entries.phone,
-      checked: !settings.skipRemovePhoneConfirm,
-      onChange: () => updateSettings({ skipRemovePhoneConfirm: !settings.skipRemovePhoneConfirm })
-    }
+    ...desktopRows
   ].filter((row) => matchesSettingsSearch(query, row))
   if (rows.length === 0) {
     return null

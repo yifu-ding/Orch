@@ -75,6 +75,8 @@ export type AgentCatalogRowProps = {
   chatRuntime?: React.ReactNode
   /** Update for the user's own CLI, shown while a newer release is out. */
   cliUpdate?: React.ReactNode
+  /** Hide desktop-only per-agent executable/args/env/session-home overrides in Orch Web mode. */
+  hideDesktopOverrides?: boolean
   launchChoiceEditor?: (permissionControlRef: React.Ref<HTMLDivElement>) => React.ReactNode
 }
 
@@ -110,6 +112,7 @@ export function AgentCatalogRow({
   reserveOpensAsSlot = false,
   chatRuntime,
   cliUpdate,
+  hideDesktopOverrides = false,
   expanded: cmdOpen,
   onExpandedChange: setCmdOpen
 }: AgentCatalogRowViewProps): React.JSX.Element {
@@ -300,15 +303,17 @@ export function AgentCatalogRow({
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-          <AgentRowDetailsToggle
-            open={cmdOpen}
-            panelId={panelId}
-            agentLabel={label}
-            onToggle={toggleOpen}
-          />
+          {!hideDesktopOverrides && (
+            <AgentRowDetailsToggle
+              open={cmdOpen}
+              panelId={panelId}
+              agentLabel={label}
+              onToggle={toggleOpen}
+            />
+          )}
         </div>
       </div>
-      {cmdOpen && (
+      {!hideDesktopOverrides && cmdOpen && (
         <div id={panelId} ref={panelRef} className="mt-3 space-y-3 @sm/agent-row:pl-10">
           {chatRuntime}
           {!launchChoiceEditor && permissionChoice && (

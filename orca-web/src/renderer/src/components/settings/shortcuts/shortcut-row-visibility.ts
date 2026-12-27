@@ -23,6 +23,7 @@ export function buildShortcutRowVisibility(
     groups: ShortcutGroup[]
     keybindings: KeybindingOverrides
     commonOverrides: KeybindingOverrides
+    defaultOverrides?: KeybindingOverrides
     conflictByAction: Map<KeybindingActionId, string[]>
     terminalShortcutPolicy: TerminalShortcutPolicy
     platform: NodeJS.Platform
@@ -70,7 +71,8 @@ export function buildShortcutRowVisibility(
             item.id,
             options.keybindings,
             options.commonOverrides,
-            options.platform
+            options.platform,
+            options.defaultOverrides
           ),
           clearOnly,
           warnings: options.conflictByAction.get(item.id) ?? [],
@@ -129,10 +131,15 @@ function isBindingOverrideModified(
   actionId: KeybindingActionId,
   keybindings: KeybindingOverrides,
   commonOverrides: KeybindingOverrides,
-  platform: NodeJS.Platform
+  platform: NodeJS.Platform,
+  defaultOverrides?: KeybindingOverrides
 ): boolean {
   const override = keybindings[actionId]
   if (!override) {
+    return false
+  }
+  const webOrProfileDefault = defaultOverrides?.[actionId]
+  if (webOrProfileDefault !== undefined && sameBindings(override, webOrProfileDefault)) {
     return false
   }
   if (override.length === 0) {

@@ -1,3 +1,5 @@
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
 import { createLocalizedCatalog } from '@/i18n/localized-catalog'
 import { translate } from '@/i18n/i18n'
 import { searchKeywords } from '../search/settings-search-keywords'
@@ -5,7 +7,15 @@ import { getPlanUsageStatusBarToggles } from './appearance-status-bar-plan-usage
 import { getTokenUsageStatusBarToggles } from './appearance-status-bar-token-usage-search'
 import type { StatusBarToggleEntry } from './status-bar-toggle-entry'
 
-export const getStatusBarToggles = createLocalizedCatalog((): readonly StatusBarToggleEntry[] => [
+const ORCH_WEB_STATUS_BAR_TOGGLE_IDS = new Set<string>([
+  'claude',
+  'codex',
+  'antigravity',
+  'opencode-go',
+  'resource-usage'
+])
+
+const getAllStatusBarToggles = createLocalizedCatalog((): readonly StatusBarToggleEntry[] => [
   ...getTokenUsageStatusBarToggles(),
   ...getPlanUsageStatusBarToggles(),
   {
@@ -87,3 +97,11 @@ export const getStatusBarToggles = createLocalizedCatalog((): readonly StatusBar
     )
   }
 ])
+
+export function getStatusBarToggles(): readonly StatusBarToggleEntry[] {
+  const all = getAllStatusBarToggles()
+  if (isOrchWeb() || isWebClientLocation()) {
+    return all.filter((entry) => ORCH_WEB_STATUS_BAR_TOGGLE_IDS.has(entry.id))
+  }
+  return all
+}

@@ -35,6 +35,7 @@ import {
 import { useMoveBackAction, useMoveBackDestinationLabel } from './window-move-back-action'
 import { appStoreActions } from '@/store/actions'
 import { OrchProjectSwitcher } from '@/web/orch-ui/OrchProjectSwitcher'
+import { isOrchWebMode, useOrchTabHistory } from '@/web/orch-ui/orch-tab-history'
 
 type TitlebarControlRole = 'menu' | 'toggle' | 'back' | 'forward'
 type TitlebarControls = Record<TitlebarControlRole, HTMLButtonElement | null>
@@ -103,8 +104,12 @@ export function TitlebarLeftControls({ layout }: { layout: AppChromeLayout }): R
   const updateSettings = appStoreActions.updateSettings
   // Pass the subscribed snapshot into the history selectors so they stay pure across ownership moves.
   const ownershipSnapshot = useWindowOwnershipSnapshot()
+  const orchWebMode = isOrchWebMode()
+  const orchHistory = useOrchTabHistory()
   const canGoBackWorktree = useAppStore((s) => canGoBackWorktreeHistory(s, ownershipSnapshot))
   const canGoForwardWorktree = useAppStore((s) => canGoForwardWorktreeHistory(s, ownershipSnapshot))
+  const canGoBack = orchWebMode ? orchHistory.canGoBack : canGoBackWorktree
+  const canGoForward = orchWebMode ? orchHistory.canGoForward : canGoForwardWorktree
   const leftSidebarShortcutLabel = useShortcutLabel('sidebar.left.toggle')
   const historyBackShortcutLabel = useShortcutLabel('worktree.history.back')
   const historyForwardShortcutLabel = useShortcutLabel('worktree.history.forward')
@@ -259,16 +264,20 @@ export function TitlebarLeftControls({ layout }: { layout: AppChromeLayout }): R
         )}
         <OrchProjectSwitcher />
       </div>
-      {/* Show shared workspace/page history wherever its shortcut is available. */}
-      {shouldShowWorktreeHistoryControls(activeView) && !isTabWindow() && (
+      {/* Show shared workspace/page history wherever its shortcut is available (always visible in Orch Web mode). */}
+      {(orchWebMode || shouldShowWorktreeHistoryControls(activeView)) && !isTabWindow() && (
         // Collapsed headers shrink-wrap, so ml-auto alone cannot leave a history-button gutter.
-        <div className="ml-auto mr-3 flex items-center pl-2">
+        <div
+          className={`ml-auto mr-3 flex items-center pl-2${orchWebMode ? ' max-sm:hidden' : ''}`}
+        >
           <Tooltip>
             <TooltipTrigger asChild>
               <button
                 className="sidebar-toggle sidebar-toggle-compact"
-                onClick={() => useAppStore.getState().goBackWorktree()}
-                disabled={!canGoBackWorktree}
+                onClick={() =>
+                  orchWebMode ? orchHistory.goBack() : useAppStore.getState().goBackWorktree()
+                }
+                disabled={!canGoBack}
                 ref={backButtonRef}
                 aria-label={t('auto.App.064bd07810', 'Go back')}
               >
@@ -285,8 +294,10 @@ export function TitlebarLeftControls({ layout }: { layout: AppChromeLayout }): R
             <TooltipTrigger asChild>
               <button
                 className="sidebar-toggle sidebar-toggle-compact"
-                onClick={() => useAppStore.getState().goForwardWorktree()}
-                disabled={!canGoForwardWorktree}
+                onClick={() =>
+                  orchWebMode ? orchHistory.goForward() : useAppStore.getState().goForwardWorktree()
+                }
+                disabled={!canGoForward}
                 ref={forwardButtonRef}
                 aria-label={t('auto.App.cf9099fe98', 'Go forward')}
               >

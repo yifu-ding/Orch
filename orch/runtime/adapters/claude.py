@@ -1548,10 +1548,17 @@ class QwenAdapter(ClaudeAdapter):
         if spec.choice.model:
             cmd += ["--model", spec.choice.model]
         extra = self._list(o.get("extra_args"))
+        auth = ""
         if not any(arg.split("=", 1)[0] in ("--auth-type", "--authType") for arg in extra):
-            auth = o.get("auth_type") or (spec.choice.model and self._model_auth(spec))
+            auth = str(o.get("auth_type") or (spec.choice.model and self._model_auth(spec)) or "")
             if auth:
-                cmd += ["--auth-type", str(auth)]
+                cmd += ["--auth-type", auth]
+        if (
+            o.get("base_url")
+            and auth in ("openai", "openai-responses", "")
+            and not any(arg.split("=", 1)[0] == "--openai-base-url" for arg in extra)
+        ):
+            cmd += ["--openai-base-url", str(o["base_url"])]
         if spec.system_prompt:
             cmd += ["--system-prompt" if o.get("system_prompt_mode") == "replace" else "--append-system-prompt",
                     spec.system_prompt]
@@ -1600,6 +1607,16 @@ class QwenAdapter(ClaudeAdapter):
 
     def _env(self, spec: AgentSpec) -> Dict[str, str]:
         env = {**os.environ, **spec.choice.env}
+        o = spec.choice.options or {}
+        env_key = str(o.get("env_key") or "").strip()
+        auth_type = str(o.get("auth_type") or "").strip().lower()
+        if env_key and env.get(env_key):
+            if auth_type == "anthropic" and "ANTHROPIC_API_KEY" not in spec.choice.env:
+                env["ANTHROPIC_API_KEY"] = env[env_key]
+            elif auth_type in ("openai", "openai-responses", "") and "OPENAI_API_KEY" not in spec.choice.env:
+                env["OPENAI_API_KEY"] = env[env_key]
+        if o.get("base_url") and auth_type == "anthropic" and "ANTHROPIC_BASE_URL" not in spec.choice.env:
+            env["ANTHROPIC_BASE_URL"] = str(o["base_url"])
         # Disable Qwen Code's post-turn auto-memory extractor and dreamer, which can block stdin for minutes,
         # and mount the per-process mid-turn Steer PostToolUse hook without mutating ~/.qwen or <workspace>.
         base_cfg_path = env.get("QWEN_CODE_SYSTEM_SETTINGS_PATH") or os.path.abspath(

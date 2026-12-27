@@ -1,6 +1,8 @@
 import { GENERAL_SETTING_ANCHORS } from '../general/general-setting-anchors'
 import { getGeneralEditorSettingKeywords } from './general-editor-search'
 import type React from 'react'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
 import { SearchableSetting } from '../section-layout/SearchableSetting'
 import { CollapseUnchangedRegionsSetting } from './CollapseUnchangedRegionsSetting'
 import { SettingsSwitchRow } from '../form-controls/SettingsFormControls'
@@ -39,6 +41,7 @@ export function GeneralEditorSettingsSection({
   onRequestFontSuggestions
 }: GeneralEditorSettingsSectionProps): React.JSX.Element {
   const t = useTranslate()
+  const orchWeb = isOrchWeb() || isWebClientLocation()
   return (
     <div
       id="general-editor-settings"
@@ -46,7 +49,9 @@ export function GeneralEditorSettingsSection({
       className="space-y-6"
     >
       <SettingsGroup title={t('settings.general.editorGroups.saving', 'Saving')}>
-        <EditorFormatOnSaveSetting settings={settings} updateSettings={updateSettings} />
+        {orchWeb ? null : (
+          <EditorFormatOnSaveSetting settings={settings} updateSettings={updateSettings} />
+        )}
         <EditorInsertFinalNewlineSetting settings={settings} updateSettings={updateSettings} />
         <EditorEndOfLineSetting settings={settings} updateSettings={updateSettings} />
         <AutoSaveDelaySetting settings={settings} updateSettings={updateSettings} />
@@ -84,25 +89,27 @@ export function GeneralEditorSettingsSection({
             }
           />
         </SearchableSetting>
-        <SearchableSetting
-          id={GENERAL_SETTING_ANCHORS.inlineBlame}
-          title={t('settings.general.inlineBlameTitle', 'Inline Git blame')}
-          description={t(
-            'settings.general.inlineBlameDescription',
-            'Show who last changed the cursor line, and when, at the end of the line.'
-          )}
-          keywords={getGeneralEditorSettingKeywords(GENERAL_SETTING_ANCHORS.inlineBlame)}
-        >
-          <SettingsSwitchRow
-            label={t('settings.general.inlineBlameTitle', 'Inline Git blame')}
+        {orchWeb ? null : (
+          <SearchableSetting
+            id={GENERAL_SETTING_ANCHORS.inlineBlame}
+            title={t('settings.general.inlineBlameTitle', 'Inline Git blame')}
             description={t(
               'settings.general.inlineBlameDescription',
               'Show who last changed the cursor line, and when, at the end of the line.'
             )}
-            checked={settings.editorInlineBlame}
-            onChange={() => updateSettings({ editorInlineBlame: !settings.editorInlineBlame })}
-          />
-        </SearchableSetting>
+            keywords={getGeneralEditorSettingKeywords(GENERAL_SETTING_ANCHORS.inlineBlame)}
+          >
+            <SettingsSwitchRow
+              label={t('settings.general.inlineBlameTitle', 'Inline Git blame')}
+              description={t(
+                'settings.general.inlineBlameDescription',
+                'Show who last changed the cursor line, and when, at the end of the line.'
+              )}
+              checked={settings.editorInlineBlame}
+              onChange={() => updateSettings({ editorInlineBlame: !settings.editorInlineBlame })}
+            />
+          </SearchableSetting>
+        )}
       </SettingsGroup>
       <SettingsGroup title={t('settings.general.editorGroups.diffs', 'Diffs')}>
         <DiffDefaultViewSetting settings={settings} updateSettings={updateSettings} />
@@ -115,33 +122,35 @@ export function GeneralEditorSettingsSection({
       <SettingsGroup title={t('settings.general.editorGroups.markdown', 'Markdown')}>
         <MarkdownDefaultViewSetting settings={settings} />
         <RichMarkdownSpellcheckSetting settings={settings} updateSettings={updateSettings} />
-        <SearchableSetting
-          id={GENERAL_SETTING_ANCHORS.reviewNotes}
-          title={t(
-            'auto.components.settings.GeneralEditorSettingsSection.8b3f8e6b83',
-            'Markdown review notes'
-          )}
-          description={t(
-            'auto.components.settings.GeneralEditorSettingsSection.5f02e6fb21',
-            'Show local markdown review note controls in markdown files.'
-          )}
-          keywords={getGeneralEditorSettingKeywords(GENERAL_SETTING_ANCHORS.reviewNotes)}
-        >
-          <SettingsSwitchRow
-            label={t(
+        {orchWeb ? null : (
+          <SearchableSetting
+            id={GENERAL_SETTING_ANCHORS.reviewNotes}
+            title={t(
               'auto.components.settings.GeneralEditorSettingsSection.8b3f8e6b83',
               'Markdown review notes'
             )}
             description={t(
-              'auto.components.settings.GeneralEditorSettingsSection.f80603d293',
-              'Show note controls in Markdown views and include notes in agent handoffs.'
+              'auto.components.settings.GeneralEditorSettingsSection.5f02e6fb21',
+              'Show local markdown review note controls in markdown files.'
             )}
-            checked={settings.markdownReviewToolsEnabled}
-            onChange={() =>
-              updateSettings({ markdownReviewToolsEnabled: !settings.markdownReviewToolsEnabled })
-            }
-          />
-        </SearchableSetting>
+            keywords={getGeneralEditorSettingKeywords(GENERAL_SETTING_ANCHORS.reviewNotes)}
+          >
+            <SettingsSwitchRow
+              label={t(
+                'auto.components.settings.GeneralEditorSettingsSection.8b3f8e6b83',
+                'Markdown review notes'
+              )}
+              description={t(
+                'auto.components.settings.GeneralEditorSettingsSection.f80603d293',
+                'Show note controls in Markdown views and include notes in agent handoffs.'
+              )}
+              checked={settings.markdownReviewToolsEnabled}
+              onChange={() =>
+                updateSettings({ markdownReviewToolsEnabled: !settings.markdownReviewToolsEnabled })
+              }
+            />
+          </SearchableSetting>
+        )}
       </SettingsGroup>
     </div>
   )

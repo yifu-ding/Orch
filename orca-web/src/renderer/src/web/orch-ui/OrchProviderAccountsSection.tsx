@@ -2,13 +2,33 @@ import { OrchRequestFeedback } from '@/components/settings/orch/OrchRequestFeedb
 import { useTranslate } from '@/i18n/use-translate'
 import { BackupList, OrchNamingCard, OrchModelRow } from './OrchAgentControls'
 import { cleanOrchModelName } from '../orch-bridge/orch-roster'
-import React, { useCallback, useEffect, useState } from 'react'
-import { CheckCircle2, KeyRound, Plus, RefreshCw, Server, ShieldAlert, Trash2 } from 'lucide-react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  KeyRound,
+  Plus,
+  RefreshCw,
+  Server,
+  ShieldAlert,
+  Trash2
+} from 'lucide-react'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue
+} from '@/components/ui/select'
 import { SettingsGroup } from '@/components/settings/section-layout/SettingsGroup'
 import { refreshOrchProjectState, useOrchHubStore } from '../orch-bridge/orch-hub-store'
 import {
+  clearOrchModelsCache,
   deleteOrchCustomChannel,
   fetchOrchAccounts,
   fetchOrchModels,
@@ -20,6 +40,8 @@ import {
   type OrchModelEntry,
   type OrchProviderAccountInfo
 } from '../orch-bridge/orch-skills-accounts-api'
+
+const CHANNEL_BACKENDS = ['claude', 'codex', 'opencode', 'agy', 'qwen', 'qoder'] as const
 
 export function OrchProviderAccountsSection(): React.JSX.Element {
   const { activeProject } = useOrchHubStore()
@@ -49,6 +71,7 @@ function Accounts() {
   const [models, setModels] = useState<OrchModelEntry[]>([])
   const [backupPreview, setBackupPreview] = useState<Record<string, string[]>>({})
   const [loading, setLoading] = useState(false)
+  const [catalogOpen, setCatalogOpen] = useState(false)
   const [notice, setNotice] = useState<((t: ReturnType<typeof useTranslate>) => string) | null>(null)
 
   // New / Edit custom proxy channel form
@@ -62,8 +85,8 @@ function Accounts() {
 
   // Per-agent backup failover editor
   const [selectedAgentId, setSelectedAgentId] = useState('manager')
-  const [draft, setDraft] = useState<{owner: string; ids: string[]}>()
-  const member = activeProject?.roster.find(m => m.id === selectedAgentId) ?? activeProject?.roster[0]
+  const [draft, setDraft] = useState<{ owner: string; ids: string[] }>()
+  const member = activeProject?.roster.find((m) => m.id === selectedAgentId) ?? activeProject?.roster[0]
 
   const reloadAll = useCallback(async () => {
     setError('')
@@ -71,12 +94,17 @@ function Accounts() {
     try {
       const [accRes, modRes] = await Promise.all([
         fetchOrchAccounts(activeProject?.id),
-        fetchOrchModels(activeProject?.id)
+        fetchOrchModels(activeProject?.id, { includeDiscovered: true })
       ])
       if (accRes.ok === false) setError(tr('orch.accounts.couldNotLoadAccounts', "Could not load accounts"))
-      const providers = accRes.providers ?? (accRes as {harnesses?: OrchProviderAccountInfo[]}).harnesses ?? []
-      setProviders(Array.isArray(providers) ? providers : Object.entries(providers as Record<string, OrchProviderAccountInfo>)
-        .map(([id, value]) => ({...value, backend: value.backend || id})))
+      const rawProviders = accRes.providers ?? (accRes as { harnesses?: OrchProviderAccountInfo[] }).harnesses ?? []
+      setProviders(
+        Array.isArray(rawProviders)
+          ? rawProviders
+          : Object.entries(rawProviders as Record<string, OrchProviderAccountInfo>).map(
+              ([id, value]) => ({ ...value, backend: value.backend || id })
+            )
+      )
       setChannels(accRes.channels ?? [])
       setModels(modRes.models ?? [])
       setBackupPreview(modRes.backup_preview ?? {})
@@ -91,14 +119,35 @@ function Accounts() {
     void reloadAll()
   }, [reloadAll])
 
+  const groupedCatalog = useMemo(() => {
+    const groups = new Map<string, { label: string; items: OrchModelEntry[] }>()
+    for (const m of models) {
+      const key = (m.backend || 'other').toLowerCase()
+      const existing = groups.get(key)
+      if (existing) {
+        existing.items.push(m)
+      } else {
+        groups.set(key, {
+          label: m.harness_label || m.backend || key,
+          items: [m]
+        })
+      }
+    }
+    return Array.from(groups.entries())
+  }, [models])
+
   const owner = JSON.stringify([member?.id, member?.model])
   const chain = member?.backups ?? (member ? backupPreview[member.model] : undefined) ?? []
-  const backupDraft = draft?.owner === owner ? draft.ids : [...new Set(chain)].filter(id => id !== member?.model)
+  const backupDraft = draft?.owner === owner ? draft.ids : [...new Set(chain)].filter((id) => id !== member?.model)
 
   const handleSwitchAccount = async (backend: string, accountId: string) => {
     await switchOrchCliAccount(backend, accountId, activeProject?.id)
-    setNotice(() => tr => tr('orch.accounts.switchedCLIProfileTo', "Switched {{value0}} CLI profile to {{value1}}.", { value0: backend, value1: accountId }))
+    clearOrchModelsCache()
+    setNotice(() => (t) => t('orch.accounts.switchedCLIProfileTo', "Switched {{value0}} CLI profile to {{value1}}.", { value0: backend, value1: accountId }))
     await reloadAll()
+    if (activeProject?.id) {
+      await refreshOrchProjectState(activeProject.id).catch(() => {})
+    }
   }
 
   const handleSaveChannel = async (e: React.FormEvent) => {
@@ -118,13 +167,26 @@ function Accounts() {
       },
       activeProject?.id
     )
+    clearOrchModelsCache()
     setChLabel('')
     setChBaseUrl('')
     setChApiKey('')
     setChModels('')
     setAddingChannel(false)
-    setNotice(() => tr => tr('orch.accounts.savedCustomAPIKeyProxyChannel', "Saved custom API key / proxy channel to .orch/settings.yaml."))
+    setNotice(() => (t) => t('orch.accounts.savedCustomAPIKeyProxyChannel', "Saved custom API key / proxy channel to .orch/settings.yaml."))
     await reloadAll()
+    if (activeProject?.id) {
+      await refreshOrchProjectState(activeProject.id).catch(() => {})
+    }
+  }
+
+  const handleDeleteChannel = async (ch: OrchCustomChannel) => {
+    await deleteOrchCustomChannel(ch.id, activeProject?.id)
+    clearOrchModelsCache()
+    await reloadAll()
+    if (activeProject?.id) {
+      await refreshOrchProjectState(activeProject.id).catch(() => {})
+    }
   }
 
   const handleSaveBackupChain = async () => {
@@ -137,10 +199,11 @@ function Accounts() {
       backup,
       projectId: activeProject?.id
     })
+    clearOrchModelsCache()
     if (activeProject?.id) {
       await refreshOrchProjectState(activeProject.id)
     }
-    setNotice(() => tr => tr('orch.accounts.updatedBackupFailoverChainFor', "Updated backup failover chain for {{value0}}.", { value0: member.id }))
+    setNotice(() => (t) => t('orch.accounts.updatedBackupFailoverChainFor', "Updated backup failover chain for {{value0}}.", { value0: member.id }))
     await reloadAll()
   }
 
@@ -160,7 +223,10 @@ function Accounts() {
           variant="outline"
           size="sm"
           disabled={loading || pending}
-          onClick={() => void reloadAll()}
+          onClick={() => {
+            clearOrchModelsCache()
+            void reloadAll()
+          }}
         >
           <RefreshCw className={`size-3.5 ${loading ? 'animate-spin' : ''}`} />
           {tr('orch.accounts.refresh', "Refresh")}
@@ -258,7 +324,7 @@ function Accounts() {
                     </div>
                     <div className="truncate font-mono text-[11px] text-muted-foreground">
                       {ch.base_url || tr('orch.accounts.defaultEndpoint', "(default endpoint)")}
-                      {ch.models?.length ? tr('orch.accounts.models', " · models: {{value0}}", { value0: ch.models.map(name => cleanOrchModelName(name)).join(', ') }) : ''}
+                      {ch.models?.length ? tr('orch.accounts.models', " · models: {{value0}}", { value0: ch.models.map((name) => cleanOrchModelName(name)).join(', ') }) : ''}
                     </div>
                   </div>
                   <Button
@@ -267,7 +333,8 @@ function Accounts() {
                     size="icon-xs"
                     aria-label={tr('orch.accounts.deleteChannel', "Delete channel {{value0}}", { value0: ch.label })}
                     onClick={() =>
-                      window.confirm(tr('orch.accounts.deleteChannelLabel', "Delete channel?") + ' ' + ch.label) && void submit(() => deleteOrchCustomChannel(ch.id, activeProject?.id).then(reloadAll))
+                      window.confirm(tr('orch.accounts.deleteChannelLabel', "Delete channel?") + ' ' + ch.label) &&
+                      void submit(() => handleDeleteChannel(ch))
                     }
                   >
                     <Trash2 className="size-3.5 text-muted-foreground hover:text-destructive" />
@@ -278,7 +345,7 @@ function Accounts() {
           )}
 
           {addingChannel ? (
-            <form onSubmit={e => { e.preventDefault(); void submit(() => handleSaveChannel(e)) }} className="space-y-2.5 rounded-lg border border-border bg-muted/20 p-3">
+            <form onSubmit={(e) => { e.preventDefault(); void submit(() => handleSaveChannel(e)) }} className="space-y-2.5 rounded-lg border border-border bg-muted/20 p-3">
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 <Input
                   value={chLabel}
@@ -287,19 +354,22 @@ function Accounts() {
                   className="text-xs"
                   required
                 />
-                <select
-                  value={chBackend}
-                  onChange={(e) => setChBackend(e.target.value)}
-                  aria-label={tr('orch.accounts.channelHarnessBackend', "Channel harness backend")}
-                  className="h-8 rounded-md border border-input bg-background px-2.5 text-xs text-foreground"
-                >
-                  <option value="claude">claude</option>
-                  <option value="codex">codex</option>
-                  <option value="opencode">opencode</option>
-                  <option value="agy">agy</option>
-                  <option value="qwen">qwen</option>
-                  <option value="qoder">qoder</option>
-                </select>
+                <Select value={chBackend} onValueChange={setChBackend}>
+                  <SelectTrigger
+                    size="sm"
+                    aria-label={tr('orch.accounts.channelHarnessBackend', "Channel harness backend")}
+                    className="h-8 text-xs"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {CHANNEL_BACKENDS.map((b) => (
+                      <SelectItem key={b} value={b}>
+                        {b}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
                 <Input
                   value={chProvider}
                   onChange={(e) => setChProvider(e.target.value)}
@@ -347,52 +417,132 @@ function Accounts() {
       </SettingsGroup>
 
       {activeProject && <div id="orch-naming"><OrchNamingCard settings projectId={activeProject.id} initialModels={models} /></div>}
-      {/* 3. Auto-Discovered Model Catalog & Orch Backup Failover Chains */}
-      <SettingsGroup title={tr('orch.accounts.autoDiscoveredModelCatalogBackupFailover', "Auto-Discovered Model Catalog & Backup Failover")}>
-        <div id="orch-backups" className="space-y-3 py-3">
+
+      {/* 3. Backup Failover & Discovered Model Catalog */}
+      <SettingsGroup title={tr('orch.accounts.backupFailoverAndCatalog', "Backup Failover & Discovered Model Catalog")}>
+        <div id="orch-backups" className="space-y-4 py-3">
           {activeProject && activeProject.roster.length > 0 ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="text-xs font-medium text-muted-foreground">{tr('orch.accounts.agentFailoverChain', "Agent failover chain:")}</label>
-              <select
-                value={member?.id ?? ""}
-                onChange={(e) => { setSelectedAgentId(e.target.value); setDraft(undefined) }}
-                aria-label={tr('orch.accounts.selectAgentForBackupFailoverChain', "Select agent for backup failover chain")}
-                className="h-7 rounded-md border border-input bg-background px-2 text-xs"
-              >
-                {activeProject.roster.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.display && m.display.toLowerCase() !== m.role ? m.display : m.id === m.role ? tr('orch.terms.' + m.role, m.id) : m.id} ({cleanOrchModelName(m.model_name || m.model, m.effort)})
-                  </option>
-                ))}
-              </select>
-              {member && <BackupList key={owner} models={models} model={member.model} backups={backupDraft} onChange={ids => setDraft({owner, ids})} />}
-              <Button type="button" size="xs" variant="secondary" disabled={pending || loading} onClick={() => void submit(handleSaveBackupChain)}>
-                {tr('orch.accounts.applyBackupChain', "Apply Backup Chain")}
-              </Button>
+            <div className="space-y-3 rounded-lg border border-border/70 bg-muted/15 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-medium text-muted-foreground">
+                    {tr('orch.accounts.agentFailoverChain', "Agent failover chain:")}
+                  </span>
+                  <Select
+                    value={member?.id ?? ''}
+                    onValueChange={(value) => {
+                      setSelectedAgentId(value)
+                      setDraft(undefined)
+                    }}
+                  >
+                    <SelectTrigger
+                      size="sm"
+                      aria-label={tr('orch.accounts.selectAgentForBackupFailoverChain', "Select agent for backup failover chain")}
+                      className="h-7 min-w-44 text-xs"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {activeProject.roster.map((m) => (
+                        <SelectItem key={m.id} value={m.id}>
+                          {m.display && m.display.toLowerCase() !== m.role
+                            ? m.display
+                            : m.id === m.role
+                              ? tr('orch.terms.' + m.role, m.id)
+                              : m.id}{' '}
+                          ({cleanOrchModelName(m.model_name || m.model, m.effort)})
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="secondary"
+                  disabled={pending || loading}
+                  onClick={() => void submit(handleSaveBackupChain)}
+                >
+                  {tr('orch.accounts.applyBackupChain', "Apply Backup Chain")}
+                </Button>
+              </div>
+              {member && (
+                <BackupList
+                  key={owner}
+                  models={models}
+                  model={member.model}
+                  backups={backupDraft}
+                  onChange={(ids) => setDraft({ owner, ids })}
+                  demandModelCatalog={() => void reloadAll()}
+                />
+              )}
             </div>
           ) : null}
 
-          <div id="orch-catalog" className="max-h-48 overflow-y-auto rounded-lg border border-border p-2 scrollbar-sleek">
-            {models.length === 0 ? (
-              <div className="py-3 text-center text-xs text-muted-foreground">
-                {tr('orch.accounts.modelsAutoPopulateFromInstalledCLI', "Models auto-populate from installed CLI harnesses.")}
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                {models.map((m) => (
-                  <div
-                    key={`${m.backend}:${m.id || m.model}`}
-                    className="flex items-center justify-between rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 text-xs"
-                  >
-                    <OrchModelRow id={m.id} models={[m]} />
-                    <span className="ml-2 shrink-0 rounded bg-background px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                      {m.backend}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+          <Collapsible open={catalogOpen} onOpenChange={setCatalogOpen}>
+            <div className="rounded-lg border border-border">
+              <CollapsibleTrigger
+                variant="summary"
+                data-testid="orch-discovered-catalog-toggle"
+                className="w-full px-3 py-2 text-xs"
+              >
+                <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                  {catalogOpen ? (
+                    <ChevronDown className="size-3.5 text-muted-foreground" />
+                  ) : (
+                    <ChevronRight className="size-3.5 text-muted-foreground" />
+                  )}
+                  <span>
+                    {tr('orch.accounts.discoveredModelCatalog', 'Discovered Model Catalog')}
+                  </span>
+                </span>
+                <Badge variant="compactMuted" className="tabular-nums">
+                  {models.length}
+                </Badge>
+              </CollapsibleTrigger>
+              <CollapsibleContent>
+                <div
+                  id="orch-catalog"
+                  data-testid="orch-discovered-catalog-list"
+                  className="max-h-64 space-y-3 overflow-y-auto border-t border-border p-3 scrollbar-sleek"
+                >
+                  {groupedCatalog.length === 0 ? (
+                    <div className="py-3 text-center text-xs text-muted-foreground">
+                      {tr('orch.accounts.modelsAutoPopulateFromInstalledCLI', "Models auto-populate from installed CLI harnesses.")}
+                    </div>
+                  ) : (
+                    groupedCatalog.map(([backendKey, group]) => (
+                      <div key={backendKey} className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                          <span>{group.label}</span>
+                          <span className="font-mono text-[10px] font-normal lowercase">
+                            {group.items.length}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                          {group.items.map((m) => (
+                            <div
+                              key={`${m.backend}:${m.id || m.model}`}
+                              className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 text-xs"
+                            >
+                              <div className="flex min-w-0 items-baseline gap-1.5">
+                                <OrchModelRow id={m.id} models={[m]} />
+                                {m.provider?.trim() ? (
+                                  <span className="truncate text-[11px] text-muted-foreground">
+                                    {m.provider.trim()}
+                                  </span>
+                                ) : null}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </CollapsibleContent>
+            </div>
+          </Collapsible>
         </div>
       </SettingsGroup>
     </div>

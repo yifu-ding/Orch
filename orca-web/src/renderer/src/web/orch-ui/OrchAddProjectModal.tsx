@@ -18,6 +18,11 @@ import {
   switchOrchHubProject,
   type OrchBrowseDirEntry
 } from '../orch-bridge/orch-hub-store'
+import { sendOrchCommand } from '../orch-bridge/orch-url'
+import {
+  needsOrchProjectSetup,
+  requestOpenOrchProjectSetup
+} from './OrchProjectSetupCard'
 import {
   OPEN_ORCH_ADD_PROJECT_EVENT,
   openOrchAgentChatTab
@@ -76,7 +81,23 @@ export function OrchAddProjectModal(): React.JSX.Element {
     try {
       const added = await addOrchHubProject(target, projectName.trim() || undefined, goal)
       await switchOrchHubProject(added.id)
-      const firstMember = added.roster[0]
+      const effectiveProject = {
+        ...added,
+        goal: added.goal?.trim() ? added.goal : goal
+      }
+      // Only trigger first-time Project Setup at creation/attach time for brand-new or uninitialized projects.
+      const needsSetup =
+        added.roster.length === 0 ||
+        !added.has_orch_run ||
+        needsOrchProjectSetup(effectiveProject)
+      if (needsSetup) {
+        if (!added.paused && added.has_orch_run) {
+          void sendOrchCommand('PauseRun', {}, added.id).catch(() => {})
+        }
+        requestOpenOrchProjectSetup(added.id)
+      }
+      const firstMember =
+        added.roster.find((m) => m.role === 'manager') ?? added.roster[0]
       if (firstMember) {
         openOrchAgentChatTab(added, firstMember, { activate: true })
       }
@@ -232,10 +253,21 @@ export function OrchAddProjectModal(): React.JSX.Element {
           ) : null}
 
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setOpen(false)}>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              className="h-7 px-2.5 text-xs"
+              onClick={() => setOpen(false)}
+            >
               {tr('orch.projects.cancel', "Cancel")}
             </Button>
-            <Button type="submit" disabled={adding || !(pathInput.trim() || currentPath.trim())}>
+            <Button
+              type="submit"
+              size="xs"
+              className="h-7 px-2.5 text-xs"
+              disabled={adding || !(pathInput.trim() || currentPath.trim())}
+            >
               {adding ? tr('orch.projects.adding', "Adding…") : tr('orch.projects.addProject', "Add Project")}
             </Button>
           </DialogFooter>

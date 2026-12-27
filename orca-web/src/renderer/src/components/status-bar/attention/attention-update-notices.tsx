@@ -24,6 +24,17 @@ export type AttentionUpdateNotice = Readonly<{
 
 const ICON = 'size-3.5 shrink-0'
 
+function isOrchWebShell(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__)
+  )
+}
+
+function brandText(text: string): string {
+  return isOrchWebShell() ? text.replace(/\bOrca\b/g, 'Orch') : text
+}
+
 /** The app update card's states the status bar has always surfaced: downloading, ready, failed. */
 export function appUpdateNotice(
   status: AppState['updateStatus'],
@@ -36,7 +47,7 @@ export function appUpdateNotice(
   if (status.state === 'error' && status.messageCode === 'releaseNotReady') {
     return null
   }
-  const name = t('statusBar.attention.orca', 'Orca')
+  const name = isOrchWebShell() ? 'Orch' : t('statusBar.attention.orca', 'Orca')
   if (status.state === 'downloading') {
     const pct = Math.max(0, Math.min(100, Math.round(status.percent)))
     return {
@@ -44,10 +55,12 @@ export function appUpdateNotice(
       name,
       icon: <Download className={`${ICON} text-muted-foreground`} />,
       status: `${pct}%`,
-      tooltip: t(
-        'auto.components.status.bar.UpdateStatusSegment.248ee5d8ef',
-        'Orca v{{value0}} downloading… {{value1}}%',
-        { value0: status.version, value1: pct }
+      tooltip: brandText(
+        t(
+          'auto.components.status.bar.UpdateStatusSegment.248ee5d8ef',
+          'Orca v{{value0}} downloading… {{value1}}%',
+          { value0: status.version, value1: pct }
+        )
       ),
       attention: false,
       count: 1
@@ -59,7 +72,7 @@ export function appUpdateNotice(
       name,
       icon: <Clock3 className={`${ICON} text-muted-foreground`} />,
       status: t('updates.installBlock.waitingLabel', 'Update waiting'),
-      tooltip: getUpdateInstallBlockGuidance(status.installBlock, t).explainer,
+      tooltip: brandText(getUpdateInstallBlockGuidance(status.installBlock, t).explainer),
       attention: true,
       count: 1
     }
@@ -74,9 +87,11 @@ export function appUpdateNotice(
         />
       ),
       status: t('updates.installBlock.preparingLabel', 'Preparing update'),
-      tooltip: t(
-        'updates.installBlock.preparingSummary',
-        'Checking running Orca instances before restarting.'
+      tooltip: brandText(
+        t(
+          'updates.installBlock.preparingSummary',
+          'Checking running Orca instances before restarting.'
+        )
       ),
       attention: false,
       count: 1
@@ -94,10 +109,12 @@ export function appUpdateNotice(
       name,
       icon: <CheckCircle2 className={`${ICON} text-status-success`} />,
       status: t('auto.components.status.bar.UpdateStatusSegment.57a29c3b0e', 'Update ready'),
-      tooltip: t(
-        'auto.components.status.bar.UpdateStatusSegment.9d13213a56',
-        'Orca v{{value0}} ready to install',
-        { value0: readyVersion }
+      tooltip: brandText(
+        t(
+          'auto.components.status.bar.UpdateStatusSegment.9d13213a56',
+          'Orca v{{value0}} ready to install',
+          { value0: readyVersion }
+        )
       ),
       attention: false,
       count: 1
@@ -147,9 +164,11 @@ export function serverUpdatesNotice(
         'Updating {{value0}}/{{value1}}',
         { value0: updated + failed, value1: cohort }
       ),
-      tooltip: t(
-        'auto.components.status.bar.RemoteServerUpdateStatusSegment.updatingTooltip',
-        'Remote Orca Server updates are in progress'
+      tooltip: brandText(
+        t(
+          'auto.components.status.bar.RemoteServerUpdateStatusSegment.updatingTooltip',
+          'Remote Orca Server updates are in progress'
+        )
       ),
       attention: false,
       count: 1
@@ -165,9 +184,11 @@ export function serverUpdatesNotice(
         '{{count}} server updates failed',
         { count: failed, defaultValue_one: '{{count}} server update failed' }
       ),
-      tooltip: t(
-        'auto.components.status.bar.RemoteServerUpdateStatusSegment.failedTooltip',
-        'Open Remote Orca Server updates to review and retry'
+      tooltip: brandText(
+        t(
+          'auto.components.status.bar.RemoteServerUpdateStatusSegment.failedTooltip',
+          'Open Remote Orca Server updates to review and retry'
+        )
       ),
       attention: true,
       count: 1
@@ -182,9 +203,11 @@ export function serverUpdatesNotice(
       '{{count}} servers updated',
       { count: updated, defaultValue_one: '{{count}} server updated' }
     ),
-    tooltip: t(
-      'auto.components.status.bar.RemoteServerUpdateStatusSegment.updatedTooltip',
-      'Remote Orca Server updates completed'
+    tooltip: brandText(
+      t(
+        'auto.components.status.bar.RemoteServerUpdateStatusSegment.updatedTooltip',
+        'Remote Orca Server updates completed'
+      )
     ),
     attention: false,
     count: 1

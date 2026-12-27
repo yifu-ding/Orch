@@ -20,6 +20,8 @@ import { getTerminalWindowsPowershellImplementationSearchEntry } from './platfor
 import { TerminalMacKeyboardSection } from './platform/TerminalMacKeyboardSection'
 import { TerminalShellHistorySetting } from './TerminalShellHistorySetting'
 import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
+import { isWebBrowserShellMode } from '@/lib/keyboard/shortcut-platform'
 import { useTranslate } from '@/i18n/use-translate'
 import { useResetUndo } from '@/lib/notifications/reset-undo'
 import { openAppHttpLinkFromAnchor } from '@/lib/browser/navigation/app-http-link-open'
@@ -57,6 +59,7 @@ export function TerminalAdvancedSection({
   isMac
 }: TerminalAdvancedSectionProps): React.JSX.Element {
   const t = useTranslate()
+  const orchWeb = isOrchWeb() || isWebBrowserShellMode() || isWebClientLocation()
   const windowsPowerShellEntries = getTerminalWindowsPowershellImplementationSearchEntry()
   const scrollbackRows = normalizeDesktopTerminalScrollbackRows(settings.terminalScrollbackRows)
   const [scrollbackRowsDraft, setScrollbackRowsDraft] = useState(String(scrollbackRows))
@@ -203,7 +206,7 @@ export function TerminalAdvancedSection({
         />
       </SearchableSetting>
 
-      {hostScope ? <TerminalLimitSetting scope={hostScope} /> : null}
+      {hostScope && !orchWeb ? <TerminalLimitSetting scope={hostScope} /> : null}
 
       <SearchableSetting
         title={wordSeparatorsLabel}
@@ -268,7 +271,7 @@ export function TerminalAdvancedSection({
         />
       </SearchableSetting>
 
-      {hostScope && !isWebClientLocation() ? (
+      {hostScope && !orchWeb ? (
         <TerminalShellHistorySetting
           key={hostScope.target.kind === 'environment' ? hostScope.target.environmentId : 'local'}
           hostScope={hostScope}

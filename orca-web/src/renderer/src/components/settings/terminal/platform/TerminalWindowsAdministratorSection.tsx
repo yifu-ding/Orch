@@ -17,10 +17,13 @@ import { getTerminalWindowsAdministratorSearchEntry } from './terminal-windows-s
 import { MANAGE_SESSIONS_SECTION_ID } from '../session-management/open-terminal-manage-sessions'
 import { useTranslate } from '@/i18n/use-translate'
 import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
+import { isWebBrowserShellMode } from '@/lib/keyboard/shortcut-platform'
 import { openAppHttpLink } from '@/lib/browser/navigation/app-http-link-open'
 import { appStoreActions } from '@/store/actions'
 
-export function TerminalWindowsAdministratorSection(): React.JSX.Element {
+export function TerminalWindowsAdministratorSection(): React.JSX.Element | null {
+  const orchWeb = isOrchWeb() || isWebBrowserShellMode() || isWebClientLocation()
   const t = useTranslate()
   const [administrator, setAdministrator] = useState<boolean | null | undefined>()
   const [restartAvailable, setRestartAvailable] = useState(false)
@@ -31,6 +34,9 @@ export function TerminalWindowsAdministratorSection(): React.JSX.Element {
   const openSettingsTarget = appStoreActions.openSettingsTarget
   const setSettingsSearchQuery = appStoreActions.setSettingsSearchQuery
   useEffect(() => {
+    if (orchWeb) {
+      return
+    }
     let active = true
     void Promise.all([
       window.api.app.getWindowsAdministratorStatus().catch(() => null),
@@ -58,6 +64,10 @@ export function TerminalWindowsAdministratorSection(): React.JSX.Element {
   const helpLabel = administrator
     ? t('settings.terminal.windows.returnStandardHelp', 'Standard mode guide')
     : t('settings.terminal.windows.runAdministratorHelp', 'Administrator guide')
+
+  if (orchWeb) {
+    return null
+  }
   const restartLabel = t(
     'settings.terminal.windows.restartAdministrator',
     'Restart as administrator'

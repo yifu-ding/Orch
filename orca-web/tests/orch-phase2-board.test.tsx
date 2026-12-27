@@ -127,7 +127,7 @@ describe('OrchAssignmentBoardTab', () => {
     expect(JSON.parse(String(init.body))).toEqual(body)
   }
 
-  it('hydrates the active project, draws live edges and routes all four shortcuts', async () => {
+  it('hydrates the active project, draws live edges and routes shortcuts without card document previews', async () => {
     const actions = {
       onOpenRubric: vi.fn(), onOpenMirror: vi.fn(), onOpenFile: vi.fn(), onOpenAgentChat: vi.fn()
     }
@@ -138,11 +138,11 @@ describe('OrchAssignmentBoardTab', () => {
     expect(wire('a→b')).toBeTruthy()
     click('Open rubric for a')
     click('Mirror assignment a')
-    click('Open notes/plan.md')
+    expect(screen.queryByRole('button', { name: 'Open notes/plan.md' })).toBeNull()
     click('Open chat with worker-2')
     expect(actions.onOpenRubric).toHaveBeenCalledWith('a')
     expect(actions.onOpenMirror).toHaveBeenCalledWith({ assignmentId: 'a' })
-    expect(actions.onOpenFile).toHaveBeenCalledWith('notes/plan.md')
+    expect(actions.onOpenFile).not.toHaveBeenCalled()
     expect(actions.onOpenAgentChat).toHaveBeenCalledWith('worker-2')
     expect(post).not.toHaveBeenCalled()
   })
@@ -234,12 +234,14 @@ describe('OrchAssignmentBoardTab', () => {
     expect(post).toHaveBeenCalledTimes(1)
     http.mockClear()
     post.mockClear()
+    items.a.title = 'My draft'
     click('Save assignment')
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save assignment' })).toBeNull())
+    expect(screen.getByRole('dialog', { name: 'My draft' })).toBeTruthy()
     expectPost({ action: 'upsert', id: 'a', title: 'My draft', description: 'Outline', flow_revision: 'r2' })
   })
 
-  it('edits only title and description and keeps the draft on validation failure', async () => {
+  it('edits only title and description in place and returns to Detail view on Cancel', async () => {
     await openBoard()
     post.mockImplementationOnce(async () => Response.json({ error: 'Invalid title' }, { status: 400 }))
     editDraft()
@@ -250,6 +252,9 @@ describe('OrchAssignmentBoardTab', () => {
     expect(screen.getByDisplayValue('Revise')).toBeTruthy()
     expectPost({ action: 'upsert', id: 'a', title: 'Revise', description: 'Outline', flow_revision: 'r1' })
     click('Cancel')
-    expect(screen.queryByRole('dialog')).toBeNull()
+    const detailDialog = within(screen.getByRole('dialog', { name: 'Draft' }))
+    expect(detailDialog.getByText('Outline')).toBeTruthy()
+    expect(detailDialog.getByRole('button', { name: 'Edit' })).toBeTruthy()
+    expect(detailDialog.queryByRole('button', { name: 'Save assignment' })).toBeNull()
   })
 })

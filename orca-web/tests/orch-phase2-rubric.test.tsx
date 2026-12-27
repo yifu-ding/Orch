@@ -281,9 +281,9 @@ describe('OrchRubricTab Day-Mode approval, Co-Edit, Night-Mode audit, and mobile
     expect(screen.getByText(/Zero NaN losses → Zero NaN or Inf losses/)).toBeTruthy()
     expect(screen.getByText(/critic-1 · c1 · Verified across 500 steps/)).toBeTruthy()
 
-    // Day-Mode Approve Rubric posts to subpath-safe `/proxy/8766/api/rubrics?project=nature`
+    // Day-Mode Approve posts to subpath-safe `/proxy/8766/api/rubrics?project=nature`
     fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Looks solid' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Approve Rubric' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
 
     await waitFor(() => expect(postedRubrics).toHaveLength(1))
     expect(postedRubrics[0]?.url).toBe('/proxy/8766/api/rubrics?project=nature')
@@ -295,7 +295,7 @@ describe('OrchRubricTab Day-Mode approval, Co-Edit, Night-Mode audit, and mobile
     })
   })
 
-  it('saves user Co-Edit via POST api/rubrics and handles 409 conflict safely without losing local edits', async () => {
+  it('saves user Draft via POST api/rubrics save_draft and handles 409 conflict safely without losing local edits', async () => {
     renderWithProviders(<OrchRubricTab projectId="nature" initialAssignmentId="a1" />)
 
     // Switch to Outline to edit criterion text deterministically
@@ -309,18 +309,18 @@ describe('OrchRubricTab Day-Mode approval, Co-Edit, Night-Mode audit, and mobile
 
     // First simulate a 409 conflict and ensure local draft text is preserved
     nextRubricErrorStatus = 409
-    fireEvent.click(screen.getByRole('button', { name: 'Save Co-Edit' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await screen.findByText(/Rubric changed\. Reload the latest version/)
     expect((screen.getByLabelText('Criterion c2') as HTMLInputElement).value).toBe(
       'P95 latency under 15ms'
     )
 
-    // Retry Save Co-Edit cleanly
-    fireEvent.click(screen.getByRole('button', { name: 'Save Co-Edit' }))
+    // Retry Save cleanly
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(postedRubrics).toHaveLength(2))
     expect(postedRubrics[1]?.url).toBe('/proxy/8766/api/rubrics?project=nature')
     expect(postedRubrics[1]?.body).toMatchObject({
-      action: 'edit',
+      action: 'save_draft',
       assignment_id: 'a1',
       base_version: 2,
       reason: 'Tighten latency SLO',
@@ -397,8 +397,8 @@ describe('OrchRubricTab Day-Mode approval, Co-Edit, Night-Mode audit, and mobile
 
     // Mobile viewport starts directly in Outline mode
     expect(screen.getByTestId('orch-rubric-outline-panel')).toBeTruthy()
-    // Day-Mode Approve Rubric button is hidden in Night Mode
-    expect(screen.queryByRole('button', { name: 'Approve Rubric' })).toBeNull()
+    // Approve is disabled in Night Mode when current version is already active without a draft
+    expect((screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement).disabled).toBe(true)
 
     // Night-Mode Revision Audit distinguishes Auto-created vs Auto-revised and lists verdicts
     const audit = screen.getByTestId('orch-rubric-night-audit')
@@ -407,23 +407,24 @@ describe('OrchRubricTab Day-Mode approval, Co-Edit, Night-Mode audit, and mobile
     expect(within(audit).getByText('Added calibration check after overconfident logits')).toBeTruthy()
     expect(within(audit).getByText('c1: FAIL')).toBeTruthy()
 
-    // Edit in outline -> Save Co-Edit is disabled until Night-Mode reason is filled
+    // Edit in outline -> Approve is disabled until Night-Mode reason is filled
     fireEvent.change(screen.getByLabelText('Criterion c2'), {
       target: { value: 'ECE <= 0.025' }
     })
-    const saveBtn = screen.getByRole('button', { name: 'Save Co-Edit' }) as HTMLButtonElement
-    expect(saveBtn.disabled).toBe(true)
+    const approveBtn = screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement
+    expect(approveBtn.disabled).toBe(true)
 
     fireEvent.change(screen.getByLabelText('Reason'), {
       target: { value: 'Stricter calibration threshold' }
     })
-    expect(saveBtn.disabled).toBe(false)
-    fireEvent.click(saveBtn)
+    expect(approveBtn.disabled).toBe(false)
+    fireEvent.click(approveBtn)
 
     await waitFor(() => expect(postedRubrics).toHaveLength(1))
     expect(postedRubrics[0]?.body).toMatchObject({
-      action: 'edit',
+      action: 'approve',
       assignment_id: 'a1',
+      version: 2,
       base_version: 2,
       reason: 'Stricter calibration threshold'
     })

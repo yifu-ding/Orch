@@ -220,7 +220,10 @@ class Roster(Fixture):
         self.assertEqual(roster["manager"]["assignment_summary"], "Make it work · Milestone: Design · 2 active · 1/3 done")
         self.assertEqual(roster["manager"]["last_report"], "Result ok report")
         state["agents"]["manager"]["summary"] = {"sentence": "## **Done** with `docs` and [code](link)"}
-        self.assertEqual(board.team_roster()[0]["last_report"], "Done with docs and code")
+        updated_roster = board.team_roster()
+        self.assertEqual(updated_roster[0]["id"], "advisor")
+        updated_by_id = {r["id"]: r for r in updated_roster}
+        self.assertEqual(updated_by_id["manager"]["last_report"], "Done with docs and code")
         self.assertEqual(roster["critic"]["assignment_summary"], "Reviewing worker")
         worker = roster["worker"]
         self.assertEqual(worker["assignment_summary"], "now: Edit")

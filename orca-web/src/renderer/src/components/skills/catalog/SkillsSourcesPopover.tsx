@@ -31,7 +31,7 @@ export function SkillsSourcesPopover({
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button type="button" variant="ghost-muted" size="toolbar">
+        <Button type="button" variant="ghost-muted" size="xs" className="h-7 px-2 text-xs">
           {sourceCountLabel(scannedCount, t)}
           <ChevronDown className="size-3" />
         </Button>

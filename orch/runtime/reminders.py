@@ -340,6 +340,9 @@ def native_lines(snap: Snapshot, message: Message, rng: Any) -> Tuple[List[str],
             if (snap.task_board.digest and seen.get("task_board") != snap.task_board.digest
                     or stage != seen.get("stage", "")):
                 out.append(f"Review the current stage and Task Board at {snap.task_board.path}.")
+        if snap.board_ui_dirty and not any(m.given.get("board_ui_dirty") for m in ahead):
+            out.append("The Assignment Board was updated; check task-board.md for current cards and dependencies.")
+            given["board_ui_dirty"] = "1"
         if questions and not snap.night and seen.get("open_gates") != pending:
             out.append("Still awaiting your response on " + " | ".join(g.text for g in questions))
         if ("night" in seen or snap.night) and seen.get("night") != str(snap.night):

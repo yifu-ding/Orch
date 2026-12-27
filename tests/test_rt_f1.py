@@ -104,9 +104,9 @@ class TestCatalog(unittest.TestCase):
         self.assertEqual(got["opus"].efforts, ["low", "medium", "high", "xhigh", "max"])
         self.assertEqual((got["gpt"].efforts, got["gpt"].default_effort), (["low", "high"], "high"))
         self.assertEqual(got["kimi"].efforts, ["max", "fast"])
-        self.assertEqual(got["flash"].efforts, [])  # the level is in the id: never both
+        self.assertEqual(got["flash"].efforts, ["low", "medium", "high", "xhigh"])
         self.assertEqual(got["pro"].efforts[0], "low")
-        self.assertEqual(got["qwen"].efforts, [])
+        self.assertEqual(got["qwen"].efforts, ["low", "medium", "high", "xhigh"])
         self.assertIn("ultracode", got["qoder"].efforts)
 
 

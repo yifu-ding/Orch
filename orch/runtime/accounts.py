@@ -24,6 +24,7 @@ from contextlib import closing
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import threading
@@ -44,6 +45,7 @@ PROVIDER_SPECS: Dict[str, Dict[str, Any]] = {
     "claude": {
         "label": "Claude Code",
         "exe": "claude",
+        "default_provider": "Anthropic",
         "base_url_env": "ANTHROPIC_BASE_URL",
         "api_key_env": "ANTHROPIC_AUTH_TOKEN",
         "alt_key_envs": ("ANTHROPIC_API_KEY",),
@@ -57,6 +59,7 @@ PROVIDER_SPECS: Dict[str, Dict[str, Any]] = {
     "codex": {
         "label": "Codex",
         "exe": "codex",
+        "default_provider": "OpenAI",
         "base_url_env": "OPENAI_BASE_URL",
         "api_key_env": "OPENAI_API_KEY",
         "alt_key_envs": ("CODEX_API_KEY",),
@@ -73,6 +76,7 @@ PROVIDER_SPECS: Dict[str, Dict[str, Any]] = {
     "opencode": {
         "label": "OpenCode",
         "exe": "opencode",
+        "default_provider": "",
         "base_url_env": "OPENAI_BASE_URL",
         "api_key_env": "OPENAI_API_KEY",
         "alt_key_envs": ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"),
@@ -86,10 +90,11 @@ PROVIDER_SPECS: Dict[str, Dict[str, Any]] = {
     "agy": {
         "label": "AGY",
         "exe": "agy",
+        "default_provider": "Google",
         "base_url_env": "GEMINI_BASE_URL",
         "api_key_env": "GEMINI_API_KEY",
         "alt_key_envs": ("GOOGLE_API_KEY",),
-        "default_efforts": list(FIXED_EFFORTS.get("agy", ())),
+        "default_efforts": list(FIXED_EFFORTS.get("agy", ())) or ["low", "medium", "high", "xhigh", "max"],
         "default_models": (
             ("gemini-2.5-pro", "Gemini 2.5 Pro"),
             ("gemini-2.5-flash", "Gemini 2.5 Flash"),
@@ -98,11 +103,13 @@ PROVIDER_SPECS: Dict[str, Dict[str, Any]] = {
     "qwen": {
         "label": "Qwen Code",
         "exe": "qwen",
+        "default_provider": "DashScope",
         "base_url_env": "OPENAI_BASE_URL",
         "api_key_env": "OPENAI_API_KEY",
         "alt_key_envs": ("DASHSCOPE_API_KEY",),
-        "default_efforts": list(FIXED_EFFORTS.get("qwen", ())),
+        "default_efforts": ["low", "medium", "high", "xhigh"],
         "default_models": (
+            ("qwen4-max", "Qwen4-Max"),
             ("qwen3-coder-plus", "Qwen3 Coder Plus"),
             ("qwen3-max", "Qwen3 Max"),
             ("qwen3-flash", "Qwen3 Flash"),
@@ -111,6 +118,7 @@ PROVIDER_SPECS: Dict[str, Dict[str, Any]] = {
     "qoder": {
         "label": "Qoder",
         "exe": "qodercli",
+        "default_provider": "Qoder",
         "base_url_env": "OPENAI_BASE_URL",
         "api_key_env": "OPENAI_API_KEY",
         "alt_key_envs": ("QODER_API_KEY",),
@@ -190,7 +198,7 @@ def _default_run_cmd(args: Sequence[str], timeout: float = 2.5) -> Tuple[int, st
             check=False,
         )
         return proc.returncode, (proc.stdout or proc.stderr or "")
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, TypeError):
         return 1, ""
 
 
@@ -226,7 +234,8 @@ def _probe_version(
 
 def _read_json_safe(path: Path) -> Optional[Dict[str, Any]]:
     try:
-        if not path.is_file() or path.stat().st_size > 2 << 20:
+        st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 2 << 20:
             return None
         raw = path.read_text(encoding="utf-8", errors="replace")
         data = json.loads(raw)
@@ -489,6 +498,195 @@ def switch_cli_account(
 # --------------------------------------------------------------------------- CLI model auto-discovery
 
 
+_AGY_SUFFIX_RE = re.compile(r"-(low|medium|high|xhigh|max)$", re.IGNORECASE)
+_AGY_LEVEL_LABEL_RE = re.compile(r"\s*\((?:low|medium|high|xhigh|max)\)\s*$", re.IGNORECASE)
+_AGY_LEVEL_ORDER: Tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
+_QWEN_FLASH_RE = re.compile(r"(?:^|[\s_\-/·.])(flash|lite|mini|haiku|nano)(?:$|[\s_\-/·.\d])", re.IGNORECASE)
+_QWEN_FLAGSHIP_RE = re.compile(
+    r"(?:^|/)((?:qwen4-max|qwen3(?:\.\d+)?-max|qwen-max|qwq|deepseek-v4-pro|glm-5|claude-opus|gpt-6|kimi-k3))",
+    re.IGNORECASE,
+)
+_TRAILING_PAREN_RE = re.compile(r"\s*\(([^()]{1,64})\)\s*$")
+
+
+def qwen_efforts_for_model(model_name: str) -> Tuple[List[str], str]:
+    """Return `(efforts, default_effort)` for a Qwen Code model.
+    Never treats `-max` in model names (`qwen4-max`, `qwen3.8-max`, `glm-4-max`) as an effort suffix."""
+    m = (model_name or "").strip()
+    if _QWEN_FLAGSHIP_RE.search(m):
+        return ["low", "medium", "high", "xhigh"], "high"
+    if _QWEN_FLASH_RE.search(m):
+        return ["low", "medium", "high"], "high"
+    return ["low", "medium", "high", "xhigh"], "high"
+
+
+def _strip_redundant_provider_suffix(label: str, provider: str) -> str:
+    clean = (label or "").strip()
+    if not clean or not provider:
+        return clean
+    m = _TRAILING_PAREN_RE.search(clean)
+    if not m:
+        return clean
+    paren = m.group(1).strip()
+    p_norm = re.sub(r"[^a-z0-9]+", "", provider.lower())
+    paren_norm = re.sub(r"[^a-z0-9]+", "", paren.lower())
+    if paren_norm and p_norm and (paren_norm == p_norm or paren_norm in p_norm or p_norm in paren_norm):
+        stripped = clean[:m.start()].strip()
+        if stripped:
+            return stripped
+    return clean
+
+
+def _derive_qwen_provider_and_label(
+    raw_id: str,
+    raw_name: str,
+    base_url: str,
+    protocol: str,
+) -> Tuple[str, str]:
+    """Derive a clean human-readable provider label and clean model label for Qwen `modelProviders`."""
+    url_low = (base_url or "").strip().lower()
+    name_str = (raw_name or "").strip()
+    paren_match = _TRAILING_PAREN_RE.search(name_str)
+    paren_text = paren_match.group(1).strip() if paren_match else ""
+    paren_low = paren_text.lower()
+
+    provider = ""
+    if "token-plan" in url_low or "token plan" in paren_low or "token-plan" in paren_low:
+        provider = "Token Plan"
+    elif "dashscope.aliyuncs.com" in url_low or "dashscope" in paren_low:
+        provider = "DashScope"
+    elif "zenmux.ai" in url_low or "zenmux" in paren_low:
+        provider = "ZenMux"
+    elif "llm-chat-api" in url_low or "llmchat" in paren_low or "llm chat" in paren_low:
+        provider = "LLM Chat"
+    elif "primus-gateway" in url_low or "primus" in paren_low:
+        provider = "Primus Gateway"
+    elif paren_text:
+        provider = paren_text if any(c.isupper() for c in paren_text) else paren_text.title()
+    elif "/" in raw_id:
+        prefix = raw_id.partition("/")[0].strip()
+        provider = {
+            "openai": "OpenAI",
+            "anthropic": "Anthropic",
+            "google": "Google",
+            "qwen": "Qwen",
+            "deepseek": "DeepSeek",
+        }.get(prefix.lower(), prefix)
+    else:
+        proto = (protocol or "").strip().lower()
+        provider = {"anthropic": "Anthropic", "openai": "OpenAI", "gemini": "Google"}.get(proto, protocol or "DashScope")
+
+    base_label = name_str or raw_id
+    label = _strip_redundant_provider_suffix(base_label, provider)
+    return provider, label
+
+
+def discover_qwen_provider_routes(home_dir: Optional[Path] = None) -> Dict[str, Dict[str, str]]:
+    """Read non-secret Qwen provider routing hints (`auth_type`, `base_url`, `env_key`) from `~/.qwen/settings.json`.
+    NEVER reads or returns raw API key values."""
+    home = Path(home_dir).expanduser().resolve() if home_dir else Path.home().resolve()
+    cfg = _read_json_safe(home / ".qwen" / "settings.json") or {}
+    mp = cfg.get("modelProviders")
+    if not isinstance(mp, dict):
+        return {}
+    proto_map = cfg.get("providerProtocol") if isinstance(cfg.get("providerProtocol"), dict) else {}
+    routes: Dict[str, Dict[str, str]] = {}
+    for protocol, entries in mp.items():
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            mid = str(entry.get("id") or "").strip()
+            if not mid:
+                continue
+            raw_name = str(entry.get("name") or "").strip()
+            base_url = str(entry.get("baseUrl") or "").strip()
+            env_key = str(entry.get("envKey") or "").strip()
+            wire_api = str(entry.get("wireApi") or "").strip()
+            provider, _label = _derive_qwen_provider_and_label(mid, raw_name, base_url, str(protocol))
+            auth = str(proto_map.get(protocol) or protocol or "").strip()
+            if auth in ("openai", "openai-responses"):
+                auth = {"responses": "openai-responses", "chat-completions": "openai"}.get(wire_api, auth)
+            hint = {
+                "auth_type": auth,
+                "base_url": base_url,
+                "env_key": env_key,
+                "provider": provider,
+                "model": mid,
+            }
+            prov_slug = _sanitize_model_id_segment(provider.lower())
+            mid_slug = _sanitize_model_id_segment(mid.lower())
+            for key in (
+                f"discovered:qwen:{provider}/{mid}",
+                f"discovered:qwen:{provider.lower()}/{mid.lower()}",
+                f"qwen.{prov_slug}.{mid_slug}",
+                f"qwen.{prov_slug}.{mid}",
+            ):
+                routes.setdefault(key, hint)
+                routes.setdefault(key.lower(), hint)
+    return routes
+
+
+def _collapse_agy_models(out_text: str) -> List[Tuple[str, str, str, List[str], str]]:
+    """Parse `agy models` output (`<id>\\t<label>`) and collapse `-(low|medium|high|xhigh|max)` families.
+    Returns list of `(model_id, provider, clean_label, efforts, default_effort)`."""
+    order: List[str] = []
+    families: Dict[str, Dict[str, Any]] = {}
+    standalone: List[Tuple[str, str]] = []
+
+    for line in (out_text or "").splitlines():
+        mid, tab, raw_label = line.partition("\t")
+        mid = mid.strip()
+        if not tab or not mid or " " in mid:
+            continue
+        label = raw_label.strip() or mid
+        m = _AGY_SUFFIX_RE.search(mid)
+        if m:
+            level = m.group(1).lower()
+            stem = mid[:m.start()]
+            if stem not in families:
+                order.append(f"fam:{stem}")
+                families[stem] = {
+                    "stem": stem,
+                    "variants": {},
+                    "label": _AGY_LEVEL_LABEL_RE.sub("", label).strip() or stem,
+                }
+            families[stem]["variants"][level] = mid
+            clean_lbl = _AGY_LEVEL_LABEL_RE.sub("", label).strip()
+            if clean_lbl and level == "high":
+                families[stem]["label"] = clean_lbl
+        else:
+            order.append(f"one:{len(standalone)}")
+            standalone.append((mid, label))
+
+    results: List[Tuple[str, str, str, List[str], str]] = []
+    for token in order:
+        if token.startswith("fam:"):
+            fam = families[token[4:]]
+            variants: Dict[str, str] = fam["variants"]
+            efforts = [lvl for lvl in _AGY_LEVEL_ORDER if lvl in variants]
+            if not efforts:
+                continue
+            if "high" in variants:
+                canon_id = variants["high"]
+                def_eff = "high"
+            elif "medium" in variants:
+                canon_id = variants["medium"]
+                def_eff = "medium"
+            else:
+                def_eff = efforts[-1]
+                canon_id = variants[def_eff]
+            provider = "Anthropic" if canon_id.lower().startswith("claude-") else "Google"
+            results.append((canon_id, provider, fam["label"], efforts, def_eff))
+        else:
+            idx = int(token[4:])
+            mid, label = standalone[idx]
+            provider = "Anthropic" if mid.lower().startswith("claude-") else "Google"
+            results.append((mid, provider, label, list(_AGY_LEVEL_ORDER), "high"))
+    return results
+
+
 def _discover_models_for_backend(
     backend: str,
     binary_path: str,
@@ -500,6 +698,7 @@ def _discover_models_for_backend(
     """Discover models for one installed CLI harness via fast local metadata and optional CLI probe."""
     spec = PROVIDER_SPECS[backend]
     default_efforts = list(spec.get("default_efforts") or ())
+    default_provider = str(spec.get("default_provider") or "")
     found: List[ModelInfo] = []
     seen: set[Tuple[str, str]] = set()
 
@@ -512,7 +711,7 @@ def _discover_models_for_backend(
         default_effort: str = "",
     ) -> None:
         m = (model_name or "").strip()
-        p = (provider or "").strip()
+        p = (provider or default_provider).strip()
         if not m:
             return
         key = (p.lower(), m.lower())
@@ -521,15 +720,16 @@ def _discover_models_for_backend(
         seen.add(key)
         eff = list(default_efforts if efforts is None else efforts)
         mid = f"{p}/{m}" if (backend == "opencode" and p and "/" not in m) else m
+        clean_lbl = _strip_redundant_provider_suffix((label or m).strip(), p) if label else m
         found.append(
             ModelInfo(
                 id=mid,
                 backend=backend,
                 provider=p,
                 model=m,
-                label=(label or m).strip(),
+                label=clean_lbl or m,
                 efforts=eff,
-                default_effort=default_effort or (eff[0] if eff and backend == "claude" else ""),
+                default_effort=default_effort or (eff[0] if eff and backend == "claude" else ("high" if "high" in eff and backend in ("qwen", "agy", "opencode") else "")),
             )
         )
 
@@ -537,9 +737,32 @@ def _discover_models_for_backend(
         cfg = _read_toml_safe(home_dir / ".codex" / "config.toml") or {}
         cfg_model = str(cfg.get("model") or "").strip()
         cfg_eff = str(cfg.get("model_reasoning_effort") or "").strip()
-        cfg_prov = str(cfg.get("model_provider") or "").strip()
+        cfg_prov = str(cfg.get("model_provider") or "").strip() or "OpenAI"
         if cfg_model:
             add_model(cfg_model, provider=cfg_prov, label=cfg_model, default_effort=cfg_eff)
+        mcache = _read_json_safe(home_dir / ".codex" / "models_cache.json") or {}
+        raw_cached = mcache.get("models")
+        if isinstance(raw_cached, list):
+            for entry in raw_cached:
+                if not isinstance(entry, dict):
+                    continue
+                slug = str(entry.get("slug") or entry.get("id") or "").strip()
+                if not slug:
+                    continue
+                disp = str(entry.get("display_name") or entry.get("name") or slug).strip()
+                levels_raw = entry.get("supported_reasoning_levels")
+                effs: Optional[List[str]] = None
+                if isinstance(levels_raw, list) and levels_raw:
+                    parsed_lvls: List[str] = []
+                    for lv in levels_raw:
+                        if isinstance(lv, str) and lv.strip():
+                            parsed_lvls.append(lv.strip().lower())
+                        elif isinstance(lv, dict) and str(lv.get("effort") or "").strip():
+                            parsed_lvls.append(str(lv["effort"]).strip().lower())
+                    if parsed_lvls:
+                        effs = parsed_lvls
+                def_lvl = str(entry.get("default_reasoning_level") or "").strip().lower()
+                add_model(slug, provider=cfg_prov, label=disp, efforts=effs, default_effort=def_lvl)
 
     elif backend == "opencode":
         oc_dir = home_dir / ".config" / "opencode"
@@ -547,7 +770,7 @@ def _discover_models_for_backend(
         top_model = str(oc_cfg.get("model") or "").strip()
         if top_model and "/" in top_model:
             p, _, m = top_model.partition("/")
-            add_model(m, provider=p, label=f"{m} ({p})")
+            add_model(m, provider=p, label=m)
         prov_map = oc_cfg.get("provider")
         if isinstance(prov_map, dict):
             for pname, pval in prov_map.items():
@@ -560,8 +783,38 @@ def _discover_models_for_backend(
                         variants = mval.get("variants") if isinstance(mval, dict) else None
                         effs = list(variants.keys()) if isinstance(variants, dict) else default_efforts
                         add_model(str(mkey), provider=str(pname), label=mlabel, efforts=effs)
+        if probe_cli and binary_path:
+            runner = run_fn or _default_run_cmd
+            rc, out = runner([binary_path, "models"], 3.0)
+            if rc == 0 and out:
+                for line in out.splitlines():
+                    tok = line.strip()
+                    if not tok or " " in tok or "/" not in tok:
+                        continue
+                    p, _, m = tok.partition("/")
+                    p, m = p.strip(), m.strip()
+                    if p and m:
+                        add_model(m, provider=p, label=m, efforts=default_efforts, default_effort="high")
 
     elif backend == "qwen":
+        qwen_cfg = _read_json_safe(home_dir / ".qwen" / "settings.json") or {}
+        mp = qwen_cfg.get("modelProviders")
+        if isinstance(mp, dict):
+            for protocol, entries in mp.items():
+                if not isinstance(entries, list):
+                    continue
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    mid = str(entry.get("id") or "").strip()
+                    if not mid:
+                        continue
+                    raw_name = str(entry.get("name") or "").strip()
+                    base_url = str(entry.get("baseUrl") or "").strip()
+                    prov, clean_label = _derive_qwen_provider_and_label(mid, raw_name, base_url, str(protocol))
+                    effs, def_eff = qwen_efforts_for_model(mid)
+                    add_model(mid, provider=prov, label=clean_label, efforts=effs, default_effort=def_eff)
+
         reg = _read_json_safe(home_dir / ".qwen" / "model-registry.json") or {}
         raw_models = reg.get("models")
         if isinstance(raw_models, list):
@@ -569,22 +822,23 @@ def _discover_models_for_backend(
                 if isinstance(entry, dict):
                     mid = str(entry.get("id") or entry.get("model") or "").strip()
                     mlabel = str(entry.get("name") or entry.get("label") or mid).strip()
+                    mprov = str(entry.get("provider") or "").strip() or default_provider
                     if mid:
-                        add_model(mid, label=mlabel, efforts=[])
+                        effs, def_eff = qwen_efforts_for_model(mid)
+                        add_model(mid, provider=mprov, label=mlabel, efforts=effs, default_effort=def_eff)
         elif isinstance(raw_models, dict):
             for mid, entry in raw_models.items():
                 mlabel = str(entry.get("name") or entry.get("label") or mid) if isinstance(entry, dict) else str(mid)
-                add_model(str(mid), label=mlabel, efforts=[])
+                mprov = str(entry.get("provider") or "").strip() if isinstance(entry, dict) else ""
+                effs, def_eff = qwen_efforts_for_model(str(mid))
+                add_model(str(mid), provider=mprov or default_provider, label=mlabel, efforts=effs, default_effort=def_eff)
 
     elif backend == "agy" and probe_cli and binary_path:
         runner = run_fn or _default_run_cmd
         rc, out = runner([binary_path, "models"], 3.0)
         if rc == 0 and out:
-            for line in out.splitlines():
-                mid, tab, label = line.partition("\t")
-                mid = mid.strip()
-                if tab and mid and " " not in mid:
-                    add_model(mid, label=label.strip() or mid, efforts=[])
+            for canon_id, prov, clean_lbl, effs, def_eff in _collapse_agy_models(out):
+                add_model(canon_id, provider=prov, label=clean_lbl, efforts=effs, default_effort=def_eff)
 
     elif backend == "qoder" and probe_cli and binary_path:
         runner = run_fn or _default_run_cmd
@@ -593,15 +847,21 @@ def _discover_models_for_backend(
             for line in out.splitlines():
                 tok = line.strip()
                 if tok and " " not in tok and not tok.startswith(("Error", "Warning", "-")):
-                    add_model(tok, label=tok)
+                    add_model(tok, provider=default_provider, label=tok)
 
     # Always supplement with well-known default models for installed harnesses so zero-YAML works out of the box.
     for m_id, m_label in spec.get("default_models", ()):
         if backend == "opencode" and "/" in m_id:
             p, _, m = m_id.partition("/")
             add_model(m, provider=p, label=m_label)
+        elif backend == "qwen":
+            effs, def_eff = qwen_efforts_for_model(m_id)
+            add_model(m_id, provider=default_provider, label=m_label, efforts=effs, default_effort=def_eff)
+        elif backend == "agy":
+            prov = "Anthropic" if m_id.lower().startswith("claude-") else "Google"
+            add_model(m_id, provider=prov, label=m_label, efforts=list(_AGY_LEVEL_ORDER), default_effort="high")
         else:
-            add_model(m_id, label=m_label)
+            add_model(m_id, provider=default_provider, label=m_label)
 
     return found
 
@@ -966,11 +1226,17 @@ def _naming_choice(value: Any) -> Optional[Dict[str, str]]:
     fields = {}
     for key in _DEFAULT_NAMING:
         raw = value.get(key, "")
+        if raw is None:
+            raw = ""
         if not isinstance(raw, str) or not re.fullmatch(r"[a-zA-Z0-9._:/@+-]{0,200}", raw.strip()):
             return None
         fields[key] = raw.strip()
-    if fields["backend"] not in SUPPORTED_BACKENDS or not fields["model"]:
+    backend_low = fields["backend"].lower()
+    if backend_low in ("none", "disabled", "") or not fields["model"]:
+        return {"backend": "none", "model": "", "effort": ""}
+    if backend_low not in SUPPORTED_BACKENDS:
         return None
+    fields["backend"] = backend_low
     return fields
 
 
@@ -1418,11 +1684,81 @@ def get_accounts_payload(
     which_fn: Callable[[str], Optional[str]] = shutil.which,
     run_fn: Optional[Callable[[Sequence[str], float], Tuple[int, str]]] = None,
     env: Optional[Mapping[str, str]] = None,
+    refresh: bool = False,
+    provider: str = "",
+    http_get_fn: Optional[Callable[..., Tuple[int, str, Dict[str, str]]]] = None,
+    quota_run_fn: Optional[Callable[..., Tuple[int, str, str]]] = None,
+    collect_live_quotas: bool = True,
 ) -> Dict[str, Any]:
     """Build the complete `GET /api/hub/accounts` response payload (strictly secret-free)."""
+    from . import system_status as rt_sys
+
     providers = discover_providers(home_dir=home_dir, which_fn=which_fn, run_fn=run_fn, env=env)
     home = Path(home_dir).expanduser() if home_dir else Path.home()
     usage = _cached_usage(home, providers)
+
+    prov_filter = (provider or "").strip().lower()
+    if prov_filter == "antigravity":
+        prov_filter = "agy"
+    live_targets = [prov_filter] if prov_filter else ["claude", "codex", "agy"]
+    live_quotas: Dict[str, Dict[str, Any]] = {}
+    if collect_live_quotas:
+        try:
+            live_quotas = rt_sys.collect_provider_quotas(
+                home_dir=home,
+                backends=live_targets,
+                refresh=refresh,
+                env=env,
+                which_fn=which_fn,
+                http_get_fn=http_get_fn,
+                run_cmd_fn=quota_run_fn,
+            )
+        except Exception:
+            live_quotas = {}
+
+    now_ms = int(time.time() * 1000)
+    for backend, row in usage.items():
+        row.setdefault("session", None)
+        row.setdefault("weekly", None)
+        row.setdefault("monthly", None)
+        row.setdefault("extra_usage", None)
+        row.setdefault("spend", None)
+        row.setdefault("credits", None)
+        live = live_quotas.get(backend)
+        if isinstance(live, Mapping):
+            if live.get("status") == "ok":
+                row["session"] = live.get("session")
+                row["weekly"] = live.get("weekly")
+                row["monthly"] = live.get("monthly")
+                if live.get("plan"):
+                    row["plan"] = live["plan"]
+                if live.get("tier"):
+                    row["tier"] = live["tier"]
+                row["extra_usage"] = live.get("extra_usage")
+                row["spend"] = live.get("spend")
+                row["credits"] = live.get("credits")
+                if "buckets" in live:
+                    row["buckets"] = live["buckets"]
+                row["status"] = "ok"
+                row["error"] = None
+                row["failure_kind"] = None
+                row["updated_at"] = live.get("updated_at") or now_ms
+            else:
+                if live.get("plan") and not row.get("plan"):
+                    row["plan"] = live["plan"]
+                if live.get("tier") and not row.get("tier"):
+                    row["tier"] = live["tier"]
+                row["status"] = str(live.get("status") or "unavailable")
+                row["error"] = live.get("error")
+                row["failure_kind"] = live.get("failure_kind")
+                row["updated_at"] = live.get("updated_at") or row.get("updated_at") or now_ms
+        else:
+            has_cached = bool(row.get("session") or row.get("weekly") or row.get("monthly"))
+            row.setdefault("status", "ok" if has_cached else "unavailable")
+            row.setdefault("error", None)
+            row.setdefault("failure_kind", None)
+            row.setdefault("updated_at", now_ms)
+
     for backend, spend in _collect_daily_token_usage(home, workspace).items():
         usage[backend]["api_spend"] = spend
     return {

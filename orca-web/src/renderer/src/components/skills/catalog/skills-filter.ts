@@ -19,6 +19,9 @@ export type SkillsFilterState = {
 }
 
 export function isHarnessBuiltinDiscoveredSkill(skill: DiscoveredSkill): boolean {
+  if (skill.id.startsWith('orch_builtin:')) {
+    return false
+  }
   return (
     skill.id.startsWith('native:') ||
     skill.rootPath === '~/.orch/native-skills' ||

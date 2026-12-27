@@ -21,10 +21,10 @@ _WORKER_REPLIES = (TextKey.WORKER_FINAL, TextKey.WORKER_INTERMEDIATE)  # a chat'
 def decide(snap: Snapshot, event: Event, prior: Sequence[Action] = ()) -> List[Action]:
     if isinstance(event, SetFixerTimer):
         a = snap.agents.get(event.agent)
-        if not a or a.role != Role.FIXER or not a.is_open or event.minutes < 0:
+        if not a or a.role not in (Role.FIXER, Role.ADVISOR) or not a.is_open or event.minutes < 0:
             return [CommandReply(event.id, ok=False)]
         due = snap.now + event.minutes * 60 if event.minutes else 0
-        return [FixerSchedule(a.id, event.minutes, due), CommandReply(event.id)]
+        return [FixerSchedule(a.id, event.minutes, due, prompt=event.prompt), CommandReply(event.id)]
     if isinstance(event, TurnEnded):
         return _rounds(snap, event, prior) + _monitor_reply(snap, event)
     if isinstance(event, SendToCritic):
@@ -168,11 +168,18 @@ class _Timers:
         self.wakeups()
         self.no_progress()
         self.monitor()
-        for fixer in self.snap.by_role(Role.FIXER):
-            if (fixer.check_minutes and self.now >= fixer.next_check and _free(self.snap, fixer)
-                    and self.snap.settled(fixer.id) and not self.snap.waiting_for(fixer.id)):
-                self.out.add(Send, fixer.id, TextKey.FIXER_CHECK, {}).when_idle = True
-                self.out.actions.append(FixerSchedule(fixer.id, fixer.check_minutes, self.now + fixer.check_minutes * 60))
+        for agent in list(self.snap.by_role(Role.FIXER)) + list(self.snap.by_role(Role.ADVISOR)):
+            if (agent.check_minutes and self.now >= agent.next_check and _free(self.snap, agent)
+                    and self.snap.settled(agent.id) and not self.snap.waiting_for(agent.id)):
+                custom = (agent.check_prompt or "").strip()
+                if custom:
+                    m = Message(new_id(NAME, self.ev, self.out.n), ORCH, agent.id, custom, None, True, Trigger.ORCH,
+                                when_idle=True)
+                    self.out.n += 1
+                    self.out.actions.append(Send(message=m))
+                else:
+                    self.out.add(Send, agent.id, TextKey.FIXER_CHECK, {}).when_idle = True
+                self.out.actions.append(FixerSchedule(agent.id, agent.check_minutes, self.now + agent.check_minutes * 60))
         self.silence()
         return self.out.actions
 
@@ -247,7 +254,7 @@ class _Timers:
             return
         for j in s.jobs.values():
             w = s.agents.get(j.agent)
-            if (j.state != JobState.RUNNING or j.reported or w is None or w.role == Role.FIXER or not w.is_open or j.stopped_by_user):
+            if (j.state != JobState.RUNNING or j.reported or w is None or w.role in (Role.FIXER, Role.ADVISOR) or not w.is_open or j.stopped_by_user):
                 continue
             quiet = self.now - self.base(j.started, j.last_progress)
             if quiet >= s.settings.job_quiet_after:
@@ -310,21 +317,21 @@ class _Timers:
         if s.discussions or s.terminals or s.open_gates():
             return True
         for a in s.agents.values():
-            if a.role in (Role.AUDITOR, Role.FIXER):
+            if a.role in (Role.AUDITOR, Role.FIXER, Role.ADVISOR):
                 continue
             if a.is_open and (_writing(s, a) or a.retry or a.switch or a.stopped_by_user or HoldReason.STOPPED in a.holds):
                 return True
         for j in s.jobs.values():  # running, or ended and not yet with its agent
             a = _reachable(s, j.agent)
-            if j.open and a is not None and a.role != Role.FIXER and not a.stopped_by_user:
+            if j.open and a is not None and a.role not in (Role.FIXER, Role.ADVISOR) and not a.stopped_by_user:
                 return True
-        return any(m.open and (a := _reachable(s, m.recipient)) and a.role != Role.FIXER for m in s.messages.values())
+        return any(m.open and (a := _reachable(s, m.recipient)) and a.role not in (Role.FIXER, Role.ADVISOR) for m in s.messages.values())
 
     def work_restarted(self) -> bool:
         s = self.snap
         if any(_writing(s, a) for a in s.agents.values() if _reachable(s, a.id) and a.role in (Role.CRITIC, Role.WORKER)):
             return True
-        if any(j.state == JobState.RUNNING and (a := _reachable(s, j.agent)) and a.role != Role.FIXER for j in s.jobs.values()):
+        if any(j.state == JobState.RUNNING and (a := _reachable(s, j.agent)) and a.role not in (Role.FIXER, Role.ADVISOR) for j in s.jobs.values()):
             return True
         return any(m.open and (a := _reachable(s, m.recipient)) is not None and a.role in (Role.CRITIC, Role.WORKER)
                    for m in s.messages.values())
@@ -340,7 +347,7 @@ class _Timers:
         if mgr is None or not mgr.is_open or mgr.failed_why or self.active():
             return
         since = self.base(sil.asked_at, *(g.closed for g in s.gates.values()),
-                          *(x for a in s.agents.values() if a.is_open and a.role != Role.FIXER for x in (a.idle_since, a.last_output)))
+                          *(x for a in s.agents.values() if a.is_open and a.role not in (Role.FIXER, Role.ADVISOR) for x in (a.idle_since, a.last_output)))
         if self.now - since < s.settings.silence_after:
             return
         if sil.tries < s.settings.silence_tries:

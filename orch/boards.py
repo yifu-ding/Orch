@@ -542,6 +542,55 @@ def approve_rubric(rubric, version, now):
                    active_version=version, pending_version=0)
 
 
+def format_work_board_markdown(work_board: C.WorkBoard) -> str:
+    """Render `work_board` into a clean `## Assignments` Markdown section."""
+    items = sorted(work_board.items.values(), key=lambda it: (it.order, it.id))
+    lines = ["## Assignments"]
+    if not items:
+        lines.append("")
+        lines.append("*(No assignments yet)*")
+        return "\n".join(lines) + "\n"
+    for item in items:
+        status = item.status.value if hasattr(item.status, "value") else str(item.status)
+        meta: List[str] = [f"status: {status}"]
+        if item.assignees:
+            meta.append(f"assignees: {', '.join(item.assignees)}")
+        if item.flow_after:
+            meta.append(f"after: {', '.join(item.flow_after)}")
+        lines.append(f"- **{item.id}** — {item.title} ({'; '.join(meta)})")
+        desc = (item.description or "").strip()
+        if desc:
+            for dline in desc.splitlines():
+                lines.append(f"  {dline}")
+    return "\n".join(lines) + "\n"
+
+
+_H2_HEADING_RE = re.compile(r"(?m)^##\s+(.*?)\s*$")
+
+
+def sync_work_board_markdown(existing_text: str, work_board: C.WorkBoard) -> str:
+    """Replace or insert the `## Assignments` section in `task-board.md`, preserving all other sections."""
+    section = format_work_board_markdown(work_board).rstrip() + "\n"
+    text = existing_text or ""
+    if not text.strip():
+        return "# Task Board\n\n" + section
+    matches = list(_H2_HEADING_RE.finditer(text))
+    for i, m in enumerate(matches):
+        if m.group(1).strip().lower() == "assignments":
+            start = m.start()
+            end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+            before = text[:start].rstrip("\n")
+            after = text[end:].lstrip("\n")
+            parts = []
+            if before:
+                parts.append(before)
+            parts.append(section.rstrip("\n"))
+            if after:
+                parts.append(after.rstrip("\n"))
+            return "\n\n".join(parts) + "\n"
+    return text.rstrip("\n") + "\n\n" + section
+
+
 def rubric_for(rubric, role, *, assigned=False):
     """The review caller must establish the specific assignment. Never infer it from a dispatch."""
     if role in (C.USER, C.Role.FIXER, C.Role.MANAGER):

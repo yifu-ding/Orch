@@ -1,7 +1,45 @@
 import type { SettingsSearchEntry } from '../search/settings-search'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
 import { createLocalizedCatalog } from '@/i18n/localized-catalog'
-import { translate } from '@/i18n/i18n'
+import { getUiLanguageTag, translate } from '@/i18n/i18n'
+import type { Translate } from '@/i18n/use-translate'
 import { searchKeywords } from '../search/settings-search-keywords'
+
+export const getSwapLeftAndRightPanelsEntry = createLocalizedCatalog(
+  (): SettingsSearchEntry => {
+    const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
+    return {
+      title: translate(
+        'orch.settings.appearance.swapPanels.title',
+        isZh ? '互换左右面板内容' : 'Swap Left and Right Panels'
+      ),
+      description: translate(
+        'orch.settings.appearance.swapPanels.description',
+        isZh
+          ? '保留最左侧导航栏，将左侧团队面板与右侧运行检视/文件浏览器面板互换位置。'
+          : 'Swap left and right panel contents while keeping the leftmost navigation rail anchored.'
+      ),
+      keywords: [
+        ...searchKeywords([
+          ['auto.components.settings.appearance.search.5bff6a2ef0', 'sidebar']
+        ]),
+        'swap',
+        'left',
+        'right',
+        'panel',
+        'panels',
+        'layout',
+        'roster',
+        'inspector',
+        '互换',
+        '左右',
+        '面板',
+        '布局'
+      ]
+    }
+  }
+)
 
 export const getSidebarSectionsEntry = createLocalizedCatalog((): SettingsSearchEntry => ({
   title: translate('settings.sidebarSections.title', 'Sidebar sections'),
@@ -102,7 +140,7 @@ export const getShowPinnedWorktreesInGroupsEntry = createLocalizedCatalog(
   })
 )
 
-export const getSidebarEntries = createLocalizedCatalog((): SettingsSearchEntry[] => [
+const getDesktopSidebarEntries = createLocalizedCatalog((): SettingsSearchEntry[] => [
   {
     title: translate('auto.components.settings.appearance.search.9bc701a4d1', 'Show Tasks button'),
     description: translate(
@@ -158,5 +196,13 @@ export const getSidebarEntries = createLocalizedCatalog((): SettingsSearchEntry[
     ])
   },
   getSidebarSectionsEntry(),
-  getShowPinnedWorktreesInGroupsEntry()
+  getShowPinnedWorktreesInGroupsEntry(),
+  getSwapLeftAndRightPanelsEntry()
 ])
+
+export function getSidebarEntries(_t?: Translate): SettingsSearchEntry[] {
+  if (isOrchWeb() || isWebClientLocation()) {
+    return [getSwapLeftAndRightPanelsEntry()]
+  }
+  return getDesktopSidebarEntries()
+}

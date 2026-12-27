@@ -346,9 +346,9 @@ class TestModelPicker(unittest.TestCase):
         self.assertTrue(by_id["claude.opus"].available)
         self.assertFalse(by_id["qoder.old"].available)
         self.assertIn("qodercli", by_id["qoder.old"].unavailable_reason)
-        # AGY level-encoded model ID sets level_variants=True and avoids duplicate effort options
+        # AGY level-encoded model ID sets level_variants=True and exposes selectable efforts
         self.assertTrue(by_id["agy.neon-high"].level_variants)
-        self.assertEqual(by_id["agy.neon-high"].efforts, ())
+        self.assertEqual(by_id["agy.neon-high"].efforts, ("low", "medium", "high", "xhigh"))
         self.assertEqual(by_id["agy.neon-high"].default_effort, "high")
 
         # Tokenize `extra-high` -> `xhigh`

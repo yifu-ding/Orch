@@ -1,9 +1,10 @@
 import type React from 'react'
-import { AppWindow, Folder, GitFork } from 'lucide-react'
+import { AppWindow, Bot, Folder, GitFork } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import type { GlobalSettings } from '../../../../../shared/settings/global-settings-types'
 import { useAppStore } from '../../../store/index'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
+import { getUiLanguageTag } from '@/i18n/i18n'
 import { CliSection } from '../cli/install/CliSection'
 import { GeneralEditorSettingsSection } from '../editor/GeneralEditorSettingsSection'
 import { GeneralAutoSaveSetting } from '../editor/GeneralAutoSaveSetting'
@@ -49,7 +50,6 @@ import { useOpenInMenuDraft } from './OpenInMenuSetting'
 import { getRuntimeTargetHostId } from '@/runtime/rpc/targets/runtime-client-target'
 import { appStoreActions } from '@/store/actions'
 import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
-import { OrchContextCompactionCard } from '../orch/OrchContextCompactionCard'
 
 function isOrchWebMode(): boolean {
   return (
@@ -200,7 +200,26 @@ function GeneralRootSettings({
   aboutMatches: boolean
 }): React.JSX.Element {
   const t = useTranslate()
+  const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
   const orchWebMode = isOrchWebMode()
+  const contextLifecycleTitle = t(
+    'orch.general.contextLifecycleTitle',
+    isZh ? '上下文、自动压缩与空闲生命周期' : 'Context, Auto-Compact & Idle Lifecycle'
+  )
+  const contextLifecycleDesc = t(
+    'orch.general.contextLifecycleDesc',
+    isZh
+      ? '在「智能体」设置中统一管理提示缓存计时器、双阈值自动压缩与空闲停止策略。'
+      : 'Manage prompt cache timer, dual auto-compact thresholds, and idle stop in Agents settings.'
+  )
+  const showContextLifecycleRow =
+    orchWebMode &&
+    (showNavigation ||
+      matchesSettingsSearch(query, {
+        title: contextLifecycleTitle,
+        description: contextLifecycleDesc,
+        keywords: ['compact', 'auto-compact', 'context', 'idle', 'cache', 'agents', '压缩', '空闲']
+      }))
   const nestWorkspaces = useNestWorkspacesSetting(hostScope, settings, updateSettings)
   const workspaceDir = useWorkspaceDirSetting(hostScope, settings, updateSettings)
   const tabsEntries = getGeneralNavigationSearchEntries()
@@ -236,7 +255,22 @@ function GeneralRootSettings({
           headerAction={orchWebMode ? undefined : <GeneralSupportStarAction />}
         />
       ) : null}
-      {orchWebMode ? <OrchContextCompactionCard /> : null}
+      {showContextLifecycleRow ? (
+        <SettingsGroup
+          title={t(
+            'orch.general.agentsShortcutGroup',
+            isZh ? '智能体生命周期' : 'Agent Lifecycle'
+          )}
+        >
+          <SettingsNavigationRow
+            icon={<Bot className="size-4" />}
+            title={contextLifecycleTitle}
+            description={contextLifecycleDesc}
+            value={t('auto.hooks.useSettingsNavigationMetadata.b49abbd2f7', 'Agents')}
+            onClick={() => onOpenSection('agents')}
+          />
+        </SettingsGroup>
+      ) : null}
       {!orchWebMode && (showNavigation || showRuntime || showDefaultWorktreeHost) ? (
         <SettingsGroup title={t('settings.general.workspaces.title', 'Workspaces')}>
           {showNavigation ? (

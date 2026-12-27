@@ -2,6 +2,12 @@ import type { PreloadApi } from '../../../../../preload/api-types'
 import { holdBrowserAttachmentFiles } from '@/lib/files/drop/browser-attachment-files'
 import { resolveRuntimeFilePath } from '../workspaces/web-runtime-worktree-catalog'
 
+function isOrchWebShell(): boolean {
+  if (typeof window === 'undefined') return false
+  const w = window as unknown as { __ORCH_WEB_SHELL__?: boolean; __ORCA_WEB_CLIENT__?: boolean }
+  return Boolean(w.__ORCH_WEB_SHELL__ || w.__ORCA_WEB_CLIENT__)
+}
+
 async function pathExistsOnRuntime(path: string): Promise<boolean> {
   try {
     await resolveRuntimeFilePath(path)
@@ -28,7 +34,15 @@ export function createShellApi(): NonNullable<Partial<PreloadApi>['shell']> {
   return {
     openPath: (path) =>
       Promise.resolve(window.open(path, '_blank', 'noopener,noreferrer') as never),
-    openInFileManager: () => Promise.resolve(openResult),
+    openInFileManager: async (filePath) => {
+      if (isOrchWebShell() && typeof filePath === 'string' && filePath.trim()) {
+        const { revealOrchPathInExplorerOrEditor } = await import(
+          '@/components/skills/catalog/skill-editor-navigation'
+        )
+        revealOrchPathInExplorerOrEditor(filePath)
+      }
+      return openResult
+    },
     openInExternalEditor: () => Promise.resolve(openResult),
     openUrl: (url) => Promise.resolve(window.open(url, '_blank', 'noopener,noreferrer') as never),
     openFilePath: () => Promise.resolve(false),

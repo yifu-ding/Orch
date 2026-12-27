@@ -20,7 +20,11 @@ const APP_RAIL_ITEM_IDS = [
   'more',
   'workspaceBoard',
   'orchAssignmentBoard',
+  'orchMirror',
+  'orchLog',
   'revealCurrent',
+  'orchGuide',
+  'orchSettings',
   'account'
 ] as const
 export type AppRailItemId = (typeof APP_RAIL_ITEM_IDS)[number]

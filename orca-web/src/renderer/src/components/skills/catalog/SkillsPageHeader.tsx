@@ -1,12 +1,10 @@
-import { Download, History, Link2, Share2, Trash2 } from 'lucide-react'
+import { Trash2 } from 'lucide-react'
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
   RailPageHeader,
   RailPageMoreMenu,
-  RailPagePrimaryButton,
-  RailPageRefreshButton,
-  RailPageSecondaryButton
+  RailPageRefreshButton
 } from '@/components/rail-page/RailPageHeader'
 import { useTranslate } from '@/i18n/use-translate'
 import { SkillsSourcesPopover } from './SkillsSourcesPopover'
@@ -21,13 +19,9 @@ export function SkillsPageHeader({
   onClose,
   refreshing,
   onRefresh,
-  onStartShare,
   deleteSupported,
   deleteUnsupportedReason,
-  onStartDelete,
-  onInstallFromLink,
-  onManageInstalls,
-  onOpenSharedLinks
+  onStartDelete
 }: {
   skillCount: number | null
   refreshing: boolean
@@ -36,21 +30,16 @@ export function SkillsPageHeader({
   scannedSourceCount: number
   hostLabel: string | null
   onClose: () => void
-  onStartShare: () => void
+  onStartShare?: () => void
   /** Disable deletion with a reason until the target and host capability are known. */
   deleteSupported: boolean
   deleteUnsupportedReason: string | null
   onStartDelete: () => void
-  onInstallFromLink: () => void
-  onManageInstalls: () => void
-  onOpenSharedLinks: () => void
+  onInstallFromLink?: () => void
+  onManageInstalls?: () => void
+  onOpenSharedLinks?: () => void
 }): React.JSX.Element {
   const t = useTranslate()
-  const installLabel = t('auto.components.skills.SkillsPage.aee7b99cc6', 'Install from link')
-  const shareLabel = t(
-    'auto.components.skills.SkillShareSelectionControls.01c5a15e02',
-    'Share skills'
-  )
   return (
     <RailPageHeader
       title={t('auto.components.skills.SkillsPage.f43ad6edf3', 'Skills')}
@@ -74,7 +63,9 @@ export function SkillsPageHeader({
       }
       actions={
         <>
-          <OrchCreateSkillButton />
+          <span className="inline-flex [&_button]:h-7 [&_button]:px-2.5 [&_button]:text-xs">
+            <OrchCreateSkillButton />
+          </span>
           <RailPageRefreshButton
             label={t('auto.components.skills.SkillsPage.cb142070b4', 'Refresh')}
             busy={refreshing}

@@ -751,7 +751,7 @@ describe('Round 2 Package 1 (Task 30) — Streaming, Attribution, Gate Stability
     await waitFor(() => {
       expect(
         sentCommands.some(
-          (c) => c.type === 'ConfigureRun' && c.auto_compact_threshold_pct === 72
+          (c) => c.type === 'ConfigureRun' && c.context_compact_threshold_pct === 72
         )
       ).toBe(true)
     })

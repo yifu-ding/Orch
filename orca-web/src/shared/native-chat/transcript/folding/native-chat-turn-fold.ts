@@ -21,6 +21,7 @@ import { isStoppedBeforeStartBlock } from '../pending-sends/native-chat-stopped-
 import { nativeChatRowRendersProse } from './native-chat-trailing-run'
 import { isGeneratedImageOperation, isImageOperation } from '../images/native-chat-generated-image'
 import { hasNativeChatAskCall } from '../../input/questions/native-chat-ask-row'
+import { isOrchSendMessageCall } from './native-chat-work-run'
 import type { NativeChatResolvedPrompt } from '../../input/questions/native-chat-resolution-receipt'
 import {
   isBackgroundTaskBlock,
@@ -128,6 +129,7 @@ function deriveTurnFoldRow(
           isSubagentGroupBlock(block) ||
           isBackgroundTaskBlock(block) ||
           isStoppedBeforeStartBlock(block) ||
+          isOrchSendMessageCall(block) ||
           (isToolCallBlock(block) && block.mcpApp !== undefined)
       ),
     // A row about Orca's own stop is stored red for clients that predate it; it reports no failure.

@@ -344,9 +344,23 @@ def build_http_flash_client(
 def resolve_flash_client_from_settings(
     settings: Optional[Mapping[str, Any]] = None,
 ) -> Optional[FlashCompletionFn]:
-    """Resolve a stateless HTTP Flash endpoint from `settings['summarizer']` or `ORCH_FLASH_*` env vars."""
+    """Resolve a stateless HTTP Flash endpoint from `settings['summarizer']` or `ORCH_FLASH_*` env vars.
+    Returns `None` when the auxiliary naming/summarizer model is explicitly disabled (`none`, `disabled`, or empty)."""
+    naming = (settings or {}).get("naming_model")
+    if isinstance(naming, Mapping):
+        n_backend = str(naming.get("backend") or "").strip().lower()
+        n_model = str(naming.get("model") or "").strip()
+        if n_backend in ("none", "disabled", "") or not n_model:
+            return None
+
     cfg = (settings or {}).get("summarizer")
     cfg_map = cfg if isinstance(cfg, Mapping) else {}
+    if cfg_map.get("enabled") is False:
+        return None
+    if "backend" in cfg_map and str(cfg_map.get("backend") or "").strip().lower() in ("none", "disabled", ""):
+        return None
+    if "model" in cfg_map and not str(cfg_map.get("model") or "").strip():
+        return None
 
     base_url = str(cfg_map.get("base_url") or os.environ.get("ORCH_FLASH_BASE_URL") or "").strip()
     api_key = os.path.expandvars(str(cfg_map.get("api_key") or os.environ.get("ORCH_FLASH_API_KEY") or "")).strip()

@@ -8,7 +8,18 @@ import {
   savedChatPermissionMode
 } from '../../../../../../shared/agent-launch/permissions/agent-chat-permission-support'
 import { useChatProgramFacts } from '@/lib/agent-session/launch/inventory/host-chat-program-acquisition'
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { Download, Loader2, RefreshCw } from 'lucide-react'
+import { toast } from 'sonner'
+import { Button } from '@/components/ui/button'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { mapOrcaAgentToOrchBackend, mapOrchBackendToOrcaAgent } from '@/web/orch-bridge/orch-roster'
+import { refreshOrchProjectState, useOrchHubStore } from '@/web/orch-bridge/orch-hub-store'
+import {
+  clearOrchModelsCache,
+  fetchOrchAccounts,
+  runOrchCliAction
+} from '@/web/orch-bridge/orch-skills-accounts-api'
 import { useAppStore } from '@/store/index'
 import { recomputeOn } from '@/lib/recompute-on'
 import type {
@@ -77,6 +88,147 @@ import { chatProgramInstalled } from '../../../../../../shared/agent-launch/pick
 
 export type AgentPermissionsRenderer = (props: AgentPermissionsSettingProps) => React.ReactNode
 
+const ORCH_HARNESS_AGENT_IDS = new Set<TuiAgent>([
+  'claude',
+  'codex',
+  'opencode',
+  'antigravity',
+  'qwen-code',
+  'qoder'
+])
+
+function isOrchWebMode(): boolean {
+  return (
+    isWebClientLocation() ||
+    (typeof window !== 'undefined' &&
+      Boolean((window as unknown as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__))
+  )
+}
+
+function OrchHarnessActionButton({
+  agent,
+  label,
+  isDetected,
+  onCompleted
+}: {
+  agent: TuiAgent
+  label: string
+  isDetected: boolean
+  onCompleted: () => void
+}): React.JSX.Element {
+  const t = useTranslate()
+  const { activeProjectId } = useOrchHubStore()
+  const [busy, setBusy] = useState<'check' | 'run' | 'install' | null>(null)
+  const [hasUpdate, setHasUpdate] = useState(false)
+  const backend = mapOrcaAgentToOrchBackend(agent)
+
+  const handleAction = async (action: 'check' | 'run' | 'install'): Promise<void> => {
+    if (busy) return
+    setBusy(action)
+    try {
+      const res = await runOrchCliAction(action, backend)
+      if (action === 'check') {
+        const updates = Array.isArray(res.updates) ? res.updates : []
+        const foundUpdate = updates.some((u) => {
+          const item = u as { agent?: string; backend?: string }
+          const raw = (item?.agent || item?.backend || '').toLowerCase()
+          return raw === backend || raw === agent
+        })
+        setHasUpdate(foundUpdate)
+        toast.success(
+          foundUpdate
+            ? t('orch.agents.updateAvailable', 'Update available for {{agent}}.', { agent: label })
+            : t('orch.agents.upToDate', '{{agent}} is up to date.', { agent: label })
+        )
+        return
+      }
+      clearOrchModelsCache()
+      if (activeProjectId) {
+        await refreshOrchProjectState(activeProjectId).catch(() => {})
+      }
+      onCompleted()
+      if (res.ok) {
+        setHasUpdate(false)
+        toast.success(
+          res.output?.trim() ||
+            (action === 'install'
+              ? t('orch.agents.installed', '{{agent}} installed.', { agent: label })
+              : t('orch.agents.updated', '{{agent}} updated.', { agent: label }))
+        )
+      } else {
+        toast.error(
+          res.output?.trim() ||
+            res.error?.trim() ||
+            (action === 'install'
+              ? t('orch.agents.installFailed', 'Could not install {{agent}}.', { agent: label })
+              : t('orch.agents.updateFailed', 'Could not update {{agent}}.', { agent: label }))
+        )
+      }
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  if (!isDetected) {
+    return (
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        disabled={busy !== null}
+        data-testid={`orch-harness-install-${agent}`}
+        onClick={() => void handleAction('install')}
+      >
+        {busy === 'install' ? (
+          <Loader2 className="size-3 animate-spin" />
+        ) : (
+          <Download className="size-3" />
+        )}
+        {busy === 'install'
+          ? t('orch.agents.installing', 'Installing…')
+          : t('orch.agents.install', 'Install')}
+      </Button>
+    )
+  }
+
+  return (
+    <div className="flex items-center gap-1.5">
+      {hasUpdate ? (
+        <Button
+          type="button"
+          variant="default"
+          size="xs"
+          disabled={busy !== null}
+          data-testid={`orch-harness-update-${agent}`}
+          onClick={() => void handleAction('run')}
+        >
+          {busy === 'run' ? <Loader2 className="size-3 animate-spin" /> : null}
+          {busy === 'run'
+            ? t('agentCliUpdate.updating', 'Updating…')
+            : t('agentCliUpdate.update', 'Update')}
+        </Button>
+      ) : null}
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        disabled={busy !== null}
+        data-testid={`orch-harness-check-${agent}`}
+        onClick={() => void handleAction('check')}
+      >
+        {busy === 'check' ? (
+          <Loader2 className="size-3 animate-spin" />
+        ) : (
+          <RefreshCw className="size-3" />
+        )}
+        {busy === 'check'
+          ? t('orch.agents.checking', 'Checking…')
+          : t('orch.agents.check', 'Check')}
+      </Button>
+    </div>
+  )
+}
+
 export function AgentLaunchSettingsCatalog({
   settings,
   mutate,
@@ -107,6 +259,37 @@ export function AgentLaunchSettingsCatalog({
   }
 }): React.JSX.Element {
   const t = useTranslate()
+  const orchWebMode = isOrchWebMode()
+  const { activeProjectId } = useOrchHubStore()
+  const [orchDetectedIds, setOrchDetectedIds] = useState<Set<TuiAgent> | null>(null)
+  const [orchDetectRev, setOrchDetectRev] = useState(0)
+
+  useEffect(() => {
+    if (!orchWebMode) return
+    let cancelled = false
+    void fetchOrchAccounts(activeProjectId).then((acc) => {
+      if (cancelled) return
+      const rawProviders = Array.isArray(acc.providers)
+        ? acc.providers
+        : Object.entries(
+            (acc.providers ?? {}) as Record<
+              string,
+              { backend?: string; installed?: boolean; logged_in?: boolean; binary_path?: string }
+            >
+          ).map(([k, v]) => ({ ...v, backend: v?.backend || k }))
+      const next = new Set<TuiAgent>()
+      for (const prov of rawProviders) {
+        if (prov.installed || prov.logged_in || prov.binary_path) {
+          next.add(mapOrchBackendToOrcaAgent(prov.backend))
+        }
+      }
+      setOrchDetectedIds(next)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [orchWebMode, activeProjectId, orchDetectRev])
+
   // Changing a command can move its row between the installed and undetected lists.
   const resetUndoSession = useResetUndoSession()
   const {
@@ -122,7 +305,12 @@ export function AgentLaunchSettingsCatalog({
       void useAppStore.getState().refreshDetectedAgentsIfStale(localWorktreeId, true)
     }
   }, [isLocalTarget, localWorktreeId])
-  const detectedIds = useMemo(() => (detected ? new Set(detected) : null), [detected])
+  const detectedIds = useMemo(() => {
+    if (orchWebMode && orchDetectedIds !== null) {
+      return orchDetectedIds
+    }
+    return detected ? new Set(detected) : null
+  }, [orchWebMode, orchDetectedIds, detected])
   const hostAgentsVersion = useHostStructuredAgentsVersion()
   const installedHere = useAppStateValue(readNativeDetectedAgents)
   const workspace =
@@ -155,14 +343,17 @@ export function AgentLaunchSettingsCatalog({
       .join(' ')
   })
   const chatOnly = new Set(chatOnlyKey.split(' '))
-  const catalog = getAgentCatalog()
+  const fullCatalog = getAgentCatalog()
+  const catalog = orchWebMode
+    ? fullCatalog.filter((agent) => ORCH_HARNESS_AGENT_IDS.has(agent.id))
+    : fullCatalog
   const installedAgents = catalog.filter(
-    (agent) => detectedIds?.has(agent.id) || chatOnly.has(agent.id)
+    (agent) => detectedIds?.has(agent.id) || (!orchWebMode && chatOnly.has(agent.id))
   )
   const undetectedAgents = catalog.filter(
     (agent) =>
       !detectedIds?.has(agent.id) &&
-      !chatOnly.has(agent.id) &&
+      (orchWebMode || !chatOnly.has(agent.id)) &&
       (detectedIds !== null || chatAgents.includes(agent.id))
   )
   const save = (mutation: AgentLaunchSettingsMutation): void => {
@@ -226,9 +417,20 @@ export function AgentLaunchSettingsCatalog({
     agent: (typeof catalog)[number],
     isDetected: boolean
   ): AgentCatalogRowProps => ({
-    cliUpdate: isDetected ? (
+    cliUpdate: orchWebMode ? (
+      <OrchHarnessActionButton
+        agent={agent.id}
+        label={agent.label}
+        isDetected={isDetected}
+        onCompleted={() => {
+          setOrchDetectRev((n) => n + 1)
+          void Promise.resolve(refresh()).catch(() => {})
+        }}
+      />
+    ) : isDetected ? (
       <AgentCliUpdateButton detectionTarget={detectionTarget} agent={agent.id} />
     ) : undefined,
+    hideDesktopOverrides: orchWebMode,
     agentId: agent.id,
     label: agent.label,
     homepageUrl: agent.homepageUrl,
@@ -313,18 +515,20 @@ export function AgentLaunchSettingsCatalog({
     const isDetected = listedInstalled && detectedIds?.has(agent.id) === true
     return {
       ...cliRowProps(agent, isDetected),
-      opensAs: local
-        ? buildAgentOpensAs({
-            agent: agent.id,
-            cliDetected: installedHere === null ? null : installedHere.includes(agent.id),
-            chatProgramHere: chatOnly.has(agent.id),
-            settings: local.settings,
-            updateSettings: local.updateSettings,
-            includeDisabled: true
-          })
-        : undefined,
-      reserveOpensAsSlot: Boolean(local),
+      opensAs:
+        !orchWebMode && local
+          ? buildAgentOpensAs({
+              agent: agent.id,
+              cliDetected: installedHere === null ? null : installedHere.includes(agent.id),
+              chatProgramHere: chatOnly.has(agent.id),
+              settings: local.settings,
+              updateSettings: local.updateSettings,
+              includeDisabled: true
+            })
+          : undefined,
+      reserveOpensAsSlot: Boolean(!orchWebMode && local),
       chatRuntime:
+        !orchWebMode &&
         chatAgents.includes(agent.id) &&
         (managedChatAgents.has(agent.id) || chatUnavailableOnThisDesktop(agent.id)) &&
         isTuiAgentEnabled(agent.id, settings.disabledTuiAgents) ? (
@@ -385,7 +589,11 @@ export function AgentLaunchSettingsCatalog({
         }
         activeServerName={hostName}
         onRefresh={() => {
-          void refresh()
+          if (orchWebMode) {
+            clearOrchModelsCache()
+            setOrchDetectRev((n) => n + 1)
+          }
+          void Promise.resolve(refresh()).catch(() => {})
           refreshSettings?.()
         }}
         getRowProps={rowProps}

@@ -1012,9 +1012,10 @@ describe('Package A (Task 24) — Core Chat, Gates, Discussion & Browser Shortcu
       activateTabNumberShortcut(1, undefined, { key: '2', code: 'Digit2', metaKey: true })
     ).toBe(false)
 
-    // 6d. Web keybinding snapshot clears default tab.rename (Mod+R) and workspace.selectByIndex (Mod+1..9) bindings
+    // 6d. Web keybinding snapshot clears Mod+R and moves Mod+1..9 off browser-reserved chords (e.g. Ctrl+Alt+1)
     const kbSnap = getWebKeybindingSnapshot()
     expect(kbSnap.overrides['tab.rename']).toEqual([])
-    expect(kbSnap.overrides['workspace.selectByIndex']).toEqual([])
+    expect(kbSnap.overrides['workspace.selectByIndex']).not.toContain('Mod+1')
+    expect(kbSnap.overrides['workspace.selectByIndex']).not.toContain('Ctrl+1')
   })
 })

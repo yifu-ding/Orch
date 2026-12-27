@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback } from 'react'
 import { Button } from '../../ui/button'
 import { Minus, Plus, RotateCcw } from 'lucide-react'
-import { applyUIZoom } from '@/app-shell/chrome/ui-zoom'
+import { applyUIZoom, getStoredWebUIZoomLevel } from '@/app-shell/chrome/ui-zoom'
 import { subscribeTerminalZoom } from '@/app-shell/chrome/zoom-dispatch'
 import {
   UI_ZOOM_STEP as ZOOM_STEP,
@@ -11,13 +11,21 @@ import {
 } from '../../../../../shared/app-lifecycle/windows/ui-zoom-level'
 import { useTranslate } from '@/i18n/use-translate'
 
+function readCurrentZoomLevel(): number {
+  const apiLevel = window.api?.ui?.getZoomLevel?.()
+  if (typeof apiLevel === 'number' && Number.isFinite(apiLevel) && apiLevel !== 0) {
+    return apiLevel
+  }
+  return getStoredWebUIZoomLevel() ?? (typeof apiLevel === 'number' ? apiLevel : 0)
+}
+
 export function UIZoomControl(): React.JSX.Element {
   const t = useTranslate()
-  const [zoomLevel, setZoomLevel] = useState(() => window.api.ui.getZoomLevel())
+  const [zoomLevel, setZoomLevel] = useState(readCurrentZoomLevel)
 
   useEffect(() => {
     return subscribeTerminalZoom(() => {
-      setZoomLevel(window.api.ui.getZoomLevel())
+      setZoomLevel(readCurrentZoomLevel())
     })
   }, [])
 
@@ -25,7 +33,7 @@ export function UIZoomControl(): React.JSX.Element {
     const clamped = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, level))
     applyUIZoom(clamped)
     setZoomLevel(clamped)
-    window.api.ui.set({ uiZoomLevel: clamped })
+    window.api?.ui?.set?.({ uiZoomLevel: clamped })
   }, [])
 
   const percent = zoomLevelToPercent(zoomLevel)

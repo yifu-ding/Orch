@@ -1,6 +1,6 @@
 import type { TuiAgent } from '../../../../shared/agent-launch/catalog/tui-agent'
 
-export type OrchRosterGroup = 'manager' | 'workers' | 'support'
+export type OrchRosterGroup = 'advisor' | 'manager' | 'workers' | 'support'
 
 export type OrchRosterJob = {
   id: string
@@ -14,13 +14,80 @@ export type OrchRosterJob = {
   exit_code: number | null
 }
 
+const IMPLICIT_EFFORT_SUFFIX_RE = /(?:[-]|(?:\s*[·|:]\s*|\s+))(minimal|low|medium|high|xhigh)$/i
+const TRAILING_EFFORT_HYPHEN_RE = /-(minimal|low|medium|high|xhigh)$/i
+const STRIPPABLE_EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh'])
+const BARE_VENDOR_TOKEN_RE = /^(?:qwen\d*|glm|mini)$/i
+
+export function resolveOrchEffectiveEffort(
+  model?: string | null,
+  effort?: string | null,
+  fallbackModel?: string | null,
+  _backend?: string | null
+): string {
+  const explicit = (effort ?? '').trim()
+  if (explicit) return explicit.toLowerCase()
+  for (const candidate of [model, fallbackModel]) {
+    const trimmed = (candidate ?? '').trim()
+    if (!trimmed) continue
+    const match = IMPLICIT_EFFORT_SUFFIX_RE.exec(trimmed)
+    if (match?.[1]) {
+      return match[1].toLowerCase()
+    }
+  }
+  return ''
+}
+
+const CLEAN_ROLE_DISPLAY: Record<string, string> = {
+  advisor: 'Advisor',
+  manager: 'Manager',
+  monitor: 'Monitor',
+  fixer: 'Fixer',
+  auditor: 'Auditor'
+}
+
+export function normalizeOrchDisplayName(
+  rawDisplay: string | undefined,
+  id: string,
+  role?: string
+): string {
+  const candidate = (rawDisplay || '').trim() || (id || '').trim()
+  const stripped = candidate.replace(/^the\s+/i, '').trim()
+  const base = stripped || candidate
+  const lowerBase = base.toLowerCase()
+  const lowerRole = (role || '').trim().toLowerCase()
+  if (CLEAN_ROLE_DISPLAY[lowerBase]) {
+    return CLEAN_ROLE_DISPLAY[lowerBase]!
+  }
+  if (lowerRole && CLEAN_ROLE_DISPLAY[lowerRole] && lowerBase === lowerRole) {
+    return CLEAN_ROLE_DISPLAY[lowerRole]!
+  }
+  if (
+    stripped !== candidate &&
+    /^[a-z]/.test(base) &&
+    /^(advisor|manager|monitor|fixer|auditor)\b/i.test(base)
+  ) {
+    return base.charAt(0).toUpperCase() + base.slice(1)
+  }
+  return base
+}
+
 export function cleanOrchModelName(model: string, effort?: string): string {
   const name = model.trim().split('/').pop()!
     .replace(/^(?:claude|codex|opencode|agy|qwen|qoder)\.[a-z][\w-]*\.(?=[a-z])/i, '')
     .replace(/^(?:(?:claude|codex|opencode|agy|qwen|qoder|openai|anthropic|google)[.:])+/i, '')
-    .replace(/(?:\s*[·|:]\s*|\s+)(?:minimal|low|medium|high|xhigh|max)$/i, '')
-  return effort && name.toLowerCase().endsWith('-' + effort.toLowerCase())
-    ? name.slice(0, -effort.length - 1) : name
+    .replace(/(?:\s*[·|:]\s*|\s+)(?:minimal|low|medium|high|xhigh)$/i, '')
+  const cleanEffort = (effort ?? '').trim().toLowerCase()
+  if (cleanEffort && STRIPPABLE_EFFORTS.has(cleanEffort)) {
+    const match = TRAILING_EFFORT_HYPHEN_RE.exec(name)
+    if (match) {
+      const stripped = name.slice(0, -match[0].length)
+      if (stripped && !BARE_VENDOR_TOKEN_RE.test(stripped)) {
+        return stripped
+      }
+    }
+  }
+  return name
 }
 
 /**
@@ -54,7 +121,8 @@ export function stripOrchMarkdown(raw: string): string {
 }
 
 export function showsOrchUnread(role: string): boolean {
-  return role === 'manager' || role === 'fixer'
+  const clean = (role || '').trim().toLowerCase()
+  return clean === 'manager' || clean === 'fixer' || clean === 'advisor'
 }
 
 export type OrchRosterMember = {
@@ -88,6 +156,8 @@ export type OrchRosterMember = {
   summary_phrase?: string
   context_usage_pct?: number
   pending_question?: boolean
+  check_minutes?: number
+  check_prompt?: string
 }
 
 export type OrchWorkerPairGroup = {
@@ -96,6 +166,7 @@ export type OrchWorkerPairGroup = {
 }
 
 export type OrchGroupedRoster = {
+  advisor: OrchRosterMember[]
   manager: OrchRosterMember[]
   workerPairs: OrchWorkerPairGroup[]
   support: OrchRosterMember[]
@@ -138,16 +209,32 @@ function supportRoleRank(role: string): number {
 }
 
 /**
- * Deterministic Team Roster Ordering Rule (Spec §2.B.1 & Wire Contract §2):
- * 1. `group = "manager"`: `role === "manager"`
+ * Deterministic Team Roster Ordering Rule (Spec §2.B.1, Wire Contract §2 & Pass-3 Module 2 #10):
+ * 0. `group = "advisor"`: `role === "advisor"` (`order_key: [-1, idx, id]`) — always above Manager
+ * 1. `group = "manager"`: `role === "manager"` (`order_key: [0, idx, id]`)
  * 2. `group = "workers"`: `role === "worker"` sorted numerically (`worker`, `worker-1`, `worker-2`, ...),
  *    each immediately followed by its paired `role === "critic"`, followed by any unpaired open `critic`.
  * 3. `group = "support"`: `monitor`, then `fixer`, then `auditor` (sorted by numeric suffix).
  * Closed/deleted agents (`lifecycle && lifecycle !== "open"`) are excluded.
  */
 export function groupAndSortOrchRoster(members: readonly OrchRosterMember[]): OrchGroupedRoster {
-  const open = members.filter((m) => !m.lifecycle || m.lifecycle === 'open')
-    .map((m) => showsOrchUnread(m.role) || !m.unread ? m : { ...m, unread: 0 })
+  const open = members
+    .filter((m) => !m.lifecycle || m.lifecycle === 'open')
+    .map((m) => {
+      const display = normalizeOrchDisplayName(m.display, m.id, m.role)
+      const unread = showsOrchUnread(m.role) ? m.unread : 0
+      if (display === m.display && unread === m.unread) return m
+      return { ...m, display, unread }
+    })
+
+  const advisors = open
+    .filter((m) => m.role === 'advisor')
+    .sort((a, b) => numericSuffix(a.id) - numericSuffix(b.id) || a.id.localeCompare(b.id))
+    .map((m, idx) => ({
+      ...m,
+      group: 'advisor' as const,
+      order_key: [-1, idx, m.id] as [number, number, string]
+    }))
 
   const managers = open
     .filter((m) => m.role === 'manager')
@@ -219,7 +306,10 @@ export function groupAndSortOrchRoster(members: readonly OrchRosterMember[]): Or
   }
 
   const support = open
-    .filter((m) => m.role !== 'manager' && m.role !== 'worker' && m.role !== 'critic')
+    .filter(
+      (m) =>
+        m.role !== 'advisor' && m.role !== 'manager' && m.role !== 'worker' && m.role !== 'critic'
+    )
     .sort((a, b) => {
       const rankDiff = supportRoleRank(a.role) - supportRoleRank(b.role)
       if (rankDiff !== 0) return rankDiff
@@ -232,11 +322,16 @@ export function groupAndSortOrchRoster(members: readonly OrchRosterMember[]): Or
     }))
 
   return {
+    advisor: advisors,
     manager: managers,
     workerPairs,
     support,
-    ordered: [...managers, ...orderedWorkersGroup, ...support]
+    ordered: [...advisors, ...managers, ...orderedWorkersGroup, ...support]
   }
+}
+
+export function normalizeOrchRoster(members: readonly OrchRosterMember[]): OrchRosterMember[] {
+  return groupAndSortOrchRoster(members).ordered
 }
 
 function choiceId(choice: unknown): string {
@@ -353,21 +448,31 @@ export function buildRosterFromStateSnapshot(snapshot: Record<string, unknown>):
     const cleanPhrase = rawPhrase ? stripOrchMarkdown(rawPhrase) : undefined
     const cleanLastReport = rawLastReport ? stripOrchMarkdown(rawLastReport) : undefined
     const group: OrchRosterGroup =
-      role === 'manager' ? 'manager' : role === 'worker' || role === 'critic' ? 'workers' : 'support'
+      role === 'advisor'
+        ? 'advisor'
+        : role === 'manager'
+          ? 'manager'
+          : role === 'worker' || role === 'critic'
+            ? 'workers'
+            : 'support'
+    const rawDisplay = typeof raw.display === 'string' && raw.display ? raw.display : id
+    const normalizedDisplay = normalizeOrchDisplayName(rawDisplay, id, role)
+    const modelName = String(choice.model || raw.model_name || raw.actual_model || model)
+    const effectiveEffort = resolveOrchEffectiveEffort(modelName, effort, model)
     rawMembers.push({
       id,
-      display: typeof raw.display === 'string' && raw.display ? raw.display : id,
+      display: normalizedDisplay,
       role,
       group,
       order_key: [0, 0, id],
-      tier: typeof raw.tier === 'string' && raw.tier ? raw.tier.toLowerCase() : role === 'manager' ? 'deep' : 'fast',
+      tier: typeof raw.tier === 'string' && raw.tier ? raw.tier.toLowerCase() : role === 'manager' || role === 'advisor' ? 'deep' : 'fast',
       status,
       waiting_for_job: ids.length > 0 || raw.waiting_for_job === true || ['waiting_job', 'waiting_for_job'].includes(status),
       open_job_ids: ids,
       jobs: owned,
       assignment_summary: typeof task === 'string' ? stripOrchMarkdown(task) : '',
       last_report: cleanLastReport,
-      model_name: String(choice.model || raw.model_name || raw.actual_model || model),
+      model_name: modelName,
       stopped_by_user: raw.stopped_by_user === true,
       backups: backups?.map(choiceId).filter(Boolean),
       queued_model: choiceId(raw.queued_model),
@@ -376,7 +481,7 @@ export function buildRosterFromStateSnapshot(snapshot: Record<string, unknown>):
       switch_reason: switchReason || undefined,
       model,
       backend,
-      effort,
+      effort: effectiveEffort,
       paired_with:
         typeof raw.paired_with === 'string'
           ? raw.paired_with
@@ -389,7 +494,9 @@ export function buildRosterFromStateSnapshot(snapshot: Record<string, unknown>):
       job_id: typeof raw.job_id === 'string' ? raw.job_id : undefined,
       summary_phrase: cleanPhrase,
       context_usage_pct: typeof raw.context_usage_pct === 'number' ? raw.context_usage_pct : undefined,
-      pending_question: raw.pending_question === true || openQuestionAgents.has(id)
+      pending_question: raw.pending_question === true || openQuestionAgents.has(id),
+      check_minutes: typeof raw.check_minutes === 'number' ? raw.check_minutes : undefined,
+      check_prompt: typeof raw.check_prompt === 'string' ? raw.check_prompt : undefined
     })
   }
   return groupAndSortOrchRoster(rawMembers).ordered
@@ -442,14 +549,17 @@ export function parseOrchSessionId(
 }
 
 export function formatOrchAgentTabTitle(member: Pick<OrchRosterMember, 'id' | 'display' | 'role' | 'tier'>): string {
+  const cleanName = normalizeOrchDisplayName(member.display, member.id, member.role)
   if (member.role === 'manager') return 'Manager'
+  if (member.role === 'advisor') {
+    return cleanName.toLowerCase() === 'advisor' ? 'Advisor' : cleanName
+  }
   if (member.role === 'worker') {
     const tierLabel = member.tier?.toLowerCase() === 'deep' ? 'Deep' : 'Fast'
-    return `${member.display || member.id} (${tierLabel})`
+    return `${cleanName} (${tierLabel})`
   }
   if (member.role === 'critic') {
-    return member.display || member.id
+    return cleanName
   }
-  const base = member.display || member.id
-  return base.charAt(0).toUpperCase() + base.slice(1)
+  return cleanName.charAt(0).toUpperCase() + cleanName.slice(1)
 }

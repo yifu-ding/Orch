@@ -201,6 +201,7 @@ class Controller(unittest.TestCase):
         self.assertEqual(original.drop, C.DropReason.SILENT)
 
     def test_idle_compact_and_memory(self):
+        self.cmd("ConfigureRun", stop_idle_after=1800)
         self.cmd("Chat", text="Start")
         self.step(2)
         self.engine.store.set_agent("manager", context_usage_pct=31)
@@ -217,6 +218,7 @@ class Controller(unittest.TestCase):
         self.assertFalse(self.snap.manager.session.post_compact_memory_pending)
 
     def test_idle_threshold_and_failed_save(self):
+        self.cmd("ConfigureRun", stop_idle_after=1800)
         self.cmd("Chat", text="Start")
         self.step(2)
         self.engine.store.set_agent("manager", context_usage_pct=30)

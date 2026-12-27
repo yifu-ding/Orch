@@ -26,6 +26,9 @@ import {
   normalizeTerminalTuiMouseWheelMultiplier
 } from '@/lib/pane-manager/terminal-input/pane-terminal-tui-wheel-reports'
 import { SettingsGroup } from '../section-layout/SettingsGroup'
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { isWebBrowserShellMode } from '@/lib/keyboard/shortcut-platform'
 
 type TerminalInteractionSectionProps = {
   settings: GlobalSettings
@@ -39,6 +42,7 @@ export function TerminalInteractionSection({
   searchQuery
 }: TerminalInteractionSectionProps): React.JSX.Element {
   const t = useTranslate()
+  const orchWeb = isOrchWeb() || isWebBrowserShellMode() || isWebClientLocation()
   const rightClickToPasteEntries = getTerminalRightClickToPasteSearchEntry()
   const [copyOnSelectEntry, osc52Entry, trimGutterEntry] = getTerminalClipboardSearchEntries()
   // Context-menu escape always uses Control; call it Control-click on macOS and Ctrl+right-click elsewhere.
@@ -334,7 +338,9 @@ export function TerminalInteractionSection({
         />
       </SearchableSetting>
 
-      <TerminalPredictiveEchoSetting settings={settings} updateSettings={updateSettings} />
+      {!orchWeb ? (
+        <TerminalPredictiveEchoSetting settings={settings} updateSettings={updateSettings} />
+      ) : null}
     </SettingsGroup>
   )
 }

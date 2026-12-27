@@ -1,4 +1,4 @@
-import { BookOpen, Download, RefreshCw } from 'lucide-react'
+import { BookOpen, RefreshCw } from 'lucide-react'
 import { RailPageNotice } from '@/components/rail-page/RailPage'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/class-names'
@@ -51,7 +51,12 @@ export function SkillsNoMatchesState({
           'No skill matches the current search and filters.'
         )}
       </p>
-      <Button variant="outline" size="sm" className="mt-1" onClick={onClearFilters}>
+      <Button
+        variant="outline"
+        size="xs"
+        className="mt-1 h-7 px-2.5 text-xs"
+        onClick={onClearFilters}
+      >
         {t('auto.components.skills.SkillsPage.clearFilters', 'Clear filters')}
       </Button>
     </div>
@@ -59,11 +64,10 @@ export function SkillsNoMatchesState({
 }
 
 export function SkillsEmptyState({
-  onRefresh,
-  onInstallFromLink
+  onRefresh
 }: {
   onRefresh: () => void
-  onInstallFromLink: () => void
+  onInstallFromLink?: () => void
 }): React.JSX.Element {
   const t = useTranslate()
   return (
@@ -75,18 +79,19 @@ export function SkillsEmptyState({
         </h2>
         <p className="max-w-sm text-xs leading-5 text-muted-foreground">
           {t(
-            'auto.components.skills.SkillsPage.emptyCopy',
-            'The scanned skill folders are empty. Install a shared bundle, or refresh after adding a skill.'
+            'orch.skills.emptyCopy',
+            'The scanned skill folders are empty. Create a skill or refresh after adding one.'
           )}
         </p>
       </div>
       <div className="flex items-center gap-2">
-        <Button variant="outline" size="sm" onClick={onInstallFromLink}>
-          <Download className="size-4" />
-          {t('auto.components.skills.SkillsPage.aee7b99cc6', 'Install from link')}
-        </Button>
-        <Button variant="ghost" size="sm" onClick={onRefresh}>
-          <RefreshCw className="size-4" />
+        <Button
+          variant="outline"
+          size="xs"
+          className="h-7 px-2.5 text-xs"
+          onClick={onRefresh}
+        >
+          <RefreshCw className="size-3.5" />
           {t('auto.components.skills.SkillsPage.cb142070b4', 'Refresh')}
         </Button>
       </div>

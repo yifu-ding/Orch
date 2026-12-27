@@ -9,6 +9,9 @@ import type {
 } from '../../../../../shared/keybindings/types'
 import { translate } from '@/i18n/i18n'
 import type { Translate } from '@/i18n/use-translate'
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { isWebBrowserShellMode } from '@/lib/keyboard/shortcut-platform'
 
 export type ShortcutTerminalStatus = {
   label: string
@@ -49,9 +52,12 @@ export function getShortcutTerminalStatus(
     context: 'terminal',
     terminalShortcutPolicy
   })
+  const orchWeb = isOrchWeb() || isWebBrowserShellMode() || isWebClientLocation()
   return activeInTerminal
     ? {
-        label: t('auto.components.settings.ShortcutsPane.2a0e8aeccf', 'Orca first'),
+        label: orchWeb
+          ? t('orch.settings.shortcuts.orchFirst', 'Orch-first')
+          : t('auto.components.settings.ShortcutsPane.2a0e8aeccf', 'Orca first'),
         description: t(
           'auto.components.settings.ShortcutsPane.dfa8ff612f',
           'Also runs while a terminal or TUI has keyboard focus.'

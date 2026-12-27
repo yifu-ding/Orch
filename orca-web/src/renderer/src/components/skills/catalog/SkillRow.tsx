@@ -1,5 +1,5 @@
 import { useId, useRef } from 'react'
-import { ClipboardCopy, FolderOpen, Info, MoreHorizontal, Share2, Trash2 } from 'lucide-react'
+import { ClipboardCopy, FileCode2, FolderOpen, Info, MoreHorizontal, Trash2 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -11,7 +11,8 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/class-names'
-import { translate } from '@/i18n/i18n'
+import { getUiLanguageTag, translate } from '@/i18n/i18n'
+import { uiDateTimeFormat } from '@/i18n/ui-intl-formatters'
 import { useIntlLocale, useTranslate, type Translate } from '@/i18n/use-translate'
 import { formatClipboardFilePath } from '@/lib/clipboard/clipboard-file-path'
 import { copyPathText } from '@/lib/clipboard/copy-path-text'
@@ -23,7 +24,7 @@ import {
   SkillRowDropdownActions,
   type SkillRowAction
 } from './SkillRowActions'
-import { uiDateTimeFormat } from '@/i18n/ui-intl-formatters'
+import { openSkillInEditor } from './skill-editor-navigation'
 
 const providerLabels: Record<SkillProvider, string> = {
   codex: 'Codex',
@@ -51,7 +52,6 @@ export function SkillRow({
   selectionMode,
   selected,
   selectable,
-  shareable,
   deletable,
   deleteDisabledReason,
   disabledLabel,
@@ -59,9 +59,9 @@ export function SkillRow({
   focusable,
   onOpenDetail,
   onSelectionChange,
-  onShare,
   onDelete,
   onReveal,
+  onOpenInEditor,
   ownerHostId,
   onFocus,
   onKeyDown
@@ -70,20 +70,21 @@ export function SkillRow({
   selectionMode: boolean
   selected: boolean
   selectable: boolean
-  shareable: boolean
+  shareable?: boolean
   deletable: boolean
   /** Shown on the `Delete…` item itself, so it reads outside selection mode too. */
   deleteDisabledReason: string | null
-  /** Use mode-specific copy for delete versus share ineligibility. */
+  /** Use mode-specific copy for delete ineligibility. */
   disabledLabel: string
   /** Show only row-specific causes; page-wide restrictions belong above the list. */
   disabledReason: string | null
   focusable: boolean
   onOpenDetail: () => void
   onSelectionChange: (selected: boolean, range: boolean) => void
-  onShare: () => void
+  onShare?: () => void
   onDelete: () => void
   onReveal: () => void
+  onOpenInEditor?: () => void
   /** Host the skill file lives on. */
   ownerHostId: ExecutionHostId
   onFocus: () => void
@@ -91,11 +92,21 @@ export function SkillRow({
 }): React.JSX.Element {
   const t = useTranslate()
   const intlLocale = useIntlLocale()
+  const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
   const reasonId = useId()
   // Capture the pointer modifier because Radix’s checkbox callback provides no event.
   const rangeRef = useRef(false)
   const selectionBlocked = selectionMode && !selectable
   const showReason = selectionBlocked && disabledReason !== null
+  const openInEditorLabel = t('orch.skills.openInEditor', isZh ? '在编辑器中打开' : 'Open in Editor')
+
+  const handleOpenInEditor = (): void => {
+    if (onOpenInEditor) {
+      onOpenInEditor()
+    } else {
+      openSkillInEditor(skill)
+    }
+  }
 
   const copyPath = (): Promise<boolean> =>
     copyPathText(
@@ -111,11 +122,10 @@ export function SkillRow({
       onSelect: onOpenDetail
     },
     {
-      key: 'share',
-      label: t('auto.components.skills.SkillCard.d25a1b8ae6', 'Share skill'),
-      icon: <Share2 />,
-      disabled: !shareable,
-      onSelect: onShare
+      key: 'open-in-editor',
+      label: openInEditorLabel,
+      icon: <FileCode2 />,
+      onSelect: handleOpenInEditor
     },
     {
       key: 'reveal',
@@ -173,7 +183,7 @@ export function SkillRow({
             onKeyDown(event)
           }}
           className={cn(
-            'group flex w-full cursor-pointer items-start gap-3 border-b border-border/50 rail-page-row-gutter py-2.5 text-left transition-colors last:border-b-0 hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+            'group flex w-full cursor-pointer items-start gap-3 border-b border-border/50 rail-page-row-gutter py-2 text-left transition-colors last:border-b-0 hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
             selected && 'bg-accent',
             selectionBlocked && 'opacity-60'
           )}
@@ -242,7 +252,7 @@ export function SkillRow({
             ) : null}
           </div>
           <div
-            className="hidden shrink-0 group-hover:block group-focus-within:block has-[[data-state=open]]:block [@media(hover:none)]:block"
+            className="hidden shrink-0 items-center gap-0.5 group-hover:flex group-focus-within:flex has-[[data-state=open]]:flex [@media(hover:none)]:flex"
             onClick={(event) => event.stopPropagation()}
             // The row would open the details on top of the menu.
             onKeyDown={(event) => {
@@ -251,19 +261,38 @@ export function SkillRow({
               }
             }}
           >
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  className="size-6"
+                  aria-label={`${openInEditorLabel} (${skill.name})`}
+                  data-testid={`skill-row-open-editor-${skill.name}`}
+                  onClick={handleOpenInEditor}
+                >
+                  <FileCode2 className="size-3.5" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="top" sideOffset={4}>
+                {openInEditorLabel}
+              </TooltipContent>
+            </Tooltip>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
                   type="button"
                   variant="ghost"
-                  size="icon-sm"
+                  size="icon-xs"
+                  className="size-6"
                   aria-label={t(
                     'auto.components.skills.SkillRow.skillActions',
                     'Actions for {{value0}}',
                     { value0: skill.name }
                   )}
                 >
-                  <MoreHorizontal />
+                  <MoreHorizontal className="size-3.5" />
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
