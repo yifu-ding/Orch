@@ -1165,13 +1165,12 @@ export function OrchInspectorPanel({
           {parsed.milestoneMode === 'multiple' || parsed.milestones.length > 0 ? (
             <div className="space-y-2" data-testid="orch-inspector-milestones-section">
               {parsed.currentStage ? (
-                <button
-                  type="button"
-                  onClick={() => openWorkspaceFile(parsed.milestonesPath)}
-                  className="block w-full rounded-lg border border-border/75 bg-muted/35 px-2.5 py-2 text-left transition-colors hover:border-border hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                >
+                <div className="block w-full rounded-lg border border-border/75 bg-muted/35 px-2.5 py-2 text-left">
                   <div className="flex items-center justify-between gap-1.5">
-                    <span className="truncate text-xs font-semibold text-foreground">
+                    <span
+                      className="truncate text-xs font-semibold text-foreground"
+                      title={parsed.currentStage.title}
+                    >
                       {parsed.currentStage.title}
                     </span>
                     <Badge
@@ -1181,12 +1180,7 @@ export function OrchInspectorPanel({
                       {tr('orch.terms.' + (parsed.currentStage.status ?? '').toLowerCase(), (parsed.currentStage.status) ?? '')}
                     </Badge>
                   </div>
-                  {parsed.currentStage.summary ? (
-                    <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-muted-foreground">
-                      {parsed.currentStage.summary}
-                    </p>
-                  ) : null}
-                </button>
+                </div>
               ) : null}
 
               {parsed.milestones.length > 0 ? (
@@ -1209,15 +1203,16 @@ export function OrchInspectorPanel({
                   </CollapsibleTrigger>
                   <CollapsibleContent className="mt-1 space-y-1.5">
                     {parsed.milestones.map((stage) => (
-                      <button
+                      <div
                         key={stage.id}
-                        type="button"
                         data-testid={`orch-inspector-stage-${stage.id}`}
-                        onClick={() => openWorkspaceFile(parsed.milestonesPath)}
-                        className="block w-full rounded-md border border-border/70 bg-background/70 px-2.5 py-1.5 text-left text-xs transition-colors hover:border-border hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                        className="block w-full rounded-md border border-border/70 bg-background/70 px-2.5 py-1.5 text-left text-xs"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="truncate font-medium text-foreground">
+                          <span
+                            className="truncate font-medium text-foreground"
+                            title={stage.title}
+                          >
                             {stage.title}
                           </span>
                           <Badge
@@ -1227,12 +1222,7 @@ export function OrchInspectorPanel({
                             {tr('orch.terms.' + (stage.status ?? '').toLowerCase(), (stage.status) ?? '')}
                           </Badge>
                         </div>
-                        {stage.summary ? (
-                          <p className="mt-1 text-[11px] leading-snug text-muted-foreground">
-                            {stage.summary}
-                          </p>
-                        ) : null}
-                      </button>
+                      </div>
                     ))}
                   </CollapsibleContent>
                 </Collapsible>
