@@ -1201,7 +1201,7 @@ export function OrchInspectorPanel({
                       {stagesOpen ? tr('orch.inspector.hide', "Hide") : tr('orch.inspector.show', "Show")}
                     </span>
                   </CollapsibleTrigger>
-                  <CollapsibleContent className="mt-1 space-y-1.5">
+                  <CollapsibleContent className="mt-1 max-h-[220px] space-y-1.5 overflow-y-auto pr-0.5">
                     {parsed.milestones.map((stage) => (
                       <div
                         key={stage.id}
@@ -1360,7 +1360,7 @@ function InspectorJobs({
               {visibleRows.length}
             </Badge>
           </CollapsibleTrigger>
-          <CollapsibleContent className="mt-2 space-y-2">
+          <CollapsibleContent className="mt-2 max-h-[260px] space-y-2 overflow-y-auto pr-0.5">
             {visibleRows.map((row) => {
               const { job, id, started, ended, state } = row
               const jobAgent =
@@ -1424,7 +1424,12 @@ function InspectorJobs({
                       </Badge>
                     ) : null}
                   </div>
-                  <code className="block text-muted-foreground">{String(job.command ?? '')}</code>
+                  <code
+                    className="line-clamp-2 block break-all text-[11px] text-muted-foreground"
+                    title={String(job.command ?? '')}
+                  >
+                    {String(job.command ?? '')}
+                  </code>
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge variant={row.active ? 'warning' : 'compactMuted'}>
                       {tr('orch.terms.' + (state ?? '').toLowerCase(), state ?? '')}
