@@ -202,6 +202,7 @@ const markdownPreviewSanitizeSchema = {
     'summary',
     'figure',
     'figcaption',
+    'mark',
     'kbd',
     'sub',
     'sup',
@@ -285,6 +286,55 @@ const markdownPreviewSanitizeSchema = {
   }
 }
 
+// Obsidian-style ==highlight== syntax outside code blocks/inline code.
+const HIGHLIGHT_RE = /==([^=\s](?:[^=\n]*[^=\s])?)==/g
+
+function remarkHighlight() {
+  return (tree: unknown) => {
+    const visit = (node: unknown): void => {
+      if (!isMdastNodeLike(node) || !Array.isArray(node.children)) return
+      if (node.type === 'code' || node.type === 'inlineCode') return
+      const next: unknown[] = []
+      for (const child of node.children) {
+        if (
+          isMdastNodeLike(child) &&
+          child.type === 'text' &&
+          typeof (child as { value?: unknown }).value === 'string'
+        ) {
+          const text = (child as { value: string }).value
+          HIGHLIGHT_RE.lastIndex = 0
+          if (!HIGHLIGHT_RE.test(text)) {
+            next.push(child)
+            continue
+          }
+          HIGHLIGHT_RE.lastIndex = 0
+          let last = 0
+          let match: RegExpExecArray | null
+          while ((match = HIGHLIGHT_RE.exec(text)) !== null) {
+            if (match.index > last) {
+              next.push({ type: 'text', value: text.slice(last, match.index) })
+            }
+            next.push({
+              type: 'highlight',
+              data: { hName: 'mark' },
+              children: [{ type: 'text', value: match[1] }]
+            })
+            last = match.index + match[0].length
+          }
+          if (last < text.length) {
+            next.push({ type: 'text', value: text.slice(last) })
+          }
+        } else {
+          visit(child)
+          next.push(child)
+        }
+      }
+      node.children = next
+    }
+    visit(tree)
+  }
+}
+
 type MarkdownPluginList = NonNullable<ReactMarkdownOptions['remarkPlugins']>
 export const MARKDOWN_REMARK_PLUGINS: MarkdownPluginList = [
   remarkGfm,
@@ -293,6 +343,7 @@ export const MARKDOWN_REMARK_PLUGINS: MarkdownPluginList = [
   remarkCjkFriendly,
   remarkGitHubCallouts,
   remarkObsidianCallouts,
+  remarkHighlight,
   remarkVmlBlocks,
   remarkLineBreaks,
   remarkGfmTagFilter,

@@ -29,7 +29,47 @@ type VmlOptions = {
 const VML_OPEN_RE = /^\s*<!--\s*vml\s+(\{[\s\S]*?\})\s*-->\s*$/
 const VML_CLOSE_RE = /^\s*<!--\s*\/vml\s*-->\s*$/
 const TARGET_TAG_RE = /\s*\{#((?:tbl|fig):[\w.-]+)\}\s*$/
+const OBSIDIAN_IMAGE_RE = /!\[\[([^\]\n|]+)(?:\|([^\]\n]*))?\]\]/g
 const INLINE_REF_RE = /@(?:fig|tbl):[\w-]+(?:\.[\w-]+)*|\[\[#([^\]\n|]+)(?:\|([^\]\n]+))?\]\]/g
+
+function expandObsidianImageEmbeds(node: MdastNode): void {
+  if (!node.children || node.type === 'code' || node.type === 'inlineCode') return
+  const next: MdastNode[] = []
+  for (const child of node.children) {
+    if (child.type === 'text' && typeof child.value === 'string' && child.value.includes('![[')) {
+      OBSIDIAN_IMAGE_RE.lastIndex = 0
+      let last = 0
+      let match: RegExpExecArray | null
+      let replaced = false
+      while ((match = OBSIDIAN_IMAGE_RE.exec(child.value)) !== null) {
+        replaced = true
+        if (match.index > last) {
+          next.push({ type: 'text', value: child.value.slice(last, match.index) })
+        }
+        const target = match[1]!.trim()
+        const meta = match[2]?.trim()
+        const alt = meta && !/^\d+$/.test(meta) ? meta : target.split('/').pop() || target
+        next.push({
+          type: 'image',
+          url: target,
+          alt,
+          title: null
+        })
+        last = match.index + match[0].length
+      }
+      if (replaced) {
+        if (last < child.value.length) {
+          next.push({ type: 'text', value: child.value.slice(last) })
+        }
+        continue
+      }
+    } else {
+      expandObsidianImageEmbeds(child)
+    }
+    next.push(child)
+  }
+  node.children = next
+}
 
 function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value)
@@ -343,6 +383,7 @@ export function remarkVmlBlocks(): (tree: unknown) => void {
   return (tree: unknown) => {
     const root = tree as MdastNode
     if (!root || !Array.isArray(root.children)) return
+    expandObsidianImageEmbeds(root)
     root.children = processBlockChildren(root.children)
     convertInlineRefs(root)
   }
@@ -411,6 +452,39 @@ export function rehypeVmlNumbering(): (tree: HastRoot) => void {
     })
 
     walkHast(tree, (el) => {
+      // Resolve @tbl:... / @fig:... references inside callout titles (e.g. `> [!example] @tbl:foo - 另外发现`).
+      if (typeof el.properties.dataCalloutTitle === 'string' && /@(?:fig|tbl):/.test(el.properties.dataCalloutTitle)) {
+        const rawTitle = el.properties.dataCalloutTitle
+        const titleRefRe = /@(?:fig|tbl):[\w-]+(?:\.[\w-]+)*/g
+        const parts: Array<{ text?: string; refId?: string; label?: string; missing?: string }> = []
+        let last = 0
+        let plain = ''
+        let match: RegExpExecArray | null
+        while ((match = titleRefRe.exec(rawTitle)) !== null) {
+          if (match.index > last) {
+            const chunk = rawTitle.slice(last, match.index)
+            parts.push({ text: chunk })
+            plain += chunk
+          }
+          const key = match[0].slice(1)
+          const target = targets.get(key)
+          if (target) {
+            parts.push({ refId: target.id, label: target.label })
+            plain += target.label
+          } else {
+            parts.push({ missing: match[0] })
+            plain += match[0]
+          }
+          last = match.index + match[0].length
+        }
+        if (last < rawTitle.length) {
+          const tail = rawTitle.slice(last)
+          parts.push({ text: tail })
+          plain += tail
+        }
+        el.properties.dataCalloutTitle = plain
+        el.properties.dataCalloutTitleRefs = JSON.stringify(parts)
+      }
       if (el.tagName !== 'a') return
       const ref = el.properties.dataVmlRef
       if (typeof ref === 'string') {

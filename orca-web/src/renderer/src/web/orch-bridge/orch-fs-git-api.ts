@@ -348,9 +348,48 @@ export function createOrchFileApi(): NonNullable<Partial<PreloadApi>['fs']> {
       const rawUrl = orchApiUrl('file-raw', { path: relPath }, { project: projectId })
       if (mime.isBinary) {
         if (mime.isImage) {
-          const resp = await fetch(rawUrl, {
-            headers: projectId ? { 'X-Orch-Project': projectId } : undefined
-          })
+          const headers = projectId ? { 'X-Orch-Project': projectId } : undefined
+          let resp = await fetch(rawUrl, { headers })
+          let resolvedRawUrl = rawUrl
+          if (!resp.ok && relPath) {
+            const basename = relPath.split('/').pop() ?? relPath
+            const assetsRel = `assets/${basename}`
+            if (relPath !== assetsRel) {
+              const assetsUrl = orchApiUrl('file-raw', { path: assetsRel }, { project: projectId })
+              const assetsResp = await fetch(assetsUrl, { headers })
+              if (assetsResp.ok) {
+                resp = assetsResp
+                resolvedRawUrl = assetsUrl
+              }
+            }
+            if (!resp.ok && basename) {
+              try {
+                const found = await orchFetchJson<{
+                  ok?: boolean
+                  results?: Array<{ path?: string; kind?: string }>
+                }>('hub/fs', {
+                  project: projectId,
+                  query: { action: 'search', mode: 'files', q: basename, limit: 10 }
+                })
+                const lowerBase = basename.toLowerCase()
+                const hit = (found.results ?? []).find(
+                  (r) =>
+                    typeof r.path === 'string' &&
+                    r.path.split('/').pop()?.toLowerCase() === lowerBase
+                )
+                if (hit?.path) {
+                  const foundUrl = orchApiUrl('file-raw', { path: hit.path }, { project: projectId })
+                  const foundResp = await fetch(foundUrl, { headers })
+                  if (foundResp.ok) {
+                    resp = foundResp
+                    resolvedRawUrl = foundUrl
+                  }
+                }
+              } catch {
+                // Fall through to throw the original error below.
+              }
+            }
+          }
           if (!resp.ok) {
             throw new Error(`HTTP ${resp.status} loading image ${relPath}`)
           }
@@ -359,7 +398,7 @@ export function createOrchFileApi(): NonNullable<Partial<PreloadApi>['fs']> {
             content: '',
             isBinary: true,
             binaryBytes: new Uint8Array(buf),
-            mediaUrl: rawUrl,
+            mediaUrl: resolvedRawUrl,
             isImage: true,
             mimeType: resp.headers.get('content-type')?.split(';')[0]?.trim() || mime.mimeType,
             size: buf.byteLength

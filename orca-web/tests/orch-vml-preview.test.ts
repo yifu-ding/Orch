@@ -56,6 +56,10 @@ describe('VML preview support', () => {
       '![曲线](../../assets/curve.png)',
       '<!-- /vml -->',
       '',
+      '<!-- vml {"v":2,"rows":[{"captions":["Reward 曲线 {#fig:d10-exp2-reward-same-step}"]}]} -->',
+      '![[d10-exp2-reward-same-step.png]]',
+      '<!-- /vml -->',
+      '',
       '<!-- vml {"v":2,"type":"text"} -->',
       '| A | B |',
       '| --- | --- |',
@@ -64,8 +68,8 @@ describe('VML preview support', () => {
       '前向更新误差，BF16 cast 之后实际的更新情况（Step 1） {#tbl:forward-update-distortion-bf16-step1}',
       '<!-- /vml -->',
       '',
-      '> [!example] 另外发现',
-      '> 内容测试。'
+      '> [!example] @tbl:forward-update-distortion-bf16-step1  - 另外发现',
+      '> 内容测试 ==作废== 与 `torch==2.14.0`。'
     ].join('\n')
 
     const tree = process(md)
@@ -76,9 +80,13 @@ describe('VML preview support', () => {
       { href: '#vml-fig-dir10-soft-quant-forward', text: 'Figure 1' }
     ])
 
-    const fig = findAll(tree, (n) => n.type === 'element' && n.tagName === 'figure')[0]
-    expect(fig.properties.id).toBe('vml-fig-dir10-soft-quant-forward')
-    expect(text(fig)).toContain('Figure 1. 前向曲线')
+    const figs = findAll(tree, (n) => n.type === 'element' && n.tagName === 'figure')
+    expect(figs[0].properties.id).toBe('vml-fig-dir10-soft-quant-forward')
+    expect(text(figs[0])).toContain('Figure 1. 前向曲线')
+    expect(figs[1].properties.id).toBe('vml-fig-d10-exp2-reward-same-step')
+    expect(text(figs[1])).toContain('Figure 2. Reward 曲线')
+    const rewardImg = findAll(figs[1], (n) => n.type === 'element' && n.tagName === 'img')[0]
+    expect(rewardImg.properties.src).toBe('d10-exp2-reward-same-step.png')
 
     const caption = findAll(tree, (n) => n.type === 'element' && n.properties?.id === 'vml-tbl-forward-update-distortion-bf16-step1')[0]
     expect(text(caption)).toBe('Table 1. 前向更新误差，BF16 cast 之后实际的更新情况（Step 1）')
@@ -87,6 +95,16 @@ describe('VML preview support', () => {
     expect(callout.properties.dataCalloutTitle).toBe('结论')
 
     const example = findAll(tree, (n) => n.type === 'element' && n.properties?.dataCallout === 'example')[0]
-    expect(example.properties.dataCalloutTitle).toBe('另外发现')
+    expect(example.properties.dataCalloutTitle).toBe('Table 1  - 另外发现')
+    expect(JSON.parse(example.properties.dataCalloutTitleRefs)).toEqual([
+      { refId: 'vml-tbl-forward-update-distortion-bf16-step1', label: 'Table 1' },
+      { text: '  - 另外发现' }
+    ])
+
+    const marks = findAll(tree, (n) => n.type === 'element' && n.tagName === 'mark')
+    expect(marks.map(text)).toEqual(['作废'])
+    expect(findAll(tree, (n) => n.type === 'element' && n.tagName === 'code').map(text)).toEqual([
+      'torch==2.14.0'
+    ])
   })
 })

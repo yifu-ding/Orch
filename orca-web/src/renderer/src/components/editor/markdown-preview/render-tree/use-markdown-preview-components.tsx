@@ -79,6 +79,61 @@ function annotatedHeading(
 
 // Why: review-note state reaches blocks through context; new component types would remount the
 // whole document and reset its scroll position.
+function jumpToVmlTarget(trigger: HTMLElement, targetId: string): void {
+  const root = trigger.closest('.markdown-preview')
+  const target = root?.querySelector<HTMLElement>(`#${CSS.escape(targetId)}`)
+  if (!target) return
+  for (let p = target.parentElement; p; p = p.parentElement) {
+    if (p.tagName === 'DETAILS') (p as HTMLDetailsElement).open = true
+  }
+  target.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  target.classList.remove('vml-target-flash')
+  void target.offsetWidth
+  target.classList.add('vml-target-flash')
+  window.setTimeout(() => target.classList.remove('vml-target-flash'), 1200)
+}
+
+function renderCalloutTitle(fallback: string, rawParts: unknown): React.ReactNode {
+  if (typeof rawParts !== 'string') return fallback
+  try {
+    const parts = JSON.parse(rawParts) as Array<{
+      text?: string
+      refId?: string
+      label?: string
+      missing?: string
+    }>
+    if (!Array.isArray(parts) || parts.length === 0) return fallback
+    return parts.map((part, idx) => {
+      if (part.refId && part.label) {
+        return (
+          <a
+            key={idx}
+            href={`#${part.refId}`}
+            className="vml-ref-link"
+            onClick={(event) => {
+              event.preventDefault()
+              event.stopPropagation()
+              jumpToVmlTarget(event.currentTarget, part.refId!)
+            }}
+          >
+            {part.label}
+          </a>
+        )
+      }
+      if (part.missing) {
+        return (
+          <span key={idx} className="vml-ref-missing">
+            {part.missing}
+          </span>
+        )
+      }
+      return <span key={idx}>{part.text ?? ''}</span>
+    })
+  } catch {
+    return fallback
+  }
+}
+
 const annotatedBlockComponents = {
   pre: function MarkdownPreviewPre({ node, children, ...props }) {
     const { wrapAnnotatedBlock } = useMarkdownPreviewAnnotations()
@@ -126,6 +181,9 @@ const annotatedBlockComponents = {
       typeof node?.properties.dataCalloutTitle === 'string' && node.properties.dataCalloutTitle.trim()
         ? node.properties.dataCalloutTitle.trim()
         : undefined
+    const renderedTitle = calloutTitle
+      ? renderCalloutTitle(calloutTitle, node?.properties.dataCalloutTitleRefs)
+      : undefined
     const calloutFold =
       node?.properties.dataCalloutFold === 'open' || node?.properties.dataCalloutFold === 'closed'
         ? node.properties.dataCalloutFold
@@ -147,7 +205,7 @@ const annotatedBlockComponents = {
           <summary className="markdown-callout-summary">
             <ChevronRight aria-hidden className="markdown-callout-chevron size-3.5 shrink-0" />
             {customIcon}
-            <span>{calloutTitle ?? calloutKind}</span>
+            <span>{renderedTitle ?? calloutKind}</span>
           </summary>
           <div className="markdown-callout-body">{children}</div>
         </details>
@@ -157,7 +215,7 @@ const annotatedBlockComponents = {
         <div role="note" data-callout={calloutKind} className="markdown-callout">
           <div className="markdown-callout-title flex items-center gap-1.5 font-semibold">
             {customIcon}
-            <span>{calloutTitle ?? (calloutKind === 'summary' ? 'Summary' : 'Example')}</span>
+            <span>{renderedTitle ?? (calloutKind === 'summary' ? 'Summary' : 'Example')}</span>
           </div>
           <div className="markdown-callout-body">{children}</div>
         </div>
@@ -166,7 +224,7 @@ const annotatedBlockComponents = {
       body = (
         <MarkdownGitHubCallout
           kind={calloutKind}
-          title={calloutTitle}
+          title={renderedTitle}
           className="markdown-callout"
         >
           {children}
@@ -377,17 +435,7 @@ export function useMarkdownPreviewComponents({
               className={className}
               onClick={(event) => {
                 event.preventDefault()
-                const root = event.currentTarget.closest('.markdown-preview')
-                const target = root?.querySelector<HTMLElement>(`#${CSS.escape(targetId)}`)
-                if (!target) return
-                for (let p = target.parentElement; p; p = p.parentElement) {
-                  if (p.tagName === 'DETAILS') (p as HTMLDetailsElement).open = true
-                }
-                target.scrollIntoView({ behavior: 'smooth', block: 'start' })
-                target.classList.remove('vml-target-flash')
-                void target.offsetWidth
-                target.classList.add('vml-target-flash')
-                window.setTimeout(() => target.classList.remove('vml-target-flash'), 1200)
+                jumpToVmlTarget(event.currentTarget, targetId)
               }}
               style={{ cursor: 'pointer' }}
             >
