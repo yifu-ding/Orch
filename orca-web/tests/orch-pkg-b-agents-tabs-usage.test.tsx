@@ -8,6 +8,7 @@ import { useAppStore } from '@/store'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { OrchTeamStatusModal } from '@/web/orch-ui/OrchTeamStatusModal'
 import { openOrchAgentChatTab } from '@/web/orch-ui/orch-tab-actions'
+import { clearOrchModelsCacheForTests } from '@/web/orch-bridge/orch-skills-accounts-api'
 import { createOrchRateLimitsApi, readOrchUsage } from '@/web/orch-bridge/orch-rate-limits-api'
 import { OrchSubscriptionUsage } from '@/components/status-bar/OrchSubscriptionUsage'
 import { OrchCloseTabItems } from '@/components/tab-bar/pane-actions/OrchCloseTabItems'
@@ -87,6 +88,7 @@ const initialStore = useAppStore.getState()
 beforeEach(() => {
   posts.length = 0
   vi.clearAllMocks()
+  clearOrchModelsCacheForTests()
   window.history.replaceState(null, '', '/proxy/test/index.html')
   setActiveOrchProjectId('p', false)
   vi.stubGlobal('fetch', http)
@@ -124,9 +126,10 @@ it('projects dashboard jobs, queued choice, open gates and latest activity', () 
 
 it('opens the live team modal from the roster and routes the assigned worker to chat', async () => {
   await team()
-  const pill = screen.getByText('Waiting · 1 job')
-  expect(pill.className).toContain('orange')
-  expect(pill.title).toMatch(/worker\/1.*wakes automatically/)
+  const pill = screen.getByTestId('orch-agent-status-worker')
+  expect(pill.textContent).toContain('Switching')
+  expect(pill.className).toContain('amber')
+  expect(pill.title).toMatch(/Switching.*c/)
   click('Team Status')
   const dialog = await screen.findByRole('dialog', { name: 'Team Status' })
   const row = within(dialog).getByRole('button', { name: /Review changes/ })
@@ -143,7 +146,7 @@ it('adds a worker with tier and catalog model', async () => {
   click('Add Agent')
   radio('Fast')
   fireEvent.click(within(screen.getByTestId('orch-add-agent-worker-model')).getByRole('button'))
-  fireEvent.click(await screen.findByRole('option', { name: 'model-b' }))
+  fireEvent.click(await screen.findByRole('option', { name: /^model-b\b/ }))
   await screen.findByRole('button', { name: 'Use default model' })
   fireEvent.click(within(screen.getByRole('dialog', { name: 'Add Agent' })).getByRole('button', { name: 'Add Agent' }))
   expect(posts[0]).toMatchObject({ type: 'WorkerAdd', role: 'worker', tier: 'fast', model_id: 'b', effort: 'low' })
@@ -221,13 +224,13 @@ it('edits the coupled backup order and confirms a busy switch without staging a 
     within(screen.getByTestId('orch-switch-primary-model')).getByRole('button')
   )
   fireEvent.click(primaryTrigger)
-  fireEvent.click(await screen.findByRole('option', { name: 'model-b' }))
+  fireEvent.click(await screen.findByRole('option', { name: /^model-b\b/ }))
   await waitFor(() =>
     expect(within(screen.getByTestId('orch-switch-primary-model')).getByRole('button').textContent).toContain('model-b')
   )
   fireEvent.keyDown(screen.getAllByRole('slider')[0]!, { key: 'End' })
   click('+ Add backup')
-  fireEvent.click(await screen.findByRole('option', { name: 'model-d' }))
+  fireEvent.click(await screen.findByRole('option', { name: /^model-d\b/ }))
   fireEvent.click(await screen.findByRole('button', { name: 'Move d up' }))
   click('Remove a')
   expect(posts).toHaveLength(0)
@@ -239,9 +242,10 @@ it('opens the same picker from the owning chat and switches an idle manager imme
   render(<TooltipProvider><NativeChatViewTabContext value={{ tabId: 'manager', worktreeId: 'p', conversation: 'local:orch:p:manager' }}>
     <NativeChatSessionOptionPickers surface={null} snapshot={[]} isWorking={false} />
   </NativeChatViewTabContext></TooltipProvider>)
-  const pill = screen.getByRole('button', { name: /Claude/i })
-  expect(pill.querySelector('[data-agent-icon="claude"]')).toBeTruthy()
-  fireEvent.click(pill)
+  const pill = document.querySelector('[data-agent-icon="claude"]')?.closest('button')
+  expect(pill).toBeTruthy()
+  expect(pill!.querySelector('[data-agent-icon="claude"]')).toBeTruthy()
+  fireEvent.click(pill!)
   await screen.findByText('Applies immediately (agent is idle)')
   click('Backup Models')
   await screen.findByText('Switch Model & Backups')
@@ -268,7 +272,7 @@ it('persists the naming picker in Support without any support agents', async () 
     within(screen.getByTestId('orch-naming-model-picker')).getByRole('button')
   )
   fireEvent.click(namingTrigger)
-  fireEvent.click(await screen.findByRole('option', { name: 'model-b' }))
+  fireEvent.click(await screen.findByRole('option', { name: /^model-b\b/ }))
   await waitFor(() =>
     expect(within(screen.getByTestId('orch-naming-model-picker')).getByRole('button').textContent).toContain('model-b')
   )

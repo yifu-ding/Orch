@@ -14,7 +14,7 @@ export const getBrowserUsePaneSearchEntries = createLocalizedCatalog(() => [
     ),
     description: translate(
       'auto.components.settings.browser.use.search.a7e82445fa',
-      "Install the Browser Use skill so agents can operate Orca's browser."
+      "Install the Browser Use skill so agents can operate Orch's browser."
     ),
     keywords: searchKeywords([
       ['auto.components.settings.browser.use.search.ba4eb53b72', 'browser use'],

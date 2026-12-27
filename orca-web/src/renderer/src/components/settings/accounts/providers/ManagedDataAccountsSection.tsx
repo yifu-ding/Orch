@@ -149,14 +149,14 @@ export function ManagedDataAccountsSection({
             <p>
               {t(
                 'accounts.managedData.description',
-                'Run this command on the Orca host. Your choice applies to new explicit launches there. Direct SSH relay and Windows-hosted WSL launches use their own credentials.'
+                'Run this command on the Orch host. Your choice applies to new explicit launches there. Direct SSH relay and Windows-hosted WSL launches use their own credentials.'
               )}
             </p>
             {!state && !error && (
               <p>
                 {t(
                   'accounts.managedData.upgrade',
-                  'If accounts do not appear, update or restart the Orca host.'
+                  'If accounts do not appear, update or restart the Orch host.'
                 )}
               </p>
             )}
@@ -206,7 +206,7 @@ export function ManagedDataAccountsSection({
         <p className="py-2 text-settings-detail text-muted-foreground">
           {t(
             'accounts.managedData.upgrade',
-            'If accounts do not appear, update or restart the Orca host.'
+            'If accounts do not appear, update or restart the Orch host.'
           )}
         </p>
       )}

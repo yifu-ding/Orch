@@ -89,7 +89,7 @@ export function GeneralConfirmationsSection({
         >
           <SettingsSwitchRow
             label={row.title}
-            description={row.description}
+            description={orchWeb ? undefined : row.description}
             checked={row.checked}
             onChange={row.onChange}
           />

@@ -23,11 +23,11 @@ export const getDeleteAgentHistorySearchEntry = createLocalizedCatalog(() => ({
 export const getDeleteOrcaChatsSearchEntry = createLocalizedCatalog(() => ({
   title: translate(
     'components.settings.agents.deleteHistoryWithWorkspace.orcaTitle',
-    'Delete Orca chats with workspaces'
+    'Delete Orch chats with workspaces'
   ),
   description: translate(
     'components.settings.agents.deleteHistoryWithWorkspace.orcaDescription',
-    'Permanently delete Orca chats when you delete a workspace.'
+    'Permanently delete Orch chats when you delete a workspace.'
   ),
   keywords: getDeleteAgentHistorySearchEntry().keywords
 }))

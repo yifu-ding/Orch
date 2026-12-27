@@ -27,8 +27,9 @@ import { getUpdateStatusRowModel } from './update-status-row-model'
 import { matchesSettingsSearch } from '../search/settings-search'
 import { getGeneralUpdatesTitleSearchEntries } from '../general/general-search'
 import { getCheckForUpdatesSearchEntry } from './updates-search'
-import { Button } from '@/components/ui/button'
-import { Loader2, RefreshCw, RotateCw } from 'lucide-react'
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
+import { OrchCompactButton } from '@/web/orch-ui/orch-ui-primitives'
+import { RefreshCw, RotateCw } from 'lucide-react'
 import {
   getLastOrchUpdateCheck,
   setOrchAutoUpdatePreference
@@ -138,16 +139,15 @@ function OrchMainBranchUpdatesSection({
         next
           ? branch !== 'main'
             ? t(
-                'orch.updater.autoUpdateEnabledDev',
+                'orch.pass4.updater.autoUpdateEnabledDevShort',
                 isZh
-                  ? `已开启自动更新（当前分支 ${branch} 为开发分支，将保持安全暂停，仅在干净的 main 分支自动拉取）。`
-                  : `Auto-update enabled (safely paused on development branch ${branch}; applies only on a clean main checkout).`
+                  ? '已开启（{{branch}} 开发分支暂停自动拉取）。'
+                  : 'Auto-update on (paused on {{branch}}).',
+                { branch }
               )
             : t(
-                'orch.updater.autoUpdateEnabled',
-                isZh
-                  ? '已开启自动更新：将在空闲或暂停的安全时机检查 origin/main 并自动重启恢复。'
-                  : 'Auto-update enabled: Orch will check origin/main at safe idle/paused points and restart with --resume.'
+                'orch.pass4.updater.autoUpdateEnabledShort',
+                isZh ? '已开启自动更新。' : 'Auto-update enabled.'
               )
           : t(
               'orch.updater.autoUpdateDisabled',
@@ -244,20 +244,14 @@ function OrchMainBranchUpdatesSection({
     isZh ? '从 origin/main 自动更新 Orch' : 'Auto-update Orch from origin/main'
   )
   const autoUpdateDescription = t(
-    'orch.updater.autoUpdateDescription',
-    isZh
-      ? '在干净的 main 分支空闲或暂停时自动检查 origin/main 并快进重启（--resume）；在 v2-dev 等开发分支上自动拉取保持安全暂停。'
-      : 'When enabled on a clean main checkout, checks origin/main at safe idle/paused points and fast-forwards with --resume. Safely paused on development branches such as v2-dev.'
+    'orch.pass4.updater.autoUpdateShort',
+    isZh ? '仅在干净的 main 分支空闲时自动更新。' : 'Auto-pulls on clean main when idle.'
   )
 
   return (
     <SettingsGroup
       key="updates"
       title={t('settings.general.about.title', 'Updates')}
-      description={t(
-        'orch.updater.description',
-        'Pull fast-forward commits from origin/main and restart Orch with --resume.'
-      )}
     >
       <SearchableSetting
         title={t('orch.updater.checkTitle', 'Orch main-branch updates')}
@@ -301,34 +295,32 @@ function OrchMainBranchUpdatesSection({
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <Button
+            <OrchCompactButton
               type="button"
               variant="outline"
-              size="sm"
               disabled={checking || applying}
               onClick={() => void handleCheck()}
             >
               {checking ? (
-                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                <LoadingSpinner className="size-3.5" />
               ) : (
-                <RefreshCw className="mr-1.5 size-3.5" />
+                <RefreshCw className="size-3.5" />
               )}
               {t('orch.updater.checkButton', 'Check origin/main')}
-            </Button>
+            </OrchCompactButton>
             {canApply ? (
-              <Button
+              <OrchCompactButton
                 type="button"
-                size="sm"
                 disabled={checking || applying}
                 onClick={() => void handlePullAndRestart()}
               >
                 {applying ? (
-                  <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                  <LoadingSpinner className="size-3.5" />
                 ) : (
-                  <RotateCw className="mr-1.5 size-3.5" />
+                  <RotateCw className="size-3.5" />
                 )}
                 {t('orch.updater.pullRestartButton', 'Pull & Restart')}
-              </Button>
+              </OrchCompactButton>
             ) : null}
           </div>
         </div>
@@ -505,7 +497,7 @@ export function GeneralUpdateSettingsSection({
         )}
         description={t(
           'auto.components.settings.GeneralUpdateSettingsSection.ceb579abaf',
-          'Check for app updates and install a newer Orca version.'
+          'Check for app updates and install a newer Orch version.'
         )}
         keywords={getCheckForUpdatesSearchEntry().keywords}
         forceVisible={showAllRows}

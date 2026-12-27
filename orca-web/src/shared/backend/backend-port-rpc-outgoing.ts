@@ -40,7 +40,7 @@ type OutgoingHooks = {
 
 const cancelled = (): Error =>
   Object.assign(new Error('The request was cancelled.'), { name: 'AbortError' })
-const disconnected = (): Error => new Error('Orca disconnected. Try again after it reconnects.')
+const disconnected = (): Error => new Error('Orch disconnected. Try again after it reconnects.')
 const tooManyRequests = (channel: string): Error =>
   new Error(
     channel === DEFAULT_CHANNEL_BUCKET

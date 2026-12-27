@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { LoadingSpinner, SpinnerFrame } from '@/components/ui/LoadingSpinner'
 import {
   Dialog,
   DialogContent,
@@ -34,8 +35,10 @@ import {
   groupAndSortOrchRoster,
   normalizeOrchDisplayName,
   openJobIds,
+  resolveOrchAgentLifecycleBadge,
   stripOrchMarkdown,
   waitingForJob,
+  type OrchAgentLifecycleBadgeKind,
   type OrchRosterMember
 } from '../orch-bridge/orch-roster'
 import { openOrchAgentChatTab } from './orch-tab-actions'
@@ -449,53 +452,79 @@ function roleDotColor(role: string): string {
 }
 
 type StatusPresentation = {
-  kind: 'stopped' | 'failed' | 'needs_you' | 'waiting_job' | 'working' | 'idle'
+  kind: OrchAgentLifecycleBadgeKind
   label: string
   variant: 'success' | 'warning' | 'destructive' | 'compactMuted' | 'secondary'
   pulse?: boolean
+  spinning?: boolean
+  tooltip?: string
 }
 
 function resolveStatusPresentation(member: OrchRosterMember, t: Translate): StatusPresentation {
-  const status = (member.status || 'idle').toLowerCase()
-  if (member.stopped_by_user || status === 'stopped') {
+  const lifecycle = resolveOrchAgentLifecycleBadge(member)
+  if (lifecycle.kind === 'switching') {
     return {
-      kind: 'stopped',
-      label: tr(t, 'orch.status.stopped', 'Stopped', '已停止'),
+      kind: 'switching',
+      label: tr(t, 'orch.status.switching', lifecycle.labelEn, lifecycle.labelZh),
+      variant: 'warning',
+      spinning: true,
+      tooltip: lifecycle.tooltip
+    }
+  }
+  if (lifecycle.kind === 'fail') {
+    return {
+      kind: 'fail',
+      label: tr(t, 'orch.status.fail', lifecycle.labelEn, lifecycle.labelZh),
+      variant: 'destructive',
+      tooltip: lifecycle.tooltip
+    }
+  }
+  if (lifecycle.kind === 'closed') {
+    return {
+      kind: 'closed',
+      label: tr(t, 'orch.status.closed', lifecycle.labelEn, lifecycle.labelZh),
       variant: 'compactMuted'
     }
   }
-  if (['error', 'failed', 'crashed', 'dead'].includes(status)) {
+  if (lifecycle.kind === 'stopped') {
     return {
-      kind: 'failed',
-      label: tr(t, 'orch.status.failed', 'Failed', '失败'),
-      variant: 'destructive'
+      kind: 'stopped',
+      label: tr(t, 'orch.status.stopped', lifecycle.labelEn, lifecycle.labelZh),
+      variant: 'compactMuted'
     }
   }
-  if (member.pending_question) {
+  if (lifecycle.kind === 'paused') {
+    return {
+      kind: 'paused',
+      label: tr(t, 'orch.status.paused', lifecycle.labelEn, lifecycle.labelZh),
+      variant: 'warning'
+    }
+  }
+  if (lifecycle.kind === 'needs_you') {
     return {
       kind: 'needs_you',
       label: tr(t, 'orch.status.needsYou', 'Needs you', '需要您处理'),
       variant: 'warning'
     }
   }
-  if (waitingForJob(member)) {
+  if (lifecycle.kind === 'waiting_job') {
     return {
       kind: 'waiting_job',
-      label: tr(t, 'orch.status.waitingJob', 'Waiting · Job', '等待任务'),
+      label: tr(t, 'orch.status.waitingJob', lifecycle.labelEn, lifecycle.labelZh),
       variant: 'warning'
     }
   }
-  if (['writing', 'running', 'working', 'busy', 'switching'].includes(status)) {
+  if (lifecycle.kind === 'working') {
     return {
       kind: 'working',
-      label: tr(t, 'orch.status.working', 'Working', '工作中'),
+      label: tr(t, 'orch.status.working', lifecycle.labelEn, lifecycle.labelZh),
       variant: 'success',
       pulse: true
     }
   }
   return {
     kind: 'idle',
-    label: tr(t, 'orch.status.idle', 'Idle', '空闲'),
+    label: tr(t, 'orch.status.idle', lifecycle.labelEn, lifecycle.labelZh),
     variant: 'compactMuted'
   }
 }
@@ -588,10 +617,17 @@ function AgentStatusRow({
               </span>
             </Badge>
           ) : null}
-          <Badge variant={status.variant} className="text-[11px]">
-            {status.kind === 'needs_you' ? (
+          <Badge
+            variant={status.variant}
+            data-orch-status={status.kind}
+            title={status.tooltip ?? status.label}
+            className="gap-1 text-[11px]"
+          >
+            {status.spinning ? (
+              <LoadingSpinner className="size-2.5" />
+            ) : status.kind === 'needs_you' ? (
               <CircleHelp className="size-3" aria-hidden />
-            ) : status.kind === 'failed' ? (
+            ) : status.kind === 'fail' ? (
               <AlertCircle className="size-3" aria-hidden />
             ) : null}
             {status.label}
@@ -837,7 +873,13 @@ export function OrchTeamStatusModal({
               disabled={refreshing || !resolvedProjectId}
               onClick={() => void handleRefresh()}
             >
-              <RefreshCw className={cn('size-3', refreshing && 'animate-spin')} />
+              {refreshing ? (
+                <SpinnerFrame className="size-3">
+                  <RefreshCw className="block size-full" />
+                </SpinnerFrame>
+              ) : (
+                <RefreshCw className="size-3" />
+              )}
               {tr(t, 'orch.teamStatus.refresh', 'Refresh', '刷新')}
             </Button>
           </div>

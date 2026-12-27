@@ -233,7 +233,7 @@ class TestQuotaCollectors(unittest.TestCase):
 
         res_old = rt_sys.collect_agy_quota(which_fn=lambda x: "/usr/bin/agy", run_cmd_fn=run_old)
         self.assertEqual(res_old["status"], "unavailable")
-        self.assertEqual(res_old["failure_kind"], "unsupported-version")
+        self.assertEqual(res_old["failure_kind"], "usage-unavailable")
         self.assertEqual(len(old_calls), 1)  # only --version, never /usage
 
         # 3. Version that unexpectedly runs a model turn gets latched immediately
@@ -248,11 +248,11 @@ class TestQuotaCollectors(unittest.TestCase):
 
         r1 = rt_sys.collect_agy_quota(which_fn=lambda x: "/usr/bin/agy", run_cmd_fn=run_billed)
         self.assertEqual(r1["status"], "unavailable")
-        self.assertEqual(r1["failure_kind"], "unsupported-version")
+        self.assertEqual(r1["failure_kind"], "usage-unavailable")
         self.assertEqual(len(turn_calls), 2)
         # Second call sees latch after --version and does NOT invoke /usage again
         r2 = rt_sys.collect_agy_quota(which_fn=lambda x: "/usr/bin/agy", run_cmd_fn=run_billed)
-        self.assertEqual(r2["failure_kind"], "unsupported-version")
+        self.assertEqual(r2["failure_kind"], "usage-unavailable")
         self.assertEqual(len(turn_calls), 3)  # only one more --version
 
     def test_accounts_payload_wires_live_quotas(self) -> None:

@@ -1,6 +1,7 @@
 import React from 'react'
-import { ChevronRight, Loader2 } from 'lucide-react'
+import { ChevronRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import { cn } from '@/lib/class-names'
 import { translate } from '@/i18n/i18n'
 import type { Translate } from '@/i18n/use-translate'
@@ -52,7 +53,7 @@ export function OrphanTerminalsBanner({
           >
             {endingOrphans ? (
               <>
-                <Loader2 className="size-3 animate-spin" aria-hidden />
+                <LoadingSpinner className="size-3" />
                 {t('resourceManager.pty.ending', 'Ending…')}
               </>
             ) : (
@@ -142,7 +143,7 @@ export function ResourceUsageCleanupPanel({
           >
             {endingOrphans ? (
               <>
-                <Loader2 className="size-3 animate-spin" aria-hidden />
+                <LoadingSpinner className="size-3" />
                 {t('resourceManager.pty.ending', 'Ending…')}
               </>
             ) : (

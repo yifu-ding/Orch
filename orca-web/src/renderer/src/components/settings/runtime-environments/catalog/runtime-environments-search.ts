@@ -8,11 +8,11 @@ export const getRuntimeEnvironmentsSearchEntry = createLocalizedCatalog(
   (): SettingsSearchEntry => ({
     title: translate(
       'auto.components.settings.runtime.environments.search.24cc0a2244',
-      'Remote Orca servers'
+      'Remote Orch servers'
     ),
     description: translate(
       'auto.components.settings.runtime.environments.search.addShareDefault',
-      'Add a remote Orca server, share this computer, or choose where new projects open.'
+      'Add a remote Orch server, share this computer, or choose where new projects open.'
     ),
     keywords: searchKeywords([
       ['auto.components.settings.runtime.environments.search.d198440ce3', 'runtime'],
@@ -30,7 +30,7 @@ export const getRuntimeEnvironmentsSearchEntry = createLocalizedCatalog(
       ['auto.components.settings.runtime.environments.search.newProjectsKeyword', 'new projects'],
       // Retain the former setting name for existing users’ searches.
       ['auto.components.settings.runtime.environments.search.activeServerKeyword', 'active server'],
-      ['auto.components.settings.managedServers.search.title', 'Orca on your SSH hosts'],
+      ['auto.components.settings.managedServers.search.title', 'Orch on your SSH hosts'],
       ['auto.components.settings.managedServers.search.keywordSsh', 'ssh'],
       [
         'auto.components.settings.runtime.environments.search.shareComputerKeyword',
@@ -50,11 +50,11 @@ export const getWebRuntimeEnvironmentsSearchEntry = createLocalizedCatalog(
   (): SettingsSearchEntry => ({
     title: translate(
       'auto.components.settings.runtime.environments.search.24cc0a2244',
-      'Remote Orca servers'
+      'Remote Orch servers'
     ),
     description: translate(
       'auto.components.settings.runtime.environments.search.baec27aa8f',
-      'Connect this browser to a saved Orca server.'
+      'Connect this browser to a saved Orch server.'
     ),
     keywords: searchKeywords([
       ['auto.components.settings.runtime.environments.search.d198440ce3', 'runtime'],

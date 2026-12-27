@@ -15,8 +15,12 @@ import { openOrchWorkspaceFileTab } from '@/web/orch-ui/orch-tab-actions'
 vi.mock('@/store/actions', () => ({ appStoreActions: { closeArtifactsPage: vi.fn() } }))
 vi.mock('@/web/orch-ui/orch-tab-actions', () => ({
   OPEN_ORCH_ADD_PROJECT_EVENT: 'orch:add',
+  OPEN_ORCH_ASSIGNMENT_DETAIL_EVENT: 'orch:open-assignment-detail',
   openOrchWorkspaceFileTab: vi.fn(),
   openOrchAgentChatTab: vi.fn(),
+  openOrchAgentChatById: vi.fn(),
+  openOrchCenterViewTab: vi.fn(),
+  consumePendingOrchBoardAssignmentId: vi.fn(() => null),
   consumeRequestedOrchBoardViewMode: vi.fn(() => null),
   subscribeRequestedOrchBoardViewMode: vi.fn(() => () => {})
 }))
@@ -89,8 +93,9 @@ it('leaves modified keys to the browser, exits fullscreen on Escape and refreshe
   expect(screen.getByLabelText('Reason')).toBeTruthy()
   expect(screen.queryByRole('switch')).toBeNull()
   render(<OrchInspectorPanel />)
-  fireEvent.click(screen.getByRole('switch', {name: 'Night Mode'}))
-  await screen.findByText('Day')
+  const nightSwitch = screen.getByRole('switch', { name: 'Night Mode' })
+  fireEvent.click(nightSwitch)
+  await waitFor(() => expect(nightSwitch.getAttribute('aria-checked')).toBe('false'))
   expect(writes[0]).toMatchObject({ project: 'pkg', body: { type: 'ConfigureRun', night: false } })
 })
 
@@ -131,7 +136,7 @@ it('tracks snapshots, creates assignments without auto-notifying Manager, and no
   const dialog = screen.getByRole('dialog')
   expect(dialog.querySelector('input[type="checkbox"]')).toBeNull()
   fireEvent.change(screen.getByLabelText('Assignment title'), { target: { value: 'Review' } })
-  click('Save assignment')
+  click('Create')
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   expect(writes.map((w) => w.route)).toEqual(['assignments'])
   expect(writes[0]?.body.action).toBe('upsert')
@@ -176,7 +181,7 @@ it('does not notify Manager when the assignment write fails', async () => {
   render(<OrchAssignmentBoardTab />)
   click('New assignment')
   fireEvent.change(screen.getByLabelText('Assignment title'), { target: { value: 'Review' } })
-  click('Save assignment')
+  click('Create')
   await screen.findByText('Invalid title')
   expect(post).toHaveBeenCalledTimes(1)
 })

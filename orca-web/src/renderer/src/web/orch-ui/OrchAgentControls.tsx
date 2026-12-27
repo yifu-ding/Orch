@@ -1,15 +1,22 @@
 import { OrchRequestFeedback } from '@/components/settings/orch/OrchRequestFeedback'
-import { translate } from '@/i18n/i18n'
+import { getUiLanguageTag, translate } from '@/i18n/i18n'
 import { useTranslate } from '@/i18n/use-translate'
 import { useEffect, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, Plus, Users, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
+  ORCH_BTN_ICON_XS_SIZE,
+  ORCH_BTN_INLINE_SIZE,
+  ORCH_BTN_SIZE,
+  OrchCompactButton,
+  OrchCompactFooter
+} from './orch-ui-primitives'
+import {
   ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger
 } from '@/components/ui/context-menu'
 import { Badge } from '@/components/ui/badge'
 import { Checkbox } from '@/components/ui/checkbox'
-import { DialogHeader, DialogFooter, Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
+import { DialogHeader, Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
@@ -130,6 +137,55 @@ export function useOrchCatalog(project: string, options: {
   return { data, error, loading: !data && !error }
 }
 
+const NORMALIZED_PROVIDER_NAMES: Record<string, string> = {
+  claude: 'Anthropic',
+  anthropic: 'Anthropic',
+  codex: 'OpenAI',
+  openai: 'OpenAI',
+  agy: 'Google',
+  antigravity: 'Google',
+  gemini: 'Google',
+  google: 'Google',
+  qwen: 'Qwen',
+  'qwen-code': 'Qwen',
+  qoder: 'Qoder',
+  opencode: 'OpenCode'
+}
+
+export function isDiscoveredOrchModelId(id: string | undefined): boolean {
+  return /^discovered:/i.test((id ?? '').trim())
+}
+
+export function normalizeOrchProviderLabel(
+  entry: Pick<OrchModelEntry, 'backend' | 'provider' | 'id' | 'model'> | undefined,
+  fallbackBackend?: string
+): string {
+  const raw = (entry?.provider ?? '').trim()
+  const entryId = (entry?.id ?? '').trim()
+  const entryModel = (entry?.model ?? '').trim()
+  const looksInvalid =
+    !raw ||
+    isDiscoveredOrchModelId(raw) ||
+    (entryId !== '' && raw === entryId) ||
+    (entryModel !== '' && raw === entryModel)
+  if (!looksInvalid) {
+    return NORMALIZED_PROVIDER_NAMES[raw.toLowerCase()] ?? raw
+  }
+  const source = (entry?.backend || fallbackBackend || '').trim().toLowerCase()
+  if (source === 'opencode' && entryId && !isDiscoveredOrchModelId(entryId)) {
+    const prefix = /^([^./:]+)[./:]/.exec(entryId.replace(/^opencode[./:]/i, ''))?.[1]
+    if (prefix) {
+      return NORMALIZED_PROVIDER_NAMES[prefix.toLowerCase()] ?? prefix
+    }
+  }
+  if (source && NORMALIZED_PROVIDER_NAMES[source]) {
+    return NORMALIZED_PROVIDER_NAMES[source]
+  }
+  const family = entryModel.toLowerCase().split(/[- .]/)[0] ?? ''
+  if (family === 'gpt') return 'OpenAI'
+  return NORMALIZED_PROVIDER_NAMES[family] ?? ''
+}
+
 export function isInternalSyntheticBackend(backend: string | undefined): boolean {
   const clean = (backend ?? '').trim().toLowerCase()
   return clean === 'command' || clean === 'mock'
@@ -139,13 +195,52 @@ export function filterOrchPickerModels(
   models: readonly OrchModelEntry[],
   activeModelId?: string | null
 ): OrchModelEntry[] {
-  return models.filter((m) => {
-    if (m.available === false) return false
-    if (isInternalSyntheticBackend(m.backend)) {
-      return Boolean(activeModelId && (m.id === activeModelId || m.model === activeModelId))
+  const rankOf = (m: OrchModelEntry): number => {
+    if (activeModelId && (m.id === activeModelId || m.model === activeModelId)) return 0
+    return isDiscoveredOrchModelId(m.id) ? 2 : 1
+  }
+  const deduped: OrchModelEntry[] = []
+  const indexByKey = new Map<string, number>()
+
+  for (const raw of models) {
+    if (raw.available === false) continue
+    if (isInternalSyntheticBackend(raw.backend)) {
+      if (!(activeModelId && (raw.id === activeModelId || raw.model === activeModelId))) {
+        continue
+      }
     }
-    return true
-  })
+    const cleanProvider = normalizeOrchProviderLabel(raw)
+    const normalized: OrchModelEntry = {
+      ...raw,
+      ...(cleanProvider ? { provider: cleanProvider } : { provider: undefined })
+    }
+    const harness = mapOrchBackendToOrcaAgent(normalized.backend)
+    const cleanName = orchModelLabel(normalized).trim().toLowerCase()
+    const key = `${harness}\0${cleanName}\0${cleanProvider.toLowerCase()}`
+    const existingIdx = indexByKey.get(key)
+    if (existingIdx === undefined) {
+      indexByKey.set(key, deduped.length)
+      deduped.push(normalized)
+      continue
+    }
+    const existing = deduped[existingIdx]!
+    const incomingWins = rankOf(normalized) < rankOf(existing)
+    const preferred = incomingWins ? normalized : existing
+    const secondary = incomingWins ? existing : normalized
+    const mergedEfforts = [
+      ...new Set([...(preferred.efforts ?? []), ...(secondary.efforts ?? [])].filter(Boolean))
+    ]
+    const mergedProvider =
+      normalizeOrchProviderLabel(preferred) || normalizeOrchProviderLabel(secondary)
+    deduped[existingIdx] = {
+      ...preferred,
+      ...(mergedProvider ? { provider: mergedProvider } : { provider: undefined }),
+      efforts: mergedEfforts.length > 0 ? mergedEfforts : preferred.efforts,
+      default_effort: preferred.default_effort || secondary.default_effort,
+      harness_label: preferred.harness_label || secondary.harness_label
+    }
+  }
+  return deduped
 }
 
 export function findMatchingOrchModel(
@@ -269,23 +364,14 @@ export function orchEffortDescriptor(
   }
 }
 
-const providerNames: Record<string, string> = {
-  claude: 'Anthropic', anthropic: 'Anthropic', codex: 'OpenAI', openai: 'OpenAI',
-  agy: 'Google', antigravity: 'Google', gemini: 'Google', google: 'Google',
-  qwen: 'Alibaba / Qwen', qoder: 'Qoder', opencode: 'OpenCode'
-}
-
 function Provider({ entry, backend, id, label }: {
   entry?: OrchModelEntry; backend: string; id: string; label: string
 }) {
   const source = (entry?.backend || backend || id.split(/[./:]/)[0] || '').toLowerCase()
-  const prefix = source === 'opencode'
-    ? /^([^./:]+)[./:]/.exec(id.replace(/^opencode[./:]/i, ''))?.[1] : undefined
-  const explicit = entry?.provider?.trim() || prefix
-  const family = label.toLowerCase().split(/[- .]/)[0]
-  const provider = explicit
-    ? providerNames[explicit.toLowerCase()] || explicit
-    : providerNames[source] || providerNames[family] || (family === 'gpt' ? 'OpenAI' : '')
+  const provider = normalizeOrchProviderLabel(
+    entry ?? { id, backend: source, model: label },
+    source
+  )
   if (!provider || label.toLowerCase().startsWith(provider.toLowerCase())) return null
   return <><span className="text-muted-foreground">{provider}</span><span className="text-muted-foreground/60">·</span></>
 }
@@ -441,9 +527,9 @@ export function BackupList({ models, model, backups, onChange, demandModelCatalo
                   <span className="min-w-0 truncate" title={id}><OrchModelRow showProvider id={id} models={models} /></span>
                 )}
               </div>
-              <Button variant="outline" size="xs" aria-label={tr('orch.agentControls.moveUp', "Move {{value0}} up", { value0: id })} disabled={!i} onClick={() => move(i, -1)}><ArrowUp /></Button>
-              <Button variant="outline" size="xs" aria-label={tr('orch.agentControls.moveDown', "Move {{value0}} down", { value0: id })} disabled={i === backups.length - 1} onClick={() => move(i, 1)}><ArrowDown /></Button>
-              <Button variant="outline" size="xs" aria-label={tr('orch.agentControls.remove', "Remove {{value0}}", { value0: id })} onClick={() => onChange(backups.filter((x) => x !== id))}><X /></Button>
+              <Button variant="outline" size={ORCH_BTN_ICON_XS_SIZE} aria-label={tr('orch.agentControls.moveUp', "Move {{value0}} up", { value0: id })} disabled={!i} onClick={() => move(i, -1)}><ArrowUp /></Button>
+              <Button variant="outline" size={ORCH_BTN_ICON_XS_SIZE} aria-label={tr('orch.agentControls.moveDown', "Move {{value0}} down", { value0: id })} disabled={i === backups.length - 1} onClick={() => move(i, 1)}><ArrowDown /></Button>
+              <Button variant="outline" size={ORCH_BTN_ICON_XS_SIZE} aria-label={tr('orch.agentControls.remove', "Remove {{value0}}", { value0: id })} onClick={() => onChange(backups.filter((x) => x !== id))}><X /></Button>
             </li>
           )
         })}
@@ -520,12 +606,12 @@ export function OrchSwitchModelDialog({ member, projectId, isWorking, backupsOnl
         demandModelCatalog={() => setCatalogRequest((n) => n + 1)}
       />
       {save.error}
-      <DialogFooter>
-        <Button variant="outline" disabled={save.pending} onClick={onClose}>{tr('orch.agentControls.cancel', "Cancel")}</Button>
-        <Button disabled={!model || !data || save.pending} onClick={() => save.run(() =>
+      <OrchCompactFooter>
+        <OrchCompactButton variant="outline" disabled={save.pending} onClick={onClose}>{tr('orch.agentControls.cancel', "Cancel")}</OrchCompactButton>
+        <OrchCompactButton disabled={!model || !data || save.pending} onClick={() => save.run(() =>
           command(projectId, 'SwitchModel', { agent: member.id, model, effort, backups })
-        )}>{backupsOnly ? tr('orch.agentControls.saveBackups', 'Save backups') : tr('orch.agentControls.confirmSwitch', "Confirm switch")}</Button>
-      </DialogFooter>
+        )}>{backupsOnly ? tr('orch.agentControls.saveBackups', 'Save backups') : tr('orch.agentControls.confirmSwitch', "Confirm switch")}</OrchCompactButton>
+      </OrchCompactFooter>
     </Panel>
   )
 }
@@ -632,6 +718,15 @@ function AgentWakeupTimerSection({ projectId, member }: AgentProps) {
     }
   }
 
+  const timerDirty =
+    minutesInput !== String(initialMinutes) || promptInput !== initialPrompt
+  const resetTimerDraft = () => {
+    setMinutesInput(String(initialMinutes))
+    setPromptInput(initialPrompt)
+    setError('')
+    setSavedFeedback(false)
+  }
+
   return (
     <section
       className="min-w-0 space-y-2.5 rounded-lg border p-3"
@@ -701,8 +796,13 @@ function AgentWakeupTimerSection({ projectId, member }: AgentProps) {
           <OrchRequestFeedback detail={error} />
         </div>
       )}
-      <div className="flex justify-end">
-        <Button type="button" size="xs" variant="outline" disabled={saving} onClick={() => void saveTimer()}>
+      <div className="flex justify-end gap-1.5">
+        {timerDirty && (
+          <Button type="button" size={ORCH_BTN_INLINE_SIZE} variant="outline" disabled={saving} onClick={resetTimerDraft}>
+            {tr('orch.agentControls.cancel', 'Cancel')}
+          </Button>
+        )}
+        <Button type="button" size={ORCH_BTN_INLINE_SIZE} variant="outline" disabled={saving} onClick={() => void saveTimer()}>
           {tr('orch.agentControls.save', 'Save')}
         </Button>
       </div>
@@ -770,13 +870,46 @@ export function OrchAgentControls({ projectId, member, children, trigger, isWork
           <dl className="divide-y rounded-lg border px-3">
             {([
               [tr('orch.agentControls.role', "Role"), <Badge variant="compactMuted">{tr('orch.terms.' + (member.role ?? '').toLowerCase(), (member.role) ?? '')}</Badge>],
-              [tr('orch.agentControls.status', 'Status'), <div className="flex flex-wrap items-center gap-2">
-                <Badge variant="compactMuted">{tr('orch.terms.' + status.toLowerCase(), status)}</Badge>
-                {status === 'stopped' &&
-                  <Button size="xs" variant="outline" disabled={save.pending} onClick={startAgent}>
-                    {tr('orch.agentControls.startAgent', 'Start Agent')}
-                  </Button>}
-              </div>],
+              [tr('orch.agentControls.status', 'Status'), (() => {
+                const statusLower = status.toLowerCase()
+                const isFail = statusLower === 'fail' || statusLower === 'failed' || statusLower === 'error'
+                const isSwitchingStatus = statusLower === 'switching'
+                const isWorkingStatus = statusLower === 'working' || statusLower === 'busy' || statusLower === 'running'
+                const statusVariant = isFail
+                  ? 'destructive'
+                  : isSwitchingStatus
+                    ? 'compactWarning'
+                    : isWorkingStatus
+                      ? 'success'
+                      : 'compactMuted'
+                const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
+                return (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge
+                      variant={statusVariant}
+                      data-testid="orch-agent-status-badge"
+                      className={isFail || isWorkingStatus ? 'px-1.5 py-0 text-2xs' : undefined}
+                    >
+                      {tr('orch.terms.' + statusLower, status)}
+                    </Badge>
+                    {member.switching_model && !isSwitchingStatus ? (
+                      <Badge variant="compactWarning" data-testid="orch-agent-switching-badge">
+                        {tr('orch.agentControls.switchingLabel', isZh ? '切换中' : 'Switching')}
+                      </Badge>
+                    ) : null}
+                    {member.on_backup ? (
+                      <Badge variant="compactOutline" data-testid="orch-agent-backup-badge">
+                        {tr('orch.agentControls.backup', isZh ? '备用' : 'Backup')}
+                      </Badge>
+                    ) : null}
+                    {status === 'stopped' && (
+                      <Button size={ORCH_BTN_INLINE_SIZE} variant="outline" disabled={save.pending} onClick={startAgent}>
+                        {tr('orch.agentControls.startAgent', 'Start Agent')}
+                      </Button>
+                    )}
+                  </div>
+                )
+              })()],
               [tr('orch.agentControls.tier', 'Tier'), member.role === 'worker' &&
                 <ToggleGroup type="single" variant="outline" size="sm" className="h-6" disabled={save.pending}
                   aria-label={tr('orch.agentControls.tier', 'Tier')} value={(member.tier || 'deep').toLowerCase()}
@@ -847,9 +980,9 @@ export function OrchAgentControls({ projectId, member, children, trigger, isWork
             </div>
           )}
           {save.error}
-          <DialogFooter>
-            <Button variant="outline" disabled={save.pending} onClick={close}>{tr('orch.agentControls.cancel', "Cancel")}</Button>
-            <Button variant="destructive" disabled={save.pending} onClick={() =>
+          <OrchCompactFooter>
+            <OrchCompactButton variant="outline" disabled={save.pending} onClick={close}>{tr('orch.agentControls.cancel', "Cancel")}</OrchCompactButton>
+            <OrchCompactButton variant="destructive" disabled={save.pending} onClick={() =>
               dialog === 'delete'
                 ? save.run(async () => {
                     await command(projectId, 'WorkerDelete', { agent, ...(busy ? { jobs } : {}) })
@@ -863,8 +996,8 @@ export function OrchAgentControls({ projectId, member, children, trigger, isWork
                     closeOrchAgentTabs(projectId, deletedIds)
                   })
                 : send('ResetSession')
-            }>{dialog === 'delete' ? tr('orch.agentControls.confirmDelete', "Confirm delete") : tr('orch.agentControls.confirmReset', "Confirm reset")}</Button>
-          </DialogFooter>
+            }>{dialog === 'delete' ? tr('orch.agentControls.confirmDelete', "Confirm delete") : tr('orch.agentControls.confirmReset', "Confirm reset")}</OrchCompactButton>
+          </OrchCompactFooter>
         </Panel>
       )}
     </>
@@ -1108,8 +1241,13 @@ function AddAgent({ projectId, onClose }: ProjectPanelProps) {
         </>
       )}
       {save.error}
-      <DialogFooter><Button disabled={save.pending || (role === 'critic' && !unpaired.includes(worker))}
-        onClick={() => save.run(add)}>{created ? tr('orch.agentControls.saveBackupsForPrefix', "Save backups for ") + created : tr('orch.agentControls.addAgent', "Add Agent")}</Button></DialogFooter>
+      <OrchCompactFooter>
+        <OrchCompactButton variant="outline" disabled={save.pending} onClick={onClose}>
+          {tr('orch.agentControls.cancel', 'Cancel')}
+        </OrchCompactButton>
+        <OrchCompactButton disabled={save.pending || (role === 'critic' && !unpaired.includes(worker))}
+          onClick={() => save.run(add)}>{created ? tr('orch.agentControls.saveBackupsForPrefix', "Save backups for ") + created : tr('orch.agentControls.addAgent', "Add Agent")}</OrchCompactButton>
+      </OrchCompactFooter>
     </Panel>
   )
 }
@@ -1120,8 +1258,8 @@ export function OrchTeamActions({ projectId }: { projectId: string }) {
   const style = 'min-w-0 gap-1 rounded-md px-1.5 text-xs text-worktree-sidebar-foreground/80 hover:bg-worktree-sidebar-foreground/8'
   return (
     <div className="grid grid-cols-2 gap-1">
-      <Button className={style} size="sm" variant="outline" onClick={() => setAdding(true)}><Plus />{tr('orch.agentControls.addAgent', "Add Agent")}</Button>
-      <Button className={style} size="sm" variant="outline" onClick={() =>
+      <Button className={style} size={ORCH_BTN_SIZE} variant="outline" onClick={() => setAdding(true)}><Plus />{tr('orch.agentControls.addAgent', "Add Agent")}</Button>
+      <Button className={style} size={ORCH_BTN_SIZE} variant="outline" onClick={() =>
         window.dispatchEvent(new CustomEvent('orch:open-team-status', { detail: { projectId } }))
       }><Users />{tr('orch.agentControls.teamStatus', "Team Status")}</Button>
       {adding && <AddAgent projectId={projectId} onClose={() => setAdding(false)} />}
@@ -1170,15 +1308,20 @@ function NamingPicker({ projectId, current, initialModels, onSave, onClose }: Pr
         testId="orch-naming-model-picker"
         onPick={(id, next) => { setIsNone(false); setSelected(id); setEffort(next) }} onEffort={setEffort} />
       {save.error}
-      <DialogFooter><Button disabled={save.pending || (!isNone && !entry)} onClick={() => save.run(async () => {
-        const naming_model = isNone
-          ? { backend: 'none', model: '', effort: '' }
-          : { backend: entry!.backend, model: entry!.model, effort }
-        const saved = await orchFetchJson<{ naming_model: Naming }>('hub/accounts', {
-          project: projectId, body: { action: 'set_naming_model', naming_model }
-        })
-        onSave(saved.naming_model ?? naming_model)
-      })}>{tr('orch.agentControls.saveNamingModel', "Save naming model")}</Button></DialogFooter>
+      <OrchCompactFooter>
+        <OrchCompactButton variant="outline" disabled={save.pending} onClick={onClose}>
+          {tr('orch.agentControls.cancel', 'Cancel')}
+        </OrchCompactButton>
+        <OrchCompactButton disabled={save.pending || (!isNone && !entry)} onClick={() => save.run(async () => {
+          const naming_model = isNone
+            ? { backend: 'none', model: '', effort: '' }
+            : { backend: entry!.backend, model: entry!.model, effort }
+          const saved = await orchFetchJson<{ naming_model: Naming }>('hub/accounts', {
+            project: projectId, body: { action: 'set_naming_model', naming_model }
+          })
+          onSave(saved.naming_model ?? naming_model)
+        })}>{tr('orch.agentControls.saveNamingModel', "Save naming model")}</OrchCompactButton>
+      </OrchCompactFooter>
     </Panel>
   )
 }
@@ -1220,14 +1363,14 @@ function NamingCard({projectId, settings, initialModels}: {projectId: string; se
         <div className="flex-1 text-sm">{tr('orch.agentControls.auxiliaryNamingModel', "Auxiliary Naming Model")} <small>{projectId}</small>
           <div>{renderedCurrent}</div>
         </div>
-        <Button variant="outline" disabled={!current} onClick={() => { retry(x => x + 1); setOpen(true) }}>{tr('orch.agentControls.change', "Change")}</Button>
+        <OrchCompactButton variant="outline" disabled={!current} onClick={() => { retry(x => x + 1); setOpen(true) }}>{tr('orch.agentControls.change', "Change")}</OrchCompactButton>
       </div> : <button type="button" disabled={!current} onClick={() => { retry(x => x + 1); setOpen(true) }}
         aria-label={tr('orch.agentControls.auxiliaryNamingModel', "Auxiliary Naming Model") + (current ? ' ' + (disabledNaming ? tr('orch.agentControls.disabled', 'Disabled') : cleanOrchModelName(current.model, current.effort)) : '')}
         className="flex min-w-0 flex-col rounded-md border px-2 py-1.5 text-left text-xs hover:bg-accent">
         <span className="font-medium">{tr('orch.agentControls.auxiliaryNamingModel', "Auxiliary Naming Model")}</span>
         {renderedCurrent}
       </button>}
-      {error && <Button variant="outline" onClick={() => { setError(''); retry(x => x+1) }}>{tr('orch.agentControls.retry', "Retry")}</Button>}
+      {error && <OrchCompactButton variant="outline" onClick={() => { setError(''); retry(x => x+1) }}>{tr('orch.agentControls.retry', "Retry")}</OrchCompactButton>}
       {open && current && <NamingPicker current={current} initialModels={initialModels} projectId={projectId} onSave={value =>
         window.dispatchEvent(new CustomEvent('orch:naming', {detail: {projectId, value}}))} onClose={() => setOpen(false)} />}
     </>

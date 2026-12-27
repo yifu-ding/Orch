@@ -1,5 +1,6 @@
 import type React from 'react'
-import { AlertCircle, CheckCircle2, Clock3, Download, Loader2, RefreshCw } from 'lucide-react'
+import { AlertCircle, CheckCircle2, Clock3, Download, RefreshCw } from 'lucide-react'
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import type { Translate } from '@/i18n/use-translate'
 import type { AppState } from '@/store/types'
 import { getUpdateInstallBlockGuidance } from '../../maintenance/update-card/update-install-block-guidance'
@@ -47,7 +48,7 @@ export function appUpdateNotice(
   if (status.state === 'error' && status.messageCode === 'releaseNotReady') {
     return null
   }
-  const name = isOrchWebShell() ? 'Orch' : t('statusBar.attention.orca', 'Orca')
+  const name = isOrchWebShell() ? 'Orch' : t('statusBar.attention.orca', 'Orch')
   if (status.state === 'downloading') {
     const pct = Math.max(0, Math.min(100, Math.round(status.percent)))
     return {
@@ -58,7 +59,7 @@ export function appUpdateNotice(
       tooltip: brandText(
         t(
           'auto.components.status.bar.UpdateStatusSegment.248ee5d8ef',
-          'Orca v{{value0}} downloading… {{value1}}%',
+          'Orch v{{value0}} downloading… {{value1}}%',
           { value0: status.version, value1: pct }
         )
       ),
@@ -81,16 +82,12 @@ export function appUpdateNotice(
     return {
       id: 'app',
       name,
-      icon: (
-        <Loader2
-          className={`${ICON} animate-spin text-muted-foreground motion-reduce:animate-none`}
-        />
-      ),
+      icon: <LoadingSpinner className={`${ICON} text-muted-foreground`} />,
       status: t('updates.installBlock.preparingLabel', 'Preparing update'),
       tooltip: brandText(
         t(
           'updates.installBlock.preparingSummary',
-          'Checking running Orca instances before restarting.'
+          'Checking running Orch instances before restarting.'
         )
       ),
       attention: false,
@@ -112,7 +109,7 @@ export function appUpdateNotice(
       tooltip: brandText(
         t(
           'auto.components.status.bar.UpdateStatusSegment.9d13213a56',
-          'Orca v{{value0}} ready to install',
+          'Orch v{{value0}} ready to install',
           { value0: readyVersion }
         )
       ),
@@ -167,7 +164,7 @@ export function serverUpdatesNotice(
       tooltip: brandText(
         t(
           'auto.components.status.bar.RemoteServerUpdateStatusSegment.updatingTooltip',
-          'Remote Orca Server updates are in progress'
+          'Remote Orch Server updates are in progress'
         )
       ),
       attention: false,
@@ -187,7 +184,7 @@ export function serverUpdatesNotice(
       tooltip: brandText(
         t(
           'auto.components.status.bar.RemoteServerUpdateStatusSegment.failedTooltip',
-          'Open Remote Orca Server updates to review and retry'
+          'Open Remote Orch Server updates to review and retry'
         )
       ),
       attention: true,
@@ -206,7 +203,7 @@ export function serverUpdatesNotice(
     tooltip: brandText(
       t(
         'auto.components.status.bar.RemoteServerUpdateStatusSegment.updatedTooltip',
-        'Remote Orca Server updates completed'
+        'Remote Orch Server updates completed'
       )
     ),
     attention: false,
@@ -248,11 +245,7 @@ export function skillUpdateNotice(run: SkillUpdateRun, t: Translate): AttentionU
     return {
       id: 'skills',
       name,
-      icon: (
-        <Loader2
-          className={`${ICON} animate-spin text-muted-foreground motion-reduce:animate-none`}
-        />
-      ),
+      icon: <LoadingSpinner className={`${ICON} text-muted-foreground`} />,
       status: t(
         'auto.components.status.bar.SkillUpdateStatusSegment.runningLabel',
         'Updating skills'

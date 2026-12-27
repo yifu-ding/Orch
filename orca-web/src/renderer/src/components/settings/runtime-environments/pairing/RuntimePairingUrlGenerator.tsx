@@ -343,7 +343,7 @@ export function RuntimePairingUrlGenerator({
           <Label id="runtime-share-server-label">
             {t(
               'auto.components.settings.RuntimePairingUrlGenerator.f8500e134a',
-              'Share this Orca server'
+              'Share this Orch server'
             )}
           </Label>
           <p className="text-xs text-muted-foreground">

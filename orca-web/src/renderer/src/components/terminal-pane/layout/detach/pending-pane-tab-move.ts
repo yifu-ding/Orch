@@ -34,7 +34,7 @@ export function holdPaneTabMove(
     toast.error(
       translate(
         'terminal.paneMove.draftsUnavailable',
-        'This pane can only move once Orca has loaded saved chat drafts.'
+        'This pane can only move once Orch has loaded saved chat drafts.'
       )
     )
     return null
@@ -61,7 +61,7 @@ export function reportUnconfirmedPaneMove(): void {
   toast.warning(
     translate(
       'terminal.paneMove.unconfirmed',
-      "Orca couldn't confirm the pane move. Check your tabs before trying again."
+      "Orch couldn't confirm the pane move. Check your tabs before trying again."
     )
   )
 }

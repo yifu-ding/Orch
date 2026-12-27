@@ -153,21 +153,146 @@ export async function fetchOrchSkills(
   }
 }
 
-export async function saveOrchManagedSkill(args: {
+export type OrchSkillPathPreview = {
   name: string
-  scope: 'global' | 'project'
+  description: string
   content: string
+  resolved_path: string
+}
+
+export function deriveOrchSkillSlugFromPath(sourcePath: string): string {
+  const normalized = sourcePath.trim().replace(/\\/g, '/')
+  const segments = normalized.split('/').filter(Boolean)
+  const last = segments[segments.length - 1] ?? ''
+  const base =
+    last.toLowerCase() === 'skill.md' && segments.length >= 2
+      ? segments[segments.length - 2]!
+      : last.replace(/\.(md|markdown|mdx)$/i, '')
+  const slug = base
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+  return slug || 'custom-skill'
+}
+
+export function parseOrchSkillMarkdownPreview(
+  rawContent: string,
+  sourcePath: string
+): OrchSkillPathPreview {
+  const text = rawContent.replace(/^\uFEFF/, '')
+  let name = ''
+  let description = ''
+  let body = text
+  const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n+|$)/)
+  if (match) {
+    const fm = match[1] ?? ''
+    body = text.slice(match[0].length)
+    for (const line of fm.split(/\r?\n/)) {
+      const kv = line.match(/^\s*([a-zA-Z0-9_-]+)\s*:\s*(.*)\s*$/)
+      if (!kv) continue
+      const key = kv[1]?.toLowerCase()
+      const val = (kv[2] ?? '').replace(/^['"]|['"]$/g, '').trim()
+      if (key === 'name' && val) name = val
+      if (key === 'description' && val) description = val
+    }
+  }
+  return {
+    name: name || deriveOrchSkillSlugFromPath(sourcePath),
+    description,
+    content: body.trim().length > 0 ? body : text,
+    resolved_path: sourcePath.trim()
+  }
+}
+
+export async function previewOrchSkillFromPath(args: {
+  sourcePath: string
+  projectId?: string
+}): Promise<OrchSkillPathPreview> {
+  const trimmed = args.sourcePath.trim()
+  const pid = args.projectId ?? getOrchHubSnapshot().activeProjectId
+  let serverError: unknown = null
+  try {
+    const res = await orchFetchJson<{
+      ok?: boolean
+      preview?: Partial<OrchSkillPathPreview>
+      error?: string
+    }>('skills', {
+      method: 'POST',
+      project: pid,
+      body: {
+        action: 'preview_path',
+        source_path: trimmed
+      }
+    })
+    if (
+      res?.preview &&
+      (typeof res.preview.content === 'string' || typeof res.preview.name === 'string')
+    ) {
+      return {
+        name: (res.preview.name ?? '').trim() || deriveOrchSkillSlugFromPath(trimmed),
+        description: (res.preview.description ?? '').trim(),
+        content: res.preview.content ?? '',
+        resolved_path: (res.preview.resolved_path ?? '').trim() || trimmed
+      }
+    }
+    if (res?.ok === false && res.error) {
+      serverError = new Error(res.error)
+    }
+  } catch (err) {
+    serverError = err
+  }
+
+  // Graceful client-side fallback via window.api.fs.readFile when preview_path isn't available or mocked.
+  const readFile = typeof window !== 'undefined' ? window.api?.fs?.readFile : undefined
+  if (typeof readFile === 'function') {
+    const activeWorkspace = getOrchHubSnapshot().activeProject?.workspace?.replace(/\/+$/, '')
+    const candidates = [trimmed]
+    if (
+      activeWorkspace &&
+      !trimmed.startsWith('/') &&
+      !trimmed.startsWith('~/') &&
+      !/^[a-zA-Z]:[\\/]/.test(trimmed)
+    ) {
+      candidates.push(`${activeWorkspace}/${trimmed.replace(/^\.\/+/, '')}`)
+    }
+    for (const candidate of candidates) {
+      try {
+        const result = await readFile({ filePath: candidate })
+        if (typeof result?.content === 'string') {
+          return parseOrchSkillMarkdownPreview(result.content, trimmed)
+        }
+      } catch {
+        // Try next candidate or fall through to serverError.
+      }
+    }
+  }
+
+  if (serverError) {
+    throw serverError
+  }
+  throw new Error(`Could not preview Markdown file: ${trimmed}`)
+}
+
+export async function saveOrchManagedSkill(args: {
+  name?: string
+  scope: 'global' | 'project'
+  content?: string
   description?: string
+  sourcePath?: string
   projectId?: string
 }): Promise<void> {
+  const trimmedSourcePath = args.sourcePath?.trim()
+  const trimmedName = args.name?.trim()
+  const trimmedDescription = args.description?.trim()
   await orchFetchJson('skills', {
     method: 'POST',
     project: args.projectId ?? getOrchHubSnapshot().activeProjectId,
     body: {
-      name: args.name.trim(),
       scope: args.scope,
-      content: args.content,
-      ...(args.description ? { description: args.description } : {})
+      ...(trimmedSourcePath ? { source_path: trimmedSourcePath } : {}),
+      ...(trimmedName ? { name: trimmedName } : {}),
+      ...(trimmedDescription ? { description: trimmedDescription } : {}),
+      ...(args.content !== undefined ? { content: args.content } : {})
     }
   })
 }

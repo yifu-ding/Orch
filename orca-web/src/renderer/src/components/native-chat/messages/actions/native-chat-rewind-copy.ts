@@ -44,7 +44,7 @@ const copy = {
   refused: () =>
     translate(
       'components.native-chat.rewind.refused',
-      "Orca couldn't go back to this message. Check the conversation before continuing."
+      "Orch couldn't go back to this message. Check the conversation before continuing."
     ),
   unavailable: () =>
     translate(
@@ -54,7 +54,7 @@ const copy = {
   'returned-unknown': () =>
     translate(
       'components.native-chat.rewind.outcomeUnknownReturned',
-      "Orca couldn't confirm whether the conversation went back to this message. Your message is back in the composer, and Orca checks the conversation before your next message is sent."
+      "Orch couldn't confirm whether the conversation went back to this message. Your message is back in the composer, and Orch checks the conversation before your next message is sent."
     ),
   timeout: () =>
     translate(
@@ -84,7 +84,7 @@ const copy = {
   'file-restore-failed': () =>
     translate(
       'components.native-chat.rewind.fileRestoreFailed',
-      'Orca could not restore the workspace files for this message. Nothing was changed.'
+      'Orch could not restore the workspace files for this message. Nothing was changed.'
     ),
   'files-restore-failed-after-rewind': () =>
     translate(

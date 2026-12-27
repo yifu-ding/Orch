@@ -29,7 +29,7 @@ const getAllGeneralEditorSearchDescriptors = createLocalizedCatalog(() => [
     title: translate('auto.components.settings.general.search.d9168badd2', 'Auto save delay'),
     description: translate(
       'auto.components.settings.general.search.8ea61ad55c',
-      'How long Orca waits after your last edit before saving automatically.'
+      'How long Orch waits after your last edit before saving automatically.'
     ),
     keywords: searchKeywords([
       ['auto.components.settings.general.search.86f54575c7', 'autosave'],

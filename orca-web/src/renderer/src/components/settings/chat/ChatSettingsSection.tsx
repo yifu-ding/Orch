@@ -69,7 +69,7 @@ export function ChatSettingsSection({
     <SettingsSection
       id="chat"
       title={title}
-      description={t('settings.chat.description', 'Choose how chats look and behave.')}
+      description={isOrchWebMode() ? undefined : t('settings.chat.description', 'Choose how chats look and behave.')}
       searchEntries={searchEntries}
       forceVisible={hasUnsavedChatPromptChanges}
     >

@@ -17,6 +17,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
@@ -24,6 +25,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 # --------------------------------------------------------------------------- Constants & Caches
 
 QUOTA_HTTP_TIMEOUT_S = 4.0
+AGY_QUOTA_TIMEOUT_S = 15.0
 QUOTA_CACHE_TTL_S = 60.0
 CLI_UPDATE_HTTP_TIMEOUT_S = 3.0
 CLI_UPDATE_CACHE_TTL_S = 600.0
@@ -43,9 +45,11 @@ MONTHLY_WINDOW_MINUTES = 43_200
 
 _VERSION_RE = re.compile(r"\b(\d+)\.(\d+)(?:\.(\d+))?(?:-[A-Za-z0-9._-]+)?\b")
 _VERSION_STR_RE = re.compile(r"\b(\d+\.\d+(?:\.\d+)?(?:-[A-Za-z0-9._-]+)?)\b")
+_POOL_DIRECTION_SUFFIX_RE = re.compile(r"\s*(?:limit\s+remaining|remaining|used)$", re.IGNORECASE)
 
 _CACHE_LOCK = threading.Lock()
 _QUOTA_CACHE: Dict[Tuple[str, str], Tuple[float, Dict[str, Any]]] = {}
+_AGY_VERSION_CACHE: Dict[Tuple[str, int, int, int, int], str] = {}
 _AGY_UNSUPPORTED_VERSIONS: Set[str] = set()
 _CLI_UPDATE_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _APP_MEM_HISTORY: deque[int] = deque(maxlen=HISTORY_MAX_SAMPLES)
@@ -56,6 +60,7 @@ def clear_system_status_caches() -> None:
     """Clear all in-memory quota, CLI update, agy latch, and resource history caches (for tests)."""
     with _CACHE_LOCK:
         _QUOTA_CACHE.clear()
+        _AGY_VERSION_CACHE.clear()
         _AGY_UNSUPPORTED_VERSIONS.clear()
         _CLI_UPDATE_CACHE.clear()
         _APP_MEM_HISTORY.clear()
@@ -376,7 +381,7 @@ def collect_claude_quota(
             "credits": None,
             "status": "unavailable",
             "error": "No Claude OAuth credentials found",
-            "failure_kind": "no-credentials",
+            "failure_kind": "missing-credentials",
             "updated_at": now_ms,
         }
 
@@ -456,7 +461,7 @@ def collect_claude_quota(
             "credits": None,
             "status": "error",
             "error": f"Claude usage HTTP {status_code}",
-            "failure_kind": "http-error",
+            "failure_kind": "server",
             "updated_at": now_ms,
         }
 
@@ -477,7 +482,7 @@ def collect_claude_quota(
             "credits": None,
             "status": "error",
             "error": "Invalid JSON from Claude usage endpoint",
-            "failure_kind": "parse-error",
+            "failure_kind": "parse",
             "updated_at": now_ms,
         }
 
@@ -587,7 +592,7 @@ def collect_codex_quota(
             "credits": None,
             "status": "unavailable",
             "error": "No Codex subscription OAuth token found",
-            "failure_kind": "no-credentials",
+            "failure_kind": "missing-credentials",
             "updated_at": now_ms,
         }
 
@@ -671,7 +676,7 @@ def collect_codex_quota(
             "credits": None,
             "status": "error",
             "error": f"Codex usage HTTP {status_code}",
-            "failure_kind": "http-error",
+            "failure_kind": "server",
             "updated_at": now_ms,
         }
 
@@ -692,7 +697,7 @@ def collect_codex_quota(
             "credits": None,
             "status": "error",
             "error": "Invalid JSON from Codex usage endpoint",
-            "failure_kind": "parse-error",
+            "failure_kind": "parse",
             "updated_at": now_ms,
         }
 
@@ -809,11 +814,13 @@ def _parse_agy_usage_stdout(stdout: str) -> Tuple[Optional[Dict[str, Any]], Opti
                 w_mins = SESSION_WINDOW_MINUTES if w_raw == "5h" else (WEEKLY_WINDOW_MINUTES if w_raw == "weekly" else 0)
                 resets_at = _parse_reset_ms(b.get("reset_time"))
                 bname = str(b.get("name") or "").strip()
-                label = f"{gname} · {bname}" if (len(enabled) > 1 and bname) else gname
+                clean_bname = _POOL_DIRECTION_SUFFIX_RE.sub("", bname).strip()
+                label = f"{gname} · {clean_bname}" if (len(enabled) > 1 and clean_bname) else gname
                 buckets.append({
                     "id": bid,
                     "name": label,
                     "group": gname,
+                    "window_name": bname,
                     "used_percent": used_pct,
                     "window_minutes": w_mins,
                     "resets_at": resets_at,
@@ -850,12 +857,23 @@ def _parse_agy_usage_stdout(stdout: str) -> Tuple[Optional[Dict[str, Any]], Opti
     return None, error_text, ran_turn
 
 
+def _agy_binary_fingerprint(binary: str) -> Optional[Tuple[str, int, int, int, int]]:
+    """Return a stat-based cache key for `binary`, or None if it is not a regular file."""
+    try:
+        st = os.stat(binary)
+        if stat.S_ISREG(st.st_mode):
+            return (binary, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    except OSError:
+        pass
+    return None
+
+
 def collect_agy_quota(
     *,
     which_fn: Callable[[str], Optional[str]] = shutil.which,
     run_cmd_fn: Optional[Callable[..., Tuple[int, str, str]]] = None,
     env: Optional[Mapping[str, str]] = None,
-    timeout: float = QUOTA_HTTP_TIMEOUT_S,
+    timeout: float = AGY_QUOTA_TIMEOUT_S,
 ) -> Dict[str, Any]:
     now_ms = int(time.time() * 1000)
     binary = which_fn("agy") or ""
@@ -872,7 +890,7 @@ def collect_agy_quota(
             "credits": None,
             "status": "unavailable",
             "error": "agy CLI not installed",
-            "failure_kind": "not-installed",
+            "failure_kind": "cli-unavailable",
             "updated_at": now_ms,
         }
 
@@ -880,8 +898,18 @@ def collect_agy_quota(
     probe_env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
     runner = run_cmd_fn or _default_run_cmd
 
-    rc_v, out_v, err_v = runner([binary, "--version"], min(timeout, 4.0), probe_env)
-    ver_str = _extract_version_str(out_v if out_v.strip() else err_v) if rc_v == 0 else ""
+    fp = _agy_binary_fingerprint(binary)
+    ver_str = ""
+    if fp is not None:
+        with _CACHE_LOCK:
+            ver_str = _AGY_VERSION_CACHE.get(fp, "")
+    if not ver_str:
+        rc_v, out_v, err_v = runner([binary, "--version"], min(timeout, 4.0), probe_env)
+        ver_str = _extract_version_str(out_v if out_v.strip() else err_v) if rc_v == 0 else ""
+        if ver_str and fp is not None:
+            with _CACHE_LOCK:
+                _AGY_VERSION_CACHE[fp] = ver_str
+
     ver_tuple = _parse_version_tuple(ver_str)
     latch_key = f"{binary}@{ver_str or 'unknown'}"
 
@@ -899,7 +927,7 @@ def collect_agy_quota(
                 "credits": None,
                 "status": "unavailable",
                 "error": f"agy version {ver_str or 'unknown'} does not support non-billed usage probes",
-                "failure_kind": "unsupported-version",
+                "failure_kind": "usage-unavailable",
                 "updated_at": now_ms,
             }
 
@@ -918,7 +946,7 @@ def collect_agy_quota(
             "credits": None,
             "status": "unavailable",
             "error": f"Antigravity usage needs agy 1.1.11+ (found {ver_str or 'unknown'})",
-            "failure_kind": "unsupported-version",
+            "failure_kind": "usage-unavailable",
             "updated_at": now_ms,
         }
 
@@ -944,7 +972,7 @@ def collect_agy_quota(
             "credits": None,
             "status": "unavailable",
             "error": "agy usage probe unexpectedly triggered a model turn; latched as unsupported",
-            "failure_kind": "unsupported-version",
+            "failure_kind": "usage-unavailable",
             "updated_at": now_ms,
         }
 
@@ -978,7 +1006,215 @@ def collect_agy_quota(
         "credits": None,
         "status": "error" if (rc != 0 or env_err) else "unavailable",
         "error": env_err or (err.strip()[:240] if err.strip() else "agy usage output unavailable"),
-        "failure_kind": "cli-error" if (rc != 0 or env_err) else "unavailable",
+        "failure_kind": "usage-unavailable",
+        "updated_at": now_ms,
+    }
+
+
+def _read_opencode_api_key(home: Path, env_map: Mapping[str, str]) -> Tuple[str, str]:
+    """Return `(api_key, org_id)` for OpenCode Go usage endpoint if configured."""
+    env_key = str(env_map.get("OPENCODE_API_KEY") or env_map.get("OPENCODE_GO_API_KEY") or "").strip()
+    env_org = str(env_map.get("OPENCODE_ORG_ID") or "").strip()
+    if env_key:
+        return env_key, env_org
+    for candidate in (
+        home / ".local" / "share" / "opencode" / "auth.json",
+        home / ".config" / "opencode" / "auth.json",
+    ):
+        data = _read_json_file(candidate)
+        if not isinstance(data, Mapping):
+            continue
+        for section in ("opencode", "opencode-go", "zen"):
+            entry = data.get(section)
+            if isinstance(entry, Mapping):
+                key = str(entry.get("key") or entry.get("apiKey") or entry.get("api_key") or entry.get("access") or "").strip()
+                org = str(entry.get("orgId") or entry.get("org_id") or "").strip()
+                if key:
+                    return key, org or env_org
+        top_key = str(data.get("key") or data.get("apiKey") or data.get("api_key") or "").strip()
+        if top_key:
+            return top_key, env_org
+    return "", env_org
+
+
+def collect_opencode_quota(
+    *,
+    home_dir: Optional[Path] = None,
+    env: Optional[Mapping[str, str]] = None,
+    http_get_fn: Optional[Callable[..., Tuple[int, str, Dict[str, str]]]] = None,
+    timeout: float = QUOTA_HTTP_TIMEOUT_S,
+) -> Dict[str, Any]:
+    now_ms = int(time.time() * 1000)
+    home = Path(home_dir).expanduser().resolve() if home_dir else Path.home().resolve()
+    env_map = os.environ if env is None else env
+    api_key, org_id = _read_opencode_api_key(home, env_map)
+    if not api_key:
+        return {
+            "provider": "opencode",
+            "session": None,
+            "weekly": None,
+            "monthly": None,
+            "plan": "",
+            "tier": "",
+            "extra_usage": None,
+            "spend": None,
+            "credits": None,
+            "status": "unavailable",
+            "error": "No OpenCode Go credentials found",
+            "failure_kind": "missing-credentials",
+            "updated_at": now_ms,
+        }
+
+    headers: Dict[str, str] = {
+        "Authorization": f"Bearer {api_key}",
+        "Accept": "application/json",
+    }
+    if org_id:
+        headers["x-opencode-org-id"] = org_id
+
+    getter = http_get_fn or _default_http_get
+    try:
+        if http_get_fn is not None:
+            status_code, body, _hdrs = getter(OPENCODE_GO_USAGE_URL, headers, timeout)
+        else:
+            status_code, body, _hdrs = _default_http_get(
+                OPENCODE_GO_USAGE_URL, headers, timeout, env=env_map
+            )
+    except Exception as exc:
+        return {
+            "provider": "opencode",
+            "session": None,
+            "weekly": None,
+            "monthly": None,
+            "plan": "",
+            "tier": "",
+            "extra_usage": None,
+            "spend": None,
+            "credits": None,
+            "status": "error",
+            "error": f"OpenCode usage request failed: {exc}",
+            "failure_kind": "network",
+            "updated_at": now_ms,
+        }
+
+    if status_code == 429:
+        return {
+            "provider": "opencode",
+            "session": None,
+            "weekly": None,
+            "monthly": None,
+            "plan": "",
+            "tier": "",
+            "extra_usage": None,
+            "spend": None,
+            "credits": None,
+            "status": "error",
+            "error": "OpenCode usage is temporarily rate limited (429)",
+            "failure_kind": "rate-limited",
+            "updated_at": now_ms,
+        }
+    if status_code == 401:
+        return {
+            "provider": "opencode",
+            "session": None,
+            "weekly": None,
+            "monthly": None,
+            "plan": "",
+            "tier": "",
+            "extra_usage": None,
+            "spend": None,
+            "credits": None,
+            "status": "error",
+            "error": "OpenCode usage unauthorized (401)",
+            "failure_kind": "stale-token",
+            "updated_at": now_ms,
+        }
+    if status_code == 403:
+        return {
+            "provider": "opencode",
+            "session": None,
+            "weekly": None,
+            "monthly": None,
+            "plan": "",
+            "tier": "",
+            "extra_usage": None,
+            "spend": None,
+            "credits": None,
+            "status": "unavailable",
+            "error": "OpenCode Go subscription not active (403)",
+            "failure_kind": "no-subscription",
+            "updated_at": now_ms,
+        }
+    if status_code < 200 or status_code >= 300:
+        return {
+            "provider": "opencode",
+            "session": None,
+            "weekly": None,
+            "monthly": None,
+            "plan": "",
+            "tier": "",
+            "extra_usage": None,
+            "spend": None,
+            "credits": None,
+            "status": "error",
+            "error": f"OpenCode usage HTTP {status_code}",
+            "failure_kind": "server",
+            "updated_at": now_ms,
+        }
+
+    try:
+        data = json.loads(body)
+        if not isinstance(data, dict):
+            raise ValueError("non-object JSON")
+    except ValueError:
+        return {
+            "provider": "opencode",
+            "session": None,
+            "weekly": None,
+            "monthly": None,
+            "plan": "",
+            "tier": "",
+            "extra_usage": None,
+            "spend": None,
+            "credits": None,
+            "status": "error",
+            "error": "Invalid JSON from OpenCode usage endpoint",
+            "failure_kind": "parse",
+            "updated_at": now_ms,
+        }
+
+    def _map_oc_win(raw: Any, mins: int) -> Optional[Dict[str, Any]]:
+        if not isinstance(raw, Mapping):
+            return None
+        used = raw.get("used_percent")
+        if not isinstance(used, (int, float)) or isinstance(used, bool):
+            used = raw.get("utilization")
+        if not isinstance(used, (int, float)) or isinstance(used, bool):
+            used = raw.get("percent")
+        if not isinstance(used, (int, float)) or isinstance(used, bool) or not math.isfinite(used):
+            return None
+        return {
+            "used_percent": _clamp_percent(used),
+            "window_minutes": int(mins),
+            "resets_at": _parse_reset_ms(raw.get("resets_at") or raw.get("reset_at")),
+        }
+
+    session = _map_oc_win(data.get("five_hour") or data.get("session") or data.get("rolling_5h"), SESSION_WINDOW_MINUTES)
+    weekly = _map_oc_win(data.get("seven_day") or data.get("weekly"), WEEKLY_WINDOW_MINUTES)
+    monthly = _map_oc_win(data.get("thirty_day") or data.get("monthly"), MONTHLY_WINDOW_MINUTES)
+    return {
+        "provider": "opencode",
+        "session": session,
+        "weekly": weekly,
+        "monthly": monthly,
+        "plan": str(data.get("plan") or "").strip(),
+        "tier": "",
+        "extra_usage": None,
+        "spend": None,
+        "credits": None,
+        "status": "ok",
+        "error": None,
+        "failure_kind": None,
         "updated_at": now_ms,
     }
 
@@ -992,19 +1228,32 @@ def collect_provider_quotas(
     which_fn: Callable[[str], Optional[str]] = shutil.which,
     http_get_fn: Optional[Callable[..., Tuple[int, str, Dict[str, str]]]] = None,
     run_cmd_fn: Optional[Callable[..., Tuple[int, str, str]]] = None,
-    timeout: float = QUOTA_HTTP_TIMEOUT_S,
+    timeout: Optional[float] = None,
+    agy_timeout: Optional[float] = None,
 ) -> Dict[str, Dict[str, Any]]:
-    """Collect real subscription quotas for requested providers with 60s TTL cache."""
+    """Collect real subscription quotas concurrently for requested providers with 60s TTL cache."""
     home = Path(home_dir).expanduser().resolve() if home_dir else Path.home().resolve()
     target_backends = list(backends) if backends else ["claude", "codex", "agy"]
     use_cache = (http_get_fn is None and run_cmd_fn is None and which_fn is shutil.which and env is None)
     now = time.monotonic()
+    http_t = QUOTA_HTTP_TIMEOUT_S if timeout is None else float(timeout)
+    agy_t = (
+        float(agy_timeout)
+        if agy_timeout is not None
+        else (AGY_QUOTA_TIMEOUT_S if timeout is None else float(timeout))
+    )
+
     results: Dict[str, Dict[str, Any]] = {}
+    to_fetch: List[str] = []
+    seen: Set[str] = set()
 
     for backend in target_backends:
         b = (backend or "").strip().lower()
-        if b not in ("claude", "codex", "agy"):
+        if b == "antigravity":
+            b = "agy"
+        if b not in ("claude", "codex", "agy", "opencode") or b in seen:
             continue
+        seen.add(b)
         ckey = (str(home), b)
         if use_cache and not refresh:
             with _CACHE_LOCK:
@@ -1012,20 +1261,55 @@ def collect_provider_quotas(
                 if hit is not None and (now - hit[0]) < QUOTA_CACHE_TTL_S:
                     results[b] = dict(hit[1])
                     continue
+        to_fetch.append(b)
 
-        if b == "claude":
-            row = collect_claude_quota(home_dir=home, env=env, http_get_fn=http_get_fn, timeout=timeout)
-        elif b == "codex":
-            row = collect_codex_quota(home_dir=home, env=env, http_get_fn=http_get_fn, timeout=timeout)
-        else:
-            row = collect_agy_quota(which_fn=which_fn, run_cmd_fn=run_cmd_fn, env=env, timeout=timeout)
+    def _collect_one(b: str) -> Dict[str, Any]:
+        try:
+            if b == "claude":
+                return collect_claude_quota(home_dir=home, env=env, http_get_fn=http_get_fn, timeout=http_t)
+            if b == "codex":
+                return collect_codex_quota(home_dir=home, env=env, http_get_fn=http_get_fn, timeout=http_t)
+            if b == "opencode":
+                return collect_opencode_quota(home_dir=home, env=env, http_get_fn=http_get_fn, timeout=http_t)
+            return collect_agy_quota(which_fn=which_fn, run_cmd_fn=run_cmd_fn, env=env, timeout=agy_t)
+        except Exception as exc:
+            return {
+                "provider": b,
+                "session": None,
+                "weekly": None,
+                "monthly": None,
+                "plan": "",
+                "tier": "",
+                "extra_usage": None,
+                "spend": None,
+                "credits": None,
+                "status": "error",
+                "error": f"{b} quota collection failed: {exc}",
+                "failure_kind": "unknown",
+                "updated_at": int(time.time() * 1000),
+            }
 
+    if len(to_fetch) == 1:
+        b = to_fetch[0]
+        row = _collect_one(b)
         if use_cache:
             with _CACHE_LOCK:
-                _QUOTA_CACHE[ckey] = (now, dict(row))
+                _QUOTA_CACHE[(str(home), b)] = (now, dict(row))
         results[b] = row
+    elif len(to_fetch) > 1:
+        with ThreadPoolExecutor(max_workers=min(4, len(to_fetch))) as pool:
+            futs = {b: pool.submit(_collect_one, b) for b in to_fetch}
+            for b, fut in futs.items():
+                row = fut.result()
+                if use_cache:
+                    with _CACHE_LOCK:
+                        _QUOTA_CACHE[(str(home), b)] = (now, dict(row))
+                results[b] = row
 
     return results
+
+
+collect_all_quotas = collect_provider_quotas
 
 
 # --------------------------------------------------------------------------- 2. Host & Workspace CPU/RAM Snapshot

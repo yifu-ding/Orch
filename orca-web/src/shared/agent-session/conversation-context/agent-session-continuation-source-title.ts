@@ -1,7 +1,7 @@
 import { normalizeAgentSessionConversationName } from '../conversation-naming/agent-session-conversation-name'
 import { defaultAgentChatLabel } from '../conversation-naming/agent-session-chat-label'
 
-export const CONTINUE_OPENING = 'Continue work from the prior Orca session using the context below.'
+export const CONTINUE_OPENING = 'Continue work from the prior Orch session using the context below.'
 export const NEXT_MESSAGE_OPENING =
   'The saved chat history below provides context for the new user message that follows it.'
 export const READ_ONLY_LINE =
@@ -11,7 +11,7 @@ export const TITLE_LABEL = 'Session: '
 
 /** The name a chat handed off before it was named records: the opening line clipped to a seed. */
 // Every saved-session worker bundles this file: keep Zod and the prompt builder out of it.
-const OPENING_NAME_SEED = 'Continue work from the prior Orca session using…'
+const OPENING_NAME_SEED = 'Continue work from the prior Orch session using…'
 
 /** The source title recorded in a buildAgentSessionContinuationPrompt prompt; null otherwise. */
 export function readAgentSessionContinuationSourceTitle(prompt: string): string | null {

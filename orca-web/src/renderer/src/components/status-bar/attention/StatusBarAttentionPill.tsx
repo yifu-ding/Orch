@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { AlertCircle, CheckCircle2, Download, Loader2, RotateCcw } from 'lucide-react'
+import { AlertCircle, CheckCircle2, Download, RotateCcw } from 'lucide-react'
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useTranslate, type Translate } from '@/i18n/use-translate'
@@ -29,7 +30,7 @@ function headlineIcon(headline: AttentionHeadline): React.ReactNode {
     case 'resume':
       return <RotateCcw className="size-3" />
     case 'resuming':
-      return <Loader2 className="size-3 animate-spin motion-reduce:animate-none" />
+      return <LoadingSpinner className="size-3" />
     case 'failed':
       return <AlertCircle className="size-3 text-status-warning-text" />
     case 'resumed':

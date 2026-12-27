@@ -378,14 +378,19 @@ export function UsageRosterPanel({
         )
       })}
       <div className="border-t border-border/70" />
-      <DropdownMenuItem
-        disabled={!actionsAvailable}
-        onSelect={onUsageDetails}
-        className="w-full cursor-pointer justify-between rounded-none px-3.5 py-2.5 text-[13px] text-foreground"
-      >
-        {t('auto.components.status.bar.UsageRosterPanel.usageDetails', 'Usage details & history')}
-        <ChevronRight size={14} className="text-muted-foreground" />
-      </DropdownMenuItem>
+      {!(
+        typeof window !== 'undefined' &&
+        (window as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__ === true
+      ) ? (
+        <DropdownMenuItem
+          disabled={!actionsAvailable}
+          onSelect={onUsageDetails}
+          className="w-full cursor-pointer justify-between rounded-none px-3.5 py-2.5 text-[13px] text-foreground"
+        >
+          {t('auto.components.status.bar.UsageRosterPanel.usageDetails', 'Usage details & history')}
+          <ChevronRight size={14} className="text-muted-foreground" />
+        </DropdownMenuItem>
+      ) : null}
       <DropdownMenuItem
         disabled={!actionsAvailable}
         onSelect={onManageAccounts}

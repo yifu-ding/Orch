@@ -2,7 +2,6 @@ import React from 'react'
 import { Hourglass, Loader2 } from 'lucide-react'
 import { cn } from '@/lib/class-names'
 import { observeOffscreenAnimation } from '@/lib/window-activity/offscreen-animation-pause'
-import { handleSpinnerAnimationStart } from '@/components/ui/shared-animation-clock'
 
 function observeSpinner(el: HTMLSpanElement): () => void {
   return observeOffscreenAnimation(el)
@@ -19,7 +18,6 @@ export function SpinnerFrame({
   return (
     <span
       ref={observeSpinner}
-      onAnimationStart={handleSpinnerAnimationStart}
       aria-hidden="true"
       className={cn('loading-spinner inline-flex shrink-0', className)}
     >

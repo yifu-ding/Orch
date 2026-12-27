@@ -122,7 +122,7 @@ export const getExperimentalSearchEntry = createLocalizedCatalog(
         ),
         description: translate(
           'settings.experimental.macTerminalHostIdentity.description',
-          'Stops terminals on this Mac from losing your local network after an Orca update or crash.'
+          'Stops terminals on this Mac from losing your local network after an Orch update or crash.'
         ),
         keywords: searchKeywords([
           ['auto.components.settings.experimental.search.0d24759f14', 'experimental'],

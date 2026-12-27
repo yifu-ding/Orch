@@ -57,38 +57,38 @@ export function FolderGroupWslBridgeOfflineIndicator({
         step === 'drivePath'
           ? t(
               'wslMove.offline.folderDriveWhy',
-              'Orca no longer opens Windows-drive folders through WSL. Open these folder workspaces at {{drivePath}} to keep using them, or remove them from Orca. Your files stay where they are.',
+              'Orch no longer opens Windows-drive folders through WSL. Open these folder workspaces at {{drivePath}} to keep using them, or remove them from Orch. Your files stay where they are.',
               { drivePath: drivePath ?? '' }
             )
           : step === 'noDrivePath'
             ? t(
                 'wslMove.offline.folderDriveNoPathWhy',
-                'Orca no longer opens Windows-drive folders through WSL, and these have no Windows drive path Orca can open. You can remove these folder workspaces from Orca. Your files stay where they are.'
+                'Orch no longer opens Windows-drive folders through WSL, and these have no Windows drive path Orch can open. You can remove these folder workspaces from Orch. Your files stay where they are.'
               )
             : offline.drive && step === 'none'
               ? t(
                   'wslMove.offline.folderDrivePausedWhy',
-                  'Orca no longer opens Windows-drive folders through WSL, and opening them at their drive path is paused for now. You can remove these folder workspaces from Orca. Your files stay where they are.'
+                  'Orch no longer opens Windows-drive folders through WSL, and opening them at their drive path is paused for now. You can remove these folder workspaces from Orch. Your files stay where they are.'
                 )
               : step === 'convert'
                 ? t(
                     'wslMove.offline.folderWsl1',
-                    '{{distro}} uses WSL 1, which can’t run an Orca host. Convert it with {{command}}, then move these folder workspaces to its host, or remove them from Orca.',
+                    '{{distro}} uses WSL 1, which can’t run an Orch host. Convert it with {{command}}, then move these folder workspaces to its host, or remove them from Orch.',
                     { distro, command: wslSetVersion2Command(distro) }
                   )
                 : step === 'restart'
                   ? t(
                       'wslMove.offline.folderRestartWhy',
-                      'WSL hosts are off. Restart Orca to open these folder workspaces from Windows again, or remove them from Orca. Your files stay where they are.'
+                      'WSL hosts are off. Restart Orch to open these folder workspaces from Windows again, or remove them from Orch. Your files stay where they are.'
                     )
                   : step === 'none'
                     ? t(
                         'wslMove.offline.folderPausedWhy',
-                        'Orca no longer opens WSL folders from Windows, and moves to WSL hosts are paused for now. You can remove these folder workspaces from Orca. Your files stay where they are.'
+                        'Orch no longer opens WSL folders from Windows, and moves to WSL hosts are paused for now. You can remove these folder workspaces from Orch. Your files stay where they are.'
                       )
                     : t(
                         'wslMove.offline.folderWhy',
-                        'Orca no longer opens WSL folders from Windows. Move these folder workspaces to the {{distro}} host to keep using them, or remove them from Orca. Your files stay where they are.',
+                        'Orch no longer opens WSL folders from Windows. Move these folder workspaces to the {{distro}} host to keep using them, or remove them from Orch. Your files stay where they are.',
                         { distro }
                       )
       }

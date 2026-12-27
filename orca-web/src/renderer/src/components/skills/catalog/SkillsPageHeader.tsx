@@ -63,9 +63,7 @@ export function SkillsPageHeader({
       }
       actions={
         <>
-          <span className="inline-flex [&_button]:h-7 [&_button]:px-2.5 [&_button]:text-xs">
-            <OrchCreateSkillButton />
-          </span>
+          <OrchCreateSkillButton />
           <RailPageRefreshButton
             label={t('auto.components.skills.SkillsPage.cb142070b4', 'Refresh')}
             busy={refreshing}

@@ -204,7 +204,7 @@ function DeleteAccountDialogSession({ onClose }: { onClose: () => void }): React
           setSubmitting(false)
           onClose()
         }
-        toast.success(t('settings.deleteAccount.toast.title', 'Deleting your Orca account'), {
+        toast.success(t('settings.deleteAccount.toast.title', 'Deleting your Orch account'), {
           description: signOutOutcomeText(signOutResult?.auth, result.userId, t)
         })
         return
@@ -271,7 +271,7 @@ function DeleteAccountDialogSession({ onClose }: { onClose: () => void }): React
         </div>
         <DialogHeader>
           <DialogTitle>
-            {t('settings.deleteAccount.dialogTitle', 'Delete your Orca account?')}
+            {t('settings.deleteAccount.dialogTitle', 'Delete your Orch account?')}
           </DialogTitle>
           <DialogDescription>
             {isTeamBlocked ? (
@@ -288,14 +288,14 @@ function DeleteAccountDialogSession({ onClose }: { onClose: () => void }): React
               <Trans
                 i18n={i18n}
                 i18nKey="settings.deleteAccount.dialogDescription"
-                defaults="This permanently deletes your Orca account (<email>{{email}}</email>) and its cloud data. You can’t undo it."
+                defaults="This permanently deletes your Orch account (<email>{{email}}</email>) and its cloud data. You can’t undo it."
                 values={{ email: displayEmail }}
                 components={{ email: <span className="font-medium text-foreground" /> }}
               />
             ) : (
               t(
                 'settings.deleteAccount.dialogDescriptionNoEmail',
-                'This permanently deletes your Orca account and its cloud data. You can’t undo it.'
+                'This permanently deletes your Orch account and its cloud data. You can’t undo it.'
               )
             )}
           </DialogDescription>

@@ -187,7 +187,7 @@ export function SkillBundleInstallFlow(props: {
           operation.status === 'reconnect-required'
             ? t(
                 'auto.components.skills.install.reconnectBeforeInstalling',
-                'Reconnect your Orca account before installing.'
+                'Reconnect your Orch account before installing.'
               )
             : operation.message
         )
@@ -206,7 +206,7 @@ export function SkillBundleInstallFlow(props: {
       setError(
         t(
           'auto.components.skills.install.bundleVerificationFailed',
-          'Installation failed before Orca could verify the requested bundle.'
+          'Installation failed before Orch could verify the requested bundle.'
         )
       )
     } finally {

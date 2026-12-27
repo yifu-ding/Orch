@@ -16,7 +16,7 @@ export function computerUseSetupSummary(
       ),
       description: t(
         'auto.components.settings.computerUseSummary.checkingDescription',
-        'Orca is checking macOS privacy permissions for the Computer Use helper.'
+        'Orch is checking macOS privacy permissions for the Computer Use helper.'
       )
     }
   }

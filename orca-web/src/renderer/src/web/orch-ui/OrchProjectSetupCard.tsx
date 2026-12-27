@@ -16,10 +16,10 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle
 } from '@/components/ui/dialog'
+import { OrchCompactButton, OrchCompactFooter } from './orch-ui-primitives'
 import { Separator } from '@/components/ui/separator'
 import { Textarea } from '@/components/ui/textarea'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
@@ -484,7 +484,7 @@ export function OrchProjectSetupCard({
           ) : null}
         </div>
 
-        <DialogFooter className="flex-wrap items-center justify-between gap-2 sm:justify-between">
+        <OrchCompactFooter className="flex-wrap items-center justify-between sm:justify-between">
           {!runnableReady ? (
             <span className="text-[11px] text-muted-foreground">
               {t(
@@ -503,22 +503,18 @@ export function OrchProjectSetupCard({
             </span>
           )}
           <div className="flex items-center gap-2">
-            <Button
+            <OrchCompactButton
               type="button"
-              size="xs"
               variant="outline"
               data-testid="orch-setup-keep-paused"
-              className="h-7 px-2.5 text-xs"
               disabled={busy}
               onClick={() => setOpen(false)}
             >
               {t('orch.projectSetup.keepPaused', isZh ? '保持暂停' : 'Keep Paused')}
-            </Button>
-            <Button
+            </OrchCompactButton>
+            <OrchCompactButton
               type="button"
-              size="xs"
               data-testid="orch-setup-resume-run"
-              className="h-7 px-2.5 text-xs"
               disabled={!runnableReady || busy}
               onClick={() => void handleResumeRun()}
             >
@@ -528,9 +524,9 @@ export function OrchProjectSetupCard({
                   ? t('orch.projectSetup.resuming', isZh ? '恢复中…' : 'Resuming…')
                   : t('orch.projectSetup.resumeRun', isZh ? '恢复运行' : 'Resume Run')}
               </span>
-            </Button>
+            </OrchCompactButton>
           </div>
-        </DialogFooter>
+        </OrchCompactFooter>
       </DialogContent>
     </Dialog>
   )

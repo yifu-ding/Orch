@@ -1,17 +1,18 @@
 import { useTranslate } from '@/i18n/use-translate'
 import React, { useCallback, useEffect, useState } from 'react'
-import { Folder, FolderGit2, CornerLeftUp, Loader2, Sparkles } from 'lucide-react'
+import { Folder, FolderGit2, CornerLeftUp, Sparkles } from 'lucide-react'
 import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle
 } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
+import { OrchCompactButton, OrchCompactFooter } from './orch-ui-primitives'
 import {
   addOrchHubProject,
   browseOrchHubDirectory,
@@ -128,15 +129,14 @@ export function OrchAddProjectModal(): React.JSX.Element {
               aria-label={tr('orch.projects.workspaceDirectoryPath', "Workspace directory path")}
               className="font-mono text-xs"
             />
-            <Button
+            <OrchCompactButton
               type="button"
               variant="outline"
-              size="sm"
               disabled={browsing}
               onClick={() => void loadDirectory(pathInput.trim() || undefined)}
             >
               {tr('orch.projects.browse', "Browse")}
-            </Button>
+            </OrchCompactButton>
           </div>
 
           <div className="rounded-lg border border-border bg-muted/20">
@@ -159,7 +159,7 @@ export function OrchAddProjectModal(): React.JSX.Element {
             <div className="max-h-56 overflow-y-auto p-1 scrollbar-sleek">
               {browsing ? (
                 <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
-                  <Loader2 className="size-3.5 animate-spin" />
+                  <LoadingSpinner className="size-3.5" />
                   {tr('orch.projects.readingDirectory', "Reading directory…")}
                 </div>
               ) : entries.length === 0 ? (
@@ -252,25 +252,21 @@ export function OrchAddProjectModal(): React.JSX.Element {
             </div>
           ) : null}
 
-          <DialogFooter>
-            <Button
+          <OrchCompactFooter>
+            <OrchCompactButton
               type="button"
-              size="xs"
               variant="outline"
-              className="h-7 px-2.5 text-xs"
               onClick={() => setOpen(false)}
             >
               {tr('orch.projects.cancel', "Cancel")}
-            </Button>
-            <Button
+            </OrchCompactButton>
+            <OrchCompactButton
               type="submit"
-              size="xs"
-              className="h-7 px-2.5 text-xs"
               disabled={adding || !(pathInput.trim() || currentPath.trim())}
             >
               {adding ? tr('orch.projects.adding', "Adding…") : tr('orch.projects.addProject', "Add Project")}
-            </Button>
-          </DialogFooter>
+            </OrchCompactButton>
+          </OrchCompactFooter>
         </form>
       </DialogContent>
     </Dialog>

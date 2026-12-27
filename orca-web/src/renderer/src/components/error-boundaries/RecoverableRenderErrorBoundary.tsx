@@ -143,7 +143,7 @@ export class RecoverableRenderErrorBoundary extends React.Component<Props, State
               : (this.props.title ??
                 translate(
                   'auto.components.error.boundaries.RecoverableRenderErrorBoundary.ab855c11f4',
-                  'This part of Orca hit an error.'
+                  'This part of Orch hit an error.'
                 ))}
           </div>
           <div className="max-w-md text-xs">
@@ -168,7 +168,7 @@ export class RecoverableRenderErrorBoundary extends React.Component<Props, State
               data-chunk-reload={this.props.boundaryId}
               type="button"
               variant="default"
-              size="sm"
+              size="xs"
               onClick={reloadWindow}
             >
               <RotateCw className="size-3.5" />
@@ -183,7 +183,7 @@ export class RecoverableRenderErrorBoundary extends React.Component<Props, State
             data-chunk-recovery={this.props.boundaryId}
             type="button"
             variant="outline"
-            size="sm"
+            size="xs"
             onClick={this.handleReset}
           >
             <RotateCw className="size-3.5" />

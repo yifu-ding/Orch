@@ -62,6 +62,7 @@ export function SourceControlGroupOrderSetting({
   updateSettings: (updates: Partial<GlobalSettings>) => void | Promise<void>
 }): React.JSX.Element {
   const t = useTranslate()
+  const orchWeb = isOrchWeb() || isWebBrowserShellMode() || isWebClientLocation()
   const value = normalizeSourceControlGroupOrder(settings.sourceControlGroupOrder)
   const title = t('auto.components.settings.GitPane.53a0daed73', 'Source control group order')
   const description = t(
@@ -78,7 +79,7 @@ export function SourceControlGroupOrderSetting({
     >
       <SettingsRow
         label={title}
-        description={description}
+        description={orchWeb ? undefined : description}
         alignTop
         control={
           <SettingsSegmentedControl<SourceControlGroupOrder>

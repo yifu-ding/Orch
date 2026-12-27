@@ -1,5 +1,5 @@
-import { Loader2 } from 'lucide-react'
 import React from 'react'
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import { Button } from '@/components/ui/button'
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
@@ -190,9 +190,7 @@ export function InlineUsageSignInAction({
         disabled={disabled}
         aria-label={`${t('auto.components.status.bar.StatusBar.c35af53b73', 'Sign in')}: ${accountLabel}`}
       >
-        {isSigningIn ? (
-          <Loader2 className="size-3 animate-spin motion-reduce:animate-none" />
-        ) : null}
+        {isSigningIn ? <LoadingSpinner className="size-3" /> : null}
         {isSigningIn && showBusyLabel
           ? t('auto.components.OrcaSignInProgress.signingIn', 'Signing in…')
           : t('auto.components.status.bar.StatusBar.c35af53b73', 'Sign in')}

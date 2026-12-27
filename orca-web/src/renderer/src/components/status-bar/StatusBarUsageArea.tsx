@@ -1,6 +1,7 @@
 import React, { useId, useMemo, useRef } from 'react'
 import { lazyWithPreload } from '@/app-shell/startup/lazy-with-retry'
-import { Loader2, RefreshCw } from 'lucide-react'
+import { RefreshCw } from 'lucide-react'
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import { RecoverableRenderErrorBoundary } from '@/components/error-boundaries/RecoverableRenderErrorBoundary'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
@@ -226,7 +227,7 @@ export function StatusBarUsageArea({
                     recoveryEnabled={false}
                     fallback={
                       <div className="flex h-9 items-center justify-center text-muted-foreground">
-                        <Loader2 className="size-4 animate-spin" />
+                        <LoadingSpinner className="size-4" />
                       </div>
                     }
                     controller={controller}

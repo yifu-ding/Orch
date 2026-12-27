@@ -1,5 +1,6 @@
-import { Loader2, Trash2 } from 'lucide-react'
+import { Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import { useTranslate } from '@/i18n/use-translate'
 
 /** The toolbar's left side while rows are checked: count, the bulk action, and the way back out. */
@@ -42,7 +43,7 @@ export function ArtifactListSelectionBar({
       >
         {/* A spinner, not only the dimming, so a running delete never reads as Delete being unavailable. */}
         {deleteDisabled ? (
-          <Loader2 className="size-3.5 animate-spin" />
+          <LoadingSpinner className="size-3.5" />
         ) : (
           <Trash2 className="size-3.5" />
         )}

@@ -16,6 +16,7 @@ import {
   DialogTitle
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Separator } from '@/components/ui/separator'
 import { cn } from '@/lib/class-names'
@@ -378,7 +379,7 @@ function Messages({ project, selectedAgents, q, agents, rev, open, rawFor, toggl
             onClick={() => setRetry(retry + 1)}>{tr('orch.log.retry', "Retry")}</Button>
         </div>
       ) : more && rows.length > 0 && (
-        <Button variant="outline" size="sm" className="mx-auto flex" disabled={busy}
+        <Button variant="outline" size="toolbar" className="mx-auto flex" disabled={busy}
           title={tr('orch.log.loadOlderMessages', "Load older messages")} aria-label={tr('orch.log.loadOlderMessages', "Load older messages")}
           onClick={() => page(Math.min(...rows.map((m) => m.seq)))}>{tr('orch.log.older', "Older")}</Button>
       )}
@@ -540,7 +541,8 @@ function MessageInfoDialog({
                 {tr('orch.log.inputReceived', 'Input Received')}
               </h3>
               {loading ? (
-                <span className="text-[11px] text-muted-foreground">
+                <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                  <LoadingSpinner className="size-3" />
                   {tr('orch.log.loadingDetails', 'Loading full details…')}
                 </span>
               ) : null}

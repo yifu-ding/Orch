@@ -1,7 +1,8 @@
 import { memo, useCallback, useSyncExternalStore } from 'react'
 import type React from 'react'
-import { AlertCircle, ArrowUpRight, Loader2 } from 'lucide-react'
+import { AlertCircle, ArrowUpRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useTranslate } from '@/i18n/use-translate'
 import { useUiLanguageRevision } from '@/i18n/use-ui-language-revision'
@@ -116,10 +117,7 @@ export const ResourcePtyRow = memo(function ResourcePtyRow({
         >
           {ending ? (
             <span className="flex items-center gap-1 text-2xs text-muted-foreground">
-              <Loader2
-                aria-hidden
-                className="size-4 shrink-0 animate-spin motion-reduce:animate-none"
-              />
+              <LoadingSpinner className="size-4 shrink-0" />
               <span className="truncate">{t('resourceManager.pty.ending', 'Ending…')}</span>
             </span>
           ) : (

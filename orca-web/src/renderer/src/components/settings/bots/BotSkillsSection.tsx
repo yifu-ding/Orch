@@ -99,7 +99,7 @@ function ProjectRow(props: {
                   'On another host. {{bot}} can only load skills from projects on its own host.',
                   { bot: bot.name }
                 )
-              : t('settings.bots.skills.missing', 'This project is no longer in Orca.')
+              : t('settings.bots.skills.missing', 'This project is no longer in Orch.')
         }
         trailing={
           <>

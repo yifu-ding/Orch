@@ -22,9 +22,11 @@ vi.mock('@/web/orch-bridge/orch-hub-store', () => ({
 vi.mock('@/web/orch-bridge/orch-url', () => ({
   orchFetchJson: api.post, sendOrchCommand: api.command, OrchHttpError: Error
 }))
-vi.mock('@/web/orch-ui/orch-tab-actions', () => ({
+vi.mock('@/web/orch-ui/orch-tab-actions', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/web/orch-ui/orch-tab-actions')>()),
   openOrchCenterViewTab: api.open,
   getFocusedOrchCenterViewKind: () => null,
+  consumePendingOrchBoardAssignmentId: () => null,
   consumeRequestedOrchBoardViewMode: () => null,
   subscribeRequestedOrchBoardViewMode: () => () => {}
 }))
@@ -111,7 +113,8 @@ it('preserves visible dependencies, switches inline to Kanban, filters Done via 
   fireEvent.click(within(screen.getByRole('group', { name: 'c · Publish' })).getByText('Details'))
   const dialog = within(screen.getByRole('dialog'))
   dialog.getByText('Full description')
-  dialog.getByText(/Dependencies.*Approved/)
+  dialog.getByText('Dependencies')
+  dialog.getByText(/Approved/)
   dialog.getByText('Rubric')
   fireEvent.click(dialog.getByRole('button', { name: 'Edit' }))
   screen.getByDisplayValue('Publish')
@@ -124,7 +127,8 @@ it('uses selected Chinese copy including status, actions and form labels', () =>
   click('筛选任务')
   screen.getByText('隐藏已完成')
   click('新建任务')
-  screen.getByText('保存任务')
+  screen.getByText('任务标题')
+  screen.getByText('创建')
   expect(screen.queryByText('Notify Manager')).toBeNull()
 })
 

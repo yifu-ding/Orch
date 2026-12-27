@@ -8,7 +8,7 @@ export const getThemeEntries = createLocalizedCatalog((): SettingsSearchEntry[] 
     title: translate('auto.components.settings.appearance.search.71e06350b4', 'Theme'),
     description: translate(
       'auto.components.settings.appearance.search.0709c794f7',
-      'Choose how Orca looks in the app window.'
+      'Choose how Orch looks in the app window.'
     ),
     keywords: searchKeywords([
       ['auto.components.settings.appearance.search.262fe1d24f', 'dark'],

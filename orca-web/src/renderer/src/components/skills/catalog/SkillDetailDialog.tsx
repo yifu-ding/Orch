@@ -232,8 +232,7 @@ export function SkillDetailDialog({
             <Button
               type="button"
               variant="ghost"
-              size="xs"
-              className="h-7 px-2.5 text-xs"
+              size="toolbar"
               onClick={onReveal}
             >
               <FolderOpen className="size-3.5" />
@@ -245,8 +244,8 @@ export function SkillDetailDialog({
                   <Button
                     type="button"
                     variant="ghost"
-                    size="xs"
-                    className="h-7 px-2.5 text-xs text-destructive hover:text-destructive"
+                    size="toolbar"
+                    className="text-destructive hover:text-destructive"
                     disabled={!deletable}
                     onClick={onDelete}
                   >
@@ -263,8 +262,7 @@ export function SkillDetailDialog({
             </Tooltip>
             <Button
               type="button"
-              size="xs"
-              className="h-7 px-2.5 text-xs"
+              size="toolbar"
               data-testid="skill-detail-open-editor"
               onClick={handleOpenInEditor}
             >

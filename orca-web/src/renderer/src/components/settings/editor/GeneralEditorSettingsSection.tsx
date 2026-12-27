@@ -79,10 +79,14 @@ export function GeneralEditorSettingsSection({
         >
           <SettingsSwitchRow
             label={t('auto.components.settings.GeneralEditorSettingsSection.6690b1ffb9', 'Minimap')}
-            description={t(
-              'auto.components.settings.GeneralEditorSettingsSection.51161d1647',
-              'Show the minimap overview when editing a file.'
-            )}
+            description={
+              orchWeb
+                ? undefined
+                : t(
+                    'auto.components.settings.GeneralEditorSettingsSection.51161d1647',
+                    'Show the minimap overview when editing a file.'
+                  )
+            }
             checked={settings.editorMinimapEnabled}
             onChange={() =>
               updateSettings({ editorMinimapEnabled: !settings.editorMinimapEnabled })

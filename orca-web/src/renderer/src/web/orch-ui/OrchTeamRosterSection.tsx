@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react'
 import {
   CornerDownRight,
   Kanban,
-  Loader2,
   Network,
   ShieldCheck,
   Sparkles,
@@ -10,22 +9,21 @@ import {
   type LucideIcon
 } from 'lucide-react'
 import { AgentVariantIcon } from '@/components/agent/icons/AgentVariantIcon'
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/class-names'
-import { getUiLanguageTag } from '@/i18n/i18n'
-import { useTranslate } from '@/i18n/use-translate'
+import { useIntlLocale, useTranslate } from '@/i18n/use-translate'
 import { useAppStore } from '@/store'
 import { useOrchHubStore } from '../orch-bridge/orch-hub-store'
 import { OrchAgentControls, OrchNamingCard, OrchTeamActions } from './OrchAgentControls'
 import {
-  agentIsBusy,
   cleanOrchModelName,
   mapOrchBackendToOrcaAgent,
   normalizeOrchDisplayName,
   openJobIds,
+  resolveOrchAgentLifecycleBadge,
   resolveOrchEffectiveEffort,
   showsOrchUnread,
-  waitingForJob,
   type OrchRosterMember
 } from '../orch-bridge/orch-roster'
 import {
@@ -79,20 +77,40 @@ const WORKBENCH_LAUNCH_ITEMS: ReadonlyArray<{
 
 function StatusPip({ member }: { member: OrchRosterMember }): React.JSX.Element {
   const t = useTranslate()
-  const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
-  if (waitingForJob(member)) {
-    return <span aria-hidden className="size-2 shrink-0 animate-pulse rounded-full bg-orange-500" />
-  }
-  const working = agentIsBusy(member)
-  const needsYou = member.pending_question === true || member.status === 'needs_you'
-  if (working) {
+  const isZh = useIntlLocale().toLowerCase().startsWith('zh')
+  const lifecycle = resolveOrchAgentLifecycleBadge(member)
+  if (lifecycle.kind === 'switching') {
     return (
-      <Loader2
-        className="size-3 shrink-0 animate-spin text-emerald-500"
-        aria-label={t('orch.status.working', isZh ? '工作中' : 'Working')}
+      <span
+        className="inline-flex shrink-0 items-center text-amber-500"
+        aria-label={t('orch.status.switching', isZh ? '切换中' : 'Switching')}
+      >
+        <LoadingSpinner className="size-3" />
+      </span>
+    )
+  }
+  if (lifecycle.kind === 'fail') {
+    return (
+      <span
+        aria-hidden
+        className="size-2 shrink-0 rounded-full bg-destructive ring-2 ring-destructive/20"
       />
     )
   }
+  if (lifecycle.kind === 'waiting_job') {
+    return <span aria-hidden className="size-2 shrink-0 animate-pulse rounded-full bg-orange-500" />
+  }
+  if (lifecycle.kind === 'working') {
+    return (
+      <span
+        className="inline-flex shrink-0 items-center text-emerald-500"
+        aria-label={t('orch.status.working', isZh ? '工作中' : 'Working')}
+      >
+        <LoadingSpinner className="size-3" />
+      </span>
+    )
+  }
+  const needsYou = lifecycle.kind === 'needs_you'
   return (
     <span
       aria-hidden
@@ -128,7 +146,7 @@ function RosterAgentButton({
   onSelect: () => void
 }): React.JSX.Element {
   const t = useTranslate()
-  const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
+  const isZh = useIntlLocale().toLowerCase().startsWith('zh')
   const isDeep = member.tier?.toLowerCase() === 'deep'
   const tierLabel =
     member.role === 'worker'
@@ -158,22 +176,9 @@ function RosterAgentButton({
   const modelText = cleanOrchModelName(member.model_name || member.model, effectiveEffort)
   const orcaAgent = mapOrchBackendToOrcaAgent(member.backend)
   const openJobs = openJobIds(member)
-  const isWaitingForJob = waitingForJob(member) || openJobs.length > 0
-  const isError = member.status === 'error' || member.status === 'failed'
-  const isNeedsYou = member.pending_question === true || member.status === 'needs_you'
-  const isWorking = !isWaitingForJob && agentIsBusy(member)
-  const statusKind: 'waiting_job' | 'working' | 'needs_you' | 'stopped' | 'error' | 'idle' =
-    isWaitingForJob
-      ? 'waiting_job'
-      : isError
-        ? 'error'
-        : isNeedsYou
-          ? 'needs_you'
-          : member.stopped_by_user
-            ? 'stopped'
-            : isWorking
-              ? 'working'
-              : 'idle'
+  const lifecycle = resolveOrchAgentLifecycleBadge(member)
+  const statusKind = lifecycle.kind
+  const isWaitingForJob = statusKind === 'waiting_job'
   const statusLabel =
     statusKind === 'waiting_job'
       ? openJobs.length > 0
@@ -181,30 +186,70 @@ function RosterAgentButton({
           ? `等待 · ${openJobs.length} 个任务`
           : `Waiting · ${openJobs.length} ${openJobs.length === 1 ? 'job' : 'jobs'}`
         : t('orch.status.waitingJob', isZh ? '等待任务' : 'Waiting · Job')
-      : statusKind === 'working'
-        ? t('orch.status.working', isZh ? '工作中' : 'Working')
-        : statusKind === 'needs_you'
-          ? t('orch.status.needsYou', isZh ? '需处理' : 'Needs you')
-          : statusKind === 'stopped'
-            ? t('orch.status.stopped', isZh ? '已停止' : 'Stopped')
-            : statusKind === 'error'
-              ? t('orch.status.failed', isZh ? '失败' : 'Failed')
-              : t('orch.status.idle', isZh ? '空闲' : 'Idle')
+      : statusKind === 'switching'
+        ? t('orch.status.switching', isZh ? '切换中' : 'Switching')
+        : statusKind === 'fail'
+          ? t('orch.status.fail', isZh ? '失败' : 'Fail')
+          : statusKind === 'working'
+            ? t('orch.status.working', isZh ? '工作中' : 'Working')
+            : statusKind === 'needs_you'
+              ? t('orch.status.needsYou', isZh ? '需处理' : 'Needs you')
+              : statusKind === 'paused'
+                ? t('orch.status.paused', isZh ? '已暂停' : 'Paused')
+                : statusKind === 'closed'
+                  ? t('orch.status.closed', isZh ? '已关闭' : 'Closed')
+                  : statusKind === 'stopped'
+                    ? t('orch.status.stopped', isZh ? '已停止' : 'Stopped')
+                    : t('orch.status.idle', isZh ? '空闲' : 'Idle')
   const statusBadgeClass =
-    statusKind === 'waiting_job'
-      ? 'bg-orange-500/15 text-orange-700 tabular-nums dark:text-orange-300'
-      : statusKind === 'working'
-        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-        : statusKind === 'needs_you'
-          ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-          : statusKind === 'error'
-            ? 'bg-destructive/15 text-destructive'
-            : statusKind === 'stopped'
-              ? 'bg-worktree-sidebar-foreground/10 text-worktree-sidebar-foreground/65'
-              : 'bg-worktree-sidebar-foreground/8 text-worktree-sidebar-foreground/55'
-  const switchingClean = member.switching_model ? cleanOrchModelName(member.switching_model) : ''
+    statusKind === 'switching'
+      ? 'inline-flex items-center gap-1 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+      : statusKind === 'fail'
+        ? 'bg-destructive/15 text-destructive'
+        : statusKind === 'waiting_job'
+          ? 'bg-orange-500/15 text-orange-700 tabular-nums dark:text-orange-300'
+          : statusKind === 'working'
+            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+            : statusKind === 'needs_you' || statusKind === 'paused'
+              ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+              : statusKind === 'stopped' || statusKind === 'closed'
+                ? 'bg-worktree-sidebar-foreground/10 text-worktree-sidebar-foreground/65'
+                : 'bg-worktree-sidebar-foreground/8 text-worktree-sidebar-foreground/55'
+  const statusTooltip = isWaitingForJob
+    ? isZh
+      ? `运行中的任务：${openJobs.join(', ') || '等待中'}。任务结束后该智能体会自动唤醒。`
+      : `Open jobs: ${openJobs.join(', ') || 'pending'}. This agent wakes automatically when the job finishes.`
+    : lifecycle.tooltip || undefined
+  const switchingEffort = member.switching_model
+    ? resolveOrchEffectiveEffort(member.switching_model)
+    : ''
+  const switchingClean = member.switching_model
+    ? cleanOrchModelName(member.switching_model, switchingEffort)
+    : ''
   const isSwitchingToBackup = Boolean(switchingClean && member.switch_reason === 'backup')
   const showQueued = Boolean(member.queued_model && member.queued_model !== member.switching_model)
+  const queuedEffort = member.queued_model
+    ? resolveOrchEffectiveEffort(member.queued_model)
+    : ''
+  const queuedClean = member.queued_model
+    ? cleanOrchModelName(member.queued_model, queuedEffort)
+    : ''
+
+  const statusBadgeEl = (
+    <span
+      data-testid={`orch-agent-status-${member.id}`}
+      data-orch-status={statusKind}
+      data-orch-waiting-jobs={isWaitingForJob ? openJobs.length : undefined}
+      className={cn(
+        'shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap',
+        statusBadgeClass
+      )}
+      title={statusTooltip ?? statusLabel}
+    >
+      {statusKind === 'switching' ? <LoadingSpinner className="size-2.5" /> : null}
+      {statusLabel}
+    </span>
+  )
 
   return (
     <OrchAgentControls member={member} projectId={projectId}>
@@ -257,24 +302,16 @@ function RosterAgentButton({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
-            <span
-              data-testid={`orch-agent-status-${member.id}`}
-              data-orch-status={statusKind}
-              data-orch-waiting-jobs={isWaitingForJob ? openJobs.length : undefined}
-              className={cn(
-                'shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap',
-                statusBadgeClass
-              )}
-              title={
-                isWaitingForJob
-                  ? isZh
-                    ? `运行中的任务：${openJobs.join(', ') || '等待中'}。任务结束后该智能体会自动唤醒。`
-                    : `Open jobs: ${openJobs.join(', ') || 'pending'}. This agent wakes automatically when the job finishes.`
-                  : statusLabel
-              }
-            >
-              {statusLabel}
-            </span>
+            {statusTooltip ? (
+              <Tooltip>
+                <TooltipTrigger asChild>{statusBadgeEl}</TooltipTrigger>
+                <TooltipContent side="top" className="max-w-64 text-xs leading-snug">
+                  {statusTooltip}
+                </TooltipContent>
+              </Tooltip>
+            ) : (
+              statusBadgeEl
+            )}
             {showsOrchUnread(member.role) && member.unread > 0 ? (
               <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-emerald-600 px-1 text-[10px] font-semibold text-white tabular-nums">
                 {member.unread}
@@ -315,18 +352,19 @@ function RosterAgentButton({
             data-orch-switching-backup="true"
             className="ml-3.5 max-w-full animate-pulse self-start truncate rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
           >
-            {isZh
-              ? `正在切换备用模型 · ${switchingClean}`
-              : `Switching to backup · ${switchingClean}`}
+            {`${t('orch.roster.switchingToBackup', isZh ? '正在切换备用模型' : 'Switching to backup')} · ${switchingClean}`}
           </span>
         ) : switchingClean ? (
-          <span className="max-w-full truncate pl-3.5 text-[11px] text-muted-foreground">
-            {isZh ? `切换中 · ${switchingClean}` : `Switching · ${switchingClean}`}
+          <span
+            data-orch-switching-target={member.id}
+            className="max-w-full truncate pl-3.5 text-[11px] text-muted-foreground"
+          >
+            {`${t('orch.agentControls.switchingLabel', isZh ? '切换中' : 'Switching')} · ${switchingClean}`}
           </span>
         ) : null}
-        {showQueued && member.queued_model ? (
+        {showQueued && queuedClean ? (
           <span className="max-w-full truncate pl-3.5 text-[11px] text-muted-foreground">
-            {isZh ? '已排队' : 'Queued'} · {cleanOrchModelName(member.queued_model)}
+            {`${t('orch.roster.queued', isZh ? '已排队' : 'Queued')} · ${queuedClean}`}
           </span>
         ) : null}
       </button>
@@ -336,7 +374,7 @@ function RosterAgentButton({
 
 export function OrchTeamRosterSection(): React.JSX.Element | null {
   const t = useTranslate()
-  const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
+  const isZh = useIntlLocale().toLowerCase().startsWith('zh')
   const { activeProject, groupedRoster } = useOrchHubStore()
   // Subscribe to tab focus changes so active agent/view highlight updates immediately
   const focusedAgentId = useAppStore(() => getFocusedOrchAgentId(activeProject))
@@ -375,14 +413,14 @@ export function OrchTeamRosterSection(): React.JSX.Element | null {
     needsOrchProjectSetup(activeProject)
 
   return (
-    <section
-      key={activeProject.id}
-      aria-label={t('orch.roster.title', isZh ? '团队列表' : 'Team Roster')}
-      data-testid="orch-team-roster"
-      className="flex flex-col gap-2 border-b border-worktree-sidebar-border/70 px-2 py-2.5"
-    >
-      {/* Width-adaptive 2-button Orch workbench launch bar (Board + Rubrics; Mirror & Log live on the Activity Rail) */}
-      <TooltipProvider delayDuration={300}>
+    <TooltipProvider delayDuration={300}>
+      <section
+        key={activeProject.id}
+        aria-label={t('orch.roster.title', isZh ? '团队列表' : 'Team Roster')}
+        data-testid="orch-team-roster"
+        className="flex flex-col gap-2 border-b border-worktree-sidebar-border/70 px-2 py-2.5"
+      >
+        {/* Width-adaptive 2-button Orch workbench launch bar (Board + Rubrics; Mirror & Log live on the Activity Rail) */}
         <div
           ref={toolbarRef}
           role="toolbar"
@@ -430,7 +468,6 @@ export function OrchTeamRosterSection(): React.JSX.Element | null {
             }
           )}
         </div>
-      </TooltipProvider>
 
       <div className="flex items-center justify-between px-1">
         <span className="text-[11px] font-semibold tracking-wider text-worktree-sidebar-foreground/55 uppercase">
@@ -570,5 +607,6 @@ export function OrchTeamRosterSection(): React.JSX.Element | null {
         <OrchNamingCard projectId={activeProject.id} />
       </div>
     </section>
+    </TooltipProvider>
   )
 }

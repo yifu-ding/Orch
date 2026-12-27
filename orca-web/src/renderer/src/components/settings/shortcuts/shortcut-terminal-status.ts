@@ -57,7 +57,7 @@ export function getShortcutTerminalStatus(
     ? {
         label: orchWeb
           ? t('orch.settings.shortcuts.orchFirst', 'Orch-first')
-          : t('auto.components.settings.ShortcutsPane.2a0e8aeccf', 'Orca first'),
+          : t('auto.components.settings.ShortcutsPane.2a0e8aeccf', 'Orch first'),
         description: t(
           'auto.components.settings.ShortcutsPane.dfa8ff612f',
           'Also runs while a terminal or TUI has keyboard focus.'

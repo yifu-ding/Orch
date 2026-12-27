@@ -20,7 +20,7 @@ export function NativeChatBareReferenceMenu({
       getChatBehaviorEntriesByKey().bareGitHubReferences.targetSectionId,
       t(
         'components.native-chat.githubPeek.bareReferencesStopped',
-        "Orca won't link numbers like #123 anymore"
+        "Orch won't link numbers like #123 anymore"
       ),
       'behavior'
     )

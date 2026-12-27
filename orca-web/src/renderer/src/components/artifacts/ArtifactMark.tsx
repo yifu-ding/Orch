@@ -80,21 +80,21 @@ export function ArtifactMark({ project, path }: { project: string; path: string 
   const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
   const { paths, busy, error, toggle, refresh } = useArtifactList(project)
   const marked = paths?.includes(path)
-  const markLabel = t('orch.artifacts.mark', isZh ? '标记为制品' : 'Mark as Artifact')
-  const artifactLabel = t('orch.artifacts.marked', isZh ? '制品' : 'Artifact')
-  const unmarkTitle = t('orch.artifacts.unmarkTitle', isZh ? '取消标记制品' : 'Unmark artifact')
+  const markLabel = t('orch.artifacts.mark', isZh ? '标记为交付物' : 'Mark as Artifact')
+  const artifactLabel = t('orch.artifacts.marked', isZh ? '交付物' : 'Artifact')
+  const unmarkTitle = t('orch.artifacts.unmarkTitle', isZh ? '取消标记交付物' : 'Unmark artifact')
   return (
     <div className="flex shrink-0 items-center justify-end gap-2 border-b px-2 py-1">
       {error && <span role="alert" className="truncate text-xs text-destructive">{error}</span>}
       {error && (
-        <Button size="xs" variant="ghost" onClick={refresh}>
+        <Button size="xs" variant="ghost" className="h-6 text-xs" onClick={refresh}>
           {t('orch.common.retry', isZh ? '重试' : 'Retry')}
         </Button>
       )}
       <Button
         size="xs"
         variant={marked ? 'secondary' : 'outline'}
-        className="rounded-full"
+        className="h-6 rounded-full text-xs"
         disabled={!paths || busy}
         aria-pressed={!!marked}
         onClick={() => void toggle(path)}

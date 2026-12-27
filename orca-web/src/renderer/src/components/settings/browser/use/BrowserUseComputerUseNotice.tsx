@@ -21,7 +21,7 @@ export function BrowserUseComputerUseNotice({
           <p className="text-xs text-muted-foreground">
             {t(
               'auto.components.settings.BrowserUseComputerUseNotice.79209b37b9',
-              'Computer Use can control local apps and use existing browser sessions. Install the Orca Computer Use skill and grant privacy permissions on macOS.'
+              'Computer Use can control local apps and use existing browser sessions. Install the Orch Computer Use skill and grant privacy permissions on macOS.'
             )}
           </p>
         </div>

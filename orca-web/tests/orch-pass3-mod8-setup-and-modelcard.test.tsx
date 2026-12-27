@@ -214,8 +214,8 @@ describe('Task 64 (Pass-3 Module 8 Frontend — Setup Modal Polish, Left Panel C
     expect(screen.getByTestId('orch-agent-status-worker-2').getAttribute('data-orch-status')).toBe('waiting_job')
     expect(screen.getByTestId('orch-agent-status-worker-2').textContent).toBe('Waiting · 2 jobs')
 
-    expect(screen.getByTestId('orch-agent-status-worker-3').getAttribute('data-orch-status')).toBe('error')
-    expect(screen.getByTestId('orch-agent-status-worker-3').textContent).toBe('Failed')
+    expect(screen.getByTestId('orch-agent-status-worker-3').getAttribute('data-orch-status')).toBe('fail')
+    expect(screen.getByTestId('orch-agent-status-worker-3').textContent).toBe('Fail')
 
     expect(screen.getByTestId('orch-agent-status-monitor').getAttribute('data-orch-status')).toBe('stopped')
     expect(screen.getByTestId('orch-agent-status-monitor').textContent).toBe('Stopped')

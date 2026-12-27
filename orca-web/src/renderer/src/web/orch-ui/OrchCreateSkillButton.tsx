@@ -1,8 +1,6 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import { FileText, Plus } from 'lucide-react'
 import { OrchRequestFeedback } from '@/components/settings/orch/OrchRequestFeedback'
-import { useTranslate } from '@/i18n/use-translate'
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import React, { useState } from 'react'
-import { Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -13,38 +11,186 @@ import {
   DialogTitle
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import { Textarea } from '@/components/ui/textarea'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { INSTALLED_AGENT_SKILLS_CHANGED_EVENT } from '@/hooks/skills/discovery/installed-agent-skills-change-event'
-import { saveOrchManagedSkill } from '../orch-bridge/orch-skills-accounts-api'
+import { getUiLanguageTag } from '@/i18n/i18n'
+import { useTranslate } from '@/i18n/use-translate'
+import { useOrchHubStore } from '../orch-bridge/orch-hub-store'
+import {
+  deriveOrchSkillSlugFromPath,
+  previewOrchSkillFromPath,
+  saveOrchManagedSkill
+} from '../orch-bridge/orch-skills-accounts-api'
+import { orchFetchJson } from '../orch-bridge/orch-url'
+
+type CreateSkillMode = 'manual' | 'path'
 
 export function OrchCreateSkillButton(): React.JSX.Element {
   const tr = useTranslate()
+  const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
+  const { activeProject } = useOrchHubStore()
+
   const [open, setOpen] = useState(false)
+  const [mode, setMode] = useState<CreateSkillMode>('manual')
   const [name, setName] = useState('')
   const [scope, setScope] = useState<'project' | 'global'>('project')
   const [description, setDescription] = useState('')
-  const [draft, setContent] = useState<string>()
-  const content = draft ?? tr('orch.skill.skillInstructionsDescribeWhenAndHow', "# Skill Instructions\n\nDescribe when and how to apply this skill.\n")
+  const [draft, setDraft] = useState<string>()
+  const [sourcePath, setSourcePath] = useState('')
+  const [pathLoaded, setPathLoaded] = useState(false)
+  const [resolvedPath, setResolvedPath] = useState<string | null>(null)
+  const [loadingPath, setLoadingPath] = useState(false)
+  const [markdownSuggestions, setMarkdownSuggestions] = useState<string[]>([])
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const defaultManualTemplate = tr(
+    'orch.skill.skillInstructionsDescribeWhenAndHow',
+    isZh
+      ? '# 技能说明\n\n描述何时及如何使用此技能。\n'
+      : '# Skill Instructions\n\nDescribe when and how to apply this skill.\n'
+  )
+  const manualContent = draft ?? defaultManualTemplate
+
+  const resetForm = useCallback(() => {
+    setMode('manual')
+    setName('')
+    setScope('project')
+    setDescription('')
+    setDraft(undefined)
+    setSourcePath('')
+    setPathLoaded(false)
+    setResolvedPath(null)
+    setLoadingPath(false)
+    setError(null)
+  }, [])
+
+  // Load workspace .md suggestions when the dialog opens in path mode.
+  useEffect(() => {
+    if (!open || mode !== 'path') return
+    let cancelled = false
+    const loadSuggestions = async () => {
+      const workspace = activeProject?.workspace
+      const projectId = activeProject?.id
+      const discovered: string[] = []
+      const listDocs = window.api?.fs?.listMarkdownDocuments
+      if (typeof listDocs === 'function' && workspace) {
+        try {
+          const docs = await listDocs({ rootPath: workspace })
+          if (Array.isArray(docs)) {
+            for (const doc of docs) {
+              const rel =
+                typeof doc === 'string'
+                  ? doc
+                  : (doc?.relativePath ?? doc?.filePath ?? '').trim()
+              if (rel && /\.md$/i.test(rel)) discovered.push(rel)
+            }
+          }
+        } catch {
+          // Fall through to orchFetchJson('files')
+        }
+      }
+      if (discovered.length === 0) {
+        try {
+          const res = await orchFetchJson<{
+            files?: Array<string | { path?: string }>
+          }>('files', {
+            project: projectId,
+            query: { limit: 200 }
+          })
+          if (Array.isArray(res?.files)) {
+            for (const entry of res.files) {
+              const rel = (typeof entry === 'string' ? entry : entry?.path ?? '').trim()
+              if (rel && /\.md$/i.test(rel)) discovered.push(rel)
+            }
+          }
+        } catch {
+          // Suggestions are optional.
+        }
+      }
+      if (!cancelled) {
+        setMarkdownSuggestions([...new Set(discovered)].sort())
+      }
+    }
+    void loadSuggestions()
+    return () => {
+      cancelled = true
+    }
+  }, [open, mode, activeProject?.id, activeProject?.workspace])
+
+  const filteredSuggestions = useMemo(() => {
+    const q = sourcePath.trim().toLowerCase()
+    const list = q
+      ? markdownSuggestions.filter((item) => item.toLowerCase().includes(q))
+      : markdownSuggestions
+    return list.slice(0, 6)
+  }, [markdownSuggestions, sourcePath])
+
+  const derivedPathSlug = useMemo(
+    () => (sourcePath.trim() ? deriveOrchSkillSlugFromPath(sourcePath) : ''),
+    [sourcePath]
+  )
+
+  const handleLoadFromPath = useCallback(
+    async (explicitPath?: string) => {
+      const targetPath = (explicitPath ?? sourcePath).trim()
+      if (!targetPath) return
+      setLoadingPath(true)
+      setError(null)
+      try {
+        const preview = await previewOrchSkillFromPath({
+          sourcePath: targetPath,
+          projectId: activeProject?.id
+        })
+        setSourcePath(targetPath)
+        setName(preview.name)
+        setDescription(preview.description)
+        setDraft(preview.content)
+        setResolvedPath(preview.resolved_path || targetPath)
+        setPathLoaded(true)
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err))
+      } finally {
+        setLoadingPath(false)
+      }
+    },
+    [activeProject?.id, sourcePath]
+  )
+
+  const canSubmit =
+    mode === 'path'
+      ? Boolean(sourcePath.trim())
+      : Boolean(name.trim() && manualContent.trim())
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!name.trim()) return
+    if (!canSubmit) return
     setSaving(true)
     setError(null)
     try {
-      await saveOrchManagedSkill({
-        name: name.trim(),
-        scope,
-        description: description.trim() || undefined,
-        content
-      })
+      if (mode === 'path') {
+        await saveOrchManagedSkill({
+          sourcePath: sourcePath.trim(),
+          scope,
+          ...(name.trim() ? { name: name.trim() } : {}),
+          ...(description.trim() ? { description: description.trim() } : {}),
+          ...(pathLoaded || draft !== undefined ? { content: draft ?? '' } : {}),
+          projectId: activeProject?.id
+        })
+      } else {
+        await saveOrchManagedSkill({
+          name: name.trim(),
+          scope,
+          description: description.trim() || undefined,
+          content: manualContent,
+          projectId: activeProject?.id
+        })
+      }
       window.dispatchEvent(new Event(INSTALLED_AGENT_SKILLS_CHANGED_EVENT))
       setOpen(false)
-      setName('')
-      setDescription('')
-      setContent(undefined)
+      resetForm()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -57,70 +203,296 @@ export function OrchCreateSkillButton(): React.JSX.Element {
       <Button
         type="button"
         variant="outline"
-        size="sm"
+        size="toolbar"
         data-testid="orch-new-skill-button"
         onClick={() => setOpen(true)}
       >
         <Plus className="size-3.5" />
-        {tr('orch.skill.newSkill', "New Skill")}
+        {tr('orch.skill.newSkill', isZh ? '新建 Skill' : 'New Skill')}
       </Button>
 
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent phoneSheet size="form" scrollable busy={saving} className="sm:max-w-[520px]">
-          <DialogHeader>
-            <DialogTitle>{tr('orch.skill.createUpdateOrchSkill', "Create / Update Orch Skill")}</DialogTitle>
-            <DialogDescription>
-              {tr('orch.skill.projectSkills', "Project skills (")}<code className="font-mono">.orch/skills/</code>{tr('orch.skill.overrideGlobalSkills', ") override Global skills (")}<code className="font-mono">~/.orch/skills/</code>).
+      <Dialog
+        open={open}
+        onOpenChange={(nextOpen) => {
+          setOpen(nextOpen)
+          if (!nextOpen && !saving) {
+            setError(null)
+          }
+        }}
+      >
+        <DialogContent
+          phoneSheet
+          size="form"
+          scrollable
+          busy={saving}
+          data-testid="orch-new-skill-dialog"
+          className="sm:max-w-[540px]"
+        >
+          <DialogHeader className="space-y-1">
+            <DialogTitle className="text-base">
+              {tr('orch.skill.newSkill', isZh ? '新建 Skill' : 'New Skill')}
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              {tr(
+                'orch.pass4.skillModalSubtitle',
+                isZh
+                  ? '保存至项目 (.orch/skills/) 或全局 (~/.orch/skills/)。'
+                  : 'Save to Project (.orch/skills/) or Global (~/.orch/skills/).'
+              )}
             </DialogDescription>
           </DialogHeader>
 
           <form onSubmit={handleSave} className="space-y-3">
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-              <label className="sm:col-span-2">{tr('orch.skill.skillName', "Skill name")}<Input
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder={tr('orch.skill.skillNameLabel', "skill-name")}
-                className="sm:col-span-2 font-mono text-xs"
-                required
-              />
-              </label>
-              <div>{tr('orch.skill.skillScope', "Skill scope")}<ToggleGroup type="single" variant="outline" value={scope}
-                onValueChange={value => { if (value === 'project' || value === 'global') setScope(value) }}>
-                <ToggleGroupItem value="project">{tr('orch.skill.project', "Project")}</ToggleGroupItem>
-                <ToggleGroupItem value="global">{tr('orch.skill.global', "Global")}</ToggleGroupItem>
-              </ToggleGroup></div>
+            <ToggleGroup
+              type="single"
+              variant="segmented-card"
+              value={mode}
+              onValueChange={(value) => {
+                if (value === 'manual' || value === 'path') {
+                  setMode(value)
+                  setError(null)
+                }
+              }}
+              aria-label={tr(
+                'orch.pass4.skillCreateMode',
+                isZh ? '创建方式' : 'Creation mode'
+              )}
+            >
+              <ToggleGroupItem
+                value="manual"
+                className="text-xs"
+                data-testid="orch-skill-mode-manual"
+              >
+                {tr('orch.pass4.skillModeManual', isZh ? '手动创建' : 'Write Manually')}
+              </ToggleGroupItem>
+              <ToggleGroupItem
+                value="path"
+                className="text-xs"
+                data-testid="orch-skill-mode-path"
+              >
+                {tr(
+                  'orch.pass4.skillModeFromPath',
+                  isZh ? '从 Markdown 路径创建' : 'From Markdown Path'
+                )}
+              </ToggleGroupItem>
+            </ToggleGroup>
+
+            {mode === 'path' ? (
+              <div className="space-y-2">
+                <div className="space-y-1">
+                  <label
+                    htmlFor="orch-skill-source-path"
+                    className="block text-xs font-medium text-foreground"
+                  >
+                    {tr(
+                      'orch.pass4.skillMarkdownPathLabel',
+                      isZh ? 'Markdown 文件路径' : 'Markdown file path'
+                    )}
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <Input
+                      id="orch-skill-source-path"
+                      density="compact"
+                      data-testid="orch-skill-source-path-input"
+                      value={sourcePath}
+                      onChange={(e) => {
+                        setSourcePath(e.target.value)
+                        setPathLoaded(false)
+                        setResolvedPath(null)
+                      }}
+                      placeholder=".orch/skills/my-skill.md, docs/guide.md, or ~/notes/skill.md"
+                      className="min-w-0 flex-1 font-mono text-xs"
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="toolbar"
+                      data-testid="orch-skill-load-path-btn"
+                      disabled={loadingPath || !sourcePath.trim()}
+                      onClick={() => void handleLoadFromPath()}
+                    >
+                      {loadingPath ? (
+                        <LoadingSpinner className="size-3.5" />
+                      ) : (
+                        <FileText className="size-3.5" />
+                      )}
+                      {tr('orch.pass4.skillLoadPath', isZh ? '加载' : 'Load')}
+                    </Button>
+                  </div>
+                  {resolvedPath ? (
+                    <p
+                      data-testid="orch-skill-resolved-path"
+                      className="truncate font-mono text-[11px] text-muted-foreground"
+                      title={resolvedPath}
+                    >
+                      {tr(
+                        'orch.pass4.skillLoadedFrom',
+                        isZh ? '已加载：{{path}}' : 'Loaded: {{path}}',
+                        { path: resolvedPath }
+                      )}
+                    </p>
+                  ) : null}
+                </div>
+
+                {filteredSuggestions.length > 0 ? (
+                  <div className="space-y-1">
+                    <span className="block text-[11px] font-medium text-muted-foreground">
+                      {tr(
+                        'orch.pass4.skillWorkspaceMdFiles',
+                        isZh ? '工作区 Markdown 文件' : 'Workspace Markdown files'
+                      )}
+                    </span>
+                    <div
+                      data-testid="orch-skill-md-suggestions"
+                      className="scrollbar-sleek flex max-h-24 flex-wrap gap-1 overflow-y-auto rounded-md border border-border/60 bg-muted/20 p-1.5"
+                    >
+                      {filteredSuggestions.map((relPath) => (
+                        <Button
+                          key={relPath}
+                          type="button"
+                          variant={sourcePath.trim() === relPath ? 'secondary' : 'ghost'}
+                          size="xs"
+                          data-testid={`orch-skill-md-suggestion-${relPath}`}
+                          className="max-w-full font-mono text-[11px]"
+                          onClick={() => void handleLoadFromPath(relPath)}
+                        >
+                          <FileText className="size-3 shrink-0 text-muted-foreground" />
+                          <span className="truncate">{relPath}</span>
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              <div className="space-y-1 sm:col-span-2">
+                <label
+                  htmlFor="orch-skill-name-input"
+                  className="block text-xs font-medium text-foreground"
+                >
+                  {tr('orch.skill.skillName', isZh ? '技能名称' : 'Skill name')}
+                  {mode === 'path' ? (
+                    <span className="ml-1 font-normal text-muted-foreground">
+                      ({tr('orch.pass4.optionalAutoDerive', isZh ? '可选，默认自动推导' : 'optional')})
+                    </span>
+                  ) : null}
+                </label>
+                <Input
+                  id="orch-skill-name-input"
+                  density="compact"
+                  data-testid="orch-skill-name-input"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder={
+                    mode === 'path' && derivedPathSlug
+                      ? derivedPathSlug
+                      : tr('orch.skill.skillNameLabel', 'skill-name')
+                  }
+                  className="font-mono text-xs"
+                  required={mode === 'manual'}
+                />
+              </div>
+
+              <div className="space-y-1">
+                <span className="block text-xs font-medium text-foreground">
+                  {tr('orch.skill.skillScope', isZh ? '技能范围' : 'Skill scope')}
+                </span>
+                <ToggleGroup
+                  type="single"
+                  variant="segmented-card"
+                  value={scope}
+                  onValueChange={(value) => {
+                    if (value === 'project' || value === 'global') setScope(value)
+                  }}
+                >
+                  <ToggleGroupItem value="project" className="text-xs">
+                    {tr('orch.skill.project', isZh ? '项目' : 'Project')}
+                  </ToggleGroupItem>
+                  <ToggleGroupItem value="global" className="text-xs">
+                    {tr('orch.skill.global', isZh ? '全局' : 'Global')}
+                  </ToggleGroupItem>
+                </ToggleGroup>
+              </div>
             </div>
 
-            <label>{tr('orch.skill.description', "Description")}<Input
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder={tr('orch.skill.shortDescriptionShownInSkillPicker', "Short description shown in $ skill picker")}
-              className="text-xs"
-            />
+            <div className="space-y-1">
+              <label
+                htmlFor="orch-skill-description-input"
+                className="block text-xs font-medium text-foreground"
+              >
+                {tr('orch.skill.description', isZh ? '描述' : 'Description')}
+              </label>
+              <Input
+                id="orch-skill-description-input"
+                density="compact"
+                data-testid="orch-skill-description-input"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder={tr(
+                  'orch.skill.shortDescriptionShownInSkillPicker',
+                  isZh
+                    ? '在 $ 技能选择器中显示的简短描述'
+                    : 'Short description shown in $ skill picker'
+                )}
+                className="text-xs"
+              />
+            </div>
 
-            </label>
-            <label>{tr('orch.skill.instructions', "Instructions")}<Textarea
-              value={content}
-              onChange={(e) => setContent(e.target.value)}
-              rows={8}
-              className="font-mono text-xs"
-              placeholder={tr('orch.skill.skillMdMarkdownContent', "SKILL.md markdown content")}
-              required
-            />
+            <div className="space-y-1">
+              <label
+                htmlFor="orch-skill-instructions-input"
+                className="block text-xs font-medium text-foreground"
+              >
+                {tr('orch.skill.instructions', isZh ? '使用说明' : 'Instructions')}
+              </label>
+              <Textarea
+                id="orch-skill-instructions-input"
+                data-testid="orch-skill-instructions-input"
+                value={mode === 'path' ? (draft ?? '') : manualContent}
+                onChange={(e) => setDraft(e.target.value)}
+                rows={mode === 'path' ? 6 : 8}
+                className="font-mono text-xs"
+                placeholder={
+                  mode === 'path'
+                    ? tr(
+                        'orch.pass4.skillPathInstructionsPlaceholder',
+                        isZh
+                          ? '点击“加载”预览并编辑内容，或直接保存以从 Markdown 文件导入…'
+                          : 'Click Load to preview & edit, or save directly to import from the Markdown file…'
+                      )
+                    : tr('orch.skill.skillMdMarkdownContent', 'SKILL.md markdown content')
+                }
+                required={mode === 'manual'}
+              />
+            </div>
 
-            </label>
             {error ? (
               <div className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
                 <OrchRequestFeedback detail={error} />
               </div>
             ) : null}
 
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setOpen(false)}>
-                {tr('orch.skill.cancel', "Cancel")}
+            <DialogFooter className="gap-1.5 pt-1">
+              <Button
+                type="button"
+                variant="outline"
+                size="toolbar"
+                onClick={() => setOpen(false)}
+              >
+                {tr('orch.skill.cancel', isZh ? '取消' : 'Cancel')}
               </Button>
-              <Button type="submit" disabled={saving || !name.trim()}>
-                {saving ? tr('orch.skill.saving', "Saving…") : tr('orch.skill.saveSkill', "Save Skill")}
+              <Button
+                type="submit"
+                size="toolbar"
+                data-testid="orch-skill-save-btn"
+                disabled={saving || !canSubmit}
+              >
+                {saving ? <LoadingSpinner className="size-3.5" /> : null}
+                {saving
+                  ? tr('orch.skill.saving', isZh ? '保存中…' : 'Saving…')
+                  : tr('orch.skill.saveSkill', isZh ? '保存技能' : 'Save Skill')}
               </Button>
             </DialogFooter>
           </form>

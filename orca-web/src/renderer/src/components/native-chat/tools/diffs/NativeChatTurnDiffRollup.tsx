@@ -132,7 +132,7 @@ export function NativeChatTurnDiffRollup({
       settingSectionId={NATIVE_CHAT_TURN_DIFF_SETTING_SECTION_ID}
       hiddenMessage={t(
         'components.native-chat.turnDiff.hidden',
-        "Orca won't show turn diffs anymore"
+        "Orch won't show turn diffs anymore"
       )}
     />
   )

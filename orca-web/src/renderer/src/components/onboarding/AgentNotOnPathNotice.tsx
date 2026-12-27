@@ -15,7 +15,7 @@ export function AgentNotOnPathNotice({ agent }: { agent: AgentCatalogEntry }) {
           i18n={i18n}
           defaults={t(
             'auto.components.onboarding.AgentStep.agentNotOnPath',
-            "<agent>{{agent}}</agent> isn't on your PATH yet. Orca will set it as your default and you can install it any time.",
+            "<agent>{{agent}}</agent> isn't on your PATH yet. Orch will set it as your default and you can install it any time.",
             { agent: agent.label }
           )}
           components={{

@@ -1700,7 +1700,7 @@ def get_accounts_payload(
     prov_filter = (provider or "").strip().lower()
     if prov_filter == "antigravity":
         prov_filter = "agy"
-    live_targets = [prov_filter] if prov_filter else ["claude", "codex", "agy"]
+    live_targets = [prov_filter] if prov_filter else ["claude", "codex", "agy", "opencode"]
     live_quotas: Dict[str, Dict[str, Any]] = {}
     if collect_live_quotas:
         try:

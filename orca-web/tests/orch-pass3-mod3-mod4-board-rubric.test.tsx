@@ -169,14 +169,14 @@ describe('Pass-3 Modules 3 & 4 — Assignment Board, Mirror Navigation & Rubric 
     expect(screen.getByTestId('board-filter-active-dot')).toBeTruthy()
     expect(screen.queryByText('Ship release notes')).toBeNull()
 
-    // DAG backdrop uses left-aligned horizontal scroll (no justify-center clipping) with compact 212px cards
+    // DAG backdrop uses left-aligned horizontal scroll (no justify-center clipping) with landscape 240px cards
     const dagBackdrop = screen.getByTestId('orch-board-canvas-backdrop')
     expect(dagBackdrop.className).toContain('justify-start')
     expect(dagBackdrop.className).toContain('px-3')
     expect(dagBackdrop.className).toContain('overflow-x-auto')
     expect(dagBackdrop.className).not.toContain('justify-center')
     expect(screen.getByRole('group', { name: 'A-1 · Design API schema' }).className).toContain(
-      'w-[13.25rem]'
+      'w-[240px]'
     )
 
     // Re-show Done and switch to unified native Orca Kanban view
@@ -231,7 +231,7 @@ describe('Pass-3 Modules 3 & 4 — Assignment Board, Mirror Navigation & Rubric 
     const dialog = screen.getByRole('dialog')
     expect(dialog.querySelector('input[type="checkbox"]')).toBeNull()
     fireEvent.change(screen.getByLabelText('Assignment title'), { target: { value: 'Add benchmarks' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Save assignment' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(postedCalls.map((c) => c.route)).toEqual(['assignments'])
     expect(postedCalls[0]?.body).toMatchObject({ action: 'upsert', title: 'Add benchmarks' })

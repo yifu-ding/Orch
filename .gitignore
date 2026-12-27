@@ -222,6 +222,7 @@ __marimo__/
 # orch
 orch-runs/
 .orch/
+.orch/runs/
 examples/demo-runs/
 examples/demo-workspace/*
 !examples/demo-workspace/.gitkeep
@@ -231,9 +232,20 @@ examples/demo-workspace/*
 tests/.durations.json
 tests/.last_failed
 
-# Ship the static dashboard with Python
-!orch/runtime/page/dist/
-!orch/runtime/page/dist/**
+# Frontend / Playwright / Vitest build & test outputs
+node_modules/
 web/node_modules/
 orca-web/node_modules/
 orca-web/.cache/
+orca-web/out/
+orca-web/dist/
+*.tsbuildinfo
+playwright-report/
+test-results/
+.playwright/
+.vitest/
+.vitest*/
+
+# Ship the prebuilt static dashboard with Python
+!orch/runtime/page/dist/
+!orch/runtime/page/dist/**

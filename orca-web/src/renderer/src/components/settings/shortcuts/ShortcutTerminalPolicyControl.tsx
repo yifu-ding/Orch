@@ -33,11 +33,11 @@ export function ShortcutTerminalPolicyControl({
       )
     : t(
         'auto.components.settings.ShortcutTerminalPolicyControl.0f55c6f15c',
-        'Choose who handles a shortcut when both Orca and the terminal use it.'
+        'Choose who handles a shortcut when both Orch and the terminal use it.'
       )
   const appFirstLabel = orchWeb
     ? t('orch.settings.shortcuts.orchFirst', 'Orch-first')
-    : t('auto.components.settings.ShortcutTerminalPolicyControl.63308571d8', 'Orca first')
+    : t('auto.components.settings.ShortcutTerminalPolicyControl.63308571d8', 'Orch first')
 
   return (
     <SearchableSetting

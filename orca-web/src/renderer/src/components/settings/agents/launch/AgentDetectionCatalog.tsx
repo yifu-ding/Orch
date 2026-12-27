@@ -1,9 +1,9 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { AlertTriangle, RefreshCw } from 'lucide-react'
 import type { AgentCatalogEntry } from '@/lib/agent-catalog/agent-catalog'
-import { cn } from '@/lib/class-names'
 import { useTranslate } from '@/i18n/use-translate'
 import { Button } from '../../../ui/button'
+import { LoadingSpinner } from '../../../ui/LoadingSpinner'
 import type { AgentCatalogRowProps } from './AgentCatalogRow'
 import { agentCatalogRowInitiallyExpanded } from './agent-catalog-row-expansion'
 import { AgentCatalogRowHost } from './AgentCatalogRowHost'
@@ -144,7 +144,7 @@ export function AgentDetectionCatalog({
                   }
                   className="h-7 gap-1.5 text-xs text-muted-foreground hover:text-foreground"
                 >
-                  <RefreshCw className={cn('size-3', isRefreshing && 'animate-spin')} />
+                  {isRefreshing ? <LoadingSpinner className="size-3" /> : <RefreshCw className="size-3" />}
                   {isRefreshing
                     ? t('auto.components.settings.AgentsPane.c9b33eb5c0', 'Refreshing…')
                     : t('auto.components.settings.AgentsPane.0d9e293a02', 'Refresh')}
@@ -229,7 +229,7 @@ function RefreshButton({
       disabled={isRefreshing}
       className="h-7 shrink-0 gap-1.5 text-xs"
     >
-      <RefreshCw className={cn('size-3', isRefreshing && 'animate-spin')} />
+      {isRefreshing ? <LoadingSpinner className="size-3" /> : <RefreshCw className="size-3" />}
       {isRefreshing
         ? t('auto.components.settings.AgentsPane.c9b33eb5c0', 'Refreshing…')
         : t('auto.components.settings.AgentsPane.0d9e293a02', 'Refresh')}

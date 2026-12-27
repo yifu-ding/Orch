@@ -12,6 +12,8 @@ import {
 import { SearchableSetting } from '../../section-layout/SearchableSetting'
 import { Switch } from '@/components/ui/switch'
 import { useTranslate } from '@/i18n/use-translate'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { isOrchWeb } from '../../orch/is-orch-web'
 import { SettingsGroup } from '../../section-layout/SettingsGroup'
 
 type AgentCacheTimerSectionProps = {
@@ -25,13 +27,18 @@ export function AgentCacheTimerSection({
 }: AgentCacheTimerSectionProps): React.JSX.Element {
   const t = useTranslate()
   const durationId = useId()
+  const orchWeb = isOrchWeb() || isWebClientLocation()
   return (
     <SettingsGroup
       title={t('auto.components.settings.AgentCacheTimerSection.915265188a', 'Prompt cache timer')}
-      description={t(
-        'auto.components.settings.AgentCacheTimerSection.fe590653c1',
-        'After Claude’s cache expires, your next message resends the full conversation and may cost more.'
-      )}
+      description={
+        orchWeb
+          ? undefined
+          : t(
+              'auto.components.settings.AgentCacheTimerSection.fe590653c1',
+              'After Claude’s cache expires, your next message resends the full conversation and may cost more.'
+            )
+      }
     >
       <SearchableSetting
         title={t('auto.components.settings.AgentCacheTimerSection.988e060497', 'Cache timer')}
@@ -44,7 +51,7 @@ export function AgentCacheTimerSection({
           entry.description ?? '',
           ...(entry.keywords ?? [])
         ])}
-        className="flex items-center justify-between gap-4 py-3"
+        className="flex items-center justify-between gap-4 py-2.5"
       >
         <div className="min-w-0 flex-1 space-y-0.5">
           <div className="flex items-center gap-2">
@@ -53,12 +60,14 @@ export function AgentCacheTimerSection({
               {t('auto.components.settings.AgentCacheTimerSection.988e060497', 'Cache timer')}
             </Label>
           </div>
-          <p className="text-xs text-muted-foreground">
-            {t(
-              'auto.components.settings.AgentCacheTimerSection.487b176240',
-              'Show a sidebar countdown when Claude goes idle.'
-            )}
-          </p>
+          {!orchWeb ? (
+            <p className="text-xs text-muted-foreground">
+              {t(
+                'auto.components.settings.AgentCacheTimerSection.487b176240',
+                'Show a sidebar countdown when Claude goes idle.'
+              )}
+            </p>
+          ) : null}
         </div>
         <Switch
           aria-label={t(
@@ -84,18 +93,20 @@ export function AgentCacheTimerSection({
             "Match this to your provider's cache TTL."
           )}
           keywords={getAgentCacheTimerDurationSearchEntry().keywords}
-          className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3 sm:pl-7"
+          className="flex flex-wrap items-center gap-x-4 gap-y-2 py-2.5 sm:pl-7"
         >
           <div className="min-w-0 grow basis-44 space-y-0.5">
             <Label htmlFor={durationId}>
               {t('auto.components.settings.AgentCacheTimerSection.eec81ddfee', 'Timer duration')}
             </Label>
-            <p className="text-xs text-muted-foreground">
-              {t(
-                'auto.components.settings.AgentCacheTimerSection.8b9e202e0a',
-                'Match your provider’s cache duration. Defaults to 5 minutes.'
-              )}
-            </p>
+            {!orchWeb ? (
+              <p className="text-xs text-muted-foreground">
+                {t(
+                  'auto.components.settings.AgentCacheTimerSection.8b9e202e0a',
+                  'Match your provider’s cache duration. Defaults to 5 minutes.'
+                )}
+              </p>
+            ) : null}
           </div>
           <Select
             value={String(settings.promptCacheTtlMs)}

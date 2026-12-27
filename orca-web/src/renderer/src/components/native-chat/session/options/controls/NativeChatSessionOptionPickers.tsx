@@ -1,7 +1,9 @@
 import { OrchRequestFeedback } from '@/components/settings/orch/OrchRequestFeedback'
 import { memo, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { getUiLanguageTag } from '@/i18n/i18n'
 import { useTranslate } from '@/i18n/use-translate'
 import { useUiLanguageRevision } from '@/i18n/use-ui-language-revision'
 import { sortNativeChatSessionOptions } from '../../../../../../../shared/native-chat/input/session-options/native-chat-session-option-snapshot'
@@ -42,6 +44,7 @@ import {
   OrchSwitchModelDialog,
   filterOrchPickerModels,
   findMatchingOrchModel,
+  normalizeOrchProviderLabel,
   orchApplyTiming,
   orchEffortDescriptor,
   orchModelLabel,
@@ -107,6 +110,7 @@ function SessionOptionPopover(props: {
   trigger?: React.ReactNode
   open?: boolean
   onOpenChange?: (open: boolean) => void
+  keepOpenOnPick?: boolean
   demandModelCatalog?: () => void
   checkCliUpdate?: () => void
   cliUpdate?: SessionOptionsCliUpdate
@@ -340,7 +344,11 @@ function SessionOptionPopover(props: {
               cliUpdate={props.cliUpdate}
               onActiveCliUpdated={demandModelCatalog}
               onSetOption={set}
-              onClose={() => setOpen(false)}
+              onClose={() => {
+                if (!props.keepOpenOnPick) {
+                  setOpen(false)
+                }
+              }}
               onNotePick={focusReturn.notePick}
             />
           ) : null
@@ -427,7 +435,7 @@ export function orchPickerEntries(
         models: rows.map((m, index) => {
           const raw = m.model || m.label || m.id
           const safeDefaultEffort = sanitizeOrchEffortForModel(raw, m.default_effort)
-          const provider = m.provider?.trim()
+          const provider = normalizeOrchProviderLabel(m)
           return {
             id: m.id,
             label: orchModelLabel(m, rows),
@@ -502,6 +510,7 @@ export function OrchDraftModelPicker({
       ? cleanOrchModelName(modelId, safeEffort)
       : (placeholderLabel || t('orch.agentControls.defaultModel', 'Default model'))
   const currentValue = current?.id ?? (modelId || undefined)
+  const currentProvider = normalizeOrchProviderLabel(current)
   const modelDescriptor: SessionOptionDescriptor = {
     id: 'model',
     category: 'model',
@@ -517,7 +526,7 @@ export function OrchDraftModelPicker({
             {
               value: currentValue,
               label,
-              ...(current?.provider?.trim() ? { description: current.provider.trim() } : {})
+              ...(currentProvider ? { description: currentProvider } : {})
             }
           ]
         : []
@@ -633,9 +642,12 @@ export function OrchMemberModelPicker({
   initialModels?: OrchModelEntry[]
   onOpenBackups?: () => void
 }) {
+  const [open, setOpen] = useState(Boolean(defaultOpen))
   const [request, setRequest] = useState(1)
   const [backups, setBackups] = useState(false)
   const openBackups = onOpenBackups ?? (() => setBackups(true))
+  const [stagedModelId, setStagedModelId] = useState<string | null>(null)
+  const [stagedEffort, setStagedEffort] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const { data, error: loadError } = useOrchCatalog(projectId, { agent: member.id, request, initialModels })
@@ -644,86 +656,246 @@ export function OrchMemberModelPicker({
     [data, initialModels, member.model]
   )
   const t = useTranslate()
+  const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
   const entries = useMemo(() => orchPickerEntries(models, t, member.model), [models, t, member.model])
   const { id, backend, effort } = member
   const activeAgent = mapOrchBackendToOrcaAgent(backend)
   const current = useMemo(() => findMatchingOrchModel(models, member), [models, member])
   const { on_backup, switching_model } = member
-  function pendingLabel(id: string) {
-    const target = models.find(m => m.id === id)
-    const raw = target?.model || id
+  function pendingLabel(modelId: string) {
+    const target = models.find(m => m.id === modelId)
+    const raw = target?.model || modelId
     return cleanOrchModelName(raw, sanitizeOrchEffortForModel(raw, target?.default_effort))
   }
+  const currentModelId = current?.id ?? member.model
   const rawMemberModel = current?.model || member.model_name || member.model
   const safeEffort = sanitizeOrchEffortForModel(rawMemberModel, effort)
   const label = cleanOrchModelName(rawMemberModel, safeEffort) + (on_backup ? ' (' + t('orch.agentControls.backup', 'Backup') + ')' : '')
+
+  const effectiveModelId = stagedModelId ?? currentModelId
+  const stagedEntry = useMemo(
+    () =>
+      models.find((m) => m.id === effectiveModelId) ??
+      (effectiveModelId === currentModelId ? current : undefined),
+    [models, effectiveModelId, currentModelId, current]
+  )
+  const effectiveRawModel = stagedEntry?.model || stagedEntry?.label || effectiveModelId
+  const effectiveEffort =
+    stagedEffort !== null
+      ? sanitizeOrchEffortForModel(effectiveRawModel, stagedEffort)
+      : stagedModelId !== null && stagedModelId !== currentModelId
+        ? sanitizeOrchEffortForModel(effectiveRawModel, stagedEntry?.default_effort ?? '')
+        : safeEffort
+  const stagedAgent = mapOrchBackendToOrcaAgent(stagedEntry?.backend || backend)
+  const hasPendingPrimaryChange =
+    (stagedModelId !== null || stagedEffort !== null) &&
+    (effectiveModelId !== currentModelId || effectiveEffort !== safeEffort)
+  const stagedModelLabel = cleanOrchModelName(effectiveRawModel, effectiveEffort)
+  const stagedProvider = normalizeOrchProviderLabel(stagedEntry, backend)
+
+  const sameAgentEffective = stagedAgent === activeAgent
+  const displayDescriptorModelId = sameAgentEffective ? effectiveModelId : currentModelId
+  const displayDescriptorEntry = sameAgentEffective ? stagedEntry : current
+  const displayDescriptorRaw = displayDescriptorEntry?.model || displayDescriptorEntry?.label || displayDescriptorModelId
+  const displayDescriptorEffort = sameAgentEffective ? effectiveEffort : safeEffort
+  const displayDescriptorLabel = cleanOrchModelName(displayDescriptorRaw, displayDescriptorEffort)
+  const displayDescriptorProvider = normalizeOrchProviderLabel(displayDescriptorEntry, backend)
+
   const model: SessionOptionDescriptor = {
     id: 'model', category: 'model', label: t('orch.agentControls.model', 'Model'), settable: true, valueSource: 'reported',
     transport: 'agent-session',
     kind: {
       type: 'select',
-      currentValue: current?.id ?? member.model,
+      currentValue: displayDescriptorModelId,
       choices: [
         {
-          value: current?.id ?? member.model,
-          label,
-          ...(current?.provider?.trim() ? { description: current.provider.trim() } : {})
+          value: displayDescriptorModelId,
+          label: displayDescriptorLabel,
+          ...(displayDescriptorProvider ? { description: displayDescriptorProvider } : {})
         }
       ]
     }
   }
-  const apply = async (modelId: string, level?: string) => {
-    const target = models.find(m => m.id === modelId)
-    const targetRaw = target?.model || modelId
-    const nextEffort = sanitizeOrchEffortForModel(targetRaw, level ?? target?.default_effort ?? '')
+  const clearStaged = () => {
+    setStagedModelId(null)
+    setStagedEffort(null)
+    setError('')
+  }
+  const handleOpenChange = (next: boolean) => {
+    if (!next && saving) return
+    setOpen(next)
+    if (!next) {
+      clearStaged()
+    }
+  }
+  const confirmStaged = async (close: () => void) => {
+    if (!hasPendingPrimaryChange || saving) return
     setSaving(true)
     setError('')
     try {
-      await switchOrchAgentModelAndBackup({ projectId, agentId: id, model: modelId, effort: nextEffort })
+      await switchOrchAgentModelAndBackup({
+        projectId,
+        agentId: id,
+        model: effectiveModelId,
+        effort: effectiveEffort
+      })
       await refreshOrchProjectState(projectId)
-      return true
+      setStagedModelId(null)
+      setStagedEffort(null)
+      close()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
-      return false
     } finally {
       setSaving(false)
     }
   }
-  // The native active-harness picker emits model and effort synchronously as separate writes.
-  // Orch needs one atomic SwitchModel command for the pair.
+  // Stage synchronous model + effort picks without immediately sending SwitchModel until Confirm is clicked.
   const writesRef = useRef<Record<string, string>>({})
   const onSet = (row: SessionOptionDescriptor, value: SessionOptionValue) => {
     const writes = writesRef.current
     if (!Object.keys(writes).length) {
       queueMicrotask(() => {
-        const { model, effort } = writes
+        const pickedModel = writes.model
+        const pickedEffort = writes.effort
         delete writes.model
         delete writes.effort
-        void apply(model || current?.id || member.model, effort)
+        const nextId = pickedModel || effectiveModelId
+        const target = models.find((m) => m.id === nextId)
+        const targetRaw = target?.model || nextId
+        const nextEffort = sanitizeOrchEffortForModel(
+          targetRaw,
+          pickedEffort ?? (pickedModel ? (target?.default_effort ?? '') : effectiveEffort)
+        )
+        setError('')
+        setStagedModelId(nextId)
+        setStagedEffort(nextEffort)
       })
     }
     writes[row.id] = String(value)
   }
+  const pickedTargetSelection =
+    hasPendingPrimaryChange && !sameAgentEffective
+      ? {
+          agent: stagedAgent,
+          options: {
+            model: effectiveModelId,
+            ...(effectiveEffort ? { effort: effectiveEffort } : {})
+          }
+        }
+      : undefined
   const harnessSwitch: NativeChatHarnessSwitchControl = {
-    activeAgent, selectedAgent: activeAgent, switching: saving, pendingSwitch: null,
-    targetModelLabel: label, entries,
+    activeAgent,
+    selectedAgent: sameAgentEffective ? activeAgent : stagedAgent,
+    switching: saving,
+    pendingSwitch: null,
+    pickedTargetSelection,
+    targetModelLabel: label,
+    entries,
     switchTo: async (agent, options) => {
-      if (agent === activeAgent) return true
-      const target = models.find(m => mapOrchBackendToOrcaAgent(m.backend) === agent &&
-        (!options?.model || m.id === options.model))
-      return target ? apply(target.id, options?.effort) : false
+      if (agent === activeAgent) {
+        if (options?.model) {
+          const target = models.find((m) => m.id === options.model)
+          const targetRaw = target?.model || options.model
+          setError('')
+          setStagedModelId(target?.id ?? options.model)
+          setStagedEffort(
+            sanitizeOrchEffortForModel(
+              targetRaw,
+              options.effort ?? target?.default_effort ?? ''
+            )
+          )
+        } else if (!sameAgentEffective) {
+          setError('')
+          setStagedModelId(null)
+          setStagedEffort(null)
+        }
+        return true
+      }
+      const target = models.find(
+        (m) =>
+          mapOrchBackendToOrcaAgent(m.backend) === agent &&
+          (!options?.model || m.id === options.model)
+      )
+      if (!target) return false
+      const targetRaw = target.model || target.id
+      const nextEffort = sanitizeOrchEffortForModel(
+        targetRaw,
+        options?.effort ?? target.default_effort ?? ''
+      )
+      setError('')
+      setStagedModelId(target.id)
+      setStagedEffort(nextEffort)
+      return true
     }
   }
   return (
     <div className="flex min-w-0 items-center text-chat-foreground-faint">
       <SessionOptionPopover
-        model={model} options={[orchEffortDescriptor(current, safeEffort, backend, rawMemberModel)]} harnessSwitch={harnessSwitch}
-        request={pickerRequest ?? null} focusComposer={focusComposer} defaultOpen={defaultOpen}
-        isWorking={isWorking} pendingIds={new Set(saving ? ['model', 'effort'] : [])}
-        demandModelCatalog={() => setRequest(n => n + 1)} onSet={onSet} onAction={() => {}}
+        open={open}
+        onOpenChange={handleOpenChange}
+        keepOpenOnPick
+        model={model}
+        options={[
+          orchEffortDescriptor(
+            displayDescriptorEntry,
+            displayDescriptorEffort,
+            displayDescriptorEntry?.backend || backend,
+            displayDescriptorRaw
+          )
+        ]}
+        harnessSwitch={harnessSwitch}
+        request={pickerRequest ?? null}
+        focusComposer={focusComposer}
+        defaultOpen={defaultOpen}
+        isWorking={isWorking}
+        pendingIds={new Set(saving ? ['model', 'effort'] : [])}
+        demandModelCatalog={() => setRequest(n => n + 1)}
+        onSet={onSet}
+        onAction={() => {}}
         footer={close => (
-          <div className="shrink-0 space-y-1 border-t px-2 py-1 text-xs text-muted-foreground">
+          <div className="shrink-0 space-y-1.5 border-t px-2.5 py-2 text-xs text-muted-foreground">
             {(error || loadError) && <div role="alert" className="text-destructive"><OrchRequestFeedback detail={error || loadError} /></div>}
+            {hasPendingPrimaryChange && (
+              <div
+                data-testid="orch-primary-model-confirm-bar"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/80 bg-muted/40 px-2 py-1.5"
+              >
+                <div className="flex min-w-0 items-center gap-1.5 text-xs text-foreground">
+                  <span className="truncate font-medium">{stagedModelLabel}</span>
+                  {stagedProvider ? (
+                    <span className="shrink-0 text-muted-foreground">{stagedProvider}</span>
+                  ) : null}
+                  {effectiveEffort ? (
+                    <span className="shrink-0 rounded bg-background/80 px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                      {t('orch.terms.' + effectiveEffort, effectiveEffort)}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    data-testid="orch-primary-model-cancel"
+                    disabled={saving}
+                    onClick={() => clearStaged()}
+                  >
+                    {t('orch.agentControls.cancel', isZh ? '取消' : 'Cancel')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="default"
+                    size="xs"
+                    data-testid="orch-primary-model-confirm"
+                    disabled={saving}
+                    onClick={() => void confirmStaged(close)}
+                  >
+                    {saving ? <LoadingSpinner className="size-3" /> : null}
+                    {t('orch.pass4.confirm', isZh ? '确认' : 'Confirm')}
+                  </Button>
+                </div>
+              </div>
+            )}
             {switching_model && <p>{t('orch.agentControls.switchingLabel', 'Switching')} · {pendingLabel(switching_model)}</p>}
             {member.queued_model && <p>{t('orch.agentControls.queuedLabel', 'Queued')} · {pendingLabel(member.queued_model)}</p>}
             <div className="flex items-center justify-between gap-2">

@@ -8,7 +8,7 @@ export function buildWindowsDispatchBriefPointer(
   dispatchId: string,
   cli: 'orca' | 'orca-dev' | 'orca-ide' = 'orca'
 ): string {
-  return `You are a worker started by Orca, the multi-agent IDE you are running in. Get your task from Orca by running \`${cli} orchestration brief --dispatch ${dispatchId}\`, then follow it.`
+  return `You are a worker started by Orch, the multi-agent IDE you are running in. Get your task from Orch by running \`${cli} orchestration brief --dispatch ${dispatchId}\`, then follow it.`
 }
 
 /** Extract the Dispatch ID from a brief-pointer prompt, or null for other prompts. */

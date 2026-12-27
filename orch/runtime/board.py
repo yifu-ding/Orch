@@ -1201,6 +1201,34 @@ class Board:
         if not isinstance(body, dict):
             return 400, {"ok": False, "error": "Invalid skill payload"}
         ws = self._workspace_dir()
+        action = str(body.get("action") or "").strip().lower()
+        source_path = body.get("source_path")
+        if source_path is not None and not isinstance(source_path, str):
+            return 400, {"ok": False, "error": "Skill source_path must be text"}
+
+        if action == "preview_path":
+            if not isinstance(source_path, str) or not source_path.strip():
+                return 400, {"ok": False, "error": "source_path is required"}
+            try:
+                raw_preview = rt_skills.read_markdown_skill_source(
+                    source_path,
+                    workspace=ws,
+                    home_dir=self.home_dir,
+                )
+            except rt_skills.SkillPermissionError as exc:
+                return 403, {"ok": False, "error": str(exc)}
+            except rt_skills.SkillValidationError as exc:
+                return 400, {"ok": False, "error": str(exc)}
+            except rt_skills.SkillNotFoundError as exc:
+                return 404, {"ok": False, "error": str(exc)}
+            preview = {
+                "name": raw_preview["name"],
+                "description": raw_preview["description"],
+                "content": raw_preview["content"],
+                "resolved_path": raw_preview["resolved_path"],
+            }
+            return 200, {"ok": True, "preview": preview}
+
         scope = str(body.get("scope") or "").strip()
         name = str(body.get("name") or "").strip()
         description = str(body.get("description") or "")
@@ -1212,29 +1240,17 @@ class Board:
         if text_body is not None and not isinstance(text_body, str):
             return 400, {"ok": False, "error": "Skill body must be text"}
         try:
-            has_frontmatter = isinstance(content, str) and bool(rt_skills._FRONTMATTER_RE.match(content.lstrip("\ufeff")))
-            if content is not None and not has_frontmatter:
-                entry = rt_skills.create_skill(
-                    name,
-                    scope=scope,
-                    description=description,
-                    body=content,
-                    content=None,
-                    overwrite=bool(overwrite),
-                    workspace=ws,
-                    home_dir=self.home_dir,
-                )
-            else:
-                entry = rt_skills.create_skill(
-                    name,
-                    scope=scope,
-                    description=description,
-                    body=text_body or "",
-                    content=content,
-                    overwrite=bool(overwrite),
-                    workspace=ws,
-                    home_dir=self.home_dir,
-                )
+            entry = rt_skills.save_managed_skill(
+                scope=scope,
+                name=name,
+                description=description,
+                content=content,
+                body=text_body,
+                source_path=source_path,
+                overwrite=bool(overwrite),
+                workspace=ws,
+                home_dir=self.home_dir,
+            )
         except rt_skills.SkillPermissionError as exc:
             return 403, {"ok": False, "error": str(exc)}
         except rt_skills.SkillConflictError as exc:

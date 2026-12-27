@@ -1,8 +1,6 @@
 import type React from 'react'
 
-// Shared keyframes for every stepped spinner (main.css); one clock keeps their steps on the same frames.
-const SPINNER_ANIMATION_NAME = 'agent-spinner-rotate'
-// Working badge dots (main.css); stepped on the same clock so they land on the rings' frames.
+// Smooth linear spinners (main.css) run on the GPU compositor without startTime anchoring.
 const PULSE_ANIMATION_NAME = 'agent-working-pulse'
 // The stale-review shimmer (text-shimmer.css); unanchored rows each repaint on their own frames.
 const SHIMMER_ANIMATION_NAME = 'tw-shimmer'
@@ -10,7 +8,6 @@ const SHIMMER_ANIMATION_NAME = 'tw-shimmer'
 const DOT_WAVE_ANIMATION_NAME = 'worker-dock-dot-wave'
 
 const SHARED_CLOCK_ANIMATION_NAMES = new Set([
-  SPINNER_ANIMATION_NAME,
   PULSE_ANIMATION_NAME,
   SHIMMER_ANIMATION_NAME,
   DOT_WAVE_ANIMATION_NAME
@@ -110,8 +107,8 @@ function anchorToDocumentClock(event: React.AnimationEvent<HTMLElement>, name: s
   }
 }
 
-export function handleSpinnerAnimationStart(event: React.AnimationEvent<HTMLElement>): void {
-  anchorToDocumentClock(event, SPINNER_ANIMATION_NAME)
+export function handleSpinnerAnimationStart(_event: React.AnimationEvent<HTMLElement>): void {
+  // Smooth 60fps linear GPU spinners do not reset startTime = 0 mid-frame.
 }
 
 export function handlePulseAnimationStart(event: React.AnimationEvent<HTMLElement>): void {

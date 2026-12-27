@@ -51,7 +51,7 @@ export function ProjectGroupHeaderMenuContent({
             toast.warning(
               t(
                 'settings.projectGroup.upgradedToMultiRepoSessionRekeyWarning',
-                'Upgraded "{{name}}" to a Multi-Repo Project, but existing chats could not be re-linked yet. Restart Orca to finish linking them.',
+                'Upgraded "{{name}}" to a Multi-Repo Project, but existing chats could not be re-linked yet. Restart Orch to finish linking them.',
                 { name: label }
               )
             )

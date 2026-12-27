@@ -35,10 +35,14 @@ export function renderAgentsSettingsSection(
     <SettingsSection
       id="agents"
       title={t('auto.components.settings.Settings.8afa676615', 'Agents')}
-      description={t(
-        'auto.components.settings.Settings.ec1ba547f7',
-        'Manage AI agents, set a default, and customize commands.'
-      )}
+      description={
+        isOrchWebMode()
+          ? undefined
+          : t(
+              'auto.components.settings.Settings.ec1ba547f7',
+              'Manage AI agents, set a default, and customize commands.'
+            )
+      }
       searchEntries={navigation.getSectionSearchEntries('agents')}
     >
       {view.isSectionMounted('agents') ? (
@@ -128,10 +132,14 @@ export function renderAccountsSettingsSection(
       id="accounts"
       hideHeader={false}
       title={t('auto.components.settings.Settings.4198aae333', 'AI provider accounts')}
-      description={t(
-        'orch.accounts.description',
-        'Local CLI logins, custom API key / proxy channels, auto-discovered models, and Orch backup failover chains.'
-      )}
+      description={
+        isOrchWebMode()
+          ? undefined
+          : t(
+              'orch.accounts.description',
+              'Local CLI logins, custom API key / proxy channels, auto-discovered models, and Orch backup failover chains.'
+            )
+      }
       searchEntries={navigation.getSectionSearchEntries('accounts')}
     >
       {!view.isSectionMounted('accounts') ? null : (
@@ -154,7 +162,7 @@ export function renderOrchestrationSettingsSection(
       title={t('auto.components.settings.Settings.00c3a7950d', 'Orchestration')}
       description={t(
         'auto.components.settings.Settings.475980f53d',
-        'Coordinate multiple coding agents through Orca.'
+        'Coordinate multiple coding agents through Orch.'
       )}
       searchEntries={navigation.getSectionSearchEntries('orchestration')}
     >
@@ -180,7 +188,7 @@ export function renderLinearSettingsSection(
       title={t('auto.components.settings.Settings.linearTitle', 'Linear')}
       description={t(
         'auto.components.settings.Settings.linearDescription',
-        'How Linear works in Orca, setup checklist, agent skill, and example prompts.'
+        'How Linear works in Orch, setup checklist, agent skill, and example prompts.'
       )}
       searchEntries={navigation.getSectionSearchEntries('linear')}
     >

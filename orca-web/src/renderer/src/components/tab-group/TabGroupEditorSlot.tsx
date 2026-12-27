@@ -14,8 +14,6 @@ import {
   hasEditorFrameFlush,
   hasPendingEditorBufferChange
 } from '@/store/slices/editor/buffers/editor-pending-flush'
-import { ArtifactMark } from '../artifacts/ArtifactMark'
-import { isArtifactPath } from '@/web/orch-bridge/orch-artifacts-api'
 import { EditorRevealFlash } from './editor-reveal/EditorRevealFlash'
 import { PaneCard } from './panel/PaneCard'
 import { RecoverableRenderErrorBoundary } from '../error-boundaries/RecoverableRenderErrorBoundary'
@@ -190,17 +188,10 @@ export function TabGroupEditorSlot({
     (state) => firstOpenFileById(state.openFiles, activeFileId)?.filePath,
     undefined
   )
-  const openRelativePath = useAppStoreFieldsWhen(
-    isVisible,
-    ['openFiles'],
-    (state) => firstOpenFileById(state.openFiles, activeFileId)?.relativePath,
-    undefined
-  )
   const resolvedOpenFilePath =
     openFilePath ??
     firstOpenFileById(useAppStore.getState().openFiles, activeFileId)?.filePath
   const orchCenterView = resolveOrchCenterView(activeFileId, resolvedOpenFilePath)
-  const relativePath = orchCenterView ? undefined : openRelativePath
   const trackMonaco = shouldTrackParking && !isDirty && !hasDiffCommentDraft
   const subscribeWarmScope = useCallback(
     (notify: () => void) => {
@@ -351,8 +342,6 @@ export function TabGroupEditorSlot({
     )
   }
 
-  const artifactProject = isArtifactPath(relativePath) ? projectForWorktreePathOrId(worktreeId) : null
-
   // Why: capture the drop before Monaco so the file opens as a tab here.
   return (
     <div
@@ -361,10 +350,6 @@ export function TabGroupEditorSlot({
       className={isVisible ? 'absolute inset-0 flex min-h-0 min-w-0' : 'hidden'}
     >
       <PaneCard surfaceClassName="bg-editor-surface">
-        {artifactProject && relativePath && (
-          <ArtifactMark key={JSON.stringify([artifactProject.id, relativePath])}
-            project={artifactProject.id} path={relativePath} />
-        )}
         <RecoverableRenderErrorBoundary
           boundaryId={`tab-slot.${activeViewStateId}`}
           surface="editor"

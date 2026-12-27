@@ -82,8 +82,8 @@ export class RelayHostFullBackoff {
     return new RemoteRuntimeClientError(
       'remote_runtime_unavailable',
       this.full
-        ? 'That computer already has as many connections as it can take. Orca will try again.'
-        : 'Could not connect to that computer. Orca will try again.',
+        ? 'That computer already has as many connections as it can take. Orch will try again.'
+        : 'Could not connect to that computer. Orch will try again.',
       { closeCode: MOBILE_RELAY_CLOSE_CODE.LIMIT_EXCEEDED }
     )
   }

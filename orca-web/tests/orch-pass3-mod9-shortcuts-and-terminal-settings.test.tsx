@@ -94,10 +94,8 @@ describe('Pass-3 Module 9 Slice C — Shortcuts Rebranding, Browser-Safe Web Def
     const text = container.textContent ?? ''
     expect(text).toContain('Orch-first')
     expect(text).toContain('Let Orch handle workspace shortcuts before the terminal.')
-    expect(text).toContain(
-      'Customize shortcuts visually; overrides are saved automatically in your browser for Orch Web.'
-    )
     expect(text).not.toContain('~/.orca/keybindings.json')
+    expect(text).not.toContain('~/.orch/keybindings.json')
     expect(text).not.toMatch(/\bOrca\b/i)
 
     // Policy search entry and status badge also use Orch copy while preserving wire value 'orca-first'

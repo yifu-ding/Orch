@@ -1,11 +1,13 @@
 import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
 import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
 import { useState } from 'react'
-import { Check, Folder, GitBranch, Loader2, Plus, Trash2, Users } from 'lucide-react'
+import { Check, Folder, GitBranch, Plus, Trash2, Users } from 'lucide-react'
 import { getUiLanguageTag, translate } from '@/i18n/i18n'
 import { useTranslate } from '@/i18n/use-translate'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
+import { ORCH_BTN_SIZE } from '@/web/orch-ui/orch-ui-primitives'
 import {
   removeOrchHubProject,
   switchOrchHubProject,
@@ -242,7 +244,7 @@ function HubSettings({ context }: { context: SettingsRenderContext }): React.JSX
   const addButton = (
     <Button
       type="button"
-      size="xs"
+      size={ORCH_BTN_SIZE}
       variant="outline"
       data-testid="orch-settings-add-project"
       onClick={requestOpenOrchAddProjectModal}
@@ -289,14 +291,6 @@ function HubSettings({ context }: { context: SettingsRenderContext }): React.JSX
           <div className="space-y-1">
             <p className="text-sm font-medium text-foreground">
               {t('orch.projects.noProjectsTitle', isZh ? '暂无已添加的项目' : 'No projects attached yet')}
-            </p>
-            <p className="text-xs text-muted-foreground">
-              {t(
-                'orch.projects.noProjectsDescription',
-                isZh
-                  ? '添加一个本地工作区目录以开始使用 Orch 多智能体协作。'
-                  : 'Attach a local workspace directory to start running Orch agents.'
-              )}
             </p>
           </div>
           {addButton}
@@ -362,7 +356,7 @@ function HubSettings({ context }: { context: SettingsRenderContext }): React.JSX
                     onClick={() => void handleSwitch(project.id)}
                   >
                     {switchingId === project.id ? (
-                      <Loader2 className="size-3 animate-spin" aria-hidden />
+                      <LoadingSpinner className="size-3" />
                     ) : isCurrent ? (
                       <Check className="size-3" aria-hidden />
                     ) : null}
@@ -382,7 +376,7 @@ function HubSettings({ context }: { context: SettingsRenderContext }): React.JSX
                     onClick={() => void handleRemove(project.id, project.name || project.id)}
                   >
                     {removingId === project.id ? (
-                      <Loader2 className="size-3 animate-spin" aria-hidden />
+                      <LoadingSpinner className="size-3" />
                     ) : (
                       <Trash2 className="size-3" aria-hidden />
                     )}
@@ -401,12 +395,6 @@ function HubSettings({ context }: { context: SettingsRenderContext }): React.JSX
     'orch.projects.projectsAndWorkspaces',
     isZh ? '项目与工作区' : 'Projects & Workspaces'
   )
-  const sectionDescription = t(
-    'orch.projects.hubManageDescription',
-    isZh
-      ? '管理挂载到此 Orch Hub 的工作区项目。移除项目仅解除连接，不会删除磁盘文件。'
-      : 'Manage workspaces attached to this Orch Hub. Removing a project detaches it without deleting files on disk.'
-  )
 
   return (
     <>
@@ -414,7 +402,6 @@ function HubSettings({ context }: { context: SettingsRenderContext }): React.JSX
         id={PROJECT_SETTINGS_SECTION_ID}
         isActive={isUnmatchedRepoSection ? true : undefined}
         title={sectionTitle}
-        description={sectionDescription}
         headerAction={addButton}
       >
         {renderProjectsBody(null)}
@@ -424,7 +411,6 @@ function HubSettings({ context }: { context: SettingsRenderContext }): React.JSX
           key={repoSectionId}
           id={repoSectionId}
           title={sectionTitle}
-          description={sectionDescription}
           headerAction={addButton}
         >
           {renderProjectsBody(focusedProjectId)}

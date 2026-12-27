@@ -140,7 +140,7 @@ export const resolveAccountIds = (
   state: AntigravityAccountState | null,
   fallback?: AgyAccountIdFallback
 ) =>
-  !state
+  !state || !Array.isArray(state.accounts)
     ? {
         activeAccountId: fallback?.activeAccountId ?? fallback?.liveAccountId ?? null,
         selectedAccountId: fallback?.selectedAccountId ?? fallback?.liveAccountId ?? null
@@ -155,4 +155,7 @@ export const resolveAccountIds = (
             fallback?.selectedAccountId ??
             null
         }
-      : { activeAccountId: state.activeAccountId, selectedAccountId: state.selectedAccountId }
+      : {
+          activeAccountId: state.activeAccountId ?? null,
+          selectedAccountId: state.selectedAccountId ?? null
+        }

@@ -139,7 +139,7 @@ export function SidebarSectionsIntroCard({
           {intro ? (
             <div className="mb-1.5 inline-flex items-center gap-1.5 text-2xs font-medium text-unread">
               <Sparkles className="size-3" aria-hidden="true" />
-              {t('appRail.intro.eyebrow', 'New in Orca')}
+              {t('appRail.intro.eyebrow', 'New in Orch')}
             </div>
           ) : null}
           <h2 id={HEADING_ID} className="text-[16px] leading-snug font-semibold tracking-[-0.02em]">

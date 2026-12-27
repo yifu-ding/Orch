@@ -10,7 +10,7 @@ export type LandingShortcutItem = {
 }
 
 export const LANDING_ACTION_BUTTON_CLASS =
-  'inline-flex max-w-full items-center justify-center gap-1.5 @max-xs:w-full @max-xs:px-2 bg-secondary/70 border border-border/80 text-foreground font-medium text-sm px-4 py-2 rounded-md cursor-pointer hover:bg-accent transition-colors'
+  'inline-flex h-7 max-w-full items-center justify-center gap-1.5 @max-xs:w-full @max-xs:px-2 bg-secondary/70 border border-border/80 text-foreground font-medium text-xs px-3 rounded-md cursor-pointer hover:bg-accent transition-colors'
 
 export function LandingBrand(): React.JSX.Element {
   const t = useTranslate()

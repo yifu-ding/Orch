@@ -360,7 +360,7 @@ describe('Pass 2 Pkg 3 — Usage, Team Status, Roster/Backup, Single Mobile Menu
     const w1EffortEl = w1ModelRow?.querySelector('[data-orch-model-effort="high"]')
     expect(w1EffortEl).toBeTruthy()
     expect(w1EffortEl?.className).toBe('')
-    expect(screen.getByTestId('orch-agent-status-worker-1').getAttribute('data-orch-status')).toBe('idle')
+    expect(screen.getByTestId('orch-agent-status-worker-1').getAttribute('data-orch-status')).toBe('switching')
     expect(w1Card.querySelector('[data-orch-backup-badge="true"]')?.textContent).toBe('Backup')
     expect(w1Card.querySelector('[data-orch-switching-backup="true"]')?.textContent).toContain(
       'Switching to backup · opus'
@@ -674,7 +674,7 @@ describe('Pass 2 Pkg 3 — Usage, Team Status, Roster/Backup, Single Mobile Menu
     expect((await screen.findAllByText('docs/deep-report.html')).length).toBeGreaterThanOrEqual(1)
 
     await setUiLang('zh')
-    expect(screen.getByRole('heading', { name: '制品' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: '交付物' })).toBeTruthy()
     expect(screen.getByRole('button', { name: '完成' })).toBeTruthy()
   })
 

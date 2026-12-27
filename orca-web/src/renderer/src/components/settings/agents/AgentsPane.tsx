@@ -343,7 +343,7 @@ export function AgentCliUpdateCheckSetting({
       t('agentCliUpdate.policy', 'Your team manages updates')
     )
   ) : mode === 'off' ? (
-    t('agentCliUpdate.offHelp', 'Orca won’t check for CLI updates')
+    t('agentCliUpdate.offHelp', 'Orch won’t check for CLI updates')
   ) : mode === 'auto' && !paired ? (
     t('agentCliUpdate.automaticHelp', 'Update supported CLIs between sessions')
   ) : (
@@ -407,10 +407,11 @@ export function AgentCliUpdateCheckSetting({
 function AgentGeneratedTabTitlesSetting({ settings, updateSettings }: AgentSettingProps) {
   const t = useTranslate()
   const enabled = settings.tabAutoGenerateTitle === true
+  const orchWeb = isOrchWebMode()
   return (
     <SettingsSwitchRow
       label={getAgentGeneratedTabTitlesTitle(t)}
-      description={getAgentGeneratedTabTitlesDescription(t)}
+      description={orchWeb ? undefined : getAgentGeneratedTabTitlesDescription(t)}
       checked={enabled}
       onChange={() => updateSettings({ tabAutoGenerateTitle: !enabled })}
       ariaLabel={getAgentGeneratedTabTitlesTitle(t)}

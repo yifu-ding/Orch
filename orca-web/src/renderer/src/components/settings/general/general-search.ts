@@ -24,7 +24,7 @@ export const getGeneralWorkspaceSearchDescriptors = createLocalizedCatalog(() =>
     title: translate('auto.components.settings.general.search.0e030ce4e3', 'Workspace directory'),
     description: translate(
       'auto.components.settings.general.search.d0bc793689',
-      'Where Orca creates workspace folders.'
+      'Where Orch creates workspace folders.'
     ),
     keywords: searchKeywords([
       ['auto.components.settings.general.search.7baf524b04', 'workspace'],
@@ -42,7 +42,7 @@ export const getGeneralWorkspaceSearchDescriptors = createLocalizedCatalog(() =>
     ),
     description: translate(
       'auto.components.settings.general.search.externalWorktreesDescription',
-      'Choose whether worktrees created outside Orca appear by default.'
+      'Choose whether worktrees created outside Orch appear by default.'
     ),
     keywords: searchKeywords([
       ['settings.general.search.keywords.source', 'source'],
@@ -52,7 +52,7 @@ export const getGeneralWorkspaceSearchDescriptors = createLocalizedCatalog(() =>
       ['settings.general.search.keywords.claude', 'Claude'],
       ['settings.general.search.keywords.gsd', 'GSD'],
       ['auto.components.settings.general.search.externalKeyword', 'external'],
-      ['settings.general.search.keywords.nonOrca', 'non-Orca'],
+      ['settings.general.search.keywords.nonOrca', 'non-Orch'],
       ['auto.components.settings.general.search.visibility', 'visibility'],
       ['auto.components.settings.general.search.sidebar', 'sidebar'],
       ['auto.components.settings.agents.search.87fffe6c20', 'show'],
@@ -150,10 +150,10 @@ export const getGeneralCliSearchEntries = createLocalizedCatalog(() => [
     }),
     description: translate(
       'auto.components.settings.general.search.ca529079bf',
-      'Register or remove the Orca CLI command.'
+      'Register or remove the Orch CLI command.'
     ),
     keywords: searchKeywords([
-      translate('auto.components.settings.general.search.327e3fa70d', 'Orca CLI'),
+      translate('auto.components.settings.general.search.327e3fa70d', 'Orch CLI'),
       ['settings.general.search.keywords.command_line', 'command line'],
       ['auto.components.settings.general.search.924a660a78', 'cli'],
       ['auto.components.settings.general.search.fb4f338a3d', 'path'],
@@ -171,10 +171,10 @@ export const getGeneralCliSearchEntries = createLocalizedCatalog(() => [
   },
   {
     targetSectionId: GENERAL_SETTING_ANCHORS.cliSkill,
-    title: translate('settings.general.cli.skillTitle', 'Orca skill for agents'),
+    title: translate('settings.general.cli.skillTitle', 'Orch skill for agents'),
     description: translate(
       'auto.components.settings.general.search.244e3fb4c8',
-      'Install the Orca skill so agents know to use the Orca CLI.'
+      'Install the Orch skill so agents know to use the Orch CLI.'
     ),
     keywords: searchKeywords([
       translate('auto.components.settings.general.search.2d9f7b42df', 'Agent skill'),
@@ -266,7 +266,7 @@ export const getGeneralUpdatesTitleSearchEntries = createLocalizedCatalog(() => 
   {
     title: translate('settings.general.about.title', 'Updates'),
     keywords: searchKeywords([
-      ['settings.general.search.keywords.orcaUpdates', 'Orca Updates'],
+      ['settings.general.search.keywords.orcaUpdates', 'Orch Updates'],
       ['settings.general.search.keywords.about', 'about'],
       ['settings.general.search.keywords.aboutTitle', 'About'],
       ['settings.general.search.keywords.update', 'update'],

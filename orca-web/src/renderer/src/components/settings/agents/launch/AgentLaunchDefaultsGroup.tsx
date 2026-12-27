@@ -1,4 +1,6 @@
 import { useTranslate } from '@/i18n/use-translate'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { isOrchWeb } from '../../orch/is-orch-web'
 import { SettingsGroup } from '../../section-layout/SettingsGroup'
 import { AGENT_PERMISSIONS_SECTION_ID } from '../agents-search'
 import { AGENT_DEFAULT_SECTION_ID } from './default-agent-search'
@@ -13,12 +15,15 @@ export function AgentLaunchDefaultsGroup({
   permissions: React.ReactNode
 }): React.JSX.Element {
   const t = useTranslate()
+  const orchWeb = isOrchWeb() || isWebClientLocation()
   return (
     <SettingsGroup
       title={t('settings.agents.newAgentsTitle', 'New agents')}
       description={
-        description ??
-        t('settings.agents.hostDefaults', 'Defaults for new agents on the selected host.')
+        orchWeb
+          ? undefined
+          : (description ??
+            t('settings.agents.hostDefaults', 'Defaults for new agents on the selected host.'))
       }
     >
       <div id={AGENT_DEFAULT_SECTION_ID} data-settings-row="" className="py-3">

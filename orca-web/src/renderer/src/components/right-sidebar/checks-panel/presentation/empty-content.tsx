@@ -188,7 +188,7 @@ export function ChecksPanelEmptyContent({
       reviewState.autoRetryAt !== undefined && reviewState.autoRetryAt > now
         ? t(
             'auto.components.right.sidebar.ChecksPanel.review.auto_retry',
-            'Orca will retry at {{time}}.',
+            'Orch will retry at {{time}}.',
             { time: new Date(reviewState.autoRetryAt).toLocaleTimeString(intlLocale) }
           )
         : null

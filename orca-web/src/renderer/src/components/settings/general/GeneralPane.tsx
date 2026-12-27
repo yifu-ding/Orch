@@ -207,10 +207,8 @@ function GeneralRootSettings({
     isZh ? '上下文、自动压缩与空闲生命周期' : 'Context, Auto-Compact & Idle Lifecycle'
   )
   const contextLifecycleDesc = t(
-    'orch.general.contextLifecycleDesc',
-    isZh
-      ? '在「智能体」设置中统一管理提示缓存计时器、双阈值自动压缩与空闲停止策略。'
-      : 'Manage prompt cache timer, dual auto-compact thresholds, and idle stop in Agents settings.'
+    'orch.pass4.general.contextLifecycleShort',
+    isZh ? '提示缓存、自动压缩与空闲停止' : 'Cache timer, auto-compact & idle stop'
   )
   const showContextLifecycleRow =
     orchWebMode &&
@@ -347,10 +345,14 @@ function GeneralRootSettings({
           >
             <SettingsSwitchRow
               label={t('settings.general.previewTabs.title', 'Preview tabs')}
-              description={t(
-                'settings.general.previewTabs.description',
-                'Single-click to reuse a preview tab until you edit or pin it.'
-              )}
+              description={
+                orchWebMode
+                  ? undefined
+                  : t(
+                      'settings.general.previewTabs.description',
+                      'Single-click to reuse a preview tab until you edit or pin it.'
+                    )
+              }
               checked={settings.editorPreviewTabsEnabled ?? true}
               onChange={() =>
                 updateSettings({

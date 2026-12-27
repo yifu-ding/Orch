@@ -83,7 +83,7 @@ export function RuntimePairingGeneratorForm({
             <p className="mt-1 text-muted-foreground">
               {t(
                 'auto.components.settings.RuntimePairingUrlGenerator.localLinkHelp',
-                'This link only works in a browser or Orca client running on this computer.'
+                'This link only works in a browser or Orch client running on this computer.'
               )}
             </p>
             <div className="mt-2 font-mono">{loopbackAddress}</div>
@@ -149,7 +149,7 @@ export function RuntimePairingGeneratorForm({
           )}
           description={t(
             'auto.components.settings.RuntimePairingUrlGenerator.f7cafdc9f3',
-            'Browser link unavailable in this build. The pairing URL still works for Orca clients.'
+            'Browser link unavailable in this build. The pairing URL still works for Orch clients.'
           )}
         />
       ) : null}
@@ -162,7 +162,7 @@ export function RuntimePairingGeneratorForm({
           )}
           description={t(
             'auto.components.settings.RuntimePairingUrlGenerator.accessLinkHelp',
-            'Paste this into Add server on the other Orca.'
+            'Paste this into Add server on the other Orch.'
           )}
           value={runtimePairingUrl}
           copied={copiedTarget === 'pairing'}

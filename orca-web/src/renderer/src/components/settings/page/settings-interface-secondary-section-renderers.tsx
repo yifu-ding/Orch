@@ -1,3 +1,5 @@
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
 import { StatsPane } from '../../stats/StatsPane'
 import { AppearancePane } from '../appearance/AppearancePane'
 import { ChatSettingsSection } from '../chat/ChatSettingsSection'
@@ -21,10 +23,14 @@ export function renderAppearanceSettingsSection(
     <SettingsSection
       id="appearance"
       title={t('auto.components.settings.Settings.2b4474780a', 'Appearance')}
-      description={t(
-        'auto.components.settings.Settings.6d1a27e193',
-        'Theme, zoom, app and terminal appearance, sidebars, and status bar.'
-      )}
+      description={
+        isOrchWeb() || isWebClientLocation()
+          ? undefined
+          : t(
+              'auto.components.settings.Settings.6d1a27e193',
+              'Theme, zoom, app and terminal appearance, sidebars, and status bar.'
+            )
+      }
       searchEntries={navigation.getSectionSearchEntries('appearance')}
     >
       {view.isSectionMounted('appearance') ? (
@@ -95,10 +101,14 @@ export function renderInputSettingsSection(
     <SettingsSection
       id="input"
       title={t('auto.components.settings.Settings.f1fddf7764', 'Input & editing')}
-      description={t(
-        'auto.components.settings.Settings.d0b7021d64',
-        'Selection and editing behavior.'
-      )}
+      description={
+        isOrchWeb() || isWebClientLocation()
+          ? undefined
+          : t(
+              'auto.components.settings.Settings.d0b7021d64',
+              'Selection and editing behavior.'
+            )
+      }
       searchEntries={navigation.getSectionSearchEntries('input')}
     >
       <InputPane settings={model.settings} updateSettings={model.updateSettings} />
@@ -150,10 +160,14 @@ export function renderShortcutsSettingsSection(
     <SettingsSection
       id="shortcuts"
       title={t('auto.components.settings.Settings.23bf7a1ad4', 'Shortcuts')}
-      description={t(
-        'auto.components.settings.Settings.a737a4bb22',
-        'Keyboard shortcuts for common actions.'
-      )}
+      description={
+        isOrchWeb() || isWebClientLocation()
+          ? undefined
+          : t(
+              'auto.components.settings.Settings.a737a4bb22',
+              'Keyboard shortcuts for common actions.'
+            )
+      }
       searchEntries={navigation.getSectionSearchEntries('shortcuts')}
       className={
         view.isFocusedShortcutsPane ? 'flex min-h-0 flex-1 flex-col space-y-0 gap-6' : undefined
@@ -183,7 +197,7 @@ export function renderStatsSettingsSection(
       title={t('auto.components.settings.Settings.084f34826d', 'Stats & usage')}
       description={t(
         'auto.components.settings.Settings.8acf3f22e0',
-        'Orca stats plus Claude, Codex, OpenCode, Muse token analytics and Grok subscription usage.'
+        'Orch stats plus Claude, Codex, OpenCode, Muse token analytics and Grok subscription usage.'
       )}
       searchEntries={navigation.getSectionSearchEntries('stats')}
     >

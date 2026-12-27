@@ -12,7 +12,7 @@ function isOrchWebShell(): boolean {
 
 export function resourceOwnerLabels(t: Translate = translate): Record<ResourceOwnerKey, string> {
   return {
-    orca: isOrchWebShell() ? 'Orch' : t('resourceManager.owner.orca', 'Orca'),
+    orca: isOrchWebShell() ? 'Orch' : t('resourceManager.owner.orca', 'Orch'),
     browsers: t('resourceManager.owner.browser', 'Browser'),
     agents: t('resourceManager.owner.agents', 'Agents'),
     yourProcesses: t('resourceManager.owner.otherTerminals', 'Other terminals'),

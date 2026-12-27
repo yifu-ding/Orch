@@ -1,12 +1,13 @@
 import { OrchRequestFeedback } from '@/components/settings/orch/OrchRequestFeedback'
 import { getUiLanguageTag } from '@/i18n/i18n'
 import { useTranslate } from '@/i18n/use-translate'
-import { cleanOrchModelName } from '../../orch-bridge/orch-roster'
+import { cleanOrchModelName, resolveOrchAgentLifecycleBadge } from '../../orch-bridge/orch-roster'
 import { createContext, useContext, useEffect, useState } from 'react'
 import { ArrowLeft, Award, Columns2, FileText, GitBranch, Minus, type LucideIcon } from 'lucide-react'
 import { Button as OrcaButton } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Checkbox } from '@/components/ui/checkbox'
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { cn } from '@/lib/class-names'
@@ -24,7 +25,19 @@ export type OrchMirrorTabProps = {
 }
 
 type Model = OrchModelEntry & { effort?: string }
-type Agent = { id: string; role: string; detached?: boolean; lifecycle?: string; status?: string }
+type Agent = {
+  id: string
+  role: string
+  detached?: boolean
+  lifecycle?: string
+  status?: string
+  availability_state?: string
+  switching_model?: string
+  switch_reason?: string
+  queued_model?: string
+  model_failed?: boolean
+  model_error?: string
+}
 type Assignment = { id: string; title: string; order: number; status: string; assignees?: string[] }
 type Snapshot = {
   agents: Record<string, Agent>
@@ -93,7 +106,7 @@ function Choice({ label, value, options, change }: {
   // Radix reserves the empty string for clearing the control.
   return (
     <Select value={'v:' + value} onValueChange={(v) => change(v.slice(2))}>
-      <SelectTrigger density="compact" aria-label={label} className="w-full min-w-0">
+      <SelectTrigger size="xs" density="compact" aria-label={label} className="w-full min-w-0">
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -392,6 +405,7 @@ function Configuration({
 
               {!models && !error && (
                 <div className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+                  <LoadingSpinner className="size-3" />
                   <small>{tr('orch.mirror.loadingModels', "Loading models…")}</small>
                 </div>
               )}
@@ -462,7 +476,7 @@ function Configuration({
             word={tr('orch.mirror.activate', "Activate")}
             label={tr('orch.mirror.activateMirror', "Activate Mirror")}
             variant="default"
-            size="sm"
+            size="toolbar"
             disabled={!valid || busy || rows.length < 2 || rows.length > 4}
             onClick={activate}
           />
@@ -496,18 +510,35 @@ function Evidence({ title, text }: { title: string; text: string }) {
 function Candidate({
   group: g,
   c,
+  agent,
   busy,
   remove
 }: {
   group: MirrorGroup
   c: MirrorCandidate
+  agent?: Agent
   busy: boolean
   remove(): void
 }) {
   const tr = useTranslate()
+  const chinese = getUiLanguageTag()?.startsWith('zh')
   const ui = useContext(UI)
   const id = c.worker_id
   const winner = id === g.winner_id
+  const agentLifecycle = agent
+    ? resolveOrchAgentLifecycleBadge({
+        status: agent.status ?? 'idle',
+        lifecycle: agent.lifecycle,
+        availability_state: agent.availability_state,
+        switching_model: agent.switching_model,
+        switch_reason: agent.switch_reason,
+        queued_model: agent.queued_model,
+        model_failed: agent.model_failed,
+        model_error: agent.model_error
+      })
+    : null
+  const showAgentAlertBadge =
+    agentLifecycle && (agentLifecycle.kind === 'switching' || agentLifecycle.kind === 'fail')
 
   return (
     <section
@@ -518,7 +549,23 @@ function Candidate({
       <div className="space-y-1.5 p-3">
         <div className="flex flex-wrap items-center gap-1.5">
           <strong className="text-[13px] font-semibold text-foreground">{id}</strong>
-          <Badge variant={mirrorBadgeTone(c.status)}>{tr('orch.terms.' + (c.status ?? '').toLowerCase(), (c.status) ?? '')}</Badge>
+          <Badge variant={mirrorBadgeTone(c.status)} className="gap-1">
+            {c.status === 'running' || c.status === 'reviewing' ? (
+              <LoadingSpinner className="size-2.5" />
+            ) : null}
+            {tr('orch.terms.' + (c.status ?? '').toLowerCase(), (c.status) ?? '')}
+          </Badge>
+          {showAgentAlertBadge ? (
+            <Badge
+              variant={agentLifecycle.kind === 'fail' ? 'destructive' : 'warning'}
+              data-orch-status={agentLifecycle.kind}
+              title={agentLifecycle.tooltip ?? (chinese ? agentLifecycle.labelZh : agentLifecycle.labelEn)}
+              className="gap-1"
+            >
+              {agentLifecycle.kind === 'switching' ? <LoadingSpinner className="size-2.5" /> : null}
+              {chinese ? agentLifecycle.labelZh : agentLifecycle.labelEn}
+            </Badge>
+          ) : null}
           {winner && <Badge variant="success">{tr('orch.mirror.winner', "Winner")}</Badge>}
           <div className="ml-auto flex items-center gap-1">
             {c.status !== 'deleted' && (
@@ -670,18 +717,18 @@ function Audit({ g, snap, highlighted = false }: { g: MirrorGroup; snap: Snapsho
 
       {error && <div role="alert" className="text-xs text-destructive"><OrchRequestFeedback detail={error} /></div>}
       {retired?.status === 'retired' && removing !== g.winner_id && <Dialog open onOpenChange={open => { if (!open && !busy) setRemoving('') }}>
-        <DialogContent size="form" phoneSheet scrollable busy={busy}>
+        <DialogContent phoneSheet scrollable busy={busy} className="gap-3.5 p-5 sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>{tr('orch.mirror.deleteRetiredCandidate', "Delete retired candidate?")}</DialogTitle>
-            <DialogDescription className="wrap-anywhere">
+            <DialogTitle className="text-sm font-semibold">{tr('orch.mirror.deleteRetiredCandidate', "Delete retired candidate?")}</DialogTitle>
+            <DialogDescription className="text-xs wrap-anywhere">
               {tr('orch.mirror.removeTheWorkerPairedCriticBranch', "Remove the worker, paired critic, branch and worktree. The comparison record will remain.")}
               <br />{[removing, retired.critic_id, retired.branch, retired.worktree_rel || retired.worktree].filter(Boolean).join(' · ')}
             </DialogDescription>
           </DialogHeader>
           {error && <div role="alert"><OrchRequestFeedback detail={error} /></div>}
           <DialogFooter>
-            <OrcaButton autoFocus variant="outline" disabled={busy} onClick={() => setRemoving('')}>{tr('orch.mirror.cancel', "Cancel")}</OrcaButton>
-            <OrcaButton variant="destructive" disabled={busy} onClick={() =>
+            <OrcaButton autoFocus size="toolbar" variant="outline" disabled={busy} onClick={() => setRemoving('')}>{tr('orch.mirror.cancel', "Cancel")}</OrcaButton>
+            <OrcaButton size="toolbar" variant="destructive" disabled={busy} onClick={() =>
               command('MirrorDeleteCandidate', {mirror_id: g.id, worker_id: removing}, () => setRemoving(''))}>{tr('orch.mirror.delete', "Delete")}</OrcaButton>
           </DialogFooter>
         </DialogContent>
@@ -695,6 +742,7 @@ function Audit({ g, snap, highlighted = false }: { g: MirrorGroup; snap: Snapsho
                 key={id}
                 c={c}
                 group={g}
+                agent={snap.agents[id]}
                 busy={busy}
                 remove={() => setRemoving(id)}
               />

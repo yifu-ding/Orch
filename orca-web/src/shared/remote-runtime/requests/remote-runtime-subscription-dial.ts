@@ -119,7 +119,7 @@ export function dialRemoteRuntimeSubscription<TResult>({
       fail(
         new RemoteRuntimeClientError(
           'runtime_timeout',
-          'Timed out waiting for the remote Orca runtime subscription to start.'
+          'Timed out waiting for the remote Orch runtime subscription to start.'
         )
       )
     }, timeoutMs)
@@ -277,7 +277,7 @@ export function dialRemoteRuntimeSubscription<TResult>({
         fail(
           new RemoteRuntimeClientError(
             'remote_runtime_unavailable',
-            'Remote Orca runtime stopped responding; the stream connection was reset.'
+            'Remote Orch runtime stopped responding; the stream connection was reset.'
           )
         )
         try {

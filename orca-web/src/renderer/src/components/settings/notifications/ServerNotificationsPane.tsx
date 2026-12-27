@@ -76,7 +76,7 @@ export function ServerNotificationsPane({
           setting.state === 'unsupported'
             ? t(
                 'components.settings.notifications.server.unsupported',
-                'Update Orca on {{host}} to change its notifications here.',
+                'Update Orch on {{host}} to change its notifications here.',
                 { host }
               )
             : t(

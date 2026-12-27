@@ -44,7 +44,7 @@ export function MacTerminalHostIdentitySetting({
           <p className="text-xs text-muted-foreground">
             {t(
               'settings.experimental.macTerminalHostIdentity.copy',
-              'Without this, terminals on this Mac can lose your local network (“No route to host”) after Orca updates or its terminal service crashes. Turning it on or off applies after you restart the terminal service. That ends running sessions; quitting Orca isn’t enough.'
+              'Without this, terminals on this Mac can lose your local network (“No route to host”) after Orch updates or its terminal service crashes. Turning it on or off applies after you restart the terminal service. That ends running sessions; quitting Orch isn’t enough.'
             )}
           </p>
         </div>

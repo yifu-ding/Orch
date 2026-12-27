@@ -428,6 +428,26 @@ def build_team_roster(state_dict: Mapping[str, Any], *, jobs: Optional[List[Dict
         if _agent_is_open(info):
             open_agents[aid_s] = info
 
+    def _model_catalog_entry(model_id: str, choice_map: Mapping[str, Any]) -> Optional[Mapping[str, Any]]:
+        if isinstance(choice_map, Mapping) and "available" in choice_map:
+            return choice_map
+        raw_model = str(choice_map.get("model") or "") if isinstance(choice_map, Mapping) else ""
+        for key in ("models", "catalog"):
+            container = state_dict.get(key)
+            if isinstance(container, Mapping):
+                for cand_id in (model_id, raw_model):
+                    if cand_id and isinstance(container.get(cand_id), Mapping):
+                        return container[cand_id]
+            elif isinstance(container, (list, tuple)):
+                for item in container:
+                    if not isinstance(item, Mapping):
+                        continue
+                    item_id = str(item.get("id") or item.get("model_id") or "")
+                    item_model = str(item.get("model") or "")
+                    if (model_id and item_id == model_id) or (raw_model and item_model == raw_model):
+                        return item
+        return None
+
     def make_entry(aid: str, group: str, order_key: List[Any], paired_with: str = "") -> Dict[str, Any]:
         a = open_agents[aid]
         choice = a.get("choice") if isinstance(a.get("choice"), Mapping) else {}
@@ -449,14 +469,59 @@ def build_team_roster(state_dict: Mapping[str, Any], *, jobs: Optional[List[Dict
         choices = a.get("choices") or []
         backups = a.get("backups") if a.get("backups") is not None else choices[1:]
         tools = a.get("tools") or []
-        reply = (turns.get(aid) or {}).get("reply") or {}
+        turn = turns.get(aid) if isinstance(turns.get(aid), Mapping) else {}
+        reply = turn.get("reply") or {}
         summary = a.get("summary") if isinstance(a.get("summary"), Mapping) else {}
         split = reply.get("split_summary") if isinstance(reply.get("split_summary"), Mapping) else {}
         phrase = a.get("summary_phrase") or summary.get("phrase") or split.get("phrase") or ""
         last_report = _plain_text(summary.get("sentence") or split.get("sentence") or phrase)
+        turn_status = str(turn.get("status") or "").strip().lower()
         busy = (bool(ids) or status in ("writing", "waiting_job", "waiting_for_job", "busy", "running")
-                or (turns.get(aid) or {}).get("status") == "running")
-        switch = a.get("switch") or {}
+                or turn_status == "running")
+        switch = a.get("switch") if isinstance(a.get("switch"), Mapping) else {}
+        switching_model = _choice_id(switch.get("target"))
+        queued_model = _choice_id(a.get("queued_model"))
+        on_backup = bool(choice.get("name"))
+
+        # Project model failure / availability state for UI Model Cards
+        retry = a.get("retry") if isinstance(a.get("retry"), Mapping) else {}
+        failed_why = _plain_text(a.get("failed_why") or "")
+        turn_err = str(turn.get("error") or "").strip()
+        turn_detail = _plain_text(turn.get("detail") or "")
+        retry_err = _plain_text(retry.get("trigger_error") or retry.get("error") or "")
+        active_working = turn_status == "running" or status in ("writing", "busy", "running")
+
+        model_failed = False
+        model_error = ""
+        if status in ("error", "failed"):
+            model_failed = True
+            model_error = failed_why or turn_detail or turn_err or retry_err or f"Agent {status}"
+        elif not active_working and turn_status in ("error", "failed"):
+            model_failed = True
+            model_error = turn_detail or turn_err or failed_why or retry_err or "Turn failed"
+        elif not active_working and failed_why and turn_status != "ok":
+            model_failed = True
+            model_error = failed_why
+        else:
+            cat_entry = _model_catalog_entry(model, choice)
+            if isinstance(cat_entry, Mapping) and cat_entry.get("available") is False:
+                model_failed = True
+                model_error = _plain_text(
+                    cat_entry.get("error") or cat_entry.get("reason") or f"Model {model or 'active'} is unavailable"
+                )
+
+        if not model_failed:
+            model_error = ""
+        elif len(model_error) > 240:
+            model_error = model_error[:237].rstrip() + "..."
+
+        if switching_model or queued_model:
+            availability_state = "switching"
+        elif model_failed:
+            availability_state = "fail"
+        else:
+            availability_state = "ok"
+
         return {
             "id": aid,
             "display": display,
@@ -477,10 +542,13 @@ def build_team_roster(state_dict: Mapping[str, Any], *, jobs: Optional[List[Dict
             "last_report": last_report,
             "model_name": choice.get("model") or a.get("actual_model") or model,
             "backups": [mid for c in backups if (mid := _choice_id(c))],
-            "queued_model": _choice_id(a.get("queued_model")),
-            "on_backup": bool(choice.get("name")),
-            "switching_model": _choice_id(switch.get("target")),
+            "queued_model": queued_model,
+            "on_backup": on_backup,
+            "switching_model": switching_model,
             "switch_reason": switch.get("reason", ""),
+            "model_failed": model_failed,
+            "model_error": model_error,
+            "availability_state": availability_state,
             "active_tool": str(a.get("active_tool") or (tools[-1] if tools else "")),
             "summary_phrase": _plain_text(phrase),
             "pending_question": bool(a.get("pending_question") or aid in questions),

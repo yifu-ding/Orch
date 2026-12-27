@@ -57,7 +57,7 @@ export function AccountSignInRow({
             <p className="text-xs text-muted-foreground">
               {t(
                 'accounts.directory.approveAccess',
-                'Orca adds the account after you approve access.'
+                'Orch adds the account after you approve access.'
               )}
             </p>
           )}

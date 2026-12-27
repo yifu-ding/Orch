@@ -130,7 +130,7 @@ const PERMISSIONS: PermissionDefinition[] = [
     get description() {
       return translate(
         'auto.components.settings.DeveloperPermissionsPane.7ca17b62c8',
-        'macOS attributes agent and terminal access to Orca. Grant access and restart Orca to reduce prompts when reading other apps’ data.'
+        'macOS attributes agent and terminal access to Orch. Grant access and restart Orch to reduce prompts when reading other apps’ data.'
       )
     },
     get actionLabel() {
@@ -325,7 +325,7 @@ export function DeveloperPermissionsPane(): React.JSX.Element {
             <ShieldCheck className="size-4" />
             {t(
               'auto.components.settings.DeveloperPermissionsPane.6f011b9bf6',
-              "Terminal tools inherit Orca's macOS privacy envelope."
+              "Terminal tools inherit Orch's macOS privacy envelope."
             )}
           </span>
         }

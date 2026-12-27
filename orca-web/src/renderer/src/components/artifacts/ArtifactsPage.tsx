@@ -3,6 +3,7 @@ import { Plus, RefreshCw, X } from 'lucide-react'
 import { RailPage } from '@/components/rail-page/RailPage'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/class-names'
 import { getUiLanguageTag } from '@/i18n/i18n'
 import { useTranslate } from '@/i18n/use-translate'
@@ -27,14 +28,14 @@ export default function ArtifactsPage() {
   const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
   const { activeProject } = useOrchHubStore()
   return (
-    <RailPage as="main" aria-label={t('orch.artifacts.title', isZh ? '制品' : 'Artifacts')}>
+    <RailPage as="main" aria-label={t('orch.artifacts.title', isZh ? '交付物' : 'Artifacts')}>
       {activeProject ? (
         <Workspace key={activeProject.id} project={activeProject} />
       ) : (
         <p className="p-4">
           {t(
             'orch.artifacts.chooseProject',
-            isZh ? '请选择一个项目以查看制品。' : 'Choose a project to view artifacts.'
+            isZh ? '请选择一个项目以查看交付物。' : 'Choose a project to view artifacts.'
           )}
         </p>
       )}
@@ -53,6 +54,7 @@ function Workspace({ project }: { project: OrchHubProject }) {
   const [files, setFiles] = useState<string[]>()
   const [fileError, setFileError] = useState('')
   const [revision, reload] = useState(0)
+  const [raw, setRaw] = useState(false)
 
   // Listen for direct "View in Artifacts" requests from the File Explorer context menu.
   useEffect(() => {
@@ -138,40 +140,124 @@ function Workspace({ project }: { project: OrchHubProject }) {
         ? selected
         : list?.[0]
 
+  useEffect(() => {
+    setRaw(false)
+  }, [path])
+
   return (
     <>
       <header className="flex flex-wrap items-center gap-2 border-b px-4 py-2">
-        <h1 className="mr-auto text-base font-semibold">
-          {t('orch.artifacts.title', isZh ? '制品' : 'Artifacts')}
-        </h1>
-        <Button size="sm" variant="outline" onClick={() => changeList(!picking)}>
-          {picking ? (
-            t('orch.common.done', isZh ? '完成' : 'Done')
-          ) : (
+        <div className="mr-auto flex min-w-0 items-center gap-2">
+          <h1 className="shrink-0 text-base font-semibold">
+            {t('orch.artifacts.title', isZh ? '交付物' : 'Artifacts')}
+          </h1>
+          {path ? (
             <>
-              <Plus /> {t('orch.artifacts.markFileButton', isZh ? '标记文件为制品' : 'Mark File as Artifact')}
+              <span aria-hidden="true" className="shrink-0 text-muted-foreground/50">
+                /
+              </span>
+              <TooltipProvider delayDuration={300}>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span
+                      data-testid="artifact-selected-path"
+                      className="min-w-0 max-w-[360px] truncate rounded bg-muted/60 px-1.5 py-0.5 font-mono text-xs text-muted-foreground"
+                      title={/\.html?$/i.test(path) ? undefined : path}
+                    >
+                      {path}
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom" sideOffset={4}>
+                    {path}
+                  </TooltipContent>
+                </Tooltip>
+              </TooltipProvider>
             </>
-          )}
-        </Button>
-        <Button
-          size="icon-xs"
-          variant="ghost"
-          aria-label={t('orch.artifacts.refresh', isZh ? '刷新制品' : 'Refresh artifacts')}
-          onClick={() => {
-            refresh()
-            reload((n) => n + 1)
-          }}
-        >
-          <RefreshCw />
-        </Button>
-        <Button
-          size="icon-xs"
-          variant="ghost"
-          aria-label={t('orch.artifacts.close', isZh ? '关闭制品' : 'Close artifacts')}
-          onClick={() => appStoreActions.closeArtifactsPage()}
-        >
-          <X />
-        </Button>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {path ? (
+            <>
+              <Button
+                type="button"
+                size="toolbar"
+                variant="outline"
+                data-testid="artifact-toggle-raw"
+                onClick={() => setRaw((prev) => !prev)}
+              >
+                {raw
+                  ? t('orch.artifacts.preview', isZh ? '预览' : 'Preview')
+                  : t('orch.artifacts.raw', isZh ? '源码' : 'Raw')}
+              </Button>
+              <Button
+                type="button"
+                size="toolbar"
+                variant="outline"
+                data-testid="artifact-toggle-mark"
+                disabled={busy || !paths}
+                onClick={async () => {
+                  if ((await toggle(path)) && picking && !paths?.includes(path)) {
+                    select(path)
+                    changeList(false)
+                  }
+                }}
+              >
+                {paths?.includes(path)
+                  ? t('orch.artifacts.unmark', isZh ? '取消标记' : 'Unmark')
+                  : t('orch.artifacts.mark', isZh ? '标记为交付物' : 'Mark as Artifact')}
+              </Button>
+              <Button
+                type="button"
+                size="toolbar"
+                variant="default"
+                data-testid="artifact-open-editor"
+                onClick={() => {
+                  appStoreActions.closeArtifactsPage()
+                  openOrchWorkspaceFileTab(path, { project })
+                }}
+              >
+                {t('orch.artifacts.openInEditor', isZh ? '在编辑器中打开' : 'Open in Editor')}
+              </Button>
+            </>
+          ) : null}
+          <Button
+            type="button"
+            size="toolbar"
+            variant="outline"
+            data-testid="artifact-pick-toggle"
+            onClick={() => changeList(!picking)}
+          >
+            {picking ? (
+              t('orch.common.done', isZh ? '完成' : 'Done')
+            ) : (
+              <>
+                <Plus className="size-3.5" />
+                {t('orch.artifacts.markFileButton', isZh ? '标记文件为交付物' : 'Mark File as Artifact')}
+              </>
+            )}
+          </Button>
+          <Button
+            type="button"
+            size="icon-toolbar"
+            variant="ghost"
+            aria-label={t('orch.artifacts.refresh', isZh ? '刷新交付物' : 'Refresh artifacts')}
+            onClick={() => {
+              refresh()
+              reload((n) => n + 1)
+            }}
+          >
+            <RefreshCw className="size-3.5" />
+          </Button>
+          <Button
+            type="button"
+            size="icon-toolbar"
+            variant="ghost"
+            aria-label={t('orch.artifacts.close', isZh ? '关闭交付物' : 'Close artifacts')}
+            onClick={() => appStoreActions.closeArtifactsPage()}
+          >
+            <X className="size-3.5" />
+          </Button>
+        </div>
       </header>
       {(error || fileError) && (
         <p className="p-2 text-sm text-destructive" role="alert">
@@ -187,7 +273,7 @@ function Workspace({ project }: { project: OrchHubProject }) {
             placeholder={
               picking
                 ? t('orch.artifacts.searchMarkdownHtml', isZh ? '搜索 Markdown 和 HTML…' : 'Search Markdown and HTML…')
-                : t('orch.artifacts.searchArtifacts', isZh ? '搜索制品…' : 'Search artifacts…')
+                : t('orch.artifacts.searchArtifacts', isZh ? '搜索交付物…' : 'Search artifacts…')
             }
             onChange={(event) => setQuery(event.target.value)}
           />
@@ -214,39 +300,17 @@ function Workspace({ project }: { project: OrchHubProject }) {
             {list?.length === 0 &&
               (picking || query
                 ? t('orch.artifacts.noMatches', isZh ? '无匹配文件' : 'No matching files')
-                : t('orch.artifacts.empty', isZh ? '暂无制品' : 'No artifacts yet'))}
+                : t('orch.artifacts.empty', isZh ? '暂无交付物' : 'No artifacts yet'))}
           </div>
         </aside>
         {path && (
-          <section className="flex min-h-0 min-w-0 flex-1 flex-col border-t">
-            <div className="flex flex-wrap items-center gap-2 p-3">
-              <h2 className="mr-auto min-w-0 font-mono text-xs wrap-anywhere">{path}</h2>
-              <Button
-                size="xs"
-                variant="outline"
-                disabled={busy || !paths}
-                onClick={async () => {
-                  if ((await toggle(path)) && picking && !paths?.includes(path)) {
-                    select(path)
-                    changeList(false)
-                  }
-                }}
-              >
-                {paths?.includes(path)
-                  ? t('orch.artifacts.unmark', isZh ? '取消标记' : 'Unmark')
-                  : t('orch.artifacts.mark', isZh ? '标记为制品' : 'Mark as Artifact')}
-              </Button>
-              <Button
-                size="xs"
-                onClick={() => {
-                  appStoreActions.closeArtifactsPage()
-                  openOrchWorkspaceFileTab(path, { project })
-                }}
-              >
-                {t('orch.artifacts.openInEditor', isZh ? '在编辑器中打开' : 'Open in Editor')}
-              </Button>
-            </div>
-            <Preview key={JSON.stringify([path, revision])} project={project.id} path={path} />
+          <section className="flex min-h-0 min-w-0 flex-1 flex-col border-t @min-[40rem]/rail-page:border-t-0">
+            <Preview
+              key={JSON.stringify([path, revision])}
+              project={project.id}
+              path={path}
+              raw={raw}
+            />
           </section>
         )}
       </div>
@@ -254,10 +318,9 @@ function Workspace({ project }: { project: OrchHubProject }) {
   )
 }
 
-function Preview({ project, path }: { project: string; path: string }) {
+function Preview({ project, path, raw }: { project: string; path: string; raw: boolean }) {
   const t = useTranslate()
   const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
-  const [raw, setRaw] = useState(false)
   const [content, setContent] = useState<string>()
   const [error, setError] = useState('')
   useEffect(() => {
@@ -276,36 +339,29 @@ function Preview({ project, path }: { project: string; path: string }) {
   }
   if (content === undefined) {
     return (
-      <p className="p-3">
+      <p className="p-4 text-xs text-muted-foreground">
         {t('orch.artifacts.loadingPreview', isZh ? '正在加载预览…' : 'Loading preview…')}
       </p>
     )
   }
   return (
-    <>
-      <Button size="xs" variant="outline" className="mr-3 self-end" onClick={() => setRaw(!raw)}>
-        {raw
-          ? t('orch.artifacts.preview', isZh ? '预览' : 'Preview')
-          : t('orch.artifacts.raw', isZh ? '源码' : 'Raw')}
-      </Button>
-      <div className="scrollbar-sleek min-h-0 flex-1 overflow-auto p-4">
-        {raw ? (
-          <pre className="text-xs whitespace-pre-wrap wrap-anywhere">{content}</pre>
-        ) : /\.md$/i.test(path) ? (
-          <WorkspaceMarkdown text={content} />
-        ) : (
-          <iframe
-            sandbox=""
-            referrerPolicy="no-referrer"
-            title={path}
-            className="h-full w-full bg-white"
-            srcDoc={
-              '<meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;; style-src &apos;unsafe-inline&apos;; img-src data:">' +
-              content
-            }
-          />
-        )}
-      </div>
-    </>
+    <div className="scrollbar-sleek min-h-0 flex-1 overflow-auto p-4">
+      {raw ? (
+        <pre className="text-xs whitespace-pre-wrap wrap-anywhere">{content}</pre>
+      ) : /\.md$/i.test(path) ? (
+        <WorkspaceMarkdown text={content} />
+      ) : (
+        <iframe
+          sandbox=""
+          referrerPolicy="no-referrer"
+          title={path}
+          className="h-full w-full bg-white"
+          srcDoc={
+            '<meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;; style-src &apos;unsafe-inline&apos;; img-src data:">' +
+            content
+          }
+        />
+      )}
+    </div>
   )
 }

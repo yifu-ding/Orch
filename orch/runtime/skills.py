@@ -18,6 +18,7 @@ import errno
 import os
 import re
 import shutil
+import stat
 import tempfile
 import time
 from dataclasses import dataclass, field, replace
@@ -42,6 +43,8 @@ SOURCE_CATEGORY_HARNESS_BUILTIN = "harness_builtin"
 
 SKILL_FILENAME = "SKILL.md"
 SKILL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+MAX_SKILL_SOURCE_BYTES = 1_048_576
+_SKILL_SLUG_SANITIZE_RE = re.compile(r"[^A-Za-z0-9_.-]+")
 _FRONTMATTER_RE = re.compile(r"\A\ufeff?---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
 _HEADING_RE = re.compile(r"^#\s+(.+?)\s*$")
 _KEY_VALUE_RE = re.compile(r"^([A-Za-z0-9_-]+):\s*(.*)$")
@@ -777,6 +780,205 @@ def _assert_not_native_or_outside(
             return scope, skill_dir
     raise SkillPermissionError(
         f"Refusing to modify or delete {str(target)!r}: path is outside Orch's Project and Global skill libraries."
+    )
+
+
+def _sanitize_skill_slug(raw: str) -> str:
+    """Convert an arbitrary skill title or filename stem into a valid skill slug."""
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        raise SkillValidationError("Could not derive a valid skill name.")
+    if SKILL_NAME_RE.fullmatch(cleaned) and ".." not in cleaned:
+        return cleaned
+    slug = _SKILL_SLUG_SANITIZE_RE.sub("-", cleaned)
+    slug = re.sub(r"-{2,}", "-", slug)
+    slug = re.sub(r"\.{2,}", ".", slug)
+    slug = slug.strip(".-_")
+    while slug and not slug[0].isalnum():
+        slug = slug[1:]
+    slug = slug[:128].rstrip(".-_")
+    return validate_skill_name(slug)
+
+
+def read_markdown_skill_source(
+    source_path: Union[str, Path],
+    *,
+    workspace: Optional[Union[str, Path]] = None,
+    home_dir: Optional[Union[str, Path]] = None,
+) -> Dict[str, Any]:
+    """Safely validate and read a Markdown skill source file (workspace-relative, ~, or absolute).
+
+    Guards against missing files, directories, FIFOs/pipes/sockets, non-Markdown extensions,
+    files > 1 MiB, binary NUL bytes, and invalid UTF-8 with `SkillValidationError`.
+    """
+    raw = str(source_path or "").strip()
+    if not raw or "\x00" in raw:
+        raise SkillValidationError("source_path must be a non-empty file path.")
+
+    if raw == "~" or raw.startswith(("~/", "~\\")):
+        base_home = Path(home_dir).expanduser().resolve() if home_dir else Path.home().resolve()
+        rest = raw[2:] if len(raw) >= 2 else ""
+        cand = base_home / rest if rest else base_home
+    elif Path(raw).is_absolute():
+        cand = Path(raw)
+    else:
+        if not workspace:
+            raise SkillValidationError("Workspace is required to resolve relative skill paths.")
+        cand = Path(workspace).expanduser().resolve() / raw
+
+    try:
+        resolved = cand.resolve()
+    except OSError as exc:
+        raise SkillValidationError(f"Invalid skill path {raw!r}: {exc}") from exc
+
+    try:
+        st = os.stat(resolved)
+    except FileNotFoundError as exc:
+        raise SkillValidationError(f"Markdown skill file not found: {raw!r}") from exc
+    except OSError as exc:
+        raise SkillValidationError(f"Cannot access skill file {raw!r}: {exc}") from exc
+
+    if stat.S_ISDIR(st.st_mode):
+        raise SkillValidationError(f"Expected a Markdown file, got directory: {raw!r}")
+    if not stat.S_ISREG(st.st_mode):
+        raise SkillValidationError(f"Refusing non-regular file (FIFO/pipe/socket): {raw!r}")
+
+    if resolved.suffix.lower() not in (".md", ".markdown"):
+        raise SkillValidationError(
+            f"Skill source file must have a .md or .markdown extension, got {resolved.name!r}."
+        )
+    if st.st_size > MAX_SKILL_SOURCE_BYTES:
+        raise SkillValidationError(
+            f"Markdown skill file exceeds 1 MiB limit ({st.st_size} bytes)."
+        )
+
+    try:
+        with open(resolved, "rb") as f:
+            raw_bytes = f.read(MAX_SKILL_SOURCE_BYTES + 1)
+    except OSError as exc:
+        raise SkillValidationError(f"Cannot read skill file {raw!r}: {exc}") from exc
+
+    if len(raw_bytes) > MAX_SKILL_SOURCE_BYTES:
+        raise SkillValidationError(
+            f"Markdown skill file exceeds 1 MiB limit ({len(raw_bytes)} bytes)."
+        )
+    if b"\x00" in raw_bytes:
+        raise SkillValidationError("Binary/NUL bytes are not allowed in Markdown skill files.")
+
+    try:
+        raw_text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise SkillValidationError(f"Markdown skill file must be valid UTF-8 text: {exc}") from exc
+
+    parsed = parse_skill_markdown(raw_text, fallback_name="")
+    fm = parsed.get("frontmatter") if isinstance(parsed.get("frontmatter"), Mapping) else {}
+    fm_name = str(fm.get("name") or "").strip() if isinstance(fm.get("name"), (str, int, float)) else ""
+    fm_desc = (
+        " ".join(str(fm.get("description") or "").split())
+        if isinstance(fm.get("description"), (str, int, float))
+        else ""
+    )
+    stem = resolved.stem
+    fallback_stem = resolved.parent.name if stem.upper() == "SKILL" else stem
+    derived_name = _sanitize_skill_slug(fm_name or fallback_stem)
+    derived_desc = fm_desc or parsed.get("description") or ""
+    return {
+        "name": derived_name,
+        "description": derived_desc,
+        "content": raw_text,
+        "resolved_path": str(resolved),
+        "frontmatter_name": fm_name,
+        "frontmatter_description": fm_desc,
+    }
+
+
+def save_managed_skill(
+    *,
+    scope: str = SCOPE_PROJECT,
+    name: str = "",
+    description: str = "",
+    content: Optional[str] = None,
+    body: Optional[str] = None,
+    source_path: Optional[Union[str, Path]] = None,
+    overwrite: bool = True,
+    workspace: Optional[Union[str, Path]] = None,
+    home_dir: Optional[Union[str, Path]] = None,
+) -> SkillEntry:
+    """Create or overwrite an Orch-managed skill from inline content or a Markdown file path."""
+    explicit_name = (name or "").strip()
+    explicit_desc = (description or "").strip()
+    eff_content = content
+    eff_body = body or ""
+    derived_name = ""
+    derived_desc = ""
+
+    if source_path is not None and str(source_path).strip():
+        preview = read_markdown_skill_source(source_path, workspace=workspace, home_dir=home_dir)
+        if not (isinstance(eff_content, str) and eff_content.strip()):
+            eff_content = preview["content"]
+        derived_name = preview["name"]
+        derived_desc = preview.get("frontmatter_description") or ""
+
+    if isinstance(eff_content, str):
+        parsed = parse_skill_markdown(eff_content, fallback_name="")
+        fm = parsed.get("frontmatter") if isinstance(parsed.get("frontmatter"), Mapping) else {}
+        fm_name = str(fm.get("name") or "").strip() if isinstance(fm.get("name"), (str, int, float)) else ""
+        fm_desc = (
+            " ".join(str(fm.get("description") or "").split())
+            if isinstance(fm.get("description"), (str, int, float))
+            else ""
+        )
+        final_name = explicit_name or (
+            _sanitize_skill_slug(fm_name) if fm_name else derived_name
+        )
+        final_desc = explicit_desc or fm_desc or derived_desc
+        has_frontmatter = bool(_FRONTMATTER_RE.match(eff_content.lstrip("\ufeff")))
+        if not has_frontmatter:
+            return create_skill(
+                final_name,
+                scope=scope,
+                description=final_desc,
+                body=eff_content,
+                content=None,
+                overwrite=bool(overwrite),
+                workspace=workspace,
+                home_dir=home_dir,
+            )
+        # If frontmatter exists and caller explicitly overrode name or description, re-render frontmatter cleanly
+        if (explicit_name and explicit_name != fm_name) or (explicit_desc and explicit_desc != fm_desc):
+            return create_skill(
+                final_name,
+                scope=scope,
+                description=final_desc,
+                body=parsed["body"],
+                content=None,
+                manual_only=bool(parsed.get("manual_only")),
+                overwrite=bool(overwrite),
+                workspace=workspace,
+                home_dir=home_dir,
+            )
+        return create_skill(
+            final_name,
+            scope=scope,
+            description=final_desc,
+            body=eff_body,
+            content=eff_content,
+            overwrite=bool(overwrite),
+            workspace=workspace,
+            home_dir=home_dir,
+        )
+
+    final_name = explicit_name or derived_name
+    final_desc = explicit_desc or derived_desc
+    return create_skill(
+        final_name,
+        scope=scope,
+        description=final_desc,
+        body=eff_body,
+        content=None,
+        overwrite=bool(overwrite),
+        workspace=workspace,
+        home_dir=home_dir,
     )
 
 

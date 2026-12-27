@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
-import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { OrchCompactButton } from '@/web/orch-ui/orch-ui-primitives'
 import { SettingsGroup } from '../section-layout/SettingsGroup'
 import { SettingsRow, SettingsSwitchRow } from '../form-controls/SettingsFormControls'
 import {
@@ -8,6 +8,7 @@ import {
   useOrchHubStore
 } from '@/web/orch-bridge/orch-hub-store'
 import { sendOrchCommand } from '@/web/orch-bridge/orch-url'
+import { getUiLanguageTag } from '@/i18n/i18n'
 import { useTranslate } from '@/i18n/use-translate'
 import type { AgentPermissionChoice } from '../../../../../shared/agent-launch/permissions/tui-agent-permission-choice'
 import type { AgentChatPermissionMode } from '../../../../../shared/agent-launch/permissions/agent-chat-permission-mode'
@@ -136,10 +137,6 @@ export function OrchResumeOnUsageResetRow(): React.JSX.Element {
     <div data-testid="orch-resume-on-usage-reset-row">
       <SettingsSwitchRow
         label={label}
-        description={t(
-          'orch.settings.resumeOnUsageReset.description',
-          'Automatically fail over to configured Backup models or resume turns when provider usage/rate limits reset.'
-        )}
         checked={enabled}
         disabled={saving}
         ariaLabel={label}
@@ -156,6 +153,7 @@ export function OrchContextCompactionCard({
   cacheTimer?: React.ReactNode
 } = {}): React.JSX.Element {
   const t = useTranslate()
+  const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
   const { activeProjectId, stateSnapshotsByProject } = useOrchHubStore()
   const snapshot = (
     activeProjectId ? stateSnapshotsByProject[activeProjectId] : undefined
@@ -285,10 +283,6 @@ export function OrchContextCompactionCard({
         'orch.settings.compaction.unifiedTitle',
         'Context, Prompt Cache & Idle Lifecycle'
       )}
-      description={t(
-        'orch.settings.compaction.unifiedDescription',
-        'Manage active turn context compaction, provider prompt-cache TTL countdowns, idle token-saving compaction, and idle process cleanup.'
-      )}
     >
       <SettingsRow
         label={t(
@@ -296,8 +290,8 @@ export function OrchContextCompactionCard({
           'Context-Threshold Auto-Compact (%)'
         )}
         description={t(
-          'orch.settings.compaction.contextThresholdDescription',
-          'Automatically compacts an active session at turn end when context window usage reaches this % (0 = off; also configurable in the Chat Context Usage popover).'
+          'orch.pass4.compaction.contextThresholdShort',
+          isZh ? '活跃轮次达阈值时压缩（0 = 关）' : 'Compact active turn at % (0 = off)'
         )}
         control={
           <div className="flex items-center gap-2">
@@ -340,8 +334,8 @@ export function OrchContextCompactionCard({
           'Idle Token-Saving Auto-Compact (minutes)'
         )}
         description={t(
-          'orch.settings.compaction.idleCompactDescription',
-          'Orch token-saving compaction: after an agent sits idle for N minutes (once prompt cache expires) and context exceeds the minimum % below, compact the session before its next wakeup (0 = off).'
+          'orch.pass4.compaction.idleCompactShort',
+          isZh ? '空闲超时后省 Token 压缩（0 = 关）' : 'Token-saving compact after idle (0 = off)'
         )}
         control={
           <div className="flex items-center gap-2">
@@ -374,8 +368,8 @@ export function OrchContextCompactionCard({
           'Minimum context to idle-compact (%)'
         )}
         description={t(
-          'orch.settings.compaction.idleThresholdDescription',
-          'Only run idle token-saving compaction when reported context window usage exceeds this percentage (0–100%).'
+          'orch.pass4.compaction.idleThresholdShort',
+          isZh ? '仅上下文超过此比例时触发' : 'Only when context exceeds this %'
         )}
         control={
           <div className="flex items-center gap-2">
@@ -408,8 +402,8 @@ export function OrchContextCompactionCard({
           'Stop Idle Agent Processes After (minutes)'
         )}
         description={t(
-          'orch.settings.compaction.stopIdleDescription',
-          'Cleanly stop idle CLI subprocesses after K minutes of inactivity to free RAM (session ID is preserved and resumes automatically on the next message; 0 = never). Runs after Idle Auto-Compact (>= idle compact minutes).'
+          'orch.pass4.compaction.stopIdleShort',
+          isZh ? '空闲后停止进程省内存（0 = 不停）' : 'Stop idle CLI to free RAM (0 = never)'
         )}
         control={
           <div className="flex items-center gap-2">
@@ -443,8 +437,10 @@ export function OrchContextCompactionCard({
           className="rounded-md border border-status-warning-border/80 bg-status-warning-background/60 px-2.5 py-1.5 text-xs text-status-warning-text"
         >
           {t(
-            'orch.settings.compaction.stopIdleOrderingNote',
-            'Idle Stop ({{stop}} min) must be >= Idle Auto-Compact ({{compact}} min). On save, Idle Stop will be adjusted to {{compact}} min so compaction runs first.',
+            'orch.pass4.compaction.stopIdleOrderingShort',
+            isZh
+              ? '空闲停止需 >= 空闲压缩（{{compact}} 分钟），保存时自动对齐。'
+              : 'Idle Stop must be >= {{compact}} min; auto-adjusted on save.',
             { stop: parsedStopIdleMinutes, compact: parsedIdleMinutes }
           )}
         </p>
@@ -460,31 +456,17 @@ export function OrchContextCompactionCard({
             >
               {feedback.text}
             </span>
-          ) : (
-            <span className="text-muted-foreground">
-              {t(
-                'orch.settings.compaction.unifiedSummary',
-                'Active: compact >= {{contextPct}}% at turn end; idle compact after {{idleMin}} min (> {{idlePct}}%); stop idle after {{stopMin}} min.',
-                {
-                  contextPct: serverContextPct,
-                  idleMin: serverIdleMinutes,
-                  idlePct: serverIdleThresholdPct,
-                  stopMin: serverStopIdleMinutes
-                }
-              )}
-            </span>
-          )}
+          ) : null}
         </div>
-        <Button
+        <OrchCompactButton
           type="button"
-          size="sm"
           disabled={!valid || saving || !dirty}
           onClick={() => void handleSave()}
         >
           {saving
             ? t('common.saving', 'Saving…')
             : t('orch.settings.compaction.save', 'Save policy')}
-        </Button>
+        </OrchCompactButton>
       </div>
     </SettingsGroup>
   )

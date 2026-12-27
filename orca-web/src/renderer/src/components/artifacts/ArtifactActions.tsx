@@ -1,7 +1,8 @@
-import { ExternalLink, Loader2, MoreHorizontal, Trash2 } from 'lucide-react'
+import { ExternalLink, MoreHorizontal, Trash2 } from 'lucide-react'
 import type { ArtifactListItem } from '../../../../shared/artifacts/artifacts'
 import { CopyTextButton } from '@/components/clipboard/CopyTextButton'
 import { Button } from '@/components/ui/button'
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -37,7 +38,7 @@ export function ArtifactActions({
         text={item.shareUrl}
         writeText={(url) => copyArtifactLink(url, { showSuccessToast: false })}
         variant="default"
-        size="sm"
+        size="toolbar"
         showLabel
         label={t('auto.components.artifacts.copyLink', 'Copy link')}
       />
@@ -45,12 +46,12 @@ export function ArtifactActions({
         <TooltipTrigger asChild>
           <Button
             variant="ghost"
-            size="icon-sm"
+            size="icon-toolbar"
             className="text-muted-foreground hover:text-foreground"
             onClick={() => openArtifactInBrowser(item.shareUrl)}
             aria-label={t('auto.components.artifacts.openInBrowser', 'Open in browser')}
           >
-            <ExternalLink />
+            <ExternalLink className="size-3.5" />
           </Button>
         </TooltipTrigger>
         <TooltipContent side="bottom" sideOffset={6}>
@@ -62,7 +63,7 @@ export function ArtifactActions({
           <Button
             type="button"
             variant="ghost"
-            size="icon-sm"
+            size="icon-toolbar"
             className="text-muted-foreground hover:text-foreground"
             // Not disabled while deleting: disabling the focused button would drop focus to body.
             aria-busy={deleting || undefined}
@@ -71,7 +72,7 @@ export function ArtifactActions({
               'More artifact actions'
             )}
           >
-            {deleting ? <Loader2 className="animate-spin" /> : <MoreHorizontal />}
+            {deleting ? <LoadingSpinner className="size-3.5" /> : <MoreHorizontal className="size-3.5" />}
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-48">

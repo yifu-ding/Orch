@@ -83,9 +83,9 @@ export function SettingsFileSettingView({
               {unreadable
                 ? t(
                     'settings.general.settingsFile.unreadable',
-                    'Orca can’t read this file, so your last settings stay in use.'
+                    'Orch can’t read this file, so your last settings stay in use.'
                   )
-                : t('settings.general.settingsFile.unwritable', 'Orca can’t save to this file.')}
+                : t('settings.general.settingsFile.unwritable', 'Orch can’t save to this file.')}
               {status.pendingCount > 0
                 ? ` ${t(
                     'settings.general.settingsFile.pending',

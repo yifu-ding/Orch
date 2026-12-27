@@ -89,7 +89,7 @@ export function DeepSeekAccountsSection({
         <p className="text-xs text-muted-foreground">
           {t(
             'auto.components.settings.DeepSeekAccountsSection.hostOnly',
-            'Change the DeepSeek API key in the desktop app on the computer running Orca.'
+            'Change the DeepSeek API key in the desktop app on the computer running Orch.'
           )}
         </p>
       ) : null}

@@ -53,38 +53,38 @@ export function RepoWslBridgeOfflineIndicator({
         step === 'drivePath'
           ? t(
               'wslMove.offline.driveWhy',
-              'Orca no longer opens Windows-drive projects through WSL. Open this project at {{drivePath}} to keep using it, or remove it from Orca. Your files stay where they are.',
+              'Orch no longer opens Windows-drive projects through WSL. Open this project at {{drivePath}} to keep using it, or remove it from Orch. Your files stay where they are.',
               { drivePath: drivePath ?? '' }
             )
           : step === 'noDrivePath'
             ? t(
                 'wslMove.offline.driveNoPathWhy',
-                'Orca no longer opens Windows-drive projects through WSL, and this one has no Windows drive path Orca can open. You can remove it from Orca. Your files stay where they are.'
+                'Orch no longer opens Windows-drive projects through WSL, and this one has no Windows drive path Orch can open. You can remove it from Orch. Your files stay where they are.'
               )
             : drive && step === 'none'
               ? t(
                   'wslMove.offline.drivePausedWhy',
-                  'Orca no longer opens Windows-drive projects through WSL, and opening them at their drive path is paused for now. You can remove this project from Orca. Your files stay where they are.'
+                  'Orch no longer opens Windows-drive projects through WSL, and opening them at their drive path is paused for now. You can remove this project from Orch. Your files stay where they are.'
                 )
               : step === 'convert'
                 ? t(
                     'wslMove.offline.wsl1',
-                    '{{distro}} uses WSL 1, which can’t run an Orca host. Convert it with {{command}}, then move this project to its host, or remove it from Orca.',
+                    '{{distro}} uses WSL 1, which can’t run an Orch host. Convert it with {{command}}, then move this project to its host, or remove it from Orch.',
                     { distro, command: wslSetVersion2Command(distro) }
                   )
                 : step === 'restart'
                   ? t(
                       'wslMove.offline.restartWhy',
-                      'WSL hosts are off. Restart Orca to open this project from Windows again, or remove it from Orca. Your files stay where they are.'
+                      'WSL hosts are off. Restart Orch to open this project from Windows again, or remove it from Orch. Your files stay where they are.'
                     )
                   : step === 'none'
                     ? t(
                         'wslMove.offline.pausedWhy',
-                        'Orca no longer opens WSL projects from Windows, and moves to WSL hosts are paused for now. You can remove this project from Orca. Your files stay where they are.'
+                        'Orch no longer opens WSL projects from Windows, and moves to WSL hosts are paused for now. You can remove this project from Orch. Your files stay where they are.'
                       )
                     : t(
                         'wslMove.offline.why',
-                        'Orca no longer opens WSL projects from Windows. Move this project to the {{distro}} host to keep using it, or remove it from Orca. Your files stay where they are.',
+                        'Orch no longer opens WSL projects from Windows. Move this project to the {{distro}} host to keep using it, or remove it from Orch. Your files stay where they are.',
                         { distro }
                       )
       }

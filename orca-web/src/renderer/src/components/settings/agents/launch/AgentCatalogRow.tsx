@@ -278,11 +278,11 @@ export function AgentCatalogRow({
               <Button
                 type="button"
                 variant="ghost"
-                size="icon-sm"
+                size="icon-toolbar"
                 aria-label={t('settings.agents.agentActions', '{{agent}} actions', {
                   agent: label
                 })}
-                className="size-7 text-muted-foreground hover:text-foreground"
+                className="text-muted-foreground hover:text-foreground"
               >
                 <MoreHorizontal className="size-3.5" />
               </Button>
@@ -372,7 +372,7 @@ export function AgentCatalogRow({
                       permissionChoice?.argsSetPermission
                         ? t(
                             'settings.agents.permissionArgsTerminalOnly',
-                            'These arguments may set {{agent}} permissions, so Orca adds no CLI flag. Chats use Permissions above.',
+                            'These arguments may set {{agent}} permissions, so Orch adds no CLI flag. Chats use Permissions above.',
                             { agent: label }
                           )
                         : undefined

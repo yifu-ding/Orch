@@ -1,5 +1,6 @@
-import { ArrowRight, Files, Loader2 } from 'lucide-react'
+import { ArrowRight, Files } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import { useTranslate } from '@/i18n/use-translate'
 import { OrcaSignInButton, OrcaSignInWaitNotice } from '../orca-profiles/OrcaSignInProgress'
 
@@ -42,7 +43,7 @@ export function ArtifactsPageAuthState({
       <div className="space-y-1">
         <h2 className="text-sm font-semibold">
           {needsReconnect
-            ? t('auto.components.artifacts.ArtifactsPage.reconnectHeading', 'Sign in to Orca again')
+            ? t('auto.components.artifacts.ArtifactsPage.reconnectHeading', 'Sign in to Orch again')
             : t(
                 'auto.components.artifacts.ArtifactsPage.shareSignInHeading',
                 'Sign in to share artifacts'
@@ -56,16 +57,16 @@ export function ArtifactsPageAuthState({
               )
             : t(
                 'auto.components.artifacts.ArtifactsPage.shareSignInCopy',
-                'Use your Orca account to upload artifacts and manage their public links.'
+                'Use your Orch account to upload artifacts and manage their public links.'
               )}
         </p>
       </div>
       {configured ? (
         <>
-          <OrcaSignInButton size="sm">
+          <OrcaSignInButton size="toolbar">
             {needsReconnect
               ? t('auto.components.artifacts.ArtifactsPage.signInAgainAction', 'Sign in again')
-              : t('auto.components.artifacts.ArtifactsPage.signIn', 'Sign in to Orca')}
+              : t('auto.components.artifacts.ArtifactsPage.signIn', 'Sign in to Orch')}
           </OrcaSignInButton>
           <OrcaSignInWaitNotice className="justify-center" />
         </>
@@ -74,10 +75,10 @@ export function ArtifactsPageAuthState({
           <p className="max-w-sm text-xs leading-5 text-muted-foreground">
             {t(
               'auto.components.artifacts.ArtifactsPage.unconfiguredCopy',
-              'Orca account sign-in is not configured on this machine yet.'
+              'Orch account sign-in is not configured on this machine yet.'
             )}
           </p>
-          <Button variant="outline" size="sm" onClick={onOpenAccountSettings}>
+          <Button variant="outline" size="toolbar" onClick={onOpenAccountSettings}>
             {t(
               'auto.components.artifacts.ArtifactsPage.openAccountSettings',
               'Open account settings'
@@ -141,7 +142,7 @@ export function ArtifactsPageEmptyState({
         <Button
           type="button"
           variant="outline"
-          size="sm"
+          size="toolbar"
           className="mt-1"
           onClick={onOpenArtifactsSettings}
         >
@@ -152,12 +153,12 @@ export function ArtifactsPageEmptyState({
         <Button
           type="button"
           variant="outline"
-          size="sm"
+          size="toolbar"
           className="mt-1"
           disabled={loadingMore}
           onClick={onLoadMore}
         >
-          {loadingMore ? <Loader2 className="animate-spin" /> : null}
+          {loadingMore ? <LoadingSpinner className="size-3.5" /> : null}
           {t('auto.components.artifacts.ArtifactCollection.loadMore', 'Load more')}
         </Button>
       ) : null}

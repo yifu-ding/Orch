@@ -34,7 +34,7 @@ export const getCheckForUpdatesSearchEntry = createLocalizedCatalog((): Settings
   ),
   description: translate(
     'auto.components.settings.GeneralUpdateSettingsSection.ceb579abaf',
-    'Check for app updates and install a newer Orca version.'
+    'Check for app updates and install a newer Orch version.'
   ),
   keywords: searchKeywords([
     ['settings.general.search.keywords.about', 'about'],
@@ -78,11 +78,11 @@ export const getRemoteServerUpdatesSearchEntry = createLocalizedCatalog(
   (): SettingsSearchEntry => ({
     title: translate(
       'auto.components.settings.GeneralRemoteServerUpdates.fdd271abf0',
-      'Remote Orca servers'
+      'Remote Orch servers'
     ),
     description: translate(
       'auto.components.settings.GeneralRemoteServerUpdates.description',
-      'Check and update paired Orca servers from this client.'
+      'Check and update paired Orch servers from this client.'
     ),
     keywords: searchKeywords([
       ['auto.components.settings.AccountsPane.accountScopeRemoteServerUnnamed', 'Remote server'],

@@ -39,7 +39,7 @@ function OfferedReconnectBanner({ instanceId }: { instanceId: number }): React.J
             )
           : t(
               'terminal.manualRecoveryBanner.body',
-              'Orca already reconnected it several times in the last few minutes.'
+              'Orch already reconnected it several times in the last few minutes.'
             )
       }
       primaryAction={

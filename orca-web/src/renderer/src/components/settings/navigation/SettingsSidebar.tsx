@@ -229,6 +229,7 @@ export function SettingsSidebar({
         <Button
           type="button"
           variant="ghost-muted-inset"
+          size="toolbar"
           onClick={onBack}
           className="h-8 w-full justify-start"
         >

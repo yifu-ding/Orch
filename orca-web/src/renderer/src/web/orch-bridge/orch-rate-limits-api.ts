@@ -5,6 +5,7 @@ import type {
   ProviderApiSpend,
   ProviderRateLimits,
   ProviderRateLimitStatus,
+  RateLimitBucket,
   RateLimitState,
   RateLimitWindow,
   UsageRateLimitFailureKind,
@@ -56,10 +57,27 @@ type OrchRawCredits = {
   balance?: number | string | null
 }
 
+type OrchRawUsageBucket = {
+  id?: string
+  name?: string
+  group?: string
+  used_percent?: number
+  usedPercent?: number
+  window_minutes?: number
+  windowMinutes?: number
+  resets_at?: number | null
+  resetsAt?: number | null
+  window_name?: string
+  windowName?: string
+  reset_description?: string | null
+  resetDescription?: string | null
+}
+
 type OrchRawUsageEntry = NonNullable<OrchAccountsResponse['usage']>[string] & {
   session?: OrchRawUsageCounter | null
   weekly?: OrchRawUsageCounter | null
   monthly?: OrchRawUsageCounter | null
+  buckets?: OrchRawUsageBucket[] | null
   status?: string
   error?: string | null
   failure_kind?: string | null
@@ -78,7 +96,7 @@ type Accounts = Pick<OrchAccountsResponse, 'providers'> & {
 
 export type OrchReading = Pick<
   ProviderRateLimits,
-  'session' | 'weekly' | 'monthly' | 'planType' | 'extraUsage'
+  'session' | 'weekly' | 'monthly' | 'planType' | 'extraUsage' | 'buckets'
 > & {
   backend: string
   label: string
@@ -298,6 +316,31 @@ function parseApiSpend(raw: OrchApiSpend | undefined): ProviderApiSpend | null {
   }
 }
 
+function parseBuckets(rawBuckets: OrchRawUsageBucket[] | null | undefined): RateLimitBucket[] {
+  if (!Array.isArray(rawBuckets)) return []
+  const result: RateLimitBucket[] = []
+  for (const b of rawBuckets) {
+    if (!b || typeof b !== 'object') continue
+    const rawPct = typeof b.used_percent === 'number' ? b.used_percent : b.usedPercent
+    if (typeof rawPct !== 'number' || !Number.isFinite(rawPct)) continue
+    const rawMin = typeof b.window_minutes === 'number' ? b.window_minutes : b.windowMinutes
+    const rawResets = b.resets_at !== undefined ? b.resets_at : b.resetsAt
+    const windowName = b.window_name ?? b.windowName
+    result.push({
+      ...(b.id ? { id: b.id } : {}),
+      name: b.name || b.group || b.id || 'Quota',
+      ...(b.group ? { group: b.group } : {}),
+      ...(windowName ? { windowName } : {}),
+      usedPercent: Math.max(0, Math.min(100, rawPct)),
+      windowMinutes: typeof rawMin === 'number' && Number.isFinite(rawMin) ? rawMin : 0,
+      resetsAt:
+        typeof rawResets === 'number' && Number.isFinite(rawResets) ? rawResets : null,
+      resetDescription: b.reset_description ?? b.resetDescription ?? null
+    })
+  }
+  return result
+}
+
 export function mapOrchRateLimits(accounts: Accounts): OrchUsageState {
   const state: OrchUsageState = { ...createEmptyRateLimitState(), orchProviders: [] }
   for (const provider of accounts.providers ?? []) {
@@ -307,15 +350,19 @@ export function mapOrchRateLimits(accounts: Accounts): OrchUsageState {
     const installed = Boolean(provider.installed)
     const extraUsage = parseExtraUsage(usage?.extra_usage ?? usage?.extraUsage, usage?.credits)
     const rateLimitResetCredits = parseResetCredits(usage?.credits, usage?.reset_credits)
+    const buckets = parseBuckets(usage?.buckets)
     const windows = {
       planType: usage?.plan || usage?.tier || null,
       session: counter(usage?.session, 300),
       weekly: counter(usage?.weekly, 10080),
       monthly: counter(usage?.monthly, 43200),
+      ...(buckets.length > 0 ? { buckets } : {}),
       ...(extraUsage ? { extraUsage } : {}),
       ...(rateLimitResetCredits ? { rateLimitResetCredits } : {})
     }
-    const hasUsage = Boolean(windows.session || windows.weekly || windows.monthly || extraUsage)
+    const hasUsage = Boolean(
+      windows.session || windows.weekly || windows.monthly || extraUsage || buckets.length > 0
+    )
     const apiSpend = parseApiSpend(usage?.api_spend)
     const explicitStatus = normalizeProviderStatus(usage?.status)
     const explicitFailureKind = normalizeFailureKind(usage?.failure_kind ?? usage?.failureKind)
@@ -442,7 +489,14 @@ let unsubscribe: (() => void) | undefined
 
 function hasAnyOrchUsageMetrics(state: OrchUsageState): boolean {
   return state.orchProviders.some((p) =>
-    Boolean(p.session || p.weekly || p.monthly || p.extraUsage || p.apiSpend)
+    Boolean(
+      p.session ||
+        p.weekly ||
+        p.monthly ||
+        p.extraUsage ||
+        p.apiSpend ||
+        (p.buckets && p.buckets.length > 0)
+    )
   )
 }
 

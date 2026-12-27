@@ -155,7 +155,7 @@ export function SidebarUpdatePill() {
               onClick={openCard}
               className="truncate text-[13px] hover:underline"
             >
-              {t('statusBar.attention.orca', 'Orca')}
+              {t('statusBar.attention.orca', 'Orch')}
             </button>
             <span className="ms-auto flex shrink-0 items-center gap-1.5">
               <span dir="ltr" className="text-2xs text-muted-foreground tabular-nums">

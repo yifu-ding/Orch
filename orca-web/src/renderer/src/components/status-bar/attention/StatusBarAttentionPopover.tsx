@@ -1,6 +1,7 @@
 import React, { useId } from 'react'
-import { AlertCircle, CheckCircle2, Loader2, RotateCcw } from 'lucide-react'
+import { AlertCircle, CheckCircle2, RotateCcw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import { useTranslate, type Translate } from '@/i18n/use-translate'
 import { MiddleEllipsisLabel } from '../../new-workspace/run-target/MiddleEllipsisLabel'
 import {
@@ -97,11 +98,7 @@ function hostLines(summary: ResumeHostSummary, t: Translate): HostLine[] {
   if (summary.running) {
     lines.push({
       id: 'running',
-      icon: (
-        <Loader2
-          className={`${ICON} animate-spin text-muted-foreground motion-reduce:animate-none`}
-        />
-      ),
+      icon: <LoadingSpinner className={`${ICON} text-muted-foreground`} />,
       status: t('statusBar.attention.resumingProgress', 'Resuming {{done}}/{{total}}', {
         done: summary.running.done,
         total: summary.running.total

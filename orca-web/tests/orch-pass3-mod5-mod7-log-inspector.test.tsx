@@ -332,15 +332,14 @@ describe('Task 58 — Pass-3 Modules 5 & 7 (Message Log & Run Inspector)', () =>
       expect(screen.queryByRole('button', { name: /open chat/i })).toBeNull()
       expect(screen.queryByText(/Coordinator:/i)).toBeNull()
 
-      // Each of the 3 controls has an Info icon button opening a clear explanation
-      fireEvent.click(within(row).getByTestId('orch-inspector-info-night'))
-      expect(await screen.findByText(/auto-approve routine rubrics/i)).toBeTruthy()
+      // Standalone external info icons are removed; Night Mode explanation lives on the Night Mode button tooltip
+      expect(within(row).queryByTestId('orch-inspector-info-night')).toBeNull()
+      expect(within(row).queryByTestId('orch-inspector-info-pause')).toBeNull()
+      expect(within(row).queryByTestId('orch-inspector-info-discussion')).toBeNull()
 
-      fireEvent.click(within(row).getByTestId('orch-inspector-info-pause'))
-      expect(await screen.findByText(/stops auto-dispatch afterward/i)).toBeTruthy()
-
-      fireEvent.click(within(row).getByTestId('orch-inspector-info-discussion'))
-      expect(await screen.findByText(/brainstorm and plan safely/i)).toBeTruthy()
+      fireEvent.focus(nightSwitch)
+      const nightTooltip = await screen.findByRole('tooltip')
+      expect(nightTooltip.textContent).toMatch(/auto-approve routine rubrics/i)
 
       // Toggle Night Mode -> ConfigureRun { night: true }
       fireEvent.click(nightSwitch)

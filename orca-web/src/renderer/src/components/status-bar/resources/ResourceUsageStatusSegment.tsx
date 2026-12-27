@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react'
-import { Loader2 } from 'lucide-react'
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import { Popover, PopoverContent } from '@/components/ui/popover'
 import { lazyWithPreload } from '@/app-shell/startup/lazy-with-retry'
 import { RecoverableRenderErrorBoundary } from '@/components/error-boundaries/RecoverableRenderErrorBoundary'
@@ -116,7 +116,7 @@ export const ResourceUsageStatusSegment = React.memo(
                     <div className="h-5 w-14 rounded bg-muted/40" />
                   </div>
                   <div className="flex flex-1 items-center justify-center text-muted-foreground">
-                    <Loader2 className="size-4 animate-spin" />
+                    <LoadingSpinner className="size-4" />
                   </div>
                 </div>
               }

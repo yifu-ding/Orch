@@ -1,6 +1,7 @@
-import { Loader2, RotateCcw } from 'lucide-react'
+import { RotateCcw } from 'lucide-react'
 import React from 'react'
 import { Button } from '@/components/ui/button'
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import { Checkbox } from '@/components/ui/checkbox'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import {
@@ -109,9 +110,7 @@ export function CodexResetActionButton({
         onReset()
       }}
     >
-      {isRedeemingReset ? (
-        <Loader2 className="size-3 animate-spin motion-reduce:animate-none" />
-      ) : null}
+      {isRedeemingReset ? <LoadingSpinner className="size-3" /> : null}
       {label}
     </Button>
   )
@@ -278,15 +277,11 @@ export function CodexResetConfirmation({
           </label>
         ) : null}
         <DialogFooter>
-          <Button variant="ghost" data-dialog-cancel="" onClick={() => onOpenChange(false)}>
+          <Button variant="ghost" size="xs" data-dialog-cancel="" onClick={() => onOpenChange(false)}>
             {t('auto.components.status.bar.StatusBar.c0e972d726', 'Cancel')}
           </Button>
-          <Button onClick={() => void onConfirm()} disabled={isRedeemingReset}>
-            {isRedeemingReset ? (
-              <Loader2 className="size-4 animate-spin" />
-            ) : (
-              <RotateCcw className="size-4" />
-            )}
+          <Button size="xs" onClick={() => void onConfirm()} disabled={isRedeemingReset}>
+            {isRedeemingReset ? <LoadingSpinner className="size-3.5" /> : <RotateCcw className="size-3.5" />}
             {isRedeemingReset
               ? t('auto.components.status.bar.StatusBar.25d8bbde69', 'Using reset…')
               : t('auto.components.status.bar.StatusBar.e159fc1fd7', 'Use reset')}

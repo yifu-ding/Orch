@@ -21,7 +21,7 @@ export const getMobileEmulatorSearchEntries = createLocalizedCatalog(() => [
     ),
     description: translate(
       'auto.components.settings.mobile.emulator.search.9595354cff',
-      'Configure mobile emulator support for Orca and coding agents.'
+      'Configure mobile emulator support for Orch and coding agents.'
     ),
     keywords: searchKeywords([
       ['auto.components.settings.mobile.emulator.search.25159de808', 'mobile emulator'],
@@ -47,7 +47,7 @@ export const getMobileEmulatorSearchEntries = createLocalizedCatalog(() => [
     ),
     description: translate(
       'auto.components.settings.mobile.emulator.search.2348045036',
-      'Choose which emulator device Orca opens by default.'
+      'Choose which emulator device Orch opens by default.'
     ),
     keywords: searchKeywords([
       ['auto.components.settings.mobile.emulator.search.ab4814f3c5', 'default simulator'],
@@ -86,7 +86,7 @@ export const getMobileEmulatorSearchEntries = createLocalizedCatalog(() => [
     ),
     description: translate(
       'auto.components.settings.mobile.emulator.search.2e0b45b2ba',
-      'Use Orca CLI commands to list, attach, tap, and type into a mobile emulator.'
+      'Use Orch CLI commands to list, attach, tap, and type into a mobile emulator.'
     ),
     keywords: searchKeywords([
       ['auto.components.settings.mobile.emulator.search.f8b871d655', 'agent cli'],

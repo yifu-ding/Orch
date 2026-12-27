@@ -152,12 +152,168 @@ export type OrchRosterMember = {
   on_backup?: boolean
   switching_model?: string
   switch_reason?: string
+  model_failed?: boolean
+  model_error?: string
+  availability_state?: 'ok' | 'switching' | 'fail' | string
   stopped_by_user?: boolean
   summary_phrase?: string
   context_usage_pct?: number
   pending_question?: boolean
   check_minutes?: number
   check_prompt?: string
+}
+
+export type OrchAgentLifecycleBadgeKind =
+  | 'switching'
+  | 'fail'
+  | 'needs_you'
+  | 'waiting_job'
+  | 'working'
+  | 'paused'
+  | 'closed'
+  | 'stopped'
+  | 'idle'
+
+export type OrchAgentLifecycleBadge = {
+  kind: OrchAgentLifecycleBadgeKind
+  labelEn: string
+  labelZh: string
+  tone: 'switching' | 'fail' | 'warning' | 'working' | 'muted'
+  tooltip?: string
+  openJobCount?: number
+  spinning?: boolean
+}
+
+export function resolveOrchAgentLifecycleBadge(
+  member: Pick<
+    OrchRosterMember,
+    | 'status'
+    | 'lifecycle'
+    | 'availability_state'
+    | 'switching_model'
+    | 'switch_reason'
+    | 'queued_model'
+    | 'model_failed'
+    | 'model_error'
+    | 'stopped_by_user'
+    | 'pending_question'
+    | 'waiting_for_job'
+    | 'open_job_ids'
+    | 'jobs'
+    | 'job_id'
+  >
+): OrchAgentLifecycleBadge {
+  const status = (member.status || 'idle').trim().toLowerCase()
+  const lifecycle = (member.lifecycle || '').trim().toLowerCase()
+  const avail = (member.availability_state || '').trim().toLowerCase()
+  const switchingTarget = (member.switching_model || member.queued_model || '').trim()
+
+  if (avail === 'switching' || Boolean(switchingTarget) || status === 'switching') {
+    const cleanTarget = switchingTarget ? cleanOrchModelName(switchingTarget) : ''
+    const tooltip = cleanTarget
+      ? member.switch_reason === 'backup'
+        ? `Switching to backup · ${cleanTarget}`
+        : `Switching · ${cleanTarget}`
+      : undefined
+    return {
+      kind: 'switching',
+      labelEn: 'Switching',
+      labelZh: '切换中',
+      tone: 'switching',
+      spinning: true,
+      ...(tooltip ? { tooltip } : {})
+    }
+  }
+
+  if (
+    avail === 'fail' ||
+    member.model_failed === true ||
+    status === 'error' ||
+    status === 'failed' ||
+    status === 'crashed' ||
+    status === 'dead'
+  ) {
+    const tooltip = (member.model_error || '').trim() || undefined
+    return {
+      kind: 'fail',
+      labelEn: 'Fail',
+      labelZh: '失败',
+      tone: 'fail',
+      ...(tooltip ? { tooltip } : {})
+    }
+  }
+
+  const openJobs = openJobIds(member as OrchRosterMember)
+  if (waitingForJob(member as OrchRosterMember) || openJobs.length > 0) {
+    return {
+      kind: 'waiting_job',
+      labelEn:
+        openJobs.length > 0
+          ? `Waiting · ${openJobs.length} ${openJobs.length === 1 ? 'job' : 'jobs'}`
+          : 'Waiting · Job',
+      labelZh: openJobs.length > 0 ? `等待 · ${openJobs.length} 个任务` : '等待任务',
+      tone: 'warning',
+      openJobCount: openJobs.length
+    }
+  }
+
+  if (member.pending_question === true || status === 'needs_you') {
+    return {
+      kind: 'needs_you',
+      labelEn: 'Needs you',
+      labelZh: '需处理',
+      tone: 'warning'
+    }
+  }
+
+  if (
+    lifecycle === 'closed' ||
+    lifecycle === 'retired' ||
+    status === 'closed' ||
+    status === 'retired'
+  ) {
+    return {
+      kind: 'closed',
+      labelEn: 'Closed',
+      labelZh: '已关闭',
+      tone: 'muted'
+    }
+  }
+
+  if (member.stopped_by_user === true || status === 'stopped') {
+    return {
+      kind: 'stopped',
+      labelEn: 'Stopped',
+      labelZh: '已停止',
+      tone: 'muted'
+    }
+  }
+
+  if (status === 'paused') {
+    return {
+      kind: 'paused',
+      labelEn: 'Paused',
+      labelZh: '已暂停',
+      tone: 'warning'
+    }
+  }
+
+  if (['writing', 'running', 'working', 'busy'].includes(status)) {
+    return {
+      kind: 'working',
+      labelEn: 'Working',
+      labelZh: '工作中',
+      tone: 'working',
+      spinning: true
+    }
+  }
+
+  return {
+    kind: 'idle',
+    labelEn: 'Idle',
+    labelZh: '空闲',
+    tone: 'muted'
+  }
 }
 
 export type OrchWorkerPairGroup = {
@@ -433,6 +589,15 @@ export function buildRosterFromStateSnapshot(snapshot: Record<string, unknown>):
       (typeof sw?.reason === 'string' ? sw.reason.trim() : '')
     const onBackup =
       raw.on_backup === true || (typeof choice.name === 'string' && choice.name.trim().length > 0)
+    const modelFailed = raw.model_failed === true || raw.availability_state === 'fail'
+    const modelError =
+      (typeof raw.model_error === 'string' && raw.model_error.trim()) ||
+      (typeof raw.error === 'string' && raw.error.trim()) ||
+      ''
+    const availabilityState =
+      typeof raw.availability_state === 'string' && raw.availability_state.trim()
+        ? raw.availability_state.trim()
+        : undefined
     const rawPhrase =
       typeof raw.summary_phrase === 'string'
         ? raw.summary_phrase
@@ -479,6 +644,9 @@ export function buildRosterFromStateSnapshot(snapshot: Record<string, unknown>):
       on_backup: onBackup,
       switching_model: switchingModel || undefined,
       switch_reason: switchReason || undefined,
+      model_failed: modelFailed || undefined,
+      model_error: modelError || undefined,
+      availability_state: availabilityState,
       model,
       backend,
       effort: effectiveEffort,

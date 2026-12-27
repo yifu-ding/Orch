@@ -1,6 +1,8 @@
 import { OrchRequestFeedback } from '@/components/settings/orch/OrchRequestFeedback'
+import { getUiLanguageTag } from '@/i18n/i18n'
 import { useTranslate } from '@/i18n/use-translate'
 import { BackupList, OrchNamingCard, OrchModelRow } from './OrchAgentControls'
+import { ORCH_BTN_ICON_XS_SIZE, ORCH_BTN_INLINE_SIZE, ORCH_BTN_SIZE, OrchCompactButton } from './orch-ui-primitives'
 import { cleanOrchModelName } from '../orch-bridge/orch-roster'
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
@@ -16,6 +18,7 @@ import {
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
 import {
@@ -50,6 +53,7 @@ export function OrchProviderAccountsSection(): React.JSX.Element {
 
 function Accounts() {
   const tr = useTranslate()
+  const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
   const { activeProject } = useOrchHubStore()
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
@@ -209,28 +213,22 @@ function Accounts() {
 
   return (
     <div className="space-y-8" data-testid="orch-provider-accounts-section">
-      <div className="flex items-center justify-between">
-        <div>
-          <h3 className="text-sm font-semibold text-foreground">
-            {tr('orch.accounts.cliHarnessesProxyChannelsModelCatalog', "CLI Harnesses, Proxy Channels & Model Catalog")}
-          </h3>
-          <p className="text-xs text-muted-foreground">
-            {tr('orch.accounts.autoDiscoversLocalCLILoginsAnd', "Auto-discovers local CLI logins and merges optional")} <code className="font-mono">.orch/settings.yaml</code> {tr('orch.accounts.proxyChannelsFailoverChains', "proxy channels & failover chains.")}
-          </p>
-        </div>
-        <Button
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold text-foreground">
+          {tr('orch.accounts.cliHarnessesProxyChannelsModelCatalog', "CLI Harnesses, Proxy Channels & Model Catalog")}
+        </h3>
+        <OrchCompactButton
           type="button"
           variant="outline"
-          size="sm"
           disabled={loading || pending}
           onClick={() => {
             clearOrchModelsCache()
             void reloadAll()
           }}
         >
-          <RefreshCw className={`size-3.5 ${loading ? 'animate-spin' : ''}`} />
+          {loading ? <LoadingSpinner className="size-3.5" /> : <RefreshCw className="size-3.5" />}
           {tr('orch.accounts.refresh', "Refresh")}
-        </Button>
+        </OrchCompactButton>
       </div>
 
       {error && <div role="alert"><OrchRequestFeedback detail={error} /></div>}
@@ -302,7 +300,7 @@ function Accounts() {
         <div id="orch-channels" className="space-y-3 py-3">
           {channels.length === 0 ? (
             <p className="text-xs text-muted-foreground">
-              {tr('orch.accounts.noCustomProxyOrAPIKey', "No custom proxy or API-key channels configured for this workspace yet.")}
+              {tr('orch.pass4.noCustomChannels', isZh ? '暂无自定义渠道。' : 'No custom channels configured.')}
             </p>
           ) : (
             <div className="divide-y divide-border rounded-lg border border-border">
@@ -330,7 +328,7 @@ function Accounts() {
                   <Button
                     type="button"
                     variant="ghost"
-                    size="icon-xs"
+                    size={ORCH_BTN_ICON_XS_SIZE}
                     aria-label={tr('orch.accounts.deleteChannel', "Delete channel {{value0}}", { value0: ch.label })}
                     onClick={() =>
                       window.confirm(tr('orch.accounts.deleteChannelLabel', "Delete channel?") + ' ' + ch.label) &&
@@ -399,16 +397,16 @@ function Accounts() {
                 className="font-mono text-xs"
               />
               <div className="flex justify-end gap-2">
-                <Button type="button" variant="outline" size="xs" onClick={() => setAddingChannel(false)}>
+                <Button type="button" variant="outline" size={ORCH_BTN_INLINE_SIZE} onClick={() => setAddingChannel(false)}>
                   {tr('orch.accounts.cancel', "Cancel")}
                 </Button>
-                <Button type="submit" size="xs">
+                <Button type="submit" size={ORCH_BTN_INLINE_SIZE}>
                   {tr('orch.accounts.saveChannel', "Save Channel")}
                 </Button>
               </div>
             </form>
           ) : (
-            <Button type="button" variant="outline" size="sm" onClick={() => setAddingChannel(true)}>
+            <Button type="button" variant="outline" size={ORCH_BTN_SIZE} onClick={() => setAddingChannel(true)}>
               <Plus className="size-3.5" />
               {tr('orch.accounts.addCustomAPIKeyProxyChannel', "Add Custom API Key / Proxy Channel")}
             </Button>

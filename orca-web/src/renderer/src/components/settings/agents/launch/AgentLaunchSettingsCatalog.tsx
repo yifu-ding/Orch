@@ -9,9 +9,10 @@ import {
 } from '../../../../../../shared/agent-launch/permissions/agent-chat-permission-support'
 import { useChatProgramFacts } from '@/lib/agent-session/launch/inventory/host-chat-program-acquisition'
 import { useEffect, useMemo, useState } from 'react'
-import { Download, Loader2, RefreshCw } from 'lucide-react'
+import { Download, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
 import { mapOrcaAgentToOrchBackend, mapOrchBackendToOrcaAgent } from '@/web/orch-bridge/orch-roster'
 import { refreshOrchProjectState, useOrchHubStore } from '@/web/orch-bridge/orch-hub-store'
@@ -180,7 +181,7 @@ function OrchHarnessActionButton({
         onClick={() => void handleAction('install')}
       >
         {busy === 'install' ? (
-          <Loader2 className="size-3 animate-spin" />
+          <LoadingSpinner className="size-3" />
         ) : (
           <Download className="size-3" />
         )}
@@ -202,7 +203,7 @@ function OrchHarnessActionButton({
           data-testid={`orch-harness-update-${agent}`}
           onClick={() => void handleAction('run')}
         >
-          {busy === 'run' ? <Loader2 className="size-3 animate-spin" /> : null}
+          {busy === 'run' ? <LoadingSpinner className="size-3" /> : null}
           {busy === 'run'
             ? t('agentCliUpdate.updating', 'Updating…')
             : t('agentCliUpdate.update', 'Update')}
@@ -217,7 +218,7 @@ function OrchHarnessActionButton({
         onClick={() => void handleAction('check')}
       >
         {busy === 'check' ? (
-          <Loader2 className="size-3 animate-spin" />
+          <LoadingSpinner className="size-3" />
         ) : (
           <RefreshCw className="size-3" />
         )}

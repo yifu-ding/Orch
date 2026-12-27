@@ -298,11 +298,11 @@ export function renameUnsupportedOnOldHost(error: unknown, hostLabel: string | n
     hostLabel === null
       ? translate(
           'accounts.rename.unsupportedHostNoName',
-          'Update Orca on the remote server to change this setting there.'
+          'Update Orch on the remote server to change this setting there.'
         )
       : translate(
           'accounts.rename.unsupportedHost',
-          'Update Orca on {{host}} to change this setting there.',
+          'Update Orch on {{host}} to change this setting there.',
           { host: hostLabel }
         )
   )

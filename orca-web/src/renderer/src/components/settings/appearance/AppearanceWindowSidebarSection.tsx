@@ -120,7 +120,7 @@ export function AppearanceWindowSidebarSection({
       >
         <SettingsSwitchRow
           label={swapPanelsEntry.title}
-          description={swapPanelsEntry.description}
+          description={orchWeb ? undefined : swapPanelsEntry.description}
           checked={settings.swapLeftAndRightPanels === true}
           onChange={() =>
             updateSettings({ swapLeftAndRightPanels: settings.swapLeftAndRightPanels !== true })

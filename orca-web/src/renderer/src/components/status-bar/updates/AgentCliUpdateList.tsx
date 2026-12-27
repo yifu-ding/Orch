@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { Check, ChevronRight, ExternalLink, Loader2, X } from 'lucide-react'
+import { Check, ChevronRight, ExternalLink, X } from 'lucide-react'
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import { toast } from 'sonner'
 import { AgentIcon } from '@/components/agent/icons/AgentIcon'
 import { Button } from '@/components/ui/button'
@@ -204,7 +205,7 @@ function AgentCliUpdateListRow({
           ) : run?.phase === 'running' ? (
             <span className="inline-flex items-center gap-1.5 text-2xs whitespace-nowrap text-muted-foreground">
               {t('agentCliUpdate.updating', 'Updating…')}
-              <Loader2 className="size-3 animate-spin motion-reduce:animate-none" />
+              <LoadingSpinner className="size-3" />
             </span>
           ) : run?.phase === 'failed' ? (
             <>

@@ -25,7 +25,7 @@ export function getTerminalShortcutPolicySearchEntry(): SettingsSearchEntry {
         )
       : translate(
           'auto.components.settings.shortcuts.search.ebd7d81e1d',
-          'Choose who handles a shortcut when both Orca and the terminal use it.'
+          'Choose who handles a shortcut when both Orch and the terminal use it.'
         ),
     keywords: searchKeywords([
       ['auto.components.settings.shortcuts.search.ca6a0c2df7', 'shortcut'],

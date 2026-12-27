@@ -40,7 +40,7 @@ const isNote = (line: string, prefix: string): boolean =>
   line.startsWith(prefix) && line.endsWith(']')
 
 const isMailPadding = (line: string): boolean =>
-  !line.trim() || isNote(line, '[Agent mail. ') || isNote(line, '[Orca: ')
+  !line.trim() || isNote(line, '[Agent mail. ') || isNote(line, '[Orch: ')
 
 const isMailBannerAt = (lines: string[], index: number): boolean =>
   Boolean(lines[index + 1]?.startsWith(SUBJECT_PREFIX)) && BANNER_HEADER.test(lines[index]!)

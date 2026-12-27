@@ -27,7 +27,7 @@ export function RuntimePairingIntentPicker({
       label: t('auto.components.settings.RuntimePairingUrlGenerator.thisComputer', 'This computer'),
       description: t(
         'auto.components.settings.RuntimePairingUrlGenerator.localOnlyHelp',
-        'A browser or Orca client on this computer'
+        'A browser or Orch client on this computer'
       )
     },
     {

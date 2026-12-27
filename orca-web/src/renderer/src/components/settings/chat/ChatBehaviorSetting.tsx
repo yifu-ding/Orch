@@ -114,10 +114,6 @@ function OrchDefaultPermissionSetting({
       <div data-testid="orch-chat-default-permission-row">
         <SettingsRow
           label={t('orch.settings.permissions.label', 'Permissions for new chats')}
-          description={t(
-            'orch.settings.permissions.description',
-            'Default permission mode applied to newly started Orch agent sessions.'
-          )}
           control={
             <SettingsSegmentedControl<OrchDefaultPermissionMode>
               size="sm"
@@ -422,7 +418,7 @@ export function ChatBehaviorSetting({
       >
         <SettingsSwitchRow
           label={entries.scrollToLatestOnSend.title}
-          description={entries.scrollToLatestOnSend.description}
+          description={orchWebMode ? undefined : entries.scrollToLatestOnSend.description}
           checked={scrollToLatestOnSend}
           ariaLabel={entries.scrollToLatestOnSend.title}
           onChange={() => updateSettings({ nativeChatScrollToLatestOnSend: !scrollToLatestOnSend })}
@@ -436,7 +432,7 @@ export function ChatBehaviorSetting({
       >
         <SettingsSwitchRow
           label={entries.markNewMessages.title}
-          description={entries.markNewMessages.description}
+          description={orchWebMode ? undefined : entries.markNewMessages.description}
           checked={markNewMessages}
           ariaLabel={entries.markNewMessages.title}
           onChange={() => updateSettings({ nativeChatMarkNewMessages: !markNewMessages })}
@@ -469,7 +465,7 @@ export function ChatBehaviorSetting({
       >
         <SettingsSwitchRow
           label={entries.bareGitHubReferences.title}
-          description={entries.bareGitHubReferences.description}
+          description={orchWebMode ? undefined : entries.bareGitHubReferences.description}
           checked={linksBareGitHubReferences}
           ariaLabel={entries.bareGitHubReferences.title}
           onChange={() =>
@@ -485,7 +481,7 @@ export function ChatBehaviorSetting({
       >
         <SettingsSwitchRow
           label={entries.composerSpellcheck.title}
-          description={entries.composerSpellcheck.description}
+          description={orchWebMode ? undefined : entries.composerSpellcheck.description}
           checked={composerSpellcheckEnabled}
           ariaLabel={entries.composerSpellcheck.title}
           onChange={() =>
@@ -501,7 +497,7 @@ export function ChatBehaviorSetting({
       >
         <SettingsSwitchRow
           label={entries.composerMarkdown.title}
-          description={entries.composerMarkdown.description}
+          description={orchWebMode ? undefined : entries.composerMarkdown.description}
           checked={composerMarkdownEnabled}
           ariaLabel={entries.composerMarkdown.title}
           onChange={() => updateSettings({ nativeChatComposerMarkdown: !composerMarkdownEnabled })}

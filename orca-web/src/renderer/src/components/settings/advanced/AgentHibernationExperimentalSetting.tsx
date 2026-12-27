@@ -53,7 +53,7 @@ export function AgentHibernationExperimentalSetting({
           <p className="text-xs text-muted-foreground">
             {t(
               'auto.components.settings.ExperimentalPane.agentHibernation.copy',
-              'Stop idle background agent terminals after a delay. Reopen to resume supported sessions. Agents started by Orca keep their launch options. Others may use current defaults. Experimental.'
+              'Stop idle background agent terminals after a delay. Reopen to resume supported sessions. Agents started by Orch keep their launch options. Others may use current defaults. Experimental.'
             )}
           </p>
         </div>

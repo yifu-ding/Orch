@@ -653,11 +653,14 @@ describe('Module 2 #3: Manager Switch-Model UI, Synthetic Filtering, Deduping & 
     expect(document.body.textContent).not.toContain('failover-probe')
     expect(document.body.textContent).not.toMatch(/high\s*·\s*fast/i)
 
-    // Effort slider/control is enabled and dispatches SwitchModel cleanly
+    // Effort slider/control stages the change and dispatches SwitchModel upon clicking Confirm
     const slider = document.querySelector<HTMLElement>('[role="slider"]')
     expect(slider).toBeTruthy()
     expect(slider!.getAttribute('aria-disabled')).not.toBe('true')
     fireEvent.keyDown(slider!, { key: 'ArrowRight' })
+    const confirmBtn = await screen.findByTestId('orch-primary-model-confirm')
+    expect(mockState.sendOrchCommand).not.toHaveBeenCalledWith('SwitchModel', expect.anything(), expect.anything())
+    fireEvent.click(confirmBtn)
     await waitFor(() =>
       expect(mockState.sendOrchCommand).toHaveBeenCalledWith(
         'SwitchModel',

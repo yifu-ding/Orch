@@ -28,6 +28,7 @@ import type { OrchCenterViewKind } from './phase2/OrchInspectorPanel'
 export type { OrchCenterViewKind }
 
 export const OPEN_ORCH_ADD_PROJECT_EVENT = 'orch:open-add-project'
+export const OPEN_ORCH_ASSIGNMENT_DETAIL_EVENT = 'orch:open-assignment-detail'
 export const ORCH_VIEW_ENTITY_PREFIX = 'orch-view::'
 
 export type OrchViewEditorLanguage =
@@ -299,6 +300,7 @@ export type OrchBoardViewMode = 'dag' | 'kanban'
 
 let requestedOrchBoardViewMode: { projectId: string; mode: OrchBoardViewMode } | null = null
 const boardViewModeListeners = new Set<(req: { projectId: string; mode: OrchBoardViewMode }) => void>()
+let pendingOrchBoardAssignmentId: { projectId: string; assignmentId: string } | null = null
 
 export function requestOrchBoardViewMode(projectId: string, mode: OrchBoardViewMode): void {
   const payload = { projectId, mode }
@@ -325,6 +327,35 @@ export function subscribeRequestedOrchBoardViewMode(
   return () => boardViewModeListeners.delete(listener)
 }
 
+export function requestOrchBoardAssignmentDetail(
+  projectId: string,
+  assignmentId: string
+): void {
+  const cleanAssignmentId = assignmentId.trim()
+  if (!cleanAssignmentId) return
+  pendingOrchBoardAssignmentId = { projectId, assignmentId: cleanAssignmentId }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent(OPEN_ORCH_ASSIGNMENT_DETAIL_EVENT, {
+        detail: { assignmentId: cleanAssignmentId, projectId }
+      })
+    )
+  }
+}
+
+export function consumePendingOrchBoardAssignmentId(projectId: string): string | null {
+  if (!pendingOrchBoardAssignmentId) return null
+  if (
+    pendingOrchBoardAssignmentId.projectId &&
+    pendingOrchBoardAssignmentId.projectId !== projectId
+  ) {
+    return null
+  }
+  const assignmentId = pendingOrchBoardAssignmentId.assignmentId
+  pendingOrchBoardAssignmentId = null
+  return assignmentId
+}
+
 export function openOrchCenterViewTab(
   kind: OrchCenterViewKind,
   options?: {
@@ -338,8 +369,17 @@ export function openOrchCenterViewTab(
 ): string | null {
   const targetProject = options?.project ?? getOrchHubSnapshot().activeProject
   if (!targetProject) return null
-  if (kind === 'board' && options?.boardViewMode) {
-    requestOrchBoardViewMode(targetProject.id, options.boardViewMode)
+  const boardAssignmentId =
+    kind === 'board' ? (options?.assignmentId?.trim() || options?.targetId?.trim() || '') : ''
+  if (kind === 'board') {
+    if (options?.boardViewMode) {
+      requestOrchBoardViewMode(targetProject.id, options.boardViewMode)
+    } else if (boardAssignmentId) {
+      requestOrchBoardViewMode(targetProject.id, 'dag')
+    }
+    if (boardAssignmentId) {
+      requestOrchBoardAssignmentDetail(targetProject.id, boardAssignmentId)
+    }
   }
   const worktreeId = ensureOrchProjectActiveInStore(targetProject)
   if (options?.activate !== false) {
@@ -353,8 +393,9 @@ export function openOrchCenterViewTab(
     state.activeGroupIdByWorktree[worktreeId] ??
     state.groupsByWorktree[worktreeId]?.[0]?.id
 
-  // When opening a top-level view without a specific targetId, reuse an already-open tab of the same kind in the target group.
-  if (!options?.targetId && !options?.assignmentId && resolvedGroupId) {
+  // When opening a top-level view without a specific targetId (or always for 'board', which is a singleton view per project),
+  // reuse an already-open tab of the same kind in the target group.
+  if (((!options?.targetId && !options?.assignmentId) || kind === 'board') && resolvedGroupId) {
     const tabsInGroup = (state.unifiedTabsByWorktree[worktreeId] ?? []).filter(
       (t) => t.groupId === resolvedGroupId && t.contentType === 'editor'
     )

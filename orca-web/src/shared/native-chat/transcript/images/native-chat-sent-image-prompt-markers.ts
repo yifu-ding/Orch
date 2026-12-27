@@ -221,7 +221,7 @@ export function remapSentImagePromptMarkers(
     if (position === undefined) {
       return marker
     }
-    return position === null ? '[Orca: image expired]' : `[Image #${position}]`
+    return position === null ? '[Orch: image expired]' : `[Image #${position}]`
   })
 }
 

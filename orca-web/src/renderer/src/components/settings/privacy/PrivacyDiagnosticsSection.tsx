@@ -267,7 +267,7 @@ export function PrivacyDiagnosticsSection(): React.JSX.Element {
               <span className="block">
                 {t(
                   'components.settings.hostScope.diagnosticsThisComputer',
-                  'The file covers Orca on this computer, not on {{host}}.',
+                  'The file covers Orch on this computer, not on {{host}}.',
                   { host: pickedHost }
                 )}
               </span>

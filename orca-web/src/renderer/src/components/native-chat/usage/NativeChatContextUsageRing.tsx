@@ -309,12 +309,6 @@ function OrchContextControlsSection({
             </Button>
           </div>
         </div>
-        <p className="text-[11px] leading-snug text-muted-foreground">
-          {t(
-            'orch.contextUsage.contextThresholdHint',
-            'Compacts an active turn when context hits this % (0 = off; separate from idle token-saving compact).'
-          )}
-        </p>
       </div>
 
       <div className="space-y-1">

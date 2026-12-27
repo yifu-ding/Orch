@@ -42,7 +42,7 @@ export function createCliApi(): NonNullable<Partial<PreloadApi>['cli']> {
       state: 'unsupported' as const,
       currentTarget: null,
       unsupportedReason: 'launch_mode_unavailable' as const,
-      detail: 'CLI registration is managed on the Orca server, not in the web browser.'
+      detail: 'CLI registration is managed on the Orch server, not in the web browser.'
     }
   }
   return {

@@ -1,3 +1,5 @@
+import { isOrchWeb } from '@/components/settings/orch/is-orch-web'
+import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
 import { BrowserPane } from '../browser/BrowserPane'
 import { FloatingWorkspacePane } from '../floating-workspaces/FloatingWorkspacePane'
 import { isFloatingWorkspaceInSettings } from '../../../../../shared/settings/floating-workspace-cohort'
@@ -19,10 +21,14 @@ export function renderTerminalSettingsSection(
     <SettingsSection
       id="terminal"
       title={t('auto.components.settings.Settings.3de4bbb841', 'Terminal')}
-      description={t(
-        'auto.components.settings.Settings.b79b5b31e9',
-        'Shells, renderer, sessions, and terminal behavior.'
-      )}
+      description={
+        isOrchWeb() || isWebClientLocation()
+          ? undefined
+          : t(
+              'auto.components.settings.Settings.b79b5b31e9',
+              'Shells, renderer, sessions, and terminal behavior.'
+            )
+      }
       searchEntries={navigation.getSectionSearchEntries('terminal')}
     >
       {view.isSectionMounted('terminal') ? (
@@ -51,10 +57,14 @@ export function renderQuickCommandsSettingsSection(
     <SettingsSection
       id="quick-commands"
       title={t('auto.components.settings.Settings.d60b7f0e58', 'Quick commands')}
-      description={t(
-        'auto.components.settings.Settings.6742c7932c',
-        'Saved terminal commands, scoped globally or per project.'
-      )}
+      description={
+        isOrchWeb() || isWebClientLocation()
+          ? undefined
+          : t(
+              'auto.components.settings.Settings.6742c7932c',
+              'Saved terminal commands, scoped globally or per project.'
+            )
+      }
       searchEntries={navigation.getSectionSearchEntries('quick-commands')}
     >
       {view.isSectionMounted('quick-commands') ? (
@@ -106,7 +116,7 @@ export function renderMobileEmulatorSettingsSection(
       title={t('auto.components.settings.Settings.129ae9859c', 'Mobile emulator')}
       description={t(
         'auto.components.settings.Settings.01f9d36292',
-        'Configure mobile emulator support for Orca and coding agents.'
+        'Configure mobile emulator support for Orch and coding agents.'
       )}
       searchEntries={navigation.getSectionSearchEntries('mobile-emulator')}
     >

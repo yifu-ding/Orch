@@ -225,8 +225,7 @@ export function SkillsList({
                     <Button
                       type="button"
                       variant="default"
-                      size="xs"
-                      className="h-7 px-2.5 text-xs"
+                      size="toolbar"
                       data-testid="skills-show-builtin-btn"
                       onClick={onShowBuiltIn}
                     >
@@ -240,8 +239,7 @@ export function SkillsList({
                     <Button
                       type="button"
                       variant="outline"
-                      size="xs"
-                      className="h-7 px-2.5 text-xs"
+                      size="toolbar"
                       onClick={() => {
                         onClearFilters()
                         if (customSkillCount === 0 && canRevealBuiltIn) {

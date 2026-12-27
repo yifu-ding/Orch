@@ -1,9 +1,10 @@
 import { pairedRuntimeConnectionFromOffer } from '../../../../shared/remote-runtime/pairing/paired-runtime-connection'
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
-import { Cable, Loader2, Server, ShieldAlert, Trash2 } from 'lucide-react'
+import { Cable, Server, ShieldAlert, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import {
   clearStoredWebRuntimeEnvironment,
   createStoredWebRuntimeEnvironment,
@@ -34,7 +35,7 @@ export default function WebConnect({
   const t = useTranslate()
   const existingEnvironment = readStoredWebRuntimeEnvironment()
   const [name, setName] = useState(
-    (!confirmReplacingSavedServer && existingEnvironment?.name) || 'Orca Server'
+    (!confirmReplacingSavedServer && existingEnvironment?.name) || 'Orch Server'
   )
   const [pairingCode, setPairingCode] = useState(initialPairingInput ?? '')
   const [error, setError] = useState<string | null>(null)
@@ -50,7 +51,7 @@ export default function WebConnect({
       setError(
         t(
           'auto.web.WebConnect.invalidPairingInput',
-          'Enter a valid Orca pairing URL or pairing code.'
+          'Enter a valid Orch pairing URL or pairing code.'
         )
       )
       return
@@ -59,7 +60,7 @@ export default function WebConnect({
       setError(
         t(
           'auto.web.WebConnect.mobileScopeRejected',
-          'This QR code grants limited (mobile) access. To use the full web app, open the browser access link from Settings → Runtime Environments → Share this Orca server → New Link.'
+          'This QR code grants limited (mobile) access. To use the full web app, open the browser access link from Settings → Runtime Environments → Share this Orch server → New Link.'
         )
       )
       return
@@ -68,7 +69,7 @@ export default function WebConnect({
       setError(
         t(
           'auto.web.WebConnect.mixedContentWebSocket',
-          'This HTTPS page cannot connect to a plain ws:// Orca server. Open the web client over HTTP or pair with a wss:// endpoint.'
+          'This HTTPS page cannot connect to a plain ws:// Orch server. Open the web client over HTTP or pair with a wss:// endpoint.'
         )
       )
       return
@@ -91,7 +92,7 @@ export default function WebConnect({
         setError(
           t(
             'auto.web.WebConnect.mobileScopeRejected',
-            'This QR code grants limited (mobile) access. To use the full web app, open the browser access link from Settings → Runtime Environments → Share this Orca server → New Link.'
+            'This QR code grants limited (mobile) access. To use the full web app, open the browser access link from Settings → Runtime Environments → Share this Orch server → New Link.'
           )
         )
         return
@@ -141,12 +142,12 @@ export default function WebConnect({
           </div>
           <div className="min-w-0">
             <h1 className="text-base font-semibold leading-6">
-              {t('auto.web.WebConnect.e3bcd082ac', 'Connect to Orca')}
+              {t('auto.web.WebConnect.e3bcd082ac', 'Connect to Orch')}
             </h1>
             <p className="mt-1 text-sm leading-5 text-muted-foreground">
               {t(
                 'auto.web.WebConnect.3affe7de3a',
-                'Paste a pairing URL from an Orca server that this browser can reach.'
+                'Paste a pairing URL from an Orch server that this browser can reach.'
               )}
             </p>
           </div>
@@ -215,25 +216,26 @@ export default function WebConnect({
 
         <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-between">
           {replacedEnvironment ? (
-            <Button type="button" variant="outline" onClick={onConnected}>
+            <Button type="button" variant="outline" size="toolbar" onClick={onConnected}>
               {t('auto.web.WebConnect.keepSavedServer', 'Keep saved server')}
             </Button>
           ) : (
-            <Button type="button" variant="outline" onClick={clear} className="gap-2">
-              <Trash2 size={15} aria-hidden />
+            <Button type="button" variant="outline" size="toolbar" onClick={clear} className="gap-1.5">
+              <Trash2 className="size-3.5" aria-hidden />
               {t('auto.web.WebConnect.2cf9e5a294', 'Clear saved server')}
             </Button>
           )}
           <Button
             type="button"
+            size="toolbar"
             onClick={() => void connect()}
             disabled={connecting || !parsedOffer}
-            className="gap-2"
+            className="gap-1.5"
           >
             {connecting ? (
-              <Loader2 size={15} className="animate-spin" aria-hidden />
+              <LoadingSpinner className="size-3.5" />
             ) : (
-              <Cable size={15} aria-hidden />
+              <Cable className="size-3.5" aria-hidden />
             )}
             {t('auto.web.WebConnect.b411ec0069', 'Connect')}
           </Button>

@@ -78,7 +78,7 @@ export function writeEndpointFile(
     }[] = [
       {
         targetPath: curlConfigPath,
-        content: () => `header = "X-Orca-Agent-Hook-Token: ${fields.token}"${separator}`,
+        content: () => `header = "X-Orch-Agent-Hook-Token: ${fields.token}"${separator}`,
         optional: true
       },
       {

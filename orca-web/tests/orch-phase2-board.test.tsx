@@ -209,11 +209,11 @@ describe('OrchAssignmentBoardTab', () => {
     click('New assignment')
     const title = screen.getByLabelText('Assignment title')
     fireEvent.change(title, { target: { value: '  ' } })
-    expect(button('Save assignment').hasAttribute('disabled')).toBe(true)
+    expect(button('Create').hasAttribute('disabled')).toBe(true)
     fireEvent.change(title, { target: { value: 'New task' } })
     fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Check output' } })
     items.a = { id: 'a', title: 'New task', order: 0 }
-    click('Save assignment')
+    click('Create')
     await screen.findByText('New task')
     expectPost({ action: 'upsert', title: 'New task', description: 'Check output', flow_revision: 'r1' })
     expect(screen.queryByRole('dialog')).toBeNull()

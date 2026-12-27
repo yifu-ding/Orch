@@ -32,7 +32,7 @@ export function deepSeekStatusCopy({
     return {
       help: t(
         'auto.components.settings.DeepSeekAccountsSection.detailsUnavailable',
-        'DeepSeek API key details are only readable on the computer running Orca.'
+        'DeepSeek API key details are only readable on the computer running Orch.'
       )
     }
   }
@@ -67,16 +67,16 @@ export function deepSeekStatusCopy({
         host.label === null
           ? t(
               'auto.components.settings.DeepSeekAccountsSection.usingEnvHelp',
-              'Orca reads DEEPSEEK_API_KEY from this computer’s environment. Save a key below to override it.'
+              'Orch reads DEEPSEEK_API_KEY from this computer’s environment. Save a key below to override it.'
             )
           : !hostNamed
             ? t(
                 'auto.components.settings.DeepSeekAccountsSection.usingEnvOnHostHelpNoName',
-                'Orca reads DEEPSEEK_API_KEY from the remote server’s environment. Save a key below to override it.'
+                'Orch reads DEEPSEEK_API_KEY from the remote server’s environment. Save a key below to override it.'
               )
             : t(
                 'auto.components.settings.DeepSeekAccountsSection.usingEnvOnHostHelp',
-                'Orca reads DEEPSEEK_API_KEY from {{host}}’s environment. Save a key below to override it.',
+                'Orch reads DEEPSEEK_API_KEY from {{host}}’s environment. Save a key below to override it.',
                 { host: host.label }
               )
     }

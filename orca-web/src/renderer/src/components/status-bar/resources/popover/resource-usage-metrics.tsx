@@ -139,16 +139,16 @@ export function AppSection({
         /\bOrca\b/g,
         'Orch'
       )
-    : t('auto.components.status.bar.ResourceUsageStatusSegment.e419d27083', 'Expand Orca')
+    : t('auto.components.status.bar.ResourceUsageStatusSegment.e419d27083', 'Expand Orch')
   const collapseLabel = isOrch
     ? t(
         'auto.components.status.bar.ResourceUsageStatusSegment.53dd5560ae',
         'Collapse Orch'
       ).replace(/\bOrca\b/g, 'Orch')
-    : t('auto.components.status.bar.ResourceUsageStatusSegment.53dd5560ae', 'Collapse Orca')
+    : t('auto.components.status.bar.ResourceUsageStatusSegment.53dd5560ae', 'Collapse Orch')
   const appName = isOrch
     ? 'Orch'
-    : t('auto.components.status.bar.ResourceUsageStatusSegment.288a4dd177', 'Orca')
+    : t('auto.components.status.bar.ResourceUsageStatusSegment.288a4dd177', 'Orch')
   return (
     <>
       <div className={cn(RESOURCE_ROW_CLS, 'cursor-pointer')} onClick={onToggle}>

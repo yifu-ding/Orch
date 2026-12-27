@@ -79,7 +79,7 @@ export function KeybindingsFileActions(): React.JSX.Element {
             ? t('orch.settings.shortcuts.openInEditorFailed', 'Failed to open keybindings in Orch.')
             : t(
                 'auto.components.settings.KeybindingsFileActions.dd532a01ce',
-                'Failed to open keybindings in Orca.'
+                'Failed to open keybindings in Orch.'
               ))
       )
     }
@@ -128,7 +128,7 @@ export function KeybindingsFileActions(): React.JSX.Element {
         <FileText className="size-3" />
         {orchWeb
           ? t('orch.settings.shortcuts.editFileInOrch', 'Edit file in Orch')
-          : t('auto.components.settings.KeybindingsFileActions.ad58206841', 'Edit file in Orca')}
+          : t('auto.components.settings.KeybindingsFileActions.ad58206841', 'Edit file in Orch')}
       </Button>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>

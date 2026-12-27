@@ -493,8 +493,10 @@ export function createOrchPreloadApi(): Partial<PreloadApi> {
         const acc = await fetchOrchAccounts()
         const claude = acc.providers.find((p) => p.backend === 'claude')
         const now = Date.now()
+        const activeId = (claude?.active_account_id && claude.active_account_id.trim()) || null
         return {
-          activeAccountId: claude?.active_account_id ?? null,
+          activeAccountId: activeId,
+          activeAccountIdsByRuntime: { host: activeId, wsl: {} },
           accounts: (claude?.accounts ?? []).map((a) => ({
             id: a.id,
             email: a.email || a.label || a.id,
@@ -511,8 +513,11 @@ export function createOrchPreloadApi(): Partial<PreloadApi> {
         const acc = await fetchOrchAccounts()
         const claude = acc.providers.find((p) => p.backend === 'claude')
         const now = Date.now()
+        const activeId =
+          (claude?.active_account_id && claude.active_account_id.trim()) || accountId || null
         return {
-          activeAccountId: claude?.active_account_id ?? accountId,
+          activeAccountId: activeId,
+          activeAccountIdsByRuntime: { host: activeId, wsl: {} },
           accounts: (claude?.accounts ?? []).map((a) => ({
             id: a.id,
             email: a.email || a.label || a.id,
@@ -532,8 +537,10 @@ export function createOrchPreloadApi(): Partial<PreloadApi> {
         const acc = await fetchOrchAccounts()
         const codex = acc.providers.find((p) => p.backend === 'codex')
         const now = Date.now()
+        const activeId = (codex?.active_account_id && codex.active_account_id.trim()) || null
         return {
-          activeAccountId: codex?.active_account_id ?? null,
+          activeAccountId: activeId,
+          activeAccountIdsByRuntime: { host: activeId, wsl: {} },
           accounts: (codex?.accounts ?? []).map((a) => ({
             id: a.id,
             email: a.email || a.label || a.id,
@@ -549,8 +556,11 @@ export function createOrchPreloadApi(): Partial<PreloadApi> {
         const acc = await fetchOrchAccounts()
         const codex = acc.providers.find((p) => p.backend === 'codex')
         const now = Date.now()
+        const activeId =
+          (codex?.active_account_id && codex.active_account_id.trim()) || accountId || null
         return {
-          activeAccountId: codex?.active_account_id ?? accountId,
+          activeAccountId: activeId,
+          activeAccountIdsByRuntime: { host: activeId, wsl: {} },
           accounts: (codex?.accounts ?? []).map((a) => ({
             id: a.id,
             email: a.email || a.label || a.id,

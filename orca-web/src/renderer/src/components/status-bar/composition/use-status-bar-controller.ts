@@ -231,7 +231,10 @@ export function useStatusBarController(floatingTerminalOpen: boolean) {
       return
     }
     setUsageMenuOpen(false)
-    openSettingsTarget({ pane: 'stats', repoId: null, hostScope })
+    const isOrchWeb =
+      typeof window !== 'undefined' &&
+      (window as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__ === true
+    openSettingsTarget({ pane: isOrchWeb ? 'accounts' : 'stats', repoId: null, hostScope })
     openSettingsPage()
   }
   const handleOpenProviderAccounts = (provider: ProviderRateLimits['provider'] | null): void => {

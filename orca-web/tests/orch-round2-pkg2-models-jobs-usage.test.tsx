@@ -212,7 +212,9 @@ it('renders a native chat harness pill, switches from the rail and opens Backup 
   const tab = await screen.findByRole('tab', { name: /Claude/i })
   fireEvent.click(tab)
   fireEvent.click(await screen.findByRole('option', { name: /opus/i }))
+  fireEvent.click(await screen.findByTestId('orch-primary-model-confirm'))
   await waitFor(() => expect(posts[0]).toMatchObject({ type: 'SwitchModel', agent: 'worker', model: 'claude/opus' }))
+  fireEvent.click(trigger)
   click('Backup Models')
   await screen.findByText('Switch Model & Backups')
 })
@@ -245,6 +247,7 @@ it('maps cached readings, accounts and zero percent to native usage snapshots', 
 it('switches within a harness with a single native catalog write', async () => {
   mount(<NativeChatSessionOptionPickers surface={null} snapshot={[]} isWorking defaultOpen />)
   fireEvent.click(await screen.findByRole('option', { name: /bravo/ }))
+  fireEvent.click(await screen.findByTestId('orch-primary-model-confirm'))
   await waitFor(() => expect(posts).toHaveLength(1))
   expect(posts[0]).toMatchObject({ type: 'SwitchModel', agent: 'worker', model: 'b', effort: 'low' })
 })
@@ -276,6 +279,7 @@ it('routes an effort-only native switch to the same agent and model', async () =
   mount(<NativeChatSessionOptionPickers surface={null} snapshot={[]} isWorking defaultOpen />)
   await screen.findByRole('option', { name: /bravo/ })
   fireEvent.keyDown(screen.getByRole('slider'), { key: 'End' })
+  fireEvent.click(await screen.findByTestId('orch-primary-model-confirm'))
   await waitFor(() => expect(posts).toHaveLength(1))
   expect(posts[0]).toMatchObject({
     type: 'SwitchModel', agent: 'worker', model: 'codex/openai/alpha', effort: 'high'

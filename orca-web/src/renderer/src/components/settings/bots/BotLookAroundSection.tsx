@@ -206,7 +206,7 @@ export function BotLookAroundSection({
                 <br />
                 {t(
                   'settings.bots.lookAround.whileRunning',
-                  'Orca must be running on this computer.',
+                  'Orch must be running on this computer.',
                   { name: bot.name }
                 )}
               </>

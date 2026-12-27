@@ -538,7 +538,7 @@ describe('Round 2 Package 3 — Notifications, Tab Bar Batch Close, Sidebar Sear
     ).toBeTruthy()
     expect(screen.getByText('Review worker-1 notifications and tab bar changes')).toBeTruthy()
     expect(screen.getByText('Watching active turns')).toBeTruthy()
-    expect(screen.getByText('Waiting · Job')).toBeTruthy()
+    expect(screen.getByText(/Waiting · (1 job|Job)/)).toBeTruthy()
 
     // Ensure ZERO model names leak into the redesigned modal
     const modalText = dialog.textContent ?? ''

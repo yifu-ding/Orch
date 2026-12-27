@@ -60,7 +60,7 @@ export function validatePluginFile(
 }
 
 export const PLUGIN_FILE_BYTE_ORDER_MARK_ERROR =
-  'file starts with a UTF-8 BOM: save as UTF-8 without BOM; older Orca releases cannot read it'
+  'file starts with a UTF-8 BOM: save as UTF-8 without BOM; older Orch releases cannot read it'
 
 /** Parses orca-plugin.json or orca-catalog.json text the way Orca loads it; throws on invalid JSON. */
 export function parsePluginFileText(text: string): { raw: unknown; errors: string[] } {
@@ -82,14 +82,14 @@ export function pluginManifestWarnings(raw: unknown): string[] {
   }
   return [
     ...warnings,
-    `publisher is deprecated and ignored: Orca derives it from the repository owner, like a Go module path. Remove it once engines.orca is at least >=${PLUGIN_DERIVED_PUBLISHER_SINCE}; until then it must equal the repository owner`
+    `publisher is deprecated and ignored: Orch derives it from the repository owner, like a Go module path. Remove it once engines.orca is at least >=${PLUGIN_DERIVED_PUBLISHER_SINCE}; until then it must equal the repository owner`
   ]
 }
 
 // Why stablyai passes: install alone knows the catalog, and only the official one may use it.
 function reservedPublisherError(publisher: string): string | null {
   return isReservedPluginPublisher(publisher) && publisher !== OFFICIAL_PLUGIN_PUBLISHER
-    ? `"${publisher}" is reserved for official Orca plugins; use your own name`
+    ? `"${publisher}" is reserved for official Orch plugins; use your own name`
     : null
 }
 

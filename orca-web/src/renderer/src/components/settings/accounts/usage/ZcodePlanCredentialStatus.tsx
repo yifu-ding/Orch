@@ -62,16 +62,16 @@ export function ZcodePlanCredentialStatus({
           {hostLabel === null
             ? t(
                 'auto.components.settings.ZcodePlanAccountsSection.usingCliHelp',
-                'Orca reads the selected Coding Plan from the ZCode CLI credential store on this computer. Save an API key below to link the plan here instead.'
+                'Orch reads the selected Coding Plan from the ZCode CLI credential store on this computer. Save an API key below to link the plan here instead.'
               )
             : !hostNamed
               ? t(
                   'auto.components.settings.ZcodePlanAccountsSection.usingCliOnHostHelpNoName',
-                  'Orca reads the selected Coding Plan from the ZCode CLI credential store on the remote server. Save an API key below to link the plan there instead.'
+                  'Orch reads the selected Coding Plan from the ZCode CLI credential store on the remote server. Save an API key below to link the plan there instead.'
                 )
               : t(
                   'auto.components.settings.ZcodePlanAccountsSection.usingCliOnHostHelp',
-                  'Orca reads the selected Coding Plan from the ZCode CLI credential store on {{host}}. Save an API key below to link the plan there instead.',
+                  'Orch reads the selected Coding Plan from the ZCode CLI credential store on {{host}}. Save an API key below to link the plan there instead.',
                   { host: hostLabel }
                 )}
         </p>

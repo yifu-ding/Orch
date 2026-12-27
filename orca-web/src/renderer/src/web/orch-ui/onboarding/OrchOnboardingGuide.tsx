@@ -714,7 +714,7 @@ export function OrchOnboardingGuide({
                 <Button
                   type="button"
                   variant="default"
-                  size="sm"
+                  size="toolbar"
                   data-testid={`orch-onboarding-try-${activeStep.id}`}
                   onClick={() => handleTryStep(activeStep.id)}
                   className="gap-1.5"
@@ -725,7 +725,7 @@ export function OrchOnboardingGuide({
                 <Button
                   type="button"
                   variant="outline"
-                  size="sm"
+                  size="toolbar"
                   data-testid={`orch-onboarding-toggle-${activeStep.id}`}
                   onClick={() => toggleOrchOnboardingStep(activeStep.id)}
                   className="gap-1.5"

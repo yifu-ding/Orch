@@ -53,8 +53,8 @@ export function SkillsNoMatchesState({
       </p>
       <Button
         variant="outline"
-        size="xs"
-        className="mt-1 h-7 px-2.5 text-xs"
+        size="toolbar"
+        className="mt-1"
         onClick={onClearFilters}
       >
         {t('auto.components.skills.SkillsPage.clearFilters', 'Clear filters')}
@@ -87,8 +87,7 @@ export function SkillsEmptyState({
       <div className="flex items-center gap-2">
         <Button
           variant="outline"
-          size="xs"
-          className="h-7 px-2.5 text-xs"
+          size="toolbar"
           onClick={onRefresh}
         >
           <RefreshCw className="size-3.5" />

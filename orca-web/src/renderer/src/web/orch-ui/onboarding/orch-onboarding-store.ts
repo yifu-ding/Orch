@@ -128,14 +128,14 @@ export function localizedSteps(): readonly OrchOnboardingStep[] {
     shortTitle: translate('orch.onboarding.steps.artifactsPreview', "Artifacts & Preview"),
     subtitle: translate('orch.onboarding.steps.pinKeyMarkdownReportsAndHTML', "Pin key Markdown reports and HTML deliverables for 1-click review."),
     description:
-      translate('orch.onboarding.steps.markAnyMdOrHtmlFile', "Mark any .md or .html file as an Artifact directly from the editor header or the Artifacts page. Browse all marked deliverables in one dedicated view with formatted Markdown and safe HTML previews."),
+      translate('orch.onboarding.steps.markAnyMdOrHtmlFile', "Right-click any .md or .html file in the File Viewer or use + in Artifacts to mark it as an Artifact. Browse all marked deliverables in one dedicated view with formatted Markdown and safe HTML previews."),
     workflowBadges: [translate('orch.onboarding.steps.mdHtmlFiles', ".md & .html Files"), translate('orch.onboarding.steps.markAsArtifact', "★ Mark as Artifact"), translate('orch.onboarding.steps.artifactsPreviewLabel', "Artifacts Preview")],
     takeaways: [
-      translate('orch.onboarding.steps.pin', 'Click "Mark as Artifact" in the top-right bar of any Markdown or HTML editor tab to pin it to the project.'),
+      translate('orch.onboarding.steps.pin', 'Right-click any Markdown or HTML file in the right-panel File Viewer and choose "Mark as Artifact" to pin it to the project.'),
       translate('orch.onboarding.steps.openTheArtifactsTabToFilter', "Open the Artifacts tab to filter, preview, or jump back into the editor for any marked deliverable."),
       translate('orch.onboarding.steps.artifactMarkersPersistInOrchArtifacts', "Artifact markers persist in .orch/artifacts.json so your deliverables stay organized across refreshes and proxies.")
     ],
-    tip: translate('orch.onboarding.steps.useTheMarkFileAsArtifact', "Use the \"+ Mark File as Artifact\" picker inside the Artifacts tab to curate reports without hunting through folders."),
+    tip: translate('orch.onboarding.steps.useTheMarkFileAsArtifact', "Use the \"+ Mark File as Artifact\" button in Artifacts or right-click a file in the File Viewer to curate deliverables without hunting through folders."),
     actionLabel: translate('orch.onboarding.steps.openArtifactsTab', "Open Artifacts Tab")
   }
 ] as const

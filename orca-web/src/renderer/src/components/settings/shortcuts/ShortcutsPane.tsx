@@ -201,12 +201,7 @@ export function ShortcutsPane(): React.JSX.Element {
         <SettingsSubsectionHeader
           title={t('auto.components.settings.ShortcutsPane.9a3a3ca03d', 'Keyboard shortcuts')}
           description={
-            orchWeb ? (
-              t(
-                'orch.settings.shortcuts.browserStorageDescription',
-                'Customize shortcuts visually; overrides are saved automatically in your browser for Orch Web.'
-              )
-            ) : (
+            orchWeb ? undefined : (
               <>
                 {t(
                   'auto.components.settings.ShortcutsPane.38e86e206a',
@@ -216,7 +211,7 @@ export function ShortcutsPane(): React.JSX.Element {
                   {keybindingSnapshot?.path ??
                     t(
                       'auto.components.settings.ShortcutsPane.d8c988dab4',
-                      '~/.orca/keybindings.json'
+                      '~/.orch/keybindings.json'
                     )}
                 </span>{' '}
                 {t('auto.components.settings.ShortcutsPane.4b7ae34062', 'directly.')}

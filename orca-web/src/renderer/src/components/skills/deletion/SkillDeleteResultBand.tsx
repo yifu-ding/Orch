@@ -32,11 +32,11 @@ export function SkillDeleteResultBand({
         <Button
           type="button"
           variant="ghost"
-          size="icon-sm"
+          size="icon-toolbar"
           onClick={onDismiss}
           aria-label={t('auto.components.skills.SkillDelete.dismissResults', 'Dismiss')}
         >
-          <X />
+          <X className="size-3.5" />
         </Button>
       </div>
     </div>

@@ -93,12 +93,18 @@ import {
   orchSessionId,
   parseOrchSessionId
 } from './orch-roster'
+import type { AntigravityAccountState } from '../../../../shared/agent-accounts/antigravity/antigravity-account-types'
+import type {
+  ClaudeRateLimitAccountsState,
+  CodexRateLimitAccountsState
+} from '../../../../shared/agent-accounts/managed-account-types'
 import {
   clearOrchModelsCache,
   createOrchSkillsPreloadApi,
   fetchOrchAccounts,
   fetchOrchModels,
   fetchOrchSkills,
+  switchOrchCliAccount,
   type OrchModelEntry
 } from './orch-skills-accounts-api'
 import {
@@ -3362,6 +3368,20 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         }
       }
 
+      if (method === 'accounts.antigravityLoginSubscribe') {
+        queueMicrotask(() => {
+          callback(okRpc({ loginRevision: 0, followId: 'orch-local' }))
+        })
+        return { sendBinary: () => {}, unsubscribe: () => {} }
+      }
+
+      if (method === 'accounts.antigravityChatSignInSubscribe') {
+        queueMicrotask(() => {
+          callback(okRpc({ revision: 0, auth: 'unknown' as const, flow: null }))
+        })
+        return { sendBinary: () => {}, unsubscribe: () => {} }
+      }
+
       if (
         method === 'agentSession.subscribeTurnCompletions' ||
         method === 'accounts.subscribe' ||
@@ -4369,7 +4389,19 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
       if (method === 'agentSession.cancel') {
         const env = (p.envelope ?? {}) as { sessionId?: string }
         const session = getOrCreateSessionState(env.sessionId ?? 'manager')
-        await sendOrchCommand('CancelTurn', { agent: session.agentId }, session.projectId)
+        const turnId =
+          typeof p.turnId === 'string' && p.turnId
+            ? p.turnId
+            : Array.from(session.turnOpenerByTurn.keys()).pop() || undefined
+        try {
+          await sendOrchCommand(
+            'CancelTurn',
+            { agent: session.agentId, ...(turnId ? { turn_id: turnId } : {}) },
+            session.projectId
+          )
+        } catch {
+          // Turn may have already settled or backend refused cancel; settle local state cleanly.
+        }
         session.isWorking = false
         const rec = reconcileSessionQueueAndTurnState(session, { turnOutcome: 'interrupted' })
         emitBatchToSession(session, rec.changedItems, {
@@ -4942,6 +4974,208 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
       if (method === 'accounts.listData') {
         const res = await orchFetchJson('hub/accounts').catch(() => ({ providers: [], channels: [] }))
         return okRpc(res)
+      }
+
+      const buildOrchAntigravityState = async (): Promise<
+        AntigravityAccountState & { restoresSelectionAtLaunch: boolean }
+      > => {
+        const snap = getOrchHubSnapshot()
+        const acc = await fetchOrchAccounts(snap.activeProjectId ?? undefined).catch(() => ({
+          ok: false,
+          providers: [],
+          channels: []
+        }))
+        const agy = (acc.providers ?? []).find((prov) => prov.backend === 'agy')
+        const now = Date.now()
+        const rawAccounts = Array.isArray(agy?.accounts) ? agy.accounts : []
+        const activeRaw =
+          rawAccounts.find((a) => a.active) ??
+          rawAccounts.find((a) => a.id === agy?.active_account_id) ??
+          rawAccounts[0] ??
+          null
+        const activeAccountId =
+          (agy?.active_account_id && agy.active_account_id.trim()) ||
+          activeRaw?.id ||
+          null
+        const loggedIn = Boolean(agy?.logged_in || activeRaw)
+        const accounts = rawAccounts.map((a) => ({
+          id: a.id,
+          email: a.email ?? null,
+          displayName: a.label || a.id,
+          subject: a.id,
+          authMethod: a.auth_kind || 'google',
+          createdAt: now,
+          updatedAt: now
+        }))
+        return {
+          accounts,
+          activeAccountId,
+          selectedAccountId: activeAccountId,
+          currentAccount: loggedIn
+            ? ({
+                subject: activeAccountId,
+                email: activeRaw?.email ?? null,
+                displayName: activeRaw?.label || activeAccountId || 'Antigravity',
+                authMethod: activeRaw?.auth_kind || 'google',
+                identityKnown: true
+              } as AntigravityAccountState['currentAccount'])
+            : null,
+          restoresSelectionAtLaunch: false as unknown as true & boolean,
+          agyInstalled: Boolean(agy?.installed),
+          chatUsesAgy: Boolean(agy?.installed && loggedIn),
+          chatAgySignedOut: Boolean(agy?.installed && !loggedIn)
+        }
+      }
+
+      const buildOrchClaudeState = async (): Promise<ClaudeRateLimitAccountsState> => {
+        const snap = getOrchHubSnapshot()
+        const acc = await fetchOrchAccounts(snap.activeProjectId ?? undefined).catch(() => ({
+          ok: false,
+          providers: [],
+          channels: []
+        }))
+        const claude = (acc.providers ?? []).find((prov) => prov.backend === 'claude')
+        const now = Date.now()
+        const activeId = (claude?.active_account_id && claude.active_account_id.trim()) || null
+        return {
+          activeAccountId: activeId,
+          activeAccountIdsByRuntime: { host: activeId, wsl: {} },
+          accounts: (claude?.accounts ?? []).map((a) => ({
+            id: a.id,
+            email: a.email || a.label || a.id,
+            displayName: a.label || a.id,
+            authMethod: 'subscription-oauth' as const,
+            createdAt: now,
+            updatedAt: now,
+            lastAuthenticatedAt: now
+          }))
+        }
+      }
+
+      const buildOrchCodexState = async (): Promise<CodexRateLimitAccountsState> => {
+        const snap = getOrchHubSnapshot()
+        const acc = await fetchOrchAccounts(snap.activeProjectId ?? undefined).catch(() => ({
+          ok: false,
+          providers: [],
+          channels: []
+        }))
+        const codex = (acc.providers ?? []).find((prov) => prov.backend === 'codex')
+        const now = Date.now()
+        const activeId = (codex?.active_account_id && codex.active_account_id.trim()) || null
+        return {
+          activeAccountId: activeId,
+          activeAccountIdsByRuntime: { host: activeId, wsl: {} },
+          accounts: (codex?.accounts ?? []).map((a) => ({
+            id: a.id,
+            email: a.email || a.label || a.id,
+            displayName: a.label || a.id,
+            createdAt: now,
+            updatedAt: now,
+            lastAuthenticatedAt: now
+          }))
+        }
+      }
+
+      if (method === 'accounts.antigravityLoginSubscribe') {
+        return okRpc({ loginRevision: 0, followId: 'orch-local' })
+      }
+
+      if (
+        method === 'accounts.antigravityList' ||
+        method === 'accounts.antigravityReadCurrent' ||
+        method === 'accounts.antigravityAddCurrent' ||
+        method === 'accounts.antigravityRemove' ||
+        method === 'accounts.antigravityReorder'
+      ) {
+        return okRpc(await buildOrchAntigravityState())
+      }
+
+      if (method === 'accounts.antigravitySelect') {
+        const accountId = typeof p.accountId === 'string' ? p.accountId : ''
+        if (accountId) {
+          const snap = getOrchHubSnapshot()
+          await switchOrchCliAccount('agy', accountId, snap.activeProjectId ?? undefined).catch(
+            () => {}
+          )
+        }
+        return okRpc(await buildOrchAntigravityState())
+      }
+
+      if (method === 'accounts.antigravityRename') {
+        return okRpc({
+          accountId: typeof p.accountId === 'string' ? p.accountId : '',
+          displayName: typeof p.displayName === 'string' ? p.displayName : null
+        })
+      }
+
+      if (
+        method === 'accounts.antigravityChatAuthGet' ||
+        method === 'accounts.antigravityChatAuthApply' ||
+        method === 'accounts.antigravityChatAuthDetect'
+      ) {
+        return okRpc(null)
+      }
+
+      if (
+        method === 'accounts.antigravityChatApiKeyStatus' ||
+        method === 'accounts.antigravityChatApiKeySave' ||
+        method === 'accounts.antigravityChatApiKeyClear'
+      ) {
+        return okRpc({ configured: false, source: 'none' })
+      }
+
+      if (
+        method === 'accounts.antigravityChatSignInStart' ||
+        method === 'accounts.antigravityChatSignInCancel' ||
+        method === 'accounts.antigravityChatSignInComplete'
+      ) {
+        return okRpc({ flowId: '', status: { revision: 0, auth: 'unknown', flow: null } })
+      }
+
+      if (
+        method === 'accounts.listClaude' ||
+        method === 'accounts.removeClaude' ||
+        method === 'accounts.renameClaude'
+      ) {
+        return okRpc(await buildOrchClaudeState())
+      }
+
+      if (method === 'accounts.selectClaude') {
+        const accountId = typeof p.accountId === 'string' ? p.accountId : ''
+        if (accountId) {
+          const snap = getOrchHubSnapshot()
+          await switchOrchCliAccount('claude', accountId, snap.activeProjectId ?? undefined).catch(
+            () => {}
+          )
+        }
+        return okRpc(await buildOrchClaudeState())
+      }
+
+      if (
+        method === 'accounts.listCodex' ||
+        method === 'accounts.removeCodex' ||
+        method === 'accounts.renameCodex'
+      ) {
+        return okRpc(await buildOrchCodexState())
+      }
+
+      if (method === 'accounts.selectCodex' || method === 'accounts.selectCodexForTarget') {
+        const accountId = typeof p.accountId === 'string' ? p.accountId : ''
+        if (accountId) {
+          const snap = getOrchHubSnapshot()
+          await switchOrchCliAccount('codex', accountId, snap.activeProjectId ?? undefined).catch(
+            () => {}
+          )
+        }
+        return okRpc(await buildOrchCodexState())
+      }
+
+      if (method === 'accounts.consumeCodexResetCredit') {
+        return okRpc({ outcome: 'noCredit' })
+      }
+
+      if (method === 'accounts.useClaudeResetGrant') {
+        return okRpc({ outcome: 'ineligible' })
       }
 
       // Safe default for excluded / optional RPCs

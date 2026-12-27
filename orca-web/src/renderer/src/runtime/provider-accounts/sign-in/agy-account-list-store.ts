@@ -72,7 +72,7 @@ const withDisplayName = (
   accountId: string,
   displayName: string | null
 ): AntigravityAccountState =>
-  current.accounts.some((a) => a.id === accountId)
+  Array.isArray(current.accounts) && current.accounts.some((a) => a.id === accountId)
     ? {
         ...current,
         accounts: current.accounts.map((a) =>

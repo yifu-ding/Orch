@@ -23,7 +23,15 @@ import {
   DialogTitle
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue
+} from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
@@ -34,7 +42,9 @@ import { refreshOrchProjectState, useOrchHubStore } from '../../orch-bridge/orch
 import { orchFetchJson, OrchHttpError } from '../../orch-bridge/orch-url'
 import { OrchNativeKanbanBoard } from '@/components/sidebar/workspace-board/surface/WorkspaceKanbanDrawerContent'
 import {
+  consumePendingOrchBoardAssignmentId,
   consumeRequestedOrchBoardViewMode,
+  OPEN_ORCH_ASSIGNMENT_DETAIL_EVENT,
   subscribeRequestedOrchBoardViewMode
 } from '../orch-tab-actions'
 import {
@@ -56,7 +66,14 @@ export type OrchAssignmentBoardTabProps = {
 }
 
 type WorkBoard = { items: Record<string, Assignment>; flow_revision: string }
-type Draft = { id?: string; title: string; description: string; flow_revision?: string }
+type Draft = {
+  id?: string
+  title: string
+  description: string
+  flow_revision?: string
+  assignees?: string[]
+  flow_after?: string[]
+}
 type Graph = ReturnType<typeof moveStage>
 type Move = { id: string; flow_revision: string }
 type DropEdge = 'left' | 'right' | 'top' | 'bottom'
@@ -74,9 +91,9 @@ export function useBoardTranslation(scope = 'board') {
     translate('orch.' + scope + '.' + key, chinese ? zh : english)
 }
 
-const WIDTH = 212
-const GAP = 24
-const ESTIMATED_HEIGHT = 172
+const WIDTH = 240
+const GAP = 20
+const ESTIMATED_HEIGHT = 84
 const COLUMN = WIDTH + GAP
 
 function statusVariant(status: string) {
@@ -155,11 +172,11 @@ function FlowCanvas({
   const coords = new Map<string, Position>()
   let height = 0
   columns.forEach((column, col) => {
-    let top = 16
+    let top = 14
     for (const id of column) {
       const cardHeight = heights[id] ?? ESTIMATED_HEIGHT
       coords.set(id, { x: col * COLUMN, y: top + cardHeight / 2 })
-      top += cardHeight + 20
+      top += cardHeight + 12
     }
     height = Math.max(height, top)
   })
@@ -244,11 +261,16 @@ function ProjectBoard({
 }) {
   const t = useBoardTranslation()
   const title = t('title', 'Assignment Board', '任务板')
-  const [viewMode, setViewMode] = useState<'assignment' | 'kanban'>(() =>
-    consumeRequestedOrchBoardViewMode(projectId) === 'kanban' ? 'kanban' : 'assignment'
+  const [initialPendingAssignment] = useState<string>(
+    () => consumePendingOrchBoardAssignmentId(projectId) ?? ''
   )
+  const [viewMode, setViewMode] = useState<'assignment' | 'kanban'>(() => {
+    const requestedMode = consumeRequestedOrchBoardViewMode(projectId)
+    if (initialPendingAssignment) return 'assignment'
+    return requestedMode === 'kanban' ? 'kanban' : 'assignment'
+  })
   const [showDone, setShowDone] = useState(true)
-  const [detailsId, setDetailsId] = useState('')
+  const [detailsId, setDetailsId] = useState(initialPendingAssignment)
   const [detailsDraft, setDetailsDraft] = useState<Draft>()
   const [createDraft, setCreateDraft] = useState<Draft>()
   const [moving, setMoving] = useState<Move>()
@@ -269,6 +291,25 @@ function ProjectBoard({
         setViewMode(req.mode === 'kanban' ? 'kanban' : 'assignment')
       }
     })
+  }, [projectId])
+
+  useEffect(() => {
+    const handleOpenDetail = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{ assignmentId?: string; projectId?: string } | undefined>
+      ).detail
+      const nextId = detail?.assignmentId?.trim()
+      if (!nextId) return
+      if (detail?.projectId && detail.projectId !== projectId) return
+      consumePendingOrchBoardAssignmentId(projectId)
+      setViewMode('assignment')
+      setCreateDraft(undefined)
+      setDetailsDraft(undefined)
+      setError(null)
+      setDetailsId(nextId)
+    }
+    window.addEventListener(OPEN_ORCH_ASSIGNMENT_DETAIL_EVENT, handleOpenDetail)
+    return () => window.removeEventListener(OPEN_ORCH_ASSIGNMENT_DETAIL_EVENT, handleOpenDetail)
   }, [projectId])
 
   useLayoutEffect(() => {
@@ -342,12 +383,15 @@ function ProjectBoard({
         {loadFailed ? (
           <>
             <span role="alert">{t('loadError', 'Could not load assignments.', '无法加载任务。')}</span>
-            <Button size="sm" variant="outline" onClick={() => void refreshOrchProjectState(projectId)}>
+            <Button size="toolbar" variant="outline" onClick={() => void refreshOrchProjectState(projectId)}>
               {t('retry', 'Retry', '重试')}
             </Button>
           </>
         ) : (
-          t('loading', 'Loading assignments…', '正在加载任务…')
+          <span className="inline-flex items-center gap-2">
+            <LoadingSpinner className="size-3.5" />
+            {t('loading', 'Loading assignments…', '正在加载任务…')}
+          </span>
         )}
       </div>
     )
@@ -380,6 +424,20 @@ function ProjectBoard({
         ? projectRoster.some((m) => m.role === 'manager' || m.id === 'manager')
         : false
 
+  const assignableAgents: string[] =
+    snapshotAgents !== undefined
+      ? Object.entries(snapshotAgents)
+          .filter(
+            ([, agent]) =>
+              agent?.role === 'worker' &&
+              !['closed', 'deleted', 'retired'].includes(agent?.status ?? '') &&
+              (!agent?.lifecycle || agent.lifecycle === 'open')
+          )
+          .map(([id]) => id)
+      : (projectRoster ?? [])
+          .filter((m) => m.role === 'worker' && m.id)
+          .map((m) => m.id!)
+
   const activeEditDraft = detailsDraft ?? createDraft
 
   function openCreateDialog() {
@@ -392,7 +450,9 @@ function ProjectBoard({
     setCreateDraft({
       title: '',
       description: '',
-      flow_revision: board?.flow_revision
+      flow_revision: board?.flow_revision,
+      assignees: [],
+      flow_after: []
     })
   }
 
@@ -710,10 +770,18 @@ function ProjectBoard({
             if (!open && !busy) closeDetailsDialog()
           }}
         >
-          <DialogContent size="form" phoneSheet scrollable busy={busy} className="wrap-anywhere">
-            <DialogHeader className="pr-8">
+          <DialogContent
+            phoneSheet
+            scrollable
+            busy={busy}
+            data-testid="orch-assignment-detail-dialog"
+            className="gap-3.5 p-5 wrap-anywhere sm:max-w-2xl"
+          >
+            <DialogHeader className="gap-1.5 pr-8 text-left">
               <div className="flex items-start justify-between gap-2">
-                <DialogTitle className="min-w-0 flex-1">{details.title}</DialogTitle>
+                <DialogTitle className="min-w-0 flex-1 text-[15px] font-semibold">
+                  {details.title}
+                </DialogTitle>
                 {!detailsDraft && (
                   <div className="flex shrink-0 items-center gap-1">
                     <Button
@@ -748,7 +816,7 @@ function ProjectBoard({
                 )}
               </div>
               {!detailsDraft && (
-                <DialogDescription className="whitespace-pre-wrap">
+                <DialogDescription className="scrollbar-sleek max-h-[42vh] overflow-y-auto whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
                   {details.description || t('noDescription', 'No description', '暂无描述')}
                 </DialogDescription>
               )}
@@ -767,9 +835,11 @@ function ProjectBoard({
                   }
                 }}
               >
-                <label className="grid gap-1.5 text-sm">
+                <label className="grid gap-1 text-xs font-medium text-foreground">
                   {t('name', 'Assignment title', '任务标题')}
                   <Input
+                    density="compact"
+                    className="h-8 text-xs"
                     required
                     disabled={busy}
                     value={detailsDraft.title}
@@ -778,10 +848,11 @@ function ProjectBoard({
                     }
                   />
                 </label>
-                <label className="grid gap-1.5 text-sm">
+                <label className="grid gap-1 text-xs font-medium text-foreground">
                   {t('description', 'Description', '描述')}
                   <Textarea
                     rows={4}
+                    className="min-h-[104px] text-xs"
                     disabled={busy}
                     value={detailsDraft.description}
                     onChange={(event) =>
@@ -790,10 +861,10 @@ function ProjectBoard({
                   />
                 </label>
                 {alert}
-                <DialogFooter>
+                <DialogFooter className="gap-2">
                   <Button
                     type="button"
-                    size="xs"
+                    size="toolbar"
                     variant="outline"
                     disabled={busy}
                     onClick={cancelInlineDetailsEdit}
@@ -802,7 +873,8 @@ function ProjectBoard({
                   </Button>
                   <Button
                     type="submit"
-                    size="xs"
+                    size="toolbar"
+                    variant="default"
                     disabled={busy || !detailsDraft.title.trim()}
                   >
                     {t('save', 'Save assignment', '保存任务')}
@@ -811,62 +883,77 @@ function ProjectBoard({
               </form>
             ) : null}
 
-            <dl className="grid grid-cols-[auto_1fr] items-center gap-3 text-sm [&_dt]:text-muted-foreground">
-              <dt>{t('status', 'Status', '状态')}</dt>
-              <dd>
-                <Badge variant={statusVariant(details.status || 'pending')}>
-                  {statusText(details.status)}
-                </Badge>
-              </dd>
-              <dt>{t('workers', 'Workers', '执行者')}</dt>
-              <dd className="flex flex-wrap gap-1">
-                {details.assignees?.length
-                  ? details.assignees.map((id) => (
-                      <Button
-                        key={id}
-                        size="xs"
-                        variant="outline"
-                        className="rounded-full"
-                        disabled={!onOpenAgentChat}
-                        onClick={() => {
-                          closeDetailsDialog()
-                          onOpenAgentChat?.(id)
-                        }}
-                      >
-                        {id}
-                      </Button>
-                    ))
-                  : t('none', 'None', '无')}
-              </dd>
-              <dt className={after[details.id]?.length === 1 ? 'sr-only' : ''}>
-                {t('dependencies', 'Dependencies', '依赖项')}
-              </dt>
-              <dd className="flex min-w-0 flex-wrap gap-1">
-                {after[details.id]?.length
-                  ? after[details.id].map((id) => (
+            <div className="space-y-2 border-t border-border/70 pt-3 text-xs">
+              <div
+                data-testid="orch-detail-meta-row"
+                className="flex min-w-0 items-center gap-4"
+              >
+                <div className="flex shrink-0 items-center gap-2">
+                  <span className="font-medium text-muted-foreground">
+                    {t('status', 'Status', '状态')}
+                  </span>
+                  <Badge variant={statusVariant(details.status || 'pending')}>
+                    {statusText(details.status)}
+                  </Badge>
+                </div>
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <span className="shrink-0 font-medium text-muted-foreground">
+                    {t('assignee', 'Assignee', '执行者')}
+                  </span>
+                  <div
+                    data-testid="orch-detail-assignees-scroll"
+                    className="scrollbar-sleek flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto whitespace-nowrap py-0.5"
+                  >
+                    {details.assignees?.length ? (
+                      details.assignees.map((id) => (
+                        <Button
+                          key={id}
+                          size="xs"
+                          variant="outline"
+                          className="h-5 shrink-0 rounded-full px-2 text-[11px]"
+                          disabled={!onOpenAgentChat}
+                          onClick={() => {
+                            closeDetailsDialog()
+                            onOpenAgentChat?.(id)
+                          }}
+                        >
+                          {id}
+                        </Button>
+                      ))
+                    ) : (
+                      <span className="text-muted-foreground">{t('none', 'None', '无')}</span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="shrink-0 font-medium text-muted-foreground">
+                  {t('dependencies', 'Dependencies', '依赖项')}
+                </span>
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+                  {after[details.id]?.length ? (
+                    after[details.id].map((id) => (
                       <Button
                         key={id}
                         size="xs"
                         variant="secondary"
                         disabled={!cards[id]}
-                        className="h-auto max-w-full whitespace-normal text-left"
+                        className="h-5 max-w-full truncate px-2 text-[11px]"
                         onClick={() => {
                           setDetailsDraft(undefined)
                           setDetailsId(id)
                         }}
                       >
-                        {[
-                          after[details.id]?.length === 1 && t('dependencies', 'Dependencies', '依赖项'),
-                          id,
-                          cards[id]?.title
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
+                        {[id, cards[id]?.title].filter(Boolean).join(' · ')}
                       </Button>
                     ))
-                  : t('none', 'None', '无')}
-              </dd>
-            </dl>
+                  ) : (
+                    <span className="text-muted-foreground">{t('none', 'None', '无')}</span>
+                  )}
+                </div>
+              </div>
+            </div>
           </DialogContent>
         </Dialog>
       )}
@@ -878,39 +965,140 @@ function ProjectBoard({
             if (!open && !busy) closeCreateDialog()
           }}
         >
-          <DialogContent size="form" phoneSheet scrollable busy={busy}>
-            <DialogHeader>
-              <DialogTitle>{t('new', 'New assignment', '新建任务')}</DialogTitle>
-              <DialogDescription>
-                {t('describe', 'Give the team a clear title and describe the deliverable.', '请填写清晰的标题并描述交付内容。')}
-              </DialogDescription>
+          <DialogContent
+            phoneSheet
+            scrollable
+            busy={busy}
+            data-testid="orch-create-assignment-dialog"
+            className="gap-3.5 p-5 sm:max-w-lg"
+          >
+            <DialogHeader className="text-left">
+              <DialogTitle className="text-sm font-semibold">
+                {t('new', 'New assignment', '新建任务')}
+              </DialogTitle>
             </DialogHeader>
             <form
               className="grid gap-3"
               onSubmit={(event) => {
                 event.preventDefault()
-                if (createDraft.title.trim()) {
-                  void submit(
-                    { action: 'upsert', ...createDraft, title: createDraft.title.trim() },
-                    'create'
-                  )
+                const cleanTitle = createDraft.title.trim()
+                if (cleanTitle) {
+                  const payload: Draft & { action: 'upsert' } = {
+                    action: 'upsert',
+                    title: cleanTitle,
+                    description: createDraft.description,
+                    ...(createDraft.flow_revision !== undefined
+                      ? { flow_revision: createDraft.flow_revision }
+                      : {}),
+                    ...(createDraft.assignees && createDraft.assignees.length > 0
+                      ? { assignees: createDraft.assignees }
+                      : {}),
+                    ...(createDraft.flow_after && createDraft.flow_after.length > 0
+                      ? { flow_after: createDraft.flow_after }
+                      : {})
+                  }
+                  void submit(payload, 'create')
                 }
               }}
             >
-              <label className="grid gap-1.5 text-sm">
+              <label className="grid gap-1 text-xs font-medium text-foreground">
                 {t('name', 'Assignment title', '任务标题')}
                 <Input
+                  density="compact"
+                  className="h-8 text-xs"
                   required
                   disabled={busy}
+                  placeholder={t('titlePlaceholder', 'Short, concrete deliverable title…', '简明清晰的交付标题…')}
                   value={createDraft.title}
                   onChange={(event) => setCreateDraft({ ...createDraft, title: event.target.value })}
                 />
               </label>
-              <label className="grid gap-1.5 text-sm">
+
+              {(items.length > 0 || assignableAgents.length > 0) && (
+                <div className="grid grid-cols-1 gap-2.5 rounded-md border border-border/70 bg-muted/20 p-2.5 sm:grid-cols-2">
+                  {items.length > 0 ? (
+                    <div className="grid gap-1 text-xs">
+                      <span className="font-medium text-muted-foreground">
+                        {t('afterStage', 'Depends on', '前置依赖')}
+                      </span>
+                      <Select
+                        disabled={busy}
+                        value={createDraft.flow_after?.[0] ? `dep:${createDraft.flow_after[0]}` : 'dep:__none__'}
+                        onValueChange={(value) => {
+                          const depId = value === 'dep:__none__' ? '' : value.slice(4)
+                          setCreateDraft({
+                            ...createDraft,
+                            flow_after: depId ? [depId] : []
+                          })
+                        }}
+                      >
+                        <SelectTrigger
+                          size="xs"
+                          density="compact"
+                          aria-label={t('afterStage', 'Depends on', '前置依赖')}
+                          className="h-7 w-full min-w-0 text-xs"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="dep:__none__">
+                            {t('noDependency', 'None (start immediately)', '无（立即开始）')}
+                          </SelectItem>
+                          {items.map((item) => (
+                            <SelectItem key={item.id} value={`dep:${item.id}`}>
+                              {item.id} · {item.title}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  ) : null}
+
+                  {assignableAgents.length > 0 ? (
+                    <div className="grid gap-1 text-xs">
+                      <span className="font-medium text-muted-foreground">
+                        {t('assignee', 'Assignee', '执行者')}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {assignableAgents.map((agentId) => {
+                          const selected = Boolean(createDraft.assignees?.includes(agentId))
+                          return (
+                            <Button
+                              key={agentId}
+                              type="button"
+                              size="xs"
+                              variant={selected ? 'secondary' : 'outline'}
+                              aria-pressed={selected}
+                              className={cn(
+                                'h-6 rounded-full px-2 text-[11px]',
+                                selected && 'border border-primary/50 text-foreground'
+                              )}
+                              disabled={busy}
+                              onClick={() => {
+                                const current = createDraft.assignees ?? []
+                                const next = selected
+                                  ? current.filter((a) => a !== agentId)
+                                  : [...current, agentId]
+                                setCreateDraft({ ...createDraft, assignees: next })
+                              }}
+                            >
+                              {agentId}
+                            </Button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              )}
+
+              <label className="grid gap-1 text-xs font-medium text-foreground">
                 {t('description', 'Description', '描述')}
                 <Textarea
                   rows={4}
+                  className="min-h-[104px] text-xs"
                   disabled={busy}
+                  placeholder={t('descriptionPlaceholder', 'Scope, acceptance criteria, or context…', '范围、验收要求或上下文…')}
                   value={createDraft.description}
                   onChange={(event) =>
                     setCreateDraft({ ...createDraft, description: event.target.value })
@@ -918,12 +1106,23 @@ function ProjectBoard({
                 />
               </label>
               {alert}
-              <DialogFooter>
-                <Button type="button" variant="outline" disabled={busy} onClick={closeCreateDialog}>
+              <DialogFooter className="gap-2">
+                <Button
+                  type="button"
+                  size="toolbar"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={closeCreateDialog}
+                >
                   {t('cancel', 'Cancel', '取消')}
                 </Button>
-                <Button type="submit" disabled={busy || !createDraft.title.trim()}>
-                  {t('save', 'Save assignment', '保存任务')}
+                <Button
+                  type="submit"
+                  size="toolbar"
+                  variant="default"
+                  disabled={busy || !createDraft.title.trim()}
+                >
+                  {t('create', 'Create', '创建')}
                 </Button>
               </DialogFooter>
             </form>
@@ -997,11 +1196,12 @@ function ProjectBoard({
                     aria-label={id + ' · ' + card.title}
                     data-moving={selected}
                     data-assignment-id={id}
+                    data-card-aspect="landscape"
                     data-drop-edge={cardDrop?.edge}
                     data-drop-mode={cardDrop?.mode}
                     style={{ left: pos.x, top: pos.y, width: WIDTH, transform: 'translateY(-50%)' }}
                     className={cn(
-                      'absolute w-[13.25rem] gap-1.5 overflow-visible border-border p-2.5 transition-[border-color,box-shadow]',
+                      'absolute w-[240px] gap-1 overflow-visible border-border px-3 py-2 transition-[border-color,box-shadow]',
                       selected ? 'border-primary ring-2 ring-primary/30' : 'hover:border-muted-foreground/50',
                       cardDrop && 'border-primary/70'
                     )}
@@ -1105,25 +1305,27 @@ function ProjectBoard({
                       <Button
                         variant="ghost-muted"
                         size="icon-xs"
-                        className="size-5 shrink-0 cursor-grab max-md:size-9"
+                        className="size-5 shrink-0 cursor-grab max-md:size-7"
                         aria-label={t('moveLabel', 'Move ', '移动 ') + id}
                         aria-pressed={selected}
                         title={t('moveTitle', 'Move assignment', '移动任务')}
                         disabled={busy}
                         onClick={startClickMove}
                       >
-                        <GripVertical className="size-3.5" />
+                        <GripVertical className="size-3" />
                       </Button>
                       <span className="mr-auto truncate font-mono text-[11px] text-muted-foreground" title={id}>
                         {id}
                       </span>
                       {card.status && (
-                        <Badge className="shrink-0" variant={statusVariant(card.status)}>{statusText(card.status)}</Badge>
+                        <Badge className="shrink-0 px-1.5 py-0 text-[10px]" variant={statusVariant(card.status)}>
+                          {statusText(card.status)}
+                        </Badge>
                       )}
                       <Button
                         size="xs"
                         variant="outline"
-                        className="h-5 shrink-0 px-1.5 text-[11px]"
+                        className="h-5 shrink-0 px-1.5 text-[10.5px]"
                         disabled={busy}
                         onClick={() => {
                           setDetailsDraft(undefined)
@@ -1134,44 +1336,20 @@ function ProjectBoard({
                         {t('details', 'Details', '详情')}
                       </Button>
                     </div>
-                    <div className="space-y-1 overflow-hidden">
-                      <h3
-                        className="line-clamp-2 text-[13px] font-medium leading-snug wrap-anywhere"
-                        title={card.title}
-                      >
-                        {card.title}
-                      </h3>
-                      {!!card.assignees?.length && (
-                        <div className="scrollbar-sleek flex gap-1 overflow-x-auto">
-                          {card.assignees.map((agent) => (
-                            <Button
-                              key={agent}
-                              variant="secondary-pill"
-                              className="h-5 shrink-0 rounded-full bg-muted px-2 text-[11px] font-normal text-muted-foreground"
-                              size="xs"
-                              aria-label={t('chat', 'Open chat with ', '打开对话 ') + agent}
-                              disabled={!onOpenAgentChat}
-                              onClick={() => onOpenAgentChat?.(agent)}
-                            >
-                              {agent}
-                            </Button>
-                          ))}
-                        </div>
-                      )}
-                      {card.description?.trim() && (
-                        <p className="line-clamp-2 text-xs wrap-anywhere text-muted-foreground">
-                          {card.description}
-                        </p>
-                      )}
-                    </div>
+                    <h3
+                      className="truncate text-[12.5px] font-medium leading-tight"
+                      title={card.title}
+                    >
+                      {card.title}
+                    </h3>
                     {showClickMovePills ? (
-                      <div className="grid grid-cols-3 gap-1 border-t pt-1.5">
+                      <div className="grid grid-cols-3 gap-1 border-t border-border/60 pt-1">
                         {(['before', 'parallel', 'after'] as const).map((mode) => (
                           <Button
                             key={modes[mode]}
                             variant="outline"
                             size="xs"
-                            className="h-6 px-1.5 text-[11px] capitalize"
+                            className="h-5 px-1 text-[10.5px] capitalize"
                             aria-label={[t('move', 'Move', '移动'), moving!.id, modes[mode], id].join(' ')}
                             onClick={(event) => {
                               event.stopPropagation()
@@ -1183,27 +1361,55 @@ function ProjectBoard({
                         ))}
                       </div>
                     ) : (
-                      <div className="scrollbar-sleek flex items-center gap-1 overflow-x-auto border-t pt-1.5">
-                        <Button
-                          variant="ghost-muted"
-                          size="xs"
-                          className="h-6 px-1.5 text-[11px]"
-                          aria-label={t('openRubric', 'Open rubric for ', '打开评分标准 ') + id}
-                          disabled={!onOpenRubric}
-                          onClick={() => onOpenRubric?.(id)}
-                        >
-                          <Network className="size-3" /> {t('rubric', 'Rubric', '评分标准')}
-                        </Button>
-                        <Button
-                          variant="ghost-muted"
-                          size="xs"
-                          className="h-6 px-1.5 text-[11px]"
-                          aria-label={t('openMirror', 'Mirror assignment ', '镜像任务 ') + id}
-                          disabled={!onOpenMirror}
-                          onClick={() => onOpenMirror?.({ assignmentId: id })}
-                        >
-                          <Columns2 className="size-3" /> {t('mirror', 'Mirror', '镜像')}
-                        </Button>
+                      <div className="flex items-center justify-between gap-1 border-t border-border/60 pt-1">
+                        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden whitespace-nowrap">
+                          {card.assignees && card.assignees.length > 0 ? (
+                            <>
+                              <Button
+                                key={card.assignees[0]}
+                                variant="secondary-pill"
+                                className="h-5 max-w-[82px] shrink rounded-full bg-muted px-1.5 text-[10.5px] font-normal text-muted-foreground"
+                                size="xs"
+                                aria-label={t('chat', 'Open chat with ', '打开对话 ') + card.assignees[0]}
+                                disabled={!onOpenAgentChat}
+                                onClick={() => onOpenAgentChat?.(card.assignees![0]!)}
+                              >
+                                <span className="truncate">{card.assignees[0]}</span>
+                              </Button>
+                              {card.assignees.length > 1 ? (
+                                <span
+                                  data-testid={`orch-card-more-assignees-${id}`}
+                                  title={card.assignees.join(', ')}
+                                  className="inline-flex h-5 shrink-0 items-center rounded-full bg-muted px-1.5 text-[10px] font-medium tabular-nums text-muted-foreground"
+                                >
+                                  +{card.assignees.length - 1}
+                                </span>
+                              ) : null}
+                            </>
+                          ) : null}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          <Button
+                            variant="ghost-muted"
+                            size="xs"
+                            className="h-5 px-1.5 text-[10.5px]"
+                            aria-label={t('openRubric', 'Open rubric for ', '打开评分标准 ') + id}
+                            disabled={!onOpenRubric}
+                            onClick={() => onOpenRubric?.(id)}
+                          >
+                            <Network className="size-2.5" /> {t('rubric', 'Rubric', '评分标准')}
+                          </Button>
+                          <Button
+                            variant="ghost-muted"
+                            size="xs"
+                            className="h-5 px-1.5 text-[10.5px]"
+                            aria-label={t('openMirror', 'Mirror assignment ', '镜像任务 ') + id}
+                            disabled={!onOpenMirror}
+                            onClick={() => onOpenMirror?.({ assignmentId: id })}
+                          >
+                            <Columns2 className="size-2.5" /> {t('mirror', 'Mirror', '镜像')}
+                          </Button>
+                        </div>
                       </div>
                     )}
                   </Card>

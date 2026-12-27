@@ -178,10 +178,10 @@ export const KNOWN_RATE_LIMIT_ERRORS_C: RateLimitKnownError[] = [
       'Antigravity usage is not available right now. The Antigravity API returned a server error.'
   },
   {
-    test: 'Antigravity usage is not available. This version of the Antigravity CLI answers `/usage` as a prompt instead of a command, so Orca stopped asking rather than spend quota on it. Update `agy` and restart Orca.',
+    test: 'Antigravity usage is not available. This version of the Antigravity CLI answers `/usage` as a prompt instead of a command, so Orch stopped asking rather than spend quota on it. Update `agy` and restart Orch.',
     key: 'auto.lib.rateLimits.errors.antigravityUsageCommandUnsupported',
     fallback:
-      'Antigravity usage is not available. This version of the Antigravity CLI answers `/usage` as a prompt instead of a command, so Orca stopped asking rather than spend quota on it. Update `agy` and restart Orca.'
+      'Antigravity usage is not available. This version of the Antigravity CLI answers `/usage` as a prompt instead of a command, so Orch stopped asking rather than spend quota on it. Update `agy` and restart Orch.'
   },
   {
     test: /^Antigravity usage is not available\. The Antigravity CLI could not be started: (.+)\.$/,
@@ -244,10 +244,10 @@ export const KNOWN_RATE_LIMIT_ERRORS_C: RateLimitKnownError[] = [
       'Antigravity usage is not available. Sign in with `agy` to report this account’s quota.'
   },
   {
-    test: 'Antigravity usage is not available. Orca could not confirm which account it belongs to. Refresh usage to try again.',
+    test: 'Antigravity usage is not available. Orch could not confirm which account it belongs to. Refresh usage to try again.',
     key: 'auto.lib.rateLimits.errors.antigravityAccountUnconfirmed',
     fallback:
-      'Antigravity usage is not available. Orca could not confirm which account it belongs to. Refresh usage to try again.'
+      'Antigravity usage is not available. Orch could not confirm which account it belongs to. Refresh usage to try again.'
   },
   {
     test: 'Antigravity usage refresh was cancelled.',
