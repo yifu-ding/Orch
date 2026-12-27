@@ -100,6 +100,9 @@ function StatusPip({ member }: { member: OrchRosterMember }): React.JSX.Element 
   if (lifecycle.kind === 'waiting_job') {
     return <span aria-hidden className="size-2 shrink-0 animate-pulse rounded-full bg-orange-500" />
   }
+  if (lifecycle.kind === 'batching') {
+    return <span aria-hidden className="size-2 shrink-0 animate-pulse rounded-full bg-sky-500" />
+  }
   if (lifecycle.kind === 'working') {
     return (
       <span
@@ -176,11 +179,30 @@ function RosterAgentButton({
   const modelText = cleanOrchModelName(member.model_name || member.model, effectiveEffort)
   const orcaAgent = mapOrchBackendToOrcaAgent(member.backend)
   const openJobs = openJobIds(member)
-  const lifecycle = resolveOrchAgentLifecycleBadge(member)
+  const [batchNow, setBatchNow] = useState(() => Date.now() / 1000)
+  const rawBatchUntil = typeof member.batch_until === 'number' ? member.batch_until : 0
+  useEffect(() => {
+    if (!(rawBatchUntil > Date.now() / 1000)) return
+    setBatchNow(Date.now() / 1000)
+    const id = window.setInterval(() => {
+      const now = Date.now() / 1000
+      setBatchNow(now)
+      if (now >= rawBatchUntil) {
+        window.clearInterval(id)
+      }
+    }, 1000)
+    return () => window.clearInterval(id)
+  }, [rawBatchUntil])
+
+  const lifecycle = resolveOrchAgentLifecycleBadge(member, batchNow)
   const statusKind = lifecycle.kind
   const isWaitingForJob = statusKind === 'waiting_job'
   const statusLabel =
-    statusKind === 'waiting_job'
+    statusKind === 'batching'
+      ? isZh
+        ? lifecycle.labelZh
+        : lifecycle.labelEn
+      : statusKind === 'waiting_job'
       ? openJobs.length > 0
         ? isZh
           ? `等待 · ${openJobs.length} 个任务`
@@ -208,14 +230,21 @@ function RosterAgentButton({
         ? 'bg-destructive/15 text-destructive'
         : statusKind === 'waiting_job'
           ? 'bg-orange-500/15 text-orange-700 tabular-nums dark:text-orange-300'
-          : statusKind === 'working'
+          : statusKind === 'batching'
+            ? 'bg-sky-500/15 font-medium text-sky-700 tabular-nums dark:text-sky-300'
+            : statusKind === 'working'
             ? 'bg-green-500/20 font-semibold text-green-600 dark:bg-green-500/20 dark:text-green-400'
             : statusKind === 'needs_you' || statusKind === 'paused'
               ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
               : statusKind === 'stopped' || statusKind === 'closed'
                 ? 'bg-worktree-sidebar-foreground/10 text-worktree-sidebar-foreground/65'
                 : 'bg-worktree-sidebar-foreground/8 text-worktree-sidebar-foreground/55'
-  const statusTooltip = isWaitingForJob
+  const statusTooltip =
+    statusKind === 'batching'
+      ? isZh
+        ? '正在等待消息汇总窗口，倒计时结束后自动开始下一轮。'
+        : 'Waiting for the message batch window before starting the next turn.'
+      : isWaitingForJob
     ? isZh
       ? `运行中的任务：${openJobs.join(', ') || '等待中'}。任务结束后该智能体会自动唤醒。`
       : `Open jobs: ${openJobs.join(', ') || 'pending'}. This agent wakes automatically when the job finishes.`

@@ -16,6 +16,8 @@ import {
 } from './messages/actions/use-native-chat-reveal-latest'
 import { useNativeChatLaunchPromptDeliveryNotice } from './session/terminal/delivery/use-native-chat-launch-prompt-delivery-notice'
 import { NativeChatComposer } from './composer/NativeChatComposer'
+import { useOrchChatOwner } from './session/options/controls/NativeChatSessionOptionPickers'
+import { useIntlLocale } from '@/i18n/use-translate'
 import { NativeChatComposerTrayStack } from './composer/tray/NativeChatComposerTrayStack'
 import { useNativeChatCanSend } from './host-access/use-native-chat-can-send'
 import { NativeChatInteractiveCard } from './prompts/NativeChatInteractiveCard'
@@ -54,6 +56,43 @@ import { NativeChatMarkdownImageOwnerContext } from './media/images/native-chat-
 import { useRecheckNativeChatFileLinksWhenTurnEnds } from './links/actions/use-native-chat-file-link-existence'
 import { useNativeChatLocalCommandAnswer } from './session/options/terminal/use-native-chat-local-command-answer'
 import { appStoreActions } from '@/store/actions'
+
+function OrchBatchWindowStrip(): React.JSX.Element | null {
+  const isZh = useIntlLocale().toLowerCase().startsWith('zh')
+  const owner = useOrchChatOwner()
+  const member = owner?.member ?? null
+  const batchUntil = typeof member?.batch_until === 'number' ? member.batch_until : 0
+  const status = (member?.status || 'idle').trim().toLowerCase()
+  const [nowSec, setNowSec] = useState(() => Date.now() / 1000)
+
+  useEffect(() => {
+    if (!(batchUntil > Date.now() / 1000) || status !== 'idle') return
+    setNowSec(Date.now() / 1000)
+    const id = window.setInterval(() => {
+      const now = Date.now() / 1000
+      setNowSec(now)
+      if (now >= batchUntil) window.clearInterval(id)
+    }, 1000)
+    return () => window.clearInterval(id)
+  }, [batchUntil, status])
+
+  if (!member || status !== 'idle' || !(batchUntil > nowSec)) return null
+  const remaining = Math.max(1, Math.ceil(batchUntil - nowSec))
+  const waitingCount = typeof member?.waiting === 'number' ? member.waiting : 0
+  return (
+    <div
+      data-testid="orch-batch-window-strip"
+      className="mx-3 mb-1.5 flex items-center gap-2 rounded-md border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 text-xs text-sky-700 dark:text-sky-300"
+    >
+      <span aria-hidden className="size-2 shrink-0 animate-pulse rounded-full bg-sky-500" />
+      <span className="tabular-nums">
+        {isZh
+          ? `正在等待消息汇总窗口${waitingCount > 0 ? `（已排队 ${waitingCount} 条）` : ''}，${remaining}s 后自动开始下一轮…`
+          : `Batching incoming messages${waitingCount > 0 ? ` (${waitingCount} queued)` : ''} — starting next turn in ${remaining}s…`}
+      </span>
+    </div>
+  )
+}
 
 export function NativeChatResolvedView({
   paneKey,
@@ -355,6 +394,7 @@ export function NativeChatResolvedView({
             <NativeChatPromptStrip card={collapsedCard} onExpand={promptCardPresentation.expand} />
           ) : null}
           <NativeChatComposerTrayStack />
+          <OrchBatchWindowStrip />
           {/* Honor mobile PTY ownership; retain the hidden composer’s state but detach its ref from typing, paste and focus routes. */}
           <div
             data-native-chat-dock-contents

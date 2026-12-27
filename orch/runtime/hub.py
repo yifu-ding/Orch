@@ -606,6 +606,8 @@ def build_team_roster(state_dict: Mapping[str, Any], *, jobs: Optional[List[Dict
             "stopped_by_user": bool(a.get("stopped_by_user")),
             "check_minutes": int(a.get("check_minutes") or 0),
             "check_prompt": str(a.get("check_prompt") or ""),
+            "waiting": int(a.get("waiting") or 0),
+            "batch_until": float(a.get("batch_until") or 0.0),
         }
 
     roster: List[Dict[str, Any]] = []

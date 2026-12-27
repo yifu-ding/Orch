@@ -161,6 +161,8 @@ export type OrchRosterMember = {
   pending_question?: boolean
   check_minutes?: number
   check_prompt?: string
+  waiting?: number
+  batch_until?: number
 }
 
 export type OrchAgentLifecycleBadgeKind =
@@ -169,6 +171,7 @@ export type OrchAgentLifecycleBadgeKind =
   | 'needs_you'
   | 'waiting_job'
   | 'working'
+  | 'batching'
   | 'paused'
   | 'closed'
   | 'stopped'
@@ -181,6 +184,7 @@ export type OrchAgentLifecycleBadge = {
   tone: 'switching' | 'fail' | 'warning' | 'working' | 'muted'
   tooltip?: string
   openJobCount?: number
+  batchUntil?: number
   spinning?: boolean
 }
 
@@ -201,7 +205,10 @@ export function resolveOrchAgentLifecycleBadge(
     | 'open_job_ids'
     | 'jobs'
     | 'job_id'
-  >
+    | 'batch_until'
+    | 'waiting'
+  >,
+  nowSec = Date.now() / 1000
 ): OrchAgentLifecycleBadge {
   const status = (member.status || 'idle').trim().toLowerCase()
   const lifecycle = (member.lifecycle || '').trim().toLowerCase()
@@ -305,6 +312,17 @@ export function resolveOrchAgentLifecycleBadge(
       labelZh: '工作中',
       tone: 'working',
       spinning: true
+    }
+  }
+
+  if (typeof member.batch_until === 'number' && member.batch_until > nowSec) {
+    const remaining = Math.max(1, Math.ceil(member.batch_until - nowSec))
+    return {
+      kind: 'batching',
+      labelEn: `Batching · ${remaining}s`,
+      labelZh: `汇总中 · ${remaining}s`,
+      tone: 'warning',
+      batchUntil: member.batch_until
     }
   }
 
@@ -658,6 +676,8 @@ export function buildRosterFromStateSnapshot(snapshot: Record<string, unknown>):
             : '',
       unread: showsOrchUnread(role) && typeof raw.unread === 'number' ? raw.unread : 0,
       lifecycle,
+      waiting: typeof raw.waiting === 'number' ? raw.waiting : 0,
+      batch_until: typeof raw.batch_until === 'number' ? raw.batch_until : 0,
       active_tool: typeof raw.active_tool === 'string' ? raw.active_tool : Array.isArray(raw.tools) ? raw.tools.at(-1) : undefined,
       job_id: typeof raw.job_id === 'string' ? raw.job_id : undefined,
       summary_phrase: cleanPhrase,

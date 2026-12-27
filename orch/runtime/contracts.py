@@ -3072,6 +3072,8 @@ def public_state(snap: Snapshot, *, dashboard: bool = False) -> Dict[str, Any]:
         buffered = snap.buffered_input(aid) if (a.caps.queues_next_turn or a.caps.single_pending) and a.proc else None
         p["buffered_at"] = buffered.delivered_at if buffered else 0.0
         p["waiting"] = len(waiting)
+        batch_times = [m.batch_until for m in waiting if m.batch_until > snap.now]
+        p["batch_until"] = min(batch_times) if batch_times else 0.0
         p["insertable_messages"] = {m.id: snap.turns[aid].id for m in waiting if snap.can_insert(m)}
         p["removable_messages"] = [{"id": m.id, "seq": m.seq, "sender": m.sender,
                                     "preview": m.body[:200] or str(m.key or "")}
