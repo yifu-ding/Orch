@@ -212,6 +212,12 @@ export function toOrcaWorktree(project: OrchHubProject): Worktree {
   }
 }
 
+function syncDocumentTitle(project: OrchHubProject | null): void {
+  if (typeof document === 'undefined') return
+  const name = (project?.name || project?.id || '').trim()
+  document.title = name ? `Orch - ${name}` : 'Orch'
+}
+
 function recomputeDerived(
   projects: OrchHubProject[],
   preferredActiveId: string | null,
@@ -230,6 +236,7 @@ function recomputeDerived(
     normalizedProjects.find((p) => p.id === preferredActiveId) ?? normalizedProjects[0] ?? null
   const activeId = chosen?.id ?? preferredActiveId ?? 'default'
   setActiveOrchProjectId(chosen ? chosen.id : getActiveOrchProjectId())
+  syncDocumentTitle(chosen)
   storeState = {
     ...storeState,
     ...extra,
