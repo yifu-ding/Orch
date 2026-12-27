@@ -82,7 +82,7 @@ def _lost(snap: Snapshot, ev: JobsChecked) -> List[Action]:
     """JOB-7: a job recorded as running that the CLI's record no longer has ended without a result."""
     listed = {j.id for j in ev.jobs}
     return [MarkLost(j.id) for j in snap.jobs.values() if j.agent == ev.agent and j.state == JobState.RUNNING
-            and j.id not in listed]
+            and j.id not in listed and not (j.receipt and j.receipt.detached)]
 
 
 def _monitor_reply(snap: Snapshot, ev: TurnEnded) -> List[Action]:
@@ -235,12 +235,17 @@ class _Timers:
                        and not (j.woke or j.stopped_by_user or j.fallback_sent)]
             if w.caps.wakes_itself:  # it should wake by itself: give it a minute
                 waiting = [j for j in waiting
-                           if self.now - self.base(j.ended, w.idle_since) >= s.settings.wakeup_after]
+                           if j.receipt and j.receipt.status == "completed"
+                           or self.now - self.base(j.ended, w.idle_since) >= s.settings.wakeup_after]
             for key, state in ((TextKey.JOB_WAKEUP, JobState.ENDED), (TextKey.JOB_LOST, JobState.LOST)):
                 group = [j for j in waiting if j.state == state]
                 if not group:
                     continue
-                m = self.out.message(w.id, key, {"jobs": [{"job": j.label or j.id, "exit_code": j.exit_code}
+                m = self.out.message(w.id, key, {"jobs": [{"job": j.description or j.label or j.id,
+                                                          "exit_code": j.exit_code,
+                                                          **({"receipt": f"{j.receipt.host}:{j.receipt.path}",
+                                                              "transport_running": j.receipt.transport_running}
+                                                             if j.receipt and j.receipt.status == "completed" else {})}
                                                           for j in group]}, Trigger.JOB)
                 self.out.actions.append(WakeWorker(message=m, job_ids=tuple(j.id for j in group)))
                 if w.caps.wakes_itself:  # the fallback is not the normal way here (JOB-5): the user sees it

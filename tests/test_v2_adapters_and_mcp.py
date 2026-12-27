@@ -383,6 +383,17 @@ class TestSteerHooksCompactContextCancelAndReload(unittest.TestCase):
         self.workspace.mkdir()
         self.clock = FakeClock()
 
+    def _wait_for_input(self, log: Path, marker: str) -> None:
+        """Wait for the fake CLI process to flush a complete matching line."""
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            if log.exists():
+                data = log.read_text(encoding="utf-8")
+                if data.endswith("\n") and marker in data:
+                    return
+            time.sleep(0.01)
+        self.fail(f"Missing {marker!r} in {log.name}")
+
     def _make_hold_open_cli(self, name: str = "fake-cli.py") -> Path:
         """Create a minimal stream-json CLI script that echoes stdin lines to a log and stays open."""
         script = self.root / name
@@ -487,7 +498,7 @@ class TestSteerHooksCompactContextCancelAndReload(unittest.TestCase):
 
                 # Late steer must now be claimed as fallback and written to the stdin pipe for the next turn!
                 self.assertEqual((insert_dir / f"claim-{m_late}").read_bytes(), b"fallback")
-                time.sleep(0.05)
+                self._wait_for_input(got_log, "Run after turn ends")
                 written = got_log.read_text(encoding="utf-8")
                 self.assertIn("Run after turn ends", written)
 
@@ -521,7 +532,7 @@ class TestSteerHooksCompactContextCancelAndReload(unittest.TestCase):
                     out.write(json.dumps({"type": "result", "subtype": "success", "result": "Finished busy turn", "context_usage_pct": 55.0}) + "\n")
                 list(ad.events())
                 self.assertEqual(ad.context_usage_pct, 55.0)
-                time.sleep(0.05)
+                self._wait_for_input(got_log, slash)
                 lines_after_turn = [ln for ln in got_log.read_text(encoding="utf-8").splitlines() if slash in ln or "After compact!" in ln]
                 self.assertEqual(len(lines_after_turn), 1)
                 self.assertIn(slash, lines_after_turn[0])
@@ -532,7 +543,7 @@ class TestSteerHooksCompactContextCancelAndReload(unittest.TestCase):
                 compact_evs = list(ad.events())
                 self.assertTrue(any(isinstance(e, C.SessionChanged) and e.change == C.SessionChange.COMPACTED for e in compact_evs))
                 self.assertIsNone(ad.context_usage_pct)
-                time.sleep(0.05)
+                self._wait_for_input(got_log, "After compact!")
                 final_lines = [ln for ln in got_log.read_text(encoding="utf-8").splitlines() if slash in ln or "After compact!" in ln]
                 self.assertEqual(len(final_lines), 2)
                 self.assertIn("After compact!", final_lines[1])
@@ -565,7 +576,7 @@ class TestSteerHooksCompactContextCancelAndReload(unittest.TestCase):
         started = [e for e in evs if isinstance(e, C.TurnStarted)][0]
         self.assertEqual(len(ad.jobs()), 1)
         # Verify AskUserQuestion control_request was immediately denied on stdin so headless turn never hangs.
-        time.sleep(0.05)
+        self._wait_for_input(got_log, "control_response")
         written_objs = [json.loads(ln) for ln in got_log.read_text(encoding="utf-8").splitlines() if ln.strip()]
         deny_resp = [o for o in written_objs if o.get("type") == "control_response"][0]
         self.assertEqual(deny_resp["response"]["request_id"], "req-ask-1")
@@ -573,7 +584,7 @@ class TestSteerHooksCompactContextCancelAndReload(unittest.TestCase):
 
         # Single-turn interrupt_turn succeeds even with a background job running, and leaves the process & job alive.
         self.assertTrue(ad.interrupt_turn(started.cli_turn_id))
-        time.sleep(0.05)
+        self._wait_for_input(got_log, "interrupt")
         written_objs = [json.loads(ln) for ln in got_log.read_text(encoding="utf-8").splitlines() if ln.strip()]
         self.assertTrue(any(o.get("type") == "control_request" and o.get("request", {}).get("subtype") == "interrupt" for o in written_objs))
         self.assertEqual(ad.jobs()[0].state, C.JobState.RUNNING)

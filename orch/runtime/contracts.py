@@ -671,6 +671,22 @@ class Caps:
 
 
 @dataclass
+class JobReceipt:
+    """A remote completion file bound to one job; probe results survive coordinator restarts."""
+    host: str
+    path: str
+    token: str = ""
+    started_after: float = 0.0  # legacy receipts: must finish after this job started
+    checked_at: float = 0.0
+    status: str = "pending"  # pending, waiting, unreachable, invalid, completed
+    error: str = ""
+    exit_code: Optional[int] = None
+    finished: float = 0.0
+    transport_running: Optional[bool] = None  # the CLI still lists the local SSH command
+    detached: bool = False  # remote-job owns the process; it is absent from the agent CLI's job list
+
+
+@dataclass
 class Job:
     """A background job. [fact] unless marked."""
     id: str  # "<agent>/<the CLI's id>" (base.job_id)
@@ -687,6 +703,9 @@ class Job:
     last_progress: float = 0.0  # last sign of progress, where the CLI shows one
     reported: bool = False  # [supervisor] no progress was reported (JOB-6)
     command: str = ""  # full command when the CLI exposes it, for the dashboard
+
+    description: str = ""
+    receipt: Optional[JobReceipt] = None
 
     @property
     def open(self) -> bool:
@@ -1887,6 +1906,12 @@ class JobsChecked(EngineEvent):
 
 
 @dataclass(frozen=True)
+class JobReceiptChecked(EngineEvent):
+    job_id: str = ""
+    receipt: Optional[JobReceipt] = None
+
+
+@dataclass(frozen=True)
 class SendFailed(EngineEvent):
     """A transmission raised an error. Store: message.error, sent_at and checked_at 0; it stays waiting."""
     message_id: str = ""
@@ -2234,6 +2259,25 @@ class SendToCritic(UserCommand):
 # handled by the engine itself, no module decides
 
 @dataclass(frozen=True)
+class WatchJobReceipt(UserCommand):
+    """Bind an existing job to a remote JSON completion file, without changing its process."""
+    job_id: str = ""
+    host: str = ""
+    path: str = ""
+    token: str = ""
+
+
+@dataclass(frozen=True)
+class RegisterRemoteJob(UserCommand):
+    """Register before the remote-job launcher starts SSH; completion uses the receipt watcher."""
+    host: str = ""
+    path: str = ""
+    token: str = ""
+    description: str = ""
+    command: str = ""
+
+
+@dataclass(frozen=True)
 class StopAgents(UserCommand):
     """REC-9. agents empty: all. Store: stopped_by_user, their running jobs stopped_by_user. Engine: HoldAgent STOPPED,
     stop the CLIs."""
@@ -2511,6 +2555,19 @@ class PrepareInsertion(Action):
     turn_id: str = ""
     rendered: str = ""
     given: Dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class SetJobReceipt(Action):
+    emitters: ClassVar[Tuple[str, ...]] = ("engine",)
+    job_id: str = ""
+    receipt: Optional[JobReceipt] = None
+
+
+@dataclass(frozen=True)
+class AddRemoteJob(Action):
+    emitters: ClassVar[Tuple[str, ...]] = ("engine",)
+    job: Optional[Job] = None
 
 
 @dataclass(frozen=True)
@@ -3062,6 +3119,11 @@ def public_state(snap: Snapshot, *, dashboard: bool = False) -> Dict[str, Any]:
         d["message_version"] = revision.hexdigest()
     else:
         d = to_dict(snap)
+    for job in d["jobs"].values():
+        receipt = job.pop("receipt", None)
+        if receipt:
+            job["receipt_status"] = receipt["status"]
+            job["detached"] = receipt["detached"]
     for g in snap.open_gates():
         if g.kind == GateKind.QUESTION and g.context is None and g.source_turn:
             # Older gates only recorded the turn. Recover its inputs while those messages are still in the snapshot.

@@ -25,6 +25,7 @@ import yaml
 
 from ..config import ConfigError
 from . import contracts as C, discussion, mirror, model_picker, skills, summarizer
+from . import remote_jobs
 from . import recovery, routing, golden, labels, milestones, models, reminders, texts
 from .adapters.base import (AdapterError, ProcessNotRunning, SteerRejected,
                             apply_permission_mode_options, normalize_permission_mode)
@@ -33,7 +34,7 @@ from .adapters.claude import surviving_shell_jobs
 from .adapters.codex import CodexAdapter, codex_env
 from .adapters.opencode import OpenCodeAdapter
 from .mcp_server import McpCallContext, OrchMcpHost, validate_tool_call
-from .store import Store, StoreError, append_reply, read_reply
+from .store import Store, StoreError, append_reply, command_reply_path, read_reply
 
 LOG = logging.getLogger(__name__)
 
@@ -68,6 +69,9 @@ class Engine:
         self._commands: SimpleQueue = SimpleQueue()
         self._board_guard = threading.Lock()
         self._board_active = False
+        self._receipt_results: SimpleQueue = SimpleQueue()
+        self._receipt_inflight = {}
+        self._receipt_pool: Optional[ThreadPoolExecutor] = None
         self._smoked: SimpleQueue = SimpleQueue()
         self._audited: SimpleQueue = SimpleQueue()  # (record) from the audit thread
         self._audit_stop = threading.Event()
@@ -123,6 +127,8 @@ class Engine:
             elif snap_or_none is None and goal.strip() and not saved.run.goal.strip() and not saved.milestones:
                 self.store.configure(run=replace(saved.run, goal=goal.strip()))
             self._starting, self._closed, self._stop_requested = True, False, False
+            self._receipt_results = SimpleQueue()
+            self._receipt_inflight.clear()
             self._smoked = SimpleQueue()
             self._smoke_stop = threading.Event()
             self._smokes.clear()
@@ -298,6 +304,7 @@ class Engine:
                 if (self.store.snapshot().running_jobs(name)
                         and now - self._last_jobs.get(name, self._last_tick) >= self.jobs_check_s):
                     happened = self._check_jobs(name, self.adapters.get(name), f"periodic/{now}") or happened
+            happened = self._check_receipts() or happened
             if now - self._last_tick >= self.tick_s:
                 self._last_tick = now
                 for agent in self.store.snapshot().agents.values():
@@ -351,6 +358,9 @@ class Engine:
                     self._host.revoke_agent(agent)
                 self._host.stop()
                 self._host = None
+            if self._receipt_pool:
+                self._receipt_pool.shutdown(wait=False, cancel_futures=True)
+                self._receipt_pool = None
             if self._ack_pool:
                 self._ack_pool.shutdown(wait=False, cancel_futures=True)
                 self._ack_pool = None
@@ -665,10 +675,41 @@ class Engine:
                 why = f"Resolve operational issue first: {detail or blocker.cause or blocker.id}"
                 return close + [C.CommandReply(ev.id, False, data={"why": C.redact(why)})]
             return close + [ok]
+        if isinstance(ev, C.RegisterRemoteJob):
+            agent = snap.agents.get(ev.agent)
+            if not agent or agent.role != C.Role.WORKER or not agent.is_open or agent.stopped_by_user:
+                return [C.CommandReply(ev.id, ok=False, data={"why": "choose an open, unstopped worker"})]
+            try:
+                ref = remote_jobs.reference(ev.host, ev.path, ev.token)
+                if not re.fullmatch(r"[a-f0-9]{32}", ev.token):
+                    raise ValueError("use a launcher-generated job token")
+                if not ev.description.strip() or len(ev.description) > 600 or not ev.command.strip():
+                    raise ValueError("a description of 1–600 characters and a command are required")
+            except ValueError as exc:
+                return [C.CommandReply(ev.id, ok=False, data={"why": str(exc)})]
+            jid = f"{agent.id}/remote-{ev.token}"
+            if jid in snap.jobs:
+                return [C.CommandReply(ev.id, ok=False, data={"why": "remote job is already registered"})]
+            job = C.Job(jid, agent.id, label=ev.description, command=ev.command,
+                        description=ev.description, receipt=replace(ref, detached=True), started=snap.now)
+            return [C.AddRemoteJob(job), C.CommandReply(ev.id, data={"job_id": jid})]
+        if isinstance(ev, C.WatchJobReceipt):
+            job = snap.jobs.get(ev.job_id)
+            if not job or job.state not in (C.JobState.RUNNING, C.JobState.LOST):
+                return [C.CommandReply(ev.id, ok=False, data={"why": "choose a running or lost job"})]
+            if job.receipt and job.receipt.status == "completed":
+                return [C.CommandReply(ev.id, ok=False, data={"why": "remote completion is already verified"})]
+            try:
+                ref = remote_jobs.reference(ev.host, ev.path, ev.token, 0.0 if ev.token else job.started)
+            except ValueError as exc:
+                return [C.CommandReply(ev.id, ok=False, data={"why": str(exc)})]
+            return [C.SetJobReceipt(ev.job_id, ref), C.CommandReply(ev.id)]
         if isinstance(ev, C.StopJobCommand):
             job = snap.jobs.get(ev.job_id)
             if not job or job.state != C.JobState.RUNNING or job.agent not in self.adapters:
                 raise ValueError("Choose a running job with an active connection")
+            if job.receipt and job.receipt.detached:
+                raise ValueError("Detached remote jobs must be stopped on their host")
             if not snap.agents[job.agent].caps.stops_jobs:
                 raise ValueError("This session cannot stop an individual job")
             return [C.StopJob(ev.job_id, command_id=ev.id)]
@@ -1139,7 +1180,10 @@ class Engine:
             except (OSError, ValueError, TypeError, KeyError) as exc:
                 LOG.warning("Cannot read command %s: %s", path.name, exc)
                 continue
-            self._command(command)
+            reply = self._command(command)
+            if isinstance(command, C.RegisterRemoteJob):
+                # A resumed worker may still invoke its original v1 launcher.
+                self._write(command_reply_path(self.run_dir, command.id), json.dumps(reply))
             path.unlink(missing_ok=True)
             happened = True
             if self._stop_requested:
@@ -1164,7 +1208,7 @@ class Engine:
         return happened
 
     def _engine_command(self, ev: C.UserCommand, snap: C.Snapshot):
-        if isinstance(ev, (C.StopJobCommand, C.ResetSession, C.SwitchModel, C.SetWorkerTier,
+        if isinstance(ev, (C.RegisterRemoteJob, C.WatchJobReceipt, C.StopJobCommand, C.ResetSession, C.SwitchModel, C.SetWorkerTier,
                            C.ConfigureRun, C.PauseRun, C.ResumeRun, C.MirrorActivate, C.MirrorCancel,
                            C.MirrorDeleteCandidate)):
             try:
@@ -1440,7 +1484,12 @@ class Engine:
         if (agent.skills_dirty or agent.id in self._refresh_mcp) and agent.proc:
             # Leave a busy CLI and its jobs intact. Its next activation can
             # reload the prompt once the session is resumable.
-            if not snap.settled(agent.id) or not agent.session or not agent.session.confirmed:
+            # A detached job survives CLI replacement. A completed job may itself
+            # be waiting for this message, so requiring settled() would deadlock.
+            if (agent.status == C.AgentStatus.WRITING or snap.buffered_input(agent.id)
+                    or any(m.recipient == agent.id and m.open and m.sent_at for m in snap.messages.values())
+                    or any(not (j.receipt and j.receipt.detached) for j in snap.running_jobs(agent.id))
+                    or not agent.session or not agent.session.confirmed):
                 return None
             self._stop(agent.id)
             snap = self.store.snapshot()
@@ -1798,6 +1847,49 @@ class Engine:
                 happened = self._flush_sends() or happened
         return happened
 
+    def _check_receipts(self) -> bool:
+        """Apply asynchronous results, then schedule bounded probes without blocking the coordinator."""
+        happened = False
+        while True:
+            try:
+                jid, result = self._receipt_results.get_nowait()
+            except Empty:
+                break
+            self._receipt_inflight.pop(jid, None)
+            job = self.store.snapshot().jobs.get(jid)
+            if job:
+                self._event(C.JobReceiptChecked(job.agent, self.clock.now(), uid=f"{jid}/{result.checked_at}",
+                                                job_id=jid, receipt=result))
+                happened = True
+        now = self.clock.now()
+        # Least recently checked first: long-lived jobs cannot starve newer ones.
+        jobs = sorted((j for j in self.store.snapshot().jobs.values() if j.receipt),
+                      key=lambda j: j.receipt.checked_at)
+        for job in jobs:
+            if len(self._receipt_inflight) >= remote_jobs.MAX_CHECKS:
+                break
+            ref, agent = job.receipt, self.store.snapshot().agents.get(job.agent)
+            if (not agent or not agent.is_open or agent.stopped_by_user or job.stopped_by_user
+                    or job.state not in (C.JobState.RUNNING, C.JobState.LOST) or ref.status == "completed"
+                    or job.id in self._receipt_inflight
+                    or ref.checked_at and now - ref.checked_at < remote_jobs.CHECK_INTERVAL):
+                continue
+            if self._receipt_pool is None:
+                self._receipt_pool = ThreadPoolExecutor(max_workers=remote_jobs.MAX_CHECKS,
+                                                        thread_name_prefix="orch-receipt")
+            results, clock = self._receipt_results, self.clock
+
+            def probe(jid: str, expected: C.JobReceipt) -> None:
+                try:
+                    result = remote_jobs.check(expected, clock.now())
+                except Exception as exc:
+                    result = replace(expected, checked_at=clock.now(), status="unreachable",
+                                     error=f"receipt probe failed ({type(exc).__name__})")
+                results.put((jid, result))
+
+            self._receipt_inflight[job.id] = self._receipt_pool.submit(probe, job.id, replace(ref))
+        return happened
+
     def _check_jobs(self, name: str, adapter: Optional[C.Adapter], cause: str, *, recover_lost: bool = False) -> bool:
         if adapter and not adapter.caps.job_record:
             return False
@@ -1813,6 +1905,7 @@ class Engine:
         if sessions:
             listed = {j.id for j in jobs}
             missing = [j for j in snap.jobs.values() if j.agent == name and j.id not in listed and
+                       not (j.receipt and j.receipt.detached) and
                        (j.state == C.JobState.RUNNING or recover_lost and j.state == C.JobState.LOST)]
             jobs.extend(surviving_shell_jobs(sessions, missing))
         return self._event(C.JobsChecked(name, now, cause, tuple(jobs)))

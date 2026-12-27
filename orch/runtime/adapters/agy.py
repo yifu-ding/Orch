@@ -52,6 +52,7 @@ _AGY_VARIANT_STEMS = frozenset({
 _TAIL = 2000  # bytes of stderr kept for a failure's detail
 COMPACT = "\0compact"  # the queue entry of a /compact: its turn is no turn
 _BG_TASK = re.compile(r"background task with task id: (\S+/task-\d+)")
+_CANCELLED = re.compile(r"Task\s+\"(\S+/task-\d+)\"\s+cancell?ed\.", re.I)
 _TASK_END = re.compile(r"sender=(\S+/task-\d+)\b[^\n]*? with result:")  # "finished with", "was canceled with"
 _EXIT = re.compile(r"exited with code (-?\d+)")
 _DESCR = re.compile(r"^Task Description: (.*)$", re.M)
@@ -838,6 +839,7 @@ class AgyAdapter(BaseAdapter):
             now = self.clock.now()
             started = _BG_TASK.search(content) if step.get("type") == "GENERIC" else None
             ended = _TASK_END.search(content) if step.get("type") == "SYSTEM_MESSAGE" else None
+            cancelled = _CANCELLED.search(content) if step.get("type") == "GENERIC" else None
             if step.get("type") == "USER_INPUT" and step.get("source") == "SYSTEM_SDK":
                 match = re.match(r"<USER_REQUEST>\s*\[Orch message ([a-zA-Z0-9_-]+)\]\n", content)
                 if match and match[1] not in self._claimed_emitted \
@@ -855,6 +857,8 @@ class AgyAdapter(BaseAdapter):
                     parts += self._job_end(job.id, _exit_code(self.tool_done[idx]), now)
             elif ended:
                 parts = self._job_end(job_id(self.agent, ended.group(1)), _exit_code(content), now)
+            elif cancelled:
+                parts = self._job_end(job_id(self.agent, cancelled.group(1)), None, now)
             for i, (kind, kw) in enumerate(parts):
                 yield kind(agent=self.agent, at=now, stream="tr-" + self.conv, pos="", uid=f"{idx}:{i}", **kw)
 

@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Union
 
+from . import remote_jobs, job_descriptions
 from . import reminders, skills
 from .contracts import (USER, Trigger, AgentStatus, ErrorClass, FailCause, Health, Message, MilestoneStatus, Problem,
                         Refusal, Rendered, Role, Snapshot, SwitchReason, TextKey, TextRef)
@@ -214,8 +215,15 @@ def _job_wakeup(t: _Text) -> str:
     done = [f"`{j.get('job')}`" + ("" if j.get("exit_code") is None else f" (exit code {j['exit_code']})")
             for j in t.get("jobs") or []]
     one = len(done) < 2
-    return (f"Your background {'job has' if one else 'jobs have'} ended: {', '.join(done)}. Check the result and "
-            "continue.")
+    message = (f"Your background {'job has' if one else 'jobs have'} ended: {', '.join(done)}. Check the result and "
+               "continue.")
+    for j in t.get("jobs") or []:
+        if j.get("receipt"):
+            message += f"\nRemote completion verified from `{j['receipt']}`."
+            if j.get("transport_running"):
+                message += " The local SSH command is still listed, but the remote work has finished."
+            message += " Continue the task; if you already handled this result, keep your current work. Do not rerun it."
+    return message
 
 
 def _many(t: _Text) -> bool:
@@ -621,6 +629,8 @@ def render(snap: Snapshot, message: Message) -> Rendered:
                 and not message.combined and not message.text):
             text = f"From {snap.public_name(message.sender)}\n\n{text}"
         lines, shown = reminders.native_lines(snap, message, random.Random(message.mirror_id or message.id))
+        if agent.role == Role.WORKER:
+            lines.extend([job_descriptions.instructions(snap), remote_jobs.instructions(snap, agent.id)])
         if agent.role == Role.MANAGER:
             for group in snap.mirror_groups.values():
                 if group.status == "armed" and group.candidates:
@@ -676,7 +686,7 @@ def system_prompt(snap: Snapshot, agent: str, backend: Optional[str] = None) -> 
         elif a.role in (Role.WORKER, Role.CRITIC):
             parts.append(_prompt("v2/common.md", {}))
             if a.role == Role.WORKER:
-                parts.append(JOB_LINES.get(harness, ""))
+                parts.extend([JOB_LINES.get(harness, ""), remote_jobs.instructions(snap, agent, brief=True)])
         if a.role != Role.MONITOR:
             parts.append(project_writing(snap))
         resolved = skills.resolve_skills_for_harness(a.skills, target_harness=harness, workspace=snap.run.workspace)
