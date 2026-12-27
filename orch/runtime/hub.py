@@ -123,6 +123,13 @@ def _harness_dir(name: str) -> bool:
     return name in _HIDDEN_HARNESS_AND_TOOL_DIRS or (name.startswith(".") and name.endswith("_cache"))
 
 
+_PRIVATE_RUN_SUBDIRS = frozenset({"cli", "engine", "locks", "commands", "inbox", "live", "rounds"})
+_PRIVATE_RUN_FILES = frozenset({
+    "state.json", "state.prev.json", "ledger.jsonl", "archive.jsonl", "update.json",
+})
+_WRITABLE_RUN_FILES = frozenset({"task-board.md", "milestones.md"})
+
+
 def _private_orch_path(parts: Sequence[str], *, for_write: bool = False) -> bool:
     lowered = tuple(part.lower() for part in parts)
     if ".orch" not in lowered:
@@ -133,6 +140,16 @@ def _private_orch_path(parts: Sequence[str], *, for_write: bool = False) -> bool
         return for_write
     if lowered[1] == "skills":
         return for_write
+    if lowered[1] == "runs" and len(lowered) >= 5:
+        # `.orch/runs/<project>/<run_id>/<rest...>`
+        rest = lowered[4:]
+        if rest[0] in _PRIVATE_RUN_SUBDIRS:
+            return True
+        if len(rest) == 1 and rest[0] in _PRIVATE_RUN_FILES:
+            return True
+        if for_write:
+            return not (len(rest) == 1 and rest[0] in _WRITABLE_RUN_FILES)
+        return False
     return len(lowered) != 2 or lowered[1] not in _ORCH_DOCS
 
 

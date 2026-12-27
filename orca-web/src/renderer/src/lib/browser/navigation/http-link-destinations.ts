@@ -62,10 +62,19 @@ export type HttpLinkAction = {
   run: () => void | Promise<void>
 }
 
+function isOrchWebRuntime(): boolean {
+  if (typeof window === 'undefined') return false
+  const w = window as unknown as { __ORCH_WEB_SHELL__?: boolean; __ORCA_WEB_CLIENT__?: boolean }
+  return Boolean(w.__ORCH_WEB_SHELL__ || w.__ORCA_WEB_CLIENT__)
+}
+
 export function canSourceOwnerOpenInOrca(
   sourceOwner: HttpLinkSourceOwner,
   canOpenOwnedBrowser: boolean
 ): boolean {
+  if (isOrchWebRuntime()) {
+    return false
+  }
   return (
     sourceOwner.kind === 'local' ||
     ((sourceOwner.kind === 'runtime' || sourceOwner.kind === 'ssh') && canOpenOwnedBrowser)
@@ -81,7 +90,7 @@ export function httpLinkActionDestinationsFor(
   url?: string,
   worktreeId?: string | null
 ): HttpLinkActionDestinations {
-  if (!canSourceOwnerOpenInOrca(sourceOwner, canOpenOwnedBrowser)) {
+  if (isOrchWebRuntime() || !canSourceOwnerOpenInOrca(sourceOwner, canOpenOwnedBrowser)) {
     return { primary: 'system' }
   }
   return settings?.openLinksInApp === true || isRemoteLoopbackHttpLink(url, sourceOwner, worktreeId)
@@ -100,8 +109,11 @@ export function httpLinkDestinationLabel(
   destination: HttpLinkDestination,
   t: Translate = translate
 ): string {
+  if (isOrchWebRuntime()) {
+    return t('auto.components.right.sidebar.FileExplorerRow.dd112c81d2', 'Open in Browser')
+  }
   return destination === 'orca'
-    ? t('auto.components.terminal.pane.TerminalLinkActionPopover.orcaBrowser', 'Orca Browser')
+    ? t('auto.components.terminal.pane.TerminalLinkActionPopover.orcaBrowser', 'Browser')
     : t('auto.components.terminal.pane.TerminalLinkActionPopover.systemBrowser', 'System Browser')
 }
 

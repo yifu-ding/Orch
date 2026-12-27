@@ -159,6 +159,67 @@ export function buildFileLinkActions(
   const mayBeFolder = line === null && !/\.[^./\\]+$/.test(mappedPath)
   const isMac = navigator.userAgent.includes('Mac')
 
+  const isOrchWeb =
+    typeof window !== 'undefined' &&
+    Boolean(
+      (window as unknown as { __ORCH_WEB_SHELL__?: boolean; __ORCA_WEB_CLIENT__?: boolean })
+        .__ORCH_WEB_SHELL__ ||
+        (window as unknown as { __ORCH_WEB_SHELL__?: boolean; __ORCA_WEB_CLIENT__?: boolean })
+          .__ORCA_WEB_CLIENT__
+    )
+
+  if (isOrchWeb) {
+    if (!worktreeRoot && !looksLikeFolder && isHtmlFilePath(mappedPath)) {
+      return {
+        destination: mappedPath,
+        kind: 'file',
+        primary: {
+          external: true,
+          label: t('auto.components.right.sidebar.FileExplorerRow.dd112c81d2', 'Open in Browser'),
+          run: () =>
+            openDetectedFilePath(filePath, line, column, {
+              ...deps,
+              explicitDestination: 'orca-browser'
+            })
+        },
+        alternate: {
+          label: t(
+            'auto.components.terminal.pane.TerminalLinkActionPopover.openFile',
+            'Open file'
+          ),
+          run: () =>
+            openDetectedFilePath(filePath, line, column, {
+              ...deps,
+              explicitDestination: 'editor'
+            })
+        }
+      }
+    }
+    return {
+      destination: mappedPath,
+      kind: worktreeRoot ? 'workspace' : 'file',
+      primary: {
+        label: worktreeRoot
+          ? t(
+              'auto.components.terminal.pane.TerminalLinkActionPopover.switchWorkspace',
+              'Switch workspace'
+            )
+          : looksLikeFolder
+            ? t(
+                'auto.components.terminal.pane.TerminalLinkActionPopover.openFolder',
+                'Open folder'
+              )
+            : mayBeFolder
+              ? t('auto.components.right.sidebar.FileExplorerRow.1a3df04ae1', 'Open')
+              : t(
+                  'auto.components.terminal.pane.TerminalLinkActionPopover.openFile',
+                  'Open file'
+                ),
+        run: () => openDetectedFilePath(filePath, line, column, deps)
+      }
+    }
+  }
+
   // Remote default-app opens download first because the OS can only launch local files.
   const systemDefaultRow = !fileContext.sourceHostResolved
     ? null
