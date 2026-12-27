@@ -97,13 +97,9 @@ function StatusPip({ member }: { member: OrchRosterMember }): React.JSX.Element 
       />
     )
   }
-  if (lifecycle.kind === 'waiting_job') {
-    return <span aria-hidden className="size-2 shrink-0 animate-pulse rounded-full bg-orange-500" />
-  }
-  if (lifecycle.kind === 'batching') {
-    return <span aria-hidden className="size-2 shrink-0 animate-pulse rounded-full bg-sky-500" />
-  }
-  if (lifecycle.kind === 'working') {
+  const rawStatus = (member.status || '').trim().toLowerCase()
+  const isActivelyWorking = ['writing', 'running', 'working', 'busy'].includes(rawStatus)
+  if (lifecycle.kind === 'working' || isActivelyWorking) {
     return (
       <span
         className="inline-flex shrink-0 items-center text-green-500 dark:text-green-400"
@@ -112,6 +108,12 @@ function StatusPip({ member }: { member: OrchRosterMember }): React.JSX.Element 
         <LoadingSpinner className="size-3.5 [&_svg]:stroke-[2.75] drop-shadow-[0_0_4px_rgba(34,197,94,0.55)]" />
       </span>
     )
+  }
+  if (lifecycle.kind === 'waiting_job') {
+    return <span aria-hidden className="size-2 shrink-0 animate-pulse rounded-full bg-orange-500" />
+  }
+  if (lifecycle.kind === 'batching') {
+    return <span aria-hidden className="size-2 shrink-0 animate-pulse rounded-full bg-sky-500" />
   }
   const needsYou = lifecycle.kind === 'needs_you'
   return (
@@ -264,7 +266,29 @@ function RosterAgentButton({
     ? cleanOrchModelName(member.queued_model, queuedEffort)
     : ''
 
-  const statusBadgeEl = (
+  const isActivelyWorking = ['writing', 'running', 'working', 'busy'].includes(
+    (member.status || '').trim().toLowerCase()
+  )
+  const showDualWorkingAndJob = isActivelyWorking && isWaitingForJob
+
+  const statusBadgeEl = showDualWorkingAndJob ? (
+    <span
+      data-testid={`orch-agent-status-${member.id}`}
+      data-orch-status="working"
+      data-orch-waiting-jobs={openJobs.length || undefined}
+      className="inline-flex shrink-0 items-center gap-1"
+    >
+      <span className="shrink-0 rounded-full bg-green-500/20 px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap text-green-600 dark:bg-green-500/20 dark:text-green-400">
+        {t('orch.status.working', isZh ? '工作中' : 'Working')}
+      </span>
+      <span
+        className="shrink-0 rounded-full bg-orange-500/15 px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap text-orange-700 tabular-nums dark:text-orange-300"
+        title={statusTooltip ?? statusLabel}
+      >
+        {statusLabel}
+      </span>
+    </span>
+  ) : (
     <span
       data-testid={`orch-agent-status-${member.id}`}
       data-orch-status={statusKind}
