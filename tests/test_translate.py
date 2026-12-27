@@ -245,6 +245,44 @@ class TestSegments(unittest.TestCase):
             out = T._chat("hello", "system", 0.2)
         self.assertEqual(out, "这是去掉思考后的中文译文。")
 
+    def test_no_think_token_stripped_unless_in_source(self):
+        with patch.object(T, "_post", return_value={"message": {"content": "| a | b | /no_think"}}):
+            self.assertEqual(T._chat("hello", "system", 0.2), "| a | b |")
+        with patch.object(T, "_post", return_value={"message": {"content": "保留 /no_think 标记"}}):
+            self.assertEqual(T._chat("Keep /no_think token", "system", 0.2), "保留 /no_think 标记")
+
+    def test_long_list_preserves_newlines(self):
+        items = [f"- **Item {i}**: " + ("detailed status report for the training run." + " detailed status report for the training run.") for i in range(8)]
+        text = "\n".join(items)
+        self.assertGreater(len(text), T.SEGMENT_TARGET)
+        chunks = T._segments(text)
+        self.assertGreaterEqual(len(chunks), 2)
+        self.assertEqual("\n".join(chunks), text)
+        for chunk in chunks:
+            for line in chunk.split("\n"):
+                self.assertTrue(line.startswith("- **Item "))
+
+    def test_table_over_segment_target_stays_intact(self):
+        header = "| Setup | Step | Mode | Reward | KL | Entropy | Ratio | ETA |"
+        sep = "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |"
+        row1 = "| **Fixed Soft k=0.5** (GPU 1) | `134/300` | `Soft / 0.5` | `0.558709 / 0.687500` | `1.411e-04` | `0.157112` | `1.171669 / 8.250405x` | `~5.10 h (110.7 s/step)` |"
+        row2 = "| **Anneal 0.5->Hard** (GPU 2) | `132/300` | `Soft / 0.829146` | `0.560432 / 0.683594` | `1.366e-04` | `0.159667` | `1.171778 / 8.249968x` | `~4.84 h (103.8 s/step)` |"
+        row3 = "| **Baseline AdamW** (GPU 3) | `140/300` | `Hard / 1.0` | `0.551234 / 0.672000` | `1.201e-04` | `0.148901` | `1.000000 / 1.000000x` | `~4.50 h (98.2 s/step)` |"
+        table = "\n".join([header, sep, row1, row2, row3])
+        self.assertGreater(len(table), T.SEGMENT_TARGET)
+        self.assertLessEqual(len(table), T.TABLE_SEGMENT_TARGET)
+        self.assertEqual(T._segments(table), [table])
+
+    def test_huge_table_splits_preserving_newlines(self):
+        header = "| Setup | Description | Status |"
+        sep = "| :--- | :--- | :--- |"
+        rows = [f"| Run {i} | " + ("training metrics and checkpoint details " * 8) + "| active |" for i in range(6)]
+        table = "\n".join([header, sep, *rows])
+        self.assertGreater(len(table), T.TABLE_SEGMENT_TARGET)
+        chunks = T._segments(table)
+        self.assertGreaterEqual(len(chunks), 2)
+        self.assertEqual("\n".join(chunks), table)
+
 
 class TestModelStatus(Base):
     def test_offline(self):

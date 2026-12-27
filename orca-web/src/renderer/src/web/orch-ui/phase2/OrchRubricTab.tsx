@@ -125,14 +125,23 @@ export type OrchRubricRecord = {
 export type OrchRubricAssignmentItem = {
   id: string
   title: string
+  parent?: string
+  milestone_id?: string
   status?: string
   order?: number
   rubric_id?: string
 }
 
+type OrchRubricMilestoneItem = {
+  id: string
+  title?: string
+  status?: string
+}
+
 type OrchRubricSnapshot = {
   rev?: number
   settings?: { night?: boolean }
+  milestones?: OrchRubricMilestoneItem[]
   work_board?: {
     items?: Record<string, OrchRubricAssignmentItem>
     flow_revision?: string
@@ -712,6 +721,8 @@ export function OrchRubricTab({
             fullscreen={fullscreen}
             onToggleFullscreen={() => setFullscreen((prev) => !prev)}
             rubric={findRubricForAssignment(snap, activeCard)}
+            rubrics={snap?.rubrics}
+            milestones={snap?.milestones}
             night={isNight}
           />
         ) : (
@@ -790,6 +801,8 @@ function RubricEditor({
   fullscreen,
   onToggleFullscreen,
   rubric,
+  rubrics,
+  milestones,
   night
 }: {
   projectId: string
@@ -801,12 +814,19 @@ function RubricEditor({
   fullscreen: boolean
   onToggleFullscreen: () => void
   rubric?: OrchRubricRecord
+  rubrics?: Record<string, OrchRubricRecord>
+  milestones?: OrchRubricMilestoneItem[]
   night: boolean
 }): React.JSX.Element {
   const tr = useTranslate()
   const chinese = getUiLanguageTag()?.startsWith('zh')
   const assignmentId = activeCard.id
   const assignmentTitle = activeCard.title || activeCard.id
+  const parentCard = activeCard.parent ? cards.find((c) => c.id === activeCard.parent) : undefined
+  const activeMilestone = !parentCard && activeCard.milestone_id
+    ? milestones?.find((m) => m.id === activeCard.milestone_id)
+    : undefined
+  const childCards = cards.filter((c) => c.parent === activeCard.id)
 
   const [pickerOpen, setPickerOpen] = useState(false)
   const [outline, setOutline] = useState<boolean>(() => isMobileViewport())
@@ -1205,7 +1225,13 @@ function RubricEditor({
                           )}
                           aria-hidden="true"
                         />
-                        <span className="font-mono text-2xs text-muted-foreground">{card.id}</span>
+                        <span className="shrink-0 font-mono text-2xs text-muted-foreground">
+                          {card.parent
+                            ? `${card.parent} / ${card.id}`
+                            : card.milestone_id
+                              ? `${card.milestone_id} / ${card.id}`
+                              : card.id}
+                        </span>
                         <span className="truncate">{card.title || card.id}</span>
                       </CommandItem>
                     )
@@ -1365,6 +1391,80 @@ function RubricEditor({
             <CheckCircle2 className="size-3.5 shrink-0" />
             <span>{statusNotice}</span>
           </div>
+        ) : null}
+
+        {parentCard ? (
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-1.5 text-xs text-muted-foreground">
+            <span>{chinese ? '所属任务组：' : 'Parent group:'}</span>
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              className="h-5 px-2 text-[11px]"
+              onClick={() => onSelectAssignment(parentCard.id)}
+            >
+              {parentCard.id} · {parentCard.title || parentCard.id}
+            </Button>
+          </div>
+        ) : activeMilestone ? (
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-1.5 text-xs text-muted-foreground">
+            <span>{chinese ? '所属里程碑：' : 'Milestone:'}</span>
+            <Badge variant="secondary" className="h-5 px-2 text-[11px] font-normal">
+              {activeMilestone.id} · {activeMilestone.title || activeMilestone.id}
+            </Badge>
+          </div>
+        ) : null}
+
+        {childCards.length > 0 ? (
+          <Card size="sm" className="gap-2 p-3">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-foreground">
+                {chinese ? '子任务评分标准' : 'Subtask rubrics'} ({childCards.length})
+              </span>
+              {!rubric ? (
+                <span className="text-muted-foreground">
+                  {chinese
+                    ? '当前任务组本身没有评分标准，请点击下方子任务查看。'
+                    : 'This task group has no rubric of its own. Pick a subtask below.'}
+                </span>
+              ) : null}
+            </div>
+            <div className="grid gap-1 sm:grid-cols-2">
+              {childCards.map((child) => {
+                const childRubric =
+                  (child.rubric_id && rubrics?.[child.rubric_id]) ||
+                  Object.values(rubrics ?? {}).find((r) => r?.assignment_id === child.id)
+                const childNodes = childRubric?.versions?.at(-1)?.nodes ?? {}
+                const nodeList = Object.values(childNodes)
+                const doneCount = nodeList.filter((n) => n.done).length
+                return (
+                  <button
+                    key={child.id}
+                    type="button"
+                    className="flex min-w-0 items-center gap-2 rounded-md border border-border/70 bg-background px-2.5 py-1.5 text-left text-xs hover:border-primary/50 hover:bg-muted/30"
+                    onClick={() => onSelectAssignment(child.id)}
+                  >
+                    <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground">
+                      {child.id}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate">{child.title || child.id}</span>
+                    {nodeList.length > 0 ? (
+                      <Badge
+                        variant={doneCount === nodeList.length ? 'success' : 'compactMuted'}
+                        className="shrink-0 tabular-nums"
+                      >
+                        {doneCount}/{nodeList.length}
+                      </Badge>
+                    ) : (
+                      <Badge variant="compactMuted" className="shrink-0">
+                        {chinese ? '空' : 'empty'}
+                      </Badge>
+                    )}
+                  </button>
+                )
+              })}
+            </div>
+          </Card>
         ) : null}
 
         {/* Collapsible Structural/Text Diff & Critic Verdicts Card */}

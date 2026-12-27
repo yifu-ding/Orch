@@ -321,6 +321,7 @@ function ProjectBoard({
   const [loadFailed, setLoadFailed] = useState(false)
   const [hasHorizontalOverflow, setHasHorizontalOverflow] = useState(false)
   const boardScrollRef = useRef<HTMLDivElement>(null)
+  const lastScrollResetKeyRef = useRef<string>('')
 
   useEffect(() => {
     return subscribeRequestedOrchBoardViewMode((req) => {
@@ -352,7 +353,11 @@ function ProjectBoard({
   useLayoutEffect(() => {
     const el = boardScrollRef.current
     if (!el) return
-    el.scrollLeft = 0
+    const resetKey = `${projectId}:${viewMode}`
+    if (lastScrollResetKeyRef.current !== resetKey) {
+      lastScrollResetKeyRef.current = resetKey
+      el.scrollLeft = 0
+    }
     const checkOverflow = () => {
       setHasHorizontalOverflow(el.scrollWidth - el.clientWidth - el.scrollLeft > 2)
     }
@@ -437,6 +442,12 @@ function ProjectBoard({
   const board = snapshot.work_board as WorkBoard | undefined
   const revision = board?.flow_revision ?? ''
   const cards = board?.items ?? {}
+  const milestones = Array.isArray(snapshot.milestones)
+    ? (snapshot.milestones as Array<{ id?: string; title?: string; status?: string }>)
+    : []
+  const milestoneById = new Map(
+    milestones.filter((m): m is { id: string; title?: string; status?: string } => Boolean(m?.id)).map((m) => [m.id, m])
+  )
   const items = Object.values(cards)
     .filter((item) => item.status !== 'dropped')
     .sort((a, b) => a.order - b.order)
@@ -994,6 +1005,47 @@ function ProjectBoard({
                 </div>
               </div>
 
+              {details.parent ? (
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="shrink-0 font-medium text-muted-foreground">
+                    {t('parentGroup', 'Parent group', '所属任务组')}
+                  </span>
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      disabled={!cards[details.parent]}
+                      className="h-5 max-w-full truncate px-2 text-[11px]"
+                      onClick={() => {
+                        setDetailsDraft(undefined)
+                        setDetailsId(details.parent!)
+                      }}
+                    >
+                      {[details.parent, cards[details.parent]?.title].filter(Boolean).join(' · ')}
+                    </Button>
+                  </div>
+                </div>
+              ) : details.milestone_id && milestoneById.has(details.milestone_id) ? (
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="shrink-0 font-medium text-muted-foreground">
+                    {t('milestone', 'Milestone', '所属里程碑')}
+                  </span>
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+                    <Badge variant="secondary" className="h-5 max-w-full truncate px-2 text-[11px] font-normal">
+                      {[
+                        details.milestone_id,
+                        milestoneById.get(details.milestone_id)?.title,
+                        assignmentLane(milestoneById.get(details.milestone_id)?.status) === 'done'
+                          ? t('doneSuffix', 'done', '已完成')
+                          : ''
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </Badge>
+                  </div>
+                </div>
+              ) : null}
+
               <div className="flex min-w-0 items-center gap-2">
                 <span className="shrink-0 font-medium text-muted-foreground">
                   {t('dependencies', 'Dependencies', '依赖项')}
@@ -1012,7 +1064,15 @@ function ProjectBoard({
                           setDetailsId(id)
                         }}
                       >
-                        {[id, cards[id]?.title].filter(Boolean).join(' · ')}
+                        {[
+                          id,
+                          cards[id]?.title,
+                          assignmentLane(cards[id]?.status) === 'done'
+                            ? t('doneSuffix', 'done', '已完成')
+                            : ''
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
                       </Button>
                     ))
                   ) : (
@@ -1020,6 +1080,79 @@ function ProjectBoard({
                   )}
                 </div>
               </div>
+
+              {(() => {
+                const subtasks = items.filter((item) => item.parent === details.id)
+                if (!subtasks.length) return null
+                const doneCount = subtasks.filter(
+                  (item) => assignmentLane(item.status) === 'done'
+                ).length
+                return (
+                  <div className="space-y-1.5 border-t border-border/60 pt-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-muted-foreground">
+                        {t('subtasks', 'Subtasks', '子任务')} · {doneCount}/{subtasks.length}
+                      </span>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost-muted"
+                        className="h-5 px-1.5 text-[11px]"
+                        onClick={() => {
+                          setMoving(undefined)
+                          setShowChildren(true)
+                          closeDetailsDialog()
+                        }}
+                      >
+                        {t('showOnBoard', 'Show on board', '在看板展开')}
+                      </Button>
+                    </div>
+                    <div className="scrollbar-sleek max-h-56 space-y-1 overflow-y-auto pr-0.5">
+                      {subtasks.map((child) => (
+                        <div
+                          key={child.id}
+                          className="flex min-w-0 items-center gap-1.5 rounded-md border border-border/60 bg-muted/20 px-2 py-1"
+                        >
+                          <button
+                            type="button"
+                            className="min-w-0 flex-1 truncate text-left text-[11px] hover:underline"
+                            title={child.title}
+                            onClick={() => {
+                              setDetailsDraft(undefined)
+                              setDetailsId(child.id)
+                            }}
+                          >
+                            <span className="mr-1.5 font-mono text-[10px] text-muted-foreground">
+                              {child.id}
+                            </span>
+                            {child.title}
+                          </button>
+                          <Badge
+                            variant={statusVariant(child.status || 'pending')}
+                            className="shrink-0 text-[10px]"
+                          >
+                            {statusText(child.status)}
+                          </Badge>
+                          {onOpenRubric ? (
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="ghost-muted"
+                              className="h-5 shrink-0 px-1.5 text-[10.5px]"
+                              onClick={() => {
+                                closeDetailsDialog()
+                                onOpenRubric(child.id)
+                              }}
+                            >
+                              <Network className="size-2.5" /> {t('rubric', 'Rubric', '评分标准')}
+                            </Button>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )
+              })()}
             </div>
           </DialogContent>
         </Dialog>
@@ -1390,7 +1523,7 @@ function ProjectBoard({
                         <GripVertical className="size-3" />
                       </Button>
                       <span className="mr-auto truncate font-mono text-[11px] text-muted-foreground" title={id}>
-                        {card.parent ? card.parent + ' / ' : ''}{id}
+                        {card.parent ? card.parent + ' / ' : card.milestone_id ? card.milestone_id + ' / ' : ''}{id}
                       </span>
                       <ReportButton project={projectId} scope="assignment" item={id} />
                       {card.status && (
@@ -1419,10 +1552,19 @@ function ProjectBoard({
                       {card.title}
                     </h3>
                     {groups.has(id) && (
-                      <span className="text-xs text-muted-foreground">
+                      <button
+                        type="button"
+                        className="w-fit text-left text-xs text-muted-foreground hover:text-foreground hover:underline"
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          setMoving(undefined)
+                          setShowChildren(true)
+                        }}
+                      >
                         {t('taskGroup', 'Task group', '任务组')} · {items.filter(item => item.parent === id && assignmentLane(item.status) === 'done').length}
                         /{items.filter(item => item.parent === id).length}
-                      </span>
+                      </button>
                     )}
                     {descPreview ? (
                       <p

@@ -90,6 +90,7 @@ type InspectorWorkCard = {
   title?: string
   status?: string
   order?: number
+  parent?: string
   assignees?: string[]
   rubric_id?: string
   milestone_id?: string
@@ -291,6 +292,7 @@ export function OrchInspectorPanel({
           title: typeof raw.title === 'string' ? raw.title : id,
           status,
           order: typeof raw.order === 'number' ? raw.order : 0,
+          parent: typeof raw.parent === 'string' && raw.parent ? raw.parent : undefined,
           assignees: Array.isArray(raw.assignees)
             ? raw.assignees.filter((a): a is string => typeof a === 'string')
             : [],
@@ -303,6 +305,22 @@ export function OrchInspectorPanel({
 
     const doneCount = cards.filter((c) => DONE_CARD_STATUSES.has((c.status ?? '').toLowerCase())).length
     const progressPct = cards.length > 0 ? Math.round((doneCount / cards.length) * 100) : 0
+    const childrenByParent = new Map<string, InspectorWorkCard[]>()
+    for (const c of cards) {
+      if (!c.parent) continue
+      const list = childrenByParent.get(c.parent) ?? []
+      list.push(c)
+      childrenByParent.set(c.parent, list)
+    }
+    const taskGroups = cards
+      .filter((c) => !c.parent && childrenByParent.has(c.id))
+      .map((group) => {
+        const children = childrenByParent.get(group.id) ?? []
+        const childDone = children.filter((ch) =>
+          DONE_CARD_STATUSES.has((ch.status ?? '').toLowerCase())
+        ).length
+        return { ...group, childDone, childTotal: children.length }
+      })
 
     const rubricsMap: Record<string, InspectorRubric> = {}
     let pendingRubricCount = 0
@@ -371,6 +389,7 @@ export function OrchInspectorPanel({
       gatesMap,
       openUserGates,
       cards,
+      taskGroups,
       doneCount,
       progressPct,
       rubricsMap,
@@ -1186,7 +1205,11 @@ export function OrchInspectorPanel({
               variant="compactOutline"
               className="text-[10px]"
             >
-              {parsed.milestoneMode === 'multiple' ? tr('orch.inspector.multiple', "Multiple") : tr('orch.inspector.single', "Single")}
+              {parsed.milestoneMode === 'multiple'
+                ? tr('orch.inspector.multiple', "Multiple")
+                : parsed.milestones.length === 0 && parsed.taskGroups.length > 0
+                  ? isZh ? '任务组' : 'Task groups'
+                  : tr('orch.inspector.single', "Single")}
             </Badge>
           </div>
 
@@ -1266,6 +1289,58 @@ export function OrchInspectorPanel({
                   </CollapsibleContent>
                 </Collapsible>
               ) : null}
+            </div>
+          ) : parsed.taskGroups.length > 0 ? (
+            <div className="space-y-2" data-testid="orch-inspector-task-groups-section">
+              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                {isZh
+                  ? '原多里程碑已迁移至任务板任务组，并行与依赖以任务板为准。'
+                  : 'Stages live as task groups on the Assignment Board so concurrency and dependencies stay in one place.'}
+              </p>
+              <Collapsible open={stagesOpen} onOpenChange={setStagesOpen}>
+                <CollapsibleTrigger variant="summary" className="px-2 py-1 text-xs">
+                  <span className="inline-flex items-center gap-1 font-medium text-foreground">
+                    {stagesOpen ? (
+                      <ChevronDown className="size-3.5 text-muted-foreground" />
+                    ) : (
+                      <ChevronRight className="size-3.5 text-muted-foreground" />
+                    )}
+                    <span>
+                      {isZh
+                        ? `${parsed.taskGroups.length} 个任务组`
+                        : `${parsed.taskGroups.length} ${parsed.taskGroups.length === 1 ? 'task group' : 'task groups'}`}
+                    </span>
+                  </span>
+                  <span className="font-mono text-[10px] text-muted-foreground">
+                    {stagesOpen ? tr('orch.inspector.hide', "Hide") : tr('orch.inspector.show', "Show")}
+                  </span>
+                </CollapsibleTrigger>
+                <CollapsibleContent className="mt-1 max-h-[220px] space-y-1.5 overflow-y-auto pr-0.5">
+                  {parsed.taskGroups.map((group) => (
+                    <button
+                      key={group.id}
+                      type="button"
+                      data-testid={`orch-inspector-group-${group.id}`}
+                      className="flex w-full items-center justify-between gap-2 rounded-md border border-border/70 bg-background/70 px-2.5 py-1.5 text-left text-xs hover:border-primary/50 hover:bg-muted/30"
+                      onClick={() => openAssignmentDetail(group.id)}
+                    >
+                      <span className="min-w-0 flex-1 truncate font-medium text-foreground" title={group.title}>
+                        <span className="mr-1.5 font-mono text-[10px] text-muted-foreground">{group.id}</span>
+                        {group.title}
+                      </span>
+                      <span className="shrink-0 font-mono text-[10px] text-muted-foreground tabular-nums">
+                        {group.childDone}/{group.childTotal}
+                      </span>
+                      <Badge
+                        variant={milestoneStatusTone(group.status)}
+                        className="shrink-0 px-1.5 py-0 text-[10px]"
+                      >
+                        {tr('orch.terms.' + (group.status ?? '').toLowerCase(), group.status ?? '')}
+                      </Badge>
+                    </button>
+                  ))}
+                </CollapsibleContent>
+              </Collapsible>
             </div>
           ) : (
             <p className="text-xs leading-relaxed text-muted-foreground">

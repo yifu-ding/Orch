@@ -4,6 +4,7 @@ export type Assignment = {
   title: string
   order: number
   parent?: string
+  milestone_id?: string
   description?: string
   status?: string
   kind?: string

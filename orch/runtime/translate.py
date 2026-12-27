@@ -32,10 +32,11 @@ MIN_HAN_RATIO = 0.15
 ECHO_SIMILARITY = 0.85
 MAX_ATTEMPTS = 2
 SEGMENT_TARGET = 600  # characters per model call; small models echo instead of translating long dense text
+TABLE_SEGMENT_TARGET = 1800  # keep typical GFM tables intact so rows keep header context and Han ratio
 FEWSHOT_EN = "09:15 CST the patrol finished all checks and both workers remain healthy."
 FEWSHOT_ZH = "09:15 CST 巡检已完成全部检查，两个 worker 都保持健康。"
 SYSTEM_PROMPT = (
-    "你是专业翻译。把用户给出的英文翻译成简体中文：保留 Markdown 结构（标题、列表、链接），"
+    "你是专业翻译。把用户给出的英文翻译成简体中文：保留 Markdown 结构（标题、表格、列表、链接、换行），"
     "代码块、行内代码、文件路径、命令、专有名词和通用技术术语保持原文。只输出译文，"
     "不要解释，不要输出 <think> 标签或任何内部思考过程。"
 )
@@ -133,6 +134,13 @@ def quality_ok(source: str, out: str) -> tuple[bool, str]:
 
 
 _SENT_SPLIT = re.compile(r"(?<=[.!?;。！？；])\s+")
+_TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$")
+_NO_THINK_RE = re.compile(r"(?:^|\s)/no_think(?=\s|$)")
+
+
+def _is_markdown_table(para: str) -> bool:
+    lines = [ln for ln in para.split("\n") if ln.strip()]
+    return any(_TABLE_SEP_RE.match(lines[i]) and "|" in lines[i - 1] for i in range(1, len(lines)))
 
 
 def _split_paragraphs(text: str) -> List[str]:
@@ -140,33 +148,39 @@ def _split_paragraphs(text: str) -> List[str]:
     return [p.strip() for p in re.split(r"\n\s*\n+", normalized) if p.strip()]
 
 
-def _pieces(paragraph: str) -> List[str]:
-    """Split points that keep Markdown readable: line ends, and sentence ends inside long lines."""
-    out: List[str] = []
+def _pieces(paragraph: str) -> List[tuple[str, str]]:
+    """Split points that keep Markdown readable: line ends (sep='\\n'), and sentence ends inside long lines (sep=' ')."""
+    out: List[tuple[str, str]] = []
     for line in paragraph.split("\n"):
-        out.extend([s for s in _SENT_SPLIT.split(line) if s] if len(line) > SEGMENT_TARGET else [line])
-    return [p for p in out if p.strip()]
+        if len(line) > SEGMENT_TARGET:
+            parts = [s for s in _SENT_SPLIT.split(line) if s and s.strip()]
+            for i, s in enumerate(parts):
+                out.append((s, "\n" if i == 0 else " "))
+        elif line.strip():
+            out.append((line, "\n"))
+    return out
 
 
 def _segments(text: str) -> List[str]:
     """Chunks of at most SEGMENT_TARGET characters, one model call each. Blank-line paragraphs
-    are never merged: one untranslatable paragraph must not poison its neighbours. A paragraph
-    longer than the target is cut at line or sentence ends; a fenced code block is never cut."""
+    are never merged: one untranslatable paragraph must not poison its neighbours. Typical Markdown
+    tables stay intact up to TABLE_SEGMENT_TARGET; other long paragraphs are cut at line or sentence
+    ends while preserving line breaks; a fenced code block is never cut."""
     t = (text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
     chunks: List[str] = []
     for para in _split_paragraphs(t):
-        if len(para) <= SEGMENT_TARGET:
+        if len(para) <= SEGMENT_TARGET or (_is_markdown_table(para) and len(para) <= TABLE_SEGMENT_TARGET):
             chunks.append(para)
             continue
         buf, fence = "", False
-        for piece in _pieces(para):
+        for piece, sep in _pieces(para):
             if piece.lstrip().startswith("```"):
                 fence = not fence
-            if buf and not fence and len(buf) + len(piece) + 1 > SEGMENT_TARGET:
+            if buf and not fence and len(buf) + len(sep) + len(piece) > SEGMENT_TARGET:
                 chunks.append(buf)
                 buf = piece
             else:
-                buf = f"{buf} {piece}" if buf else piece
+                buf = f"{buf}{sep}{piece}" if buf else piece
         if buf:
             chunks.append(buf)
     return chunks if len(chunks) > 1 else ([chunks[0]] if chunks else [t])
@@ -209,6 +223,8 @@ def _chat(text: str, system: str, temperature: float, few_shot: bool = False) ->
     content = re.sub(r"<think>.*?</think>", "", content, flags=re.S)
     if content.startswith("</think>"):
         content = content[len("</think>"):]
+    if "/no_think" not in text:
+        content = _NO_THINK_RE.sub("", content)
     return _dedupe(content.strip())
 
 

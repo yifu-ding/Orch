@@ -1,4 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
+import { NativeChatMarkdown } from '@/components/native-chat/markdown/NativeChatMarkdown'
+import { NativeChatCodeBlock } from '@/components/native-chat/markdown/code/NativeChatCodeBlock'
 import { getActiveOrchProjectId, orchFetchJson, subscribeActiveOrchProjectId } from '../orch-bridge/orch-url'
 
 type Status = { online: boolean; installed: boolean; auto_translate: boolean; model: string }
@@ -53,9 +55,15 @@ export function ReplyTranslation({ text, latest }: { text: string; latest: boole
   }, [enabled, manual, project, text])
   if (!project || !eligible || !ready) return null
   if (enabled && result?.translation) return (
-    <div className="mt-2 border-l-2 border-primary/40 pl-3 text-sm whitespace-pre-wrap">
-      {result.partial && <span className="text-xs text-muted-foreground">部分译文 · </span>}
-      {result.translation}
+    <div className="mt-2 min-w-0 border-l-2 border-primary/40 pl-3 text-sm leading-relaxed">
+      {result.partial && <div className="mb-1 text-xs text-muted-foreground">部分译文</div>}
+      <NativeChatMarkdown
+        content={result.translation}
+        variant="document"
+        className="text-sm"
+        renderCodeBlock={NativeChatCodeBlock}
+        linkifyFilePaths
+      />
     </div>
   )
   if (enabled && !result) return <span className="text-xs text-muted-foreground">翻译中…</span>
