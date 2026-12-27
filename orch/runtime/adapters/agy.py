@@ -41,6 +41,14 @@ from .base import (AdapterError, ProcessNotRunning, BaseAdapter, apply_permissio
                    classify_error, describe_delivery_target, job_id, running_process_start)
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
+_AGY_VARIANT_STEMS = frozenset({
+    "gemini-4-neon",
+    "gemini-4-carbon",
+    "gemini-helium",
+    "gemini-4-hydrogen",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+})
 _TAIL = 2000  # bytes of stderr kept for a failure's detail
 COMPACT = "\0compact"  # the queue entry of a /compact: its turn is no turn
 _BG_TASK = re.compile(r"background task with task id: (\S+/task-\d+)")
@@ -246,6 +254,14 @@ class AgyAdapter(BaseAdapter):
         self.caps = replace(type(self).caps, inserts_while_writing=True)
         cmd = [self.exe] + self._args(choice, session) + ["--add-dir", str(hook_root)]
         env = {**os.environ, **(choice.env or {})}
+        try:
+            from ..system_status import resolve_host_proxy_fallback
+
+            proxy_patch = resolve_host_proxy_fallback(env)
+            if proxy_patch:
+                env.update(proxy_patch)
+        except Exception:
+            pass
         fin = os.open(fifo, os.O_RDWR)  # never EOF: the CLI keeps reading while Orch holds it
         try:
             with open(out_path, "ab") as out, open(err_path, "ab") as err:
@@ -337,6 +353,8 @@ class AgyAdapter(BaseAdapter):
             if effort in EFFORTS:
                 model = f"{base}-{effort}"
             args += ["--model", model]
+        elif model.lower() in _AGY_VARIANT_STEMS and effort in EFFORTS:
+            args += ["--model", f"{model}-{effort}"]
         else:
             if model:
                 args += ["--model", model]

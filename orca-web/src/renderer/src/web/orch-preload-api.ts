@@ -71,6 +71,13 @@ import { ORCH_USER_COMMANDS, orchFetchJson } from './orch-bridge/orch-url'
 const ZOOM_STORAGE_KEY = 'orch.orca.zoomLevel'
 const ARTIFACTS_BUTTON_MIGRATED_KEY = 'orch.orca.artifactsButtonMigrated.v2'
 const RESOURCE_USAGE_STATUS_BAR_MIGRATED_KEY = 'orch.orca.resourceUsageStatusBarMigrated.v1'
+const STATUS_BAR_PROVIDERS_MIGRATED_KEY = 'orch.orca.statusBarProvidersMigrated.v2'
+const DEFAULT_ORCH_STATUS_BAR_PROVIDERS = [
+  'claude',
+  'codex',
+  'antigravity',
+  'opencode-go'
+] as const
 
 function buildDefaultOrchSettings(): GlobalSettings {
   const base = getDefaultSettings('/root')
@@ -268,26 +275,38 @@ export function createOrchPreloadApi(): Partial<PreloadApi> {
         const normalized = rawItems.map((item) =>
           (item as string) === 'resources' ? ('resource-usage' as const) : item
         )
-        let shouldMigrate = false
+        let shouldMigrateResourceUsage = false
+        let shouldMigrateProviders = false
         try {
-          if (
-            typeof window !== 'undefined' &&
-            window.localStorage &&
-            window.localStorage.getItem(RESOURCE_USAGE_STATUS_BAR_MIGRATED_KEY) !== '1'
-          ) {
-            window.localStorage.setItem(RESOURCE_USAGE_STATUS_BAR_MIGRATED_KEY, '1')
-            shouldMigrate = true
+          if (typeof window !== 'undefined' && window.localStorage) {
+            if (window.localStorage.getItem(RESOURCE_USAGE_STATUS_BAR_MIGRATED_KEY) !== '1') {
+              window.localStorage.setItem(RESOURCE_USAGE_STATUS_BAR_MIGRATED_KEY, '1')
+              shouldMigrateResourceUsage = true
+            }
+            if (window.localStorage.getItem(STATUS_BAR_PROVIDERS_MIGRATED_KEY) !== '1') {
+              window.localStorage.setItem(STATUS_BAR_PROVIDERS_MIGRATED_KEY, '1')
+              shouldMigrateProviders = true
+            }
           }
         } catch {
-          shouldMigrate = true
+          shouldMigrateResourceUsage = true
+          shouldMigrateProviders = true
         }
-        const needsAdd = shouldMigrate && !normalized.includes('resource-usage')
-        const changed =
-          needsAdd || normalized.some((item, idx) => item !== rawItems[idx])
+        const nextItems = [...normalized]
+        let changed = normalized.some((item, idx) => item !== rawItems[idx])
+        if (shouldMigrateResourceUsage && !nextItems.includes('resource-usage')) {
+          nextItems.push('resource-usage')
+          changed = true
+        }
+        if (shouldMigrateProviders) {
+          for (const providerItem of DEFAULT_ORCH_STATUS_BAR_PROVIDERS) {
+            if (!nextItems.includes(providerItem)) {
+              nextItems.push(providerItem)
+              changed = true
+            }
+          }
+        }
         if (changed) {
-          const nextItems = needsAdd
-            ? [...normalized, 'resource-usage' as const]
-            : normalized
           void baseUiApi.set({ statusBarItems: nextItems })
           return { ...ui, statusBarItems: nextItems }
         }

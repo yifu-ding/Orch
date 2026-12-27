@@ -35,8 +35,7 @@ import {
 import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { getUiLanguageTag } from '@/i18n/i18n'
-import { useTranslate } from '@/i18n/use-translate'
+import { useIntlLocale, useTranslate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
 import { refreshOrchProjectState, useOrchHubStore } from '../../orch-bridge/orch-hub-store'
 import { orchFetchJson, OrchHttpError } from '../../orch-bridge/orch-url'
@@ -86,15 +85,42 @@ type BoardAction =
 // The shared catalog is outside this module. Supply localized defaults for new Orch keys.
 export function useBoardTranslation(scope = 'board') {
   const translate = useTranslate()
-  const chinese = getUiLanguageTag()?.startsWith('zh')
+  const chinese = useIntlLocale().toLowerCase().startsWith('zh')
   return (key: string, english: string, zh: string) =>
     translate('orch.' + scope + '.' + key, chinese ? zh : english)
 }
 
-const WIDTH = 240
-const GAP = 20
-const ESTIMATED_HEIGHT = 84
+export const DAG_CARD_WIDTH = 288
+export const DAG_CARD_MAX_HEIGHT = 208
+const WIDTH = DAG_CARD_WIDTH
+const GAP = 24
+const ESTIMATED_HEIGHT = 112
 const COLUMN = WIDTH + GAP
+
+type CardWithOptionalBody = Assignment & {
+  detail?: string
+  notes?: string
+  goal?: string
+}
+
+export function formatBoardCardDescriptionPreview(card: CardWithOptionalBody | undefined): string {
+  if (!card) return ''
+  const raw = [card.description, card.detail, card.notes, card.goal].find(
+    (value): value is string => typeof value === 'string' && value.trim().length > 0
+  )
+  if (!raw) return ''
+  return raw
+    .replace(/```[^\n]*\n?([\s\S]*?)```/g, ' $1 ')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    .replace(/^\s*>\s?/gm, '')
+    .replace(/^\s*(?:[-*+]|\d+\.)\s+/gm, '')
+    .replace(/(\*\*|__|~~)/g, '')
+    .replace(/[`*_]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
 
 function statusVariant(status: string) {
   if (['done', 'completed', 'passed'].includes(status)) return 'success'
@@ -141,22 +167,29 @@ function FlowCanvas({
   const membership = JSON.stringify(graph.ids)
   useLayoutEffect(() => {
     if (!canvas.current) return
-    const observer = new ResizeObserver((entries) => {
+    const measure = (elements: Iterable<HTMLElement>) => {
       setHeights((previous) => {
         const next = { ...previous }
         let changed = false
-        for (const entry of entries) {
-          const element = entry.target as HTMLElement
+        for (const element of elements) {
           const id = element.dataset.assignmentId
-          if (id && element.offsetHeight && next[id] !== element.offsetHeight) {
-            next[id] = element.offsetHeight
-            changed = true
+          if (id && element.offsetHeight) {
+            const clamped = Math.min(DAG_CARD_MAX_HEIGHT, element.offsetHeight)
+            if (next[id] !== clamped) {
+              next[id] = clamped
+              changed = true
+            }
           }
         }
         return changed ? next : previous
       })
+    }
+    const cardEls = Array.from(canvas.current.querySelectorAll<HTMLElement>('[data-assignment-id]'))
+    measure(cardEls)
+    const observer = new ResizeObserver((entries) => {
+      measure(entries.map((entry) => entry.target as HTMLElement))
     })
-    canvas.current.querySelectorAll('[data-assignment-id]').forEach((card) => observer.observe(card))
+    cardEls.forEach((card) => observer.observe(card))
     return () => observer.disconnect()
   }, [membership])
   let columns: string[][]
@@ -174,9 +207,9 @@ function FlowCanvas({
   columns.forEach((column, col) => {
     let top = 14
     for (const id of column) {
-      const cardHeight = heights[id] ?? ESTIMATED_HEIGHT
+      const cardHeight = Math.min(DAG_CARD_MAX_HEIGHT, heights[id] ?? ESTIMATED_HEIGHT)
       coords.set(id, { x: col * COLUMN, y: top + cardHeight / 2 })
-      top += cardHeight + 12
+      top += cardHeight + 14
     }
     height = Math.max(height, top)
   })
@@ -1176,7 +1209,8 @@ function ProjectBoard({
             <FlowCanvas
               graph={graph}
               renderCard={(id, pos) => {
-                const card = cards[id]
+                const card = cards[id] as CardWithOptionalBody
+                const descPreview = formatBoardCardDescriptionPreview(card)
                 const selected = moving?.id === id
                 const cardDrop = dropTarget?.targetId === id ? dropTarget : null
                 const showClickMovePills = Boolean(moving) && !draggingId && !selected
@@ -1199,9 +1233,15 @@ function ProjectBoard({
                     data-card-aspect="landscape"
                     data-drop-edge={cardDrop?.edge}
                     data-drop-mode={cardDrop?.mode}
-                    style={{ left: pos.x, top: pos.y, width: WIDTH, transform: 'translateY(-50%)' }}
+                    style={{
+                      left: pos.x,
+                      top: pos.y,
+                      width: WIDTH,
+                      maxHeight: DAG_CARD_MAX_HEIGHT,
+                      transform: 'translateY(-50%)'
+                    }}
                     className={cn(
-                      'absolute w-[240px] gap-1 overflow-visible border-border px-3 py-2 transition-[border-color,box-shadow]',
+                      'absolute w-[288px] max-h-[208px] gap-1.5 overflow-hidden rounded-lg border-border px-3.5 py-2.5 transition-[border-color,box-shadow]',
                       selected ? 'border-primary ring-2 ring-primary/30' : 'hover:border-muted-foreground/50',
                       cardDrop && 'border-primary/70'
                     )}
@@ -1257,9 +1297,9 @@ function ProjectBoard({
                         <span
                           data-testid="drop-edge-indicator"
                           data-edge="left"
-                          className="pointer-events-none absolute inset-y-1 -left-1 w-1 rounded-full bg-primary shadow-[0_0_8px_var(--primary)]"
+                          className="pointer-events-none absolute inset-y-1 left-0 w-1 rounded-full bg-primary shadow-[0_0_8px_var(--primary)]"
                         />
-                        <span className="pointer-events-none absolute top-1/2 -left-1 z-10 -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-medium capitalize text-primary-foreground shadow-xs">
+                        <span className="pointer-events-none absolute top-1/2 left-2 z-10 -translate-y-1/2 rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-medium capitalize text-primary-foreground shadow-xs">
                           {modes.before}
                         </span>
                       </>
@@ -1269,9 +1309,9 @@ function ProjectBoard({
                         <span
                           data-testid="drop-edge-indicator"
                           data-edge="right"
-                          className="pointer-events-none absolute inset-y-1 -right-1 w-1 rounded-full bg-primary shadow-[0_0_8px_var(--primary)]"
+                          className="pointer-events-none absolute inset-y-1 right-0 w-1 rounded-full bg-primary shadow-[0_0_8px_var(--primary)]"
                         />
-                        <span className="pointer-events-none absolute top-1/2 -right-1 z-10 translate-x-1/2 -translate-y-1/2 rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-medium capitalize text-primary-foreground shadow-xs">
+                        <span className="pointer-events-none absolute top-1/2 right-2 z-10 -translate-y-1/2 rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-medium capitalize text-primary-foreground shadow-xs">
                           {modes.after}
                         </span>
                       </>
@@ -1281,9 +1321,9 @@ function ProjectBoard({
                         <span
                           data-testid="drop-edge-indicator"
                           data-edge="top"
-                          className="pointer-events-none absolute inset-x-1 -top-1 h-1 rounded-full bg-primary shadow-[0_0_8px_var(--primary)]"
+                          className="pointer-events-none absolute inset-x-1 top-0 h-1 rounded-full bg-primary shadow-[0_0_8px_var(--primary)]"
                         />
-                        <span className="pointer-events-none absolute -top-1 left-1/2 z-10 -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-medium capitalize text-primary-foreground shadow-xs">
+                        <span className="pointer-events-none absolute top-1 left-1/2 z-10 -translate-x-1/2 rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-medium capitalize text-primary-foreground shadow-xs">
                           {modes.parallel}
                         </span>
                       </>
@@ -1293,9 +1333,9 @@ function ProjectBoard({
                         <span
                           data-testid="drop-edge-indicator"
                           data-edge="bottom"
-                          className="pointer-events-none absolute inset-x-1 -bottom-1 h-1 rounded-full bg-primary shadow-[0_0_8px_var(--primary)]"
+                          className="pointer-events-none absolute inset-x-1 bottom-0 h-1 rounded-full bg-primary shadow-[0_0_8px_var(--primary)]"
                         />
-                        <span className="pointer-events-none absolute -bottom-1 left-1/2 z-10 -translate-x-1/2 translate-y-1/2 rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-medium capitalize text-primary-foreground shadow-xs">
+                        <span className="pointer-events-none absolute bottom-1 left-1/2 z-10 -translate-x-1/2 rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-medium capitalize text-primary-foreground shadow-xs">
                           {modes.parallel}
                         </span>
                       </>
@@ -1337,11 +1377,20 @@ function ProjectBoard({
                       </Button>
                     </div>
                     <h3
-                      className="truncate text-[12.5px] font-medium leading-tight"
+                      className="line-clamp-2 text-[13px] font-medium leading-snug"
                       title={card.title}
                     >
                       {card.title}
                     </h3>
+                    {descPreview ? (
+                      <p
+                        data-testid="orch-board-card-desc-preview"
+                        className="line-clamp-2 text-[11px] leading-relaxed text-muted-foreground/85"
+                        title={descPreview}
+                      >
+                        {descPreview}
+                      </p>
+                    ) : null}
                     {showClickMovePills ? (
                       <div className="grid grid-cols-3 gap-1 border-t border-border/60 pt-1">
                         {(['before', 'parallel', 'after'] as const).map((mode) => (
@@ -1361,14 +1410,14 @@ function ProjectBoard({
                         ))}
                       </div>
                     ) : (
-                      <div className="flex items-center justify-between gap-1 border-t border-border/60 pt-1">
+                      <div className="flex items-center justify-between gap-1 border-t border-border/60 pt-1.5">
                         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden whitespace-nowrap">
                           {card.assignees && card.assignees.length > 0 ? (
                             <>
                               <Button
                                 key={card.assignees[0]}
                                 variant="secondary-pill"
-                                className="h-5 max-w-[82px] shrink rounded-full bg-muted px-1.5 text-[10.5px] font-normal text-muted-foreground"
+                                className="h-5 max-w-[116px] shrink rounded-full bg-muted px-1.5 text-[10.5px] font-normal text-muted-foreground"
                                 size="xs"
                                 aria-label={t('chat', 'Open chat with ', '打开对话 ') + card.assignees[0]}
                                 disabled={!onOpenAgentChat}

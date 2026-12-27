@@ -263,11 +263,21 @@ def _check_backend_available(
 
 def _agy_family_efforts(model_name: str, cli_info: Optional[ModelInfo] = None) -> Tuple[str, ...]:
     """Resolve selectable reasoning efforts for an AGY model (including suffixed level-variant families)."""
-    if cli_info is not None and cli_info.efforts:
-        return tuple(cli_info.efforts)
     m_low = (model_name or "").strip().lower()
-    if _AGY_LEVEL_RE.search(m_low):
-        if m_low.startswith("claude-") or "carbon" in m_low:
+    if "orchestrator" in m_low:
+        return ()
+    if cli_info is not None:
+        return tuple(cli_info.efforts)
+    stem = _AGY_LEVEL_RE.sub("", m_low)
+    if _AGY_LEVEL_RE.search(m_low) or stem in (
+        "gemini-4-neon",
+        "gemini-4-carbon",
+        "gemini-helium",
+        "gemini-4-hydrogen",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+    ):
+        if stem.startswith("claude-") or "carbon" in stem:
             return ("low", "medium", "high")
         return ("low", "medium", "high", "xhigh")
     return tuple(FIXED_EFFORTS.get("agy", ("low", "medium", "high", "xhigh", "max")))

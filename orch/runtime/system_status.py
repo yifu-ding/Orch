@@ -10,11 +10,13 @@ import math
 import os
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -76,6 +78,145 @@ def _is_regular_file(path: Path) -> bool:
         return stat.S_ISREG(st.st_mode)
     except OSError:
         return False
+
+
+def resolve_cli_binary(
+    name: str,
+    *,
+    which_fn: Callable[[str], Optional[str]] = shutil.which,
+    home_dir: Optional[Path] = None,
+) -> str:
+    """Resolve a CLI executable, falling back to standard user/nvm paths in daemonized environments.
+    Only probes filesystem fallbacks when `which_fn is shutil.which` so unit-test mocks work cleanly."""
+    exe = (name or "").strip()
+    if not exe:
+        return ""
+    found = which_fn(exe)
+    if found:
+        return str(found)
+    if which_fn is not shutil.which:
+        return ""
+    home = Path(home_dir).expanduser().resolve() if home_dir else Path.home().resolve()
+    candidates: List[Path] = [
+        home / ".local" / "bin" / exe,
+        Path("/root/.local/bin") / exe,
+        Path("/usr/local/bin") / exe,
+    ]
+    nvm_versions = home / ".nvm" / "versions" / "node"
+    try:
+        if nvm_versions.is_dir():
+            for entry in sorted(nvm_versions.iterdir(), reverse=True):
+                candidates.append(entry / "bin" / exe)
+    except OSError:
+        pass
+    for cand in candidates:
+        try:
+            st = os.stat(cand)
+            if stat.S_ISREG(st.st_mode) and os.access(cand, os.X_OK):
+                return str(cand)
+        except OSError:
+            continue
+    return ""
+
+
+def _proxy_url_reachable(url: str) -> bool:
+    """Validate a candidate proxy URL; if loopback with port, verify it is listening within 50ms."""
+    raw = (url or "").strip()
+    if not raw:
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+        host = (parsed.hostname or "").strip().lower()
+        port = parsed.port
+    except ValueError:
+        return False
+    if not parsed.scheme or not host:
+        return False
+    if host in ("127.0.0.1", "localhost", "::1"):
+        if port is None:
+            return False
+        try:
+            with socket.create_connection((host, port), timeout=0.05):
+                return True
+        except OSError:
+            return False
+    return True
+
+
+def resolve_host_proxy_fallback(
+    base_env: Mapping[str, str],
+    home_dir: Optional[Path] = None,
+) -> Dict[str, str]:
+    """Return host proxy env overrides from `~/.claude/settings.json` when `base_env` lacks proxy vars."""
+    for key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+        if str(base_env.get(key) or "").strip():
+            return {}
+    try:
+        if home_dir is not None:
+            home = Path(home_dir).expanduser().resolve()
+        else:
+            env_home = str(base_env.get("HOME") or "").strip()
+            home = Path(env_home).expanduser().resolve() if env_home else Path.home().resolve()
+        data = _read_json_file(home / ".claude" / "settings.json")
+    except Exception:
+        return {}
+    if not isinstance(data, Mapping):
+        return {}
+    env_cfg = data.get("env")
+    if not isinstance(env_cfg, Mapping):
+        return {}
+
+    http_p = str(env_cfg.get("HTTP_PROXY") or env_cfg.get("http_proxy") or "").strip()
+    https_p = str(env_cfg.get("HTTPS_PROXY") or env_cfg.get("https_proxy") or "").strip()
+    if http_p and not _proxy_url_reachable(http_p):
+        http_p = ""
+    if https_p and not _proxy_url_reachable(https_p):
+        https_p = ""
+    if not http_p and not https_p:
+        return {}
+
+    http_p = http_p or https_p
+    https_p = https_p or http_p
+    no_proxy = (
+        str(
+            env_cfg.get("NO_PROXY")
+            or env_cfg.get("no_proxy")
+            or base_env.get("NO_PROXY")
+            or base_env.get("no_proxy")
+            or ""
+        ).strip()
+        or "localhost,127.0.0.1,::1"
+    )
+    return {
+        "HTTP_PROXY": http_p,
+        "HTTPS_PROXY": https_p,
+        "NO_PROXY": no_proxy,
+        "no_proxy": no_proxy,
+    }
+
+
+def env_with_binary_path(
+    binary: str,
+    base_env: Optional[Mapping[str, str]] = None,
+    *,
+    disable_agy_auto_update: bool = False,
+    apply_proxy_fallback: bool = True,
+) -> Dict[str, str]:
+    """Return a child process env dict with `binary`'s parent dir prepended to PATH."""
+    probe_env = dict(os.environ if base_env is None else base_env)
+    if binary:
+        parent = str(Path(binary).parent)
+        cur_path = probe_env.get("PATH", "")
+        parts = [p for p in cur_path.split(os.pathsep) if p] if cur_path else []
+        if not parts or parts[0] != parent:
+            probe_env["PATH"] = os.pathsep.join([parent, *[p for p in parts if p != parent]])
+    if disable_agy_auto_update:
+        probe_env.setdefault("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+    if apply_proxy_fallback:
+        proxy_patch = resolve_host_proxy_fallback(probe_env)
+        if proxy_patch:
+            probe_env.update(proxy_patch)
+    return probe_env
 
 
 def _read_json_file(path: Path, max_bytes: int = 2 << 20) -> Optional[Dict[str, Any]]:
@@ -876,7 +1017,8 @@ def collect_agy_quota(
     timeout: float = AGY_QUOTA_TIMEOUT_S,
 ) -> Dict[str, Any]:
     now_ms = int(time.time() * 1000)
-    binary = which_fn("agy") or ""
+    env_home = Path(str(env["HOME"])) if (env and str(env.get("HOME") or "").strip()) else None
+    binary = resolve_cli_binary("agy", which_fn=which_fn, home_dir=env_home)
     if not binary:
         return {
             "provider": "agy",
@@ -894,8 +1036,12 @@ def collect_agy_quota(
             "updated_at": now_ms,
         }
 
-    probe_env = dict(os.environ if env is None else env)
-    probe_env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
+    probe_env = env_with_binary_path(
+        binary,
+        env,
+        disable_agy_auto_update=True,
+        apply_proxy_fallback=(run_cmd_fn is None),
+    )
     runner = run_cmd_fn or _default_run_cmd
 
     fp = _agy_binary_fingerprint(binary)
@@ -1219,6 +1365,50 @@ def collect_opencode_quota(
     }
 
 
+def _has_quota_windows(row: Mapping[str, Any]) -> bool:
+    return bool(
+        row.get("session")
+        or row.get("weekly")
+        or row.get("monthly")
+        or (isinstance(row.get("buckets"), list) and len(row["buckets"]) > 0)
+    )
+
+
+def get_cached_provider_quotas(
+    *,
+    home_dir: Optional[Path] = None,
+    backends: Optional[Sequence[str]] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Return existing in-memory `_QUOTA_CACHE` entries without performing any live probes."""
+    home = Path(home_dir).expanduser().resolve() if home_dir else Path.home().resolve()
+    target_backends = list(backends) if backends else ["claude", "codex", "agy", "opencode"]
+    out: Dict[str, Dict[str, Any]] = {}
+    with _CACHE_LOCK:
+        for backend in target_backends:
+            b = (backend or "").strip().lower()
+            if b == "antigravity":
+                b = "agy"
+            if b not in ("claude", "codex", "agy", "opencode") or b in out:
+                continue
+            hit = _QUOTA_CACHE.get((str(home), b))
+            if hit is not None:
+                out[b] = dict(hit[1])
+    return out
+
+
+def _merge_with_prior_ok(prev: Optional[Mapping[str, Any]], row: Dict[str, Any]) -> Dict[str, Any]:
+    """If a live refresh fails transiently, preserve prior valid cached windows with `stale=True`."""
+    if row.get("status") == "ok" or not isinstance(prev, Mapping):
+        return row
+    if prev.get("status") == "ok" and _has_quota_windows(prev):
+        preserved = dict(prev)
+        preserved["stale"] = True
+        preserved["error"] = row.get("error")
+        preserved["failure_kind"] = row.get("failure_kind")
+        return preserved
+    return row
+
+
 def collect_provider_quotas(
     *,
     home_dir: Optional[Path] = None,
@@ -1289,22 +1479,24 @@ def collect_provider_quotas(
                 "updated_at": int(time.time() * 1000),
             }
 
+    def _store_and_merge(b: str, row: Dict[str, Any]) -> Dict[str, Any]:
+        ckey = (str(home), b)
+        with _CACHE_LOCK:
+            prev_hit = _QUOTA_CACHE.get(ckey)
+            prev_row = prev_hit[1] if prev_hit is not None else None
+            merged = _merge_with_prior_ok(prev_row, row)
+            if use_cache:
+                _QUOTA_CACHE[ckey] = (now, dict(merged))
+        return merged
+
     if len(to_fetch) == 1:
         b = to_fetch[0]
-        row = _collect_one(b)
-        if use_cache:
-            with _CACHE_LOCK:
-                _QUOTA_CACHE[(str(home), b)] = (now, dict(row))
-        results[b] = row
+        results[b] = _store_and_merge(b, _collect_one(b))
     elif len(to_fetch) > 1:
         with ThreadPoolExecutor(max_workers=min(4, len(to_fetch))) as pool:
             futs = {b: pool.submit(_collect_one, b) for b in to_fetch}
             for b, fut in futs.items():
-                row = fut.result()
-                if use_cache:
-                    with _CACHE_LOCK:
-                        _QUOTA_CACHE[(str(home), b)] = (now, dict(row))
-                results[b] = row
+                results[b] = _store_and_merge(b, fut.result())
 
     return results
 

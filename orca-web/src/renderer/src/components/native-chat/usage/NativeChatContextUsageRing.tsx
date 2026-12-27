@@ -175,10 +175,7 @@ function OrchContextControlsSection({
   onInteracting: () => void
 }): React.JSX.Element {
   const t = useTranslate()
-  const thresholdLabel = t(
-    'orch.contextUsage.contextThreshold',
-    'Context-threshold auto-compact (%)'
-  )
+  const thresholdLabel = t('orch.contextUsage.contextThreshold', 'Auto-compact (%)')
   const windowLabel = t('orch.contextUsage.window', 'Context length')
   const conversation = useContext(NativeChatViewTabContext)?.conversation
   const { activeProjectId, stateSnapshotsByProject } = useOrchHubStore()
@@ -276,7 +273,7 @@ function OrchContextControlsSection({
           >
             {thresholdLabel}
           </label>
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1">
             <Input
               id="orch-context-threshold-field"
               type="number"
@@ -285,7 +282,7 @@ function OrchContextControlsSection({
               density="compact"
               aria-label={thresholdLabel}
               data-testid="orch-context-threshold-input"
-              className="h-6 w-16 px-1.5 text-right text-xs tabular-nums"
+              className="number-input-clean h-6 w-16 px-1.5 text-right text-xs tabular-nums"
               value={thresholdInput}
               disabled={busyAction !== null}
               onChange={(e) => setThresholdInput(e.target.value)}
@@ -319,7 +316,7 @@ function OrchContextControlsSection({
           >
             {windowLabel}
           </label>
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1">
             <Input
               id="orch-context-window-field"
               type="number"
@@ -328,7 +325,7 @@ function OrchContextControlsSection({
               density="compact"
               aria-label={windowLabel}
               data-testid="orch-context-window-input"
-              className="h-6 w-24 px-1.5 text-right text-xs tabular-nums"
+              className="number-input-clean h-6 w-24 px-1.5 text-right text-xs tabular-nums"
               value={windowInput}
               disabled={busyAction !== null}
               onChange={(e) => setWindowInput(e.target.value)}

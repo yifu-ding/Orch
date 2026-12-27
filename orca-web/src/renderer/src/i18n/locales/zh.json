@@ -36595,7 +36595,7 @@
       "set": "设置",
       "thresholdSaved": "自动压缩阈值已设为 {{value}}%",
       "windowSaved": "上下文长度已设为 {{value}}",
-      "contextThreshold": "上下文阈值自动压缩 (%)",
+      "contextThreshold": "自动压缩 (%)",
       "contextThresholdHint": "轮次结束时自动压缩（0 = 关闭）"
     },
     "agentControls": {
@@ -36856,7 +36856,9 @@
       "nightModeInfo": "夜间模式说明",
       "nightModeTooltip": "夜间模式允许智能体自动批准常规评分标准并自主持续工作，无需等待人工审批。",
       "pauseInfo": "暂停模式说明",
-      "pauseTooltip": "暂停会让当前进行中的轮次和后台任务正常完成，之后停止自动派发，并将新消息排队直至恢复。"
+      "pauseTooltip": "暂停会让当前进行中的轮次和后台任务正常完成，之后停止自动派发，并将新消息排队直至恢复。",
+      "start": "开始",
+      "startTooltip": "启动项目 —— 智能体将读取 .orch/goal.md 并开始工作。"
     },
     "rubrics": {
       "criterion": "标准",
@@ -37503,7 +37505,7 @@
         "currentSummary": "当前策略：空闲 {{minutes}} 分钟且上下文使用率超过 {{pct}}% 时压缩。",
         "save": "保存策略",
         "contextThresholdDescription": "轮次结束时上下文达到此占比自动压缩（0 = 关闭）。",
-        "contextThresholdLabel": "上下文阈值自动压缩 (%)",
+        "contextThresholdLabel": "自动压缩 (%)",
         "idleCompactDescription": "空闲满 N 分钟且上下文超下方阈值时压缩（0 = 关闭）。",
         "idleCompactLabel": "空闲省 Token 自动压缩（分钟）",
         "idleThresholdDescription": "触发空闲压缩的最低上下文占比。",
@@ -37702,7 +37704,12 @@
       "saving": "保存中…",
       "stepGoal": "2. 填写项目目标",
       "stepTeam": "1. 配置团队智能体",
-      "title": "项目配置引导"
+      "title": "项目配置引导",
+      "openGoalInEditor": "在编辑器中编写 goal.md",
+      "startRun": "开始",
+      "starting": "启动中…",
+      "needOneAgentToStart": "添加至少 1 个智能体并编写 goal.md 后，点击「开始」启动。",
+      "readyToStart": "已就绪 —— 写好 goal.md 后点击「开始」即可启动。"
     },
     "errorBoundary": {
       "reloadPage": "应用已更新 — 刷新页面",
@@ -37758,6 +37765,18 @@
         "autoUpdateEnabledShort": "已开启自动更新。",
         "autoUpdateShort": "仅在干净的 main 分支空闲时自动更新。"
       }
+    },
+    "bugNotes": {
+      "railLabel": "问题记录",
+      "title": "问题记录",
+      "placeholder": "记录问题或体验反馈（自动追加到 .orch/bug-notes.md）…",
+      "append": "追加记录",
+      "saving": "保存中…",
+      "saved": "已追加至 .orch/bug-notes.md",
+      "copyMarkdown": "复制 Markdown",
+      "copied": "已复制",
+      "downloadMd": "下载 .md",
+      "openInEditor": "打开文件"
     }
   }
 }

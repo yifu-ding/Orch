@@ -23,6 +23,7 @@ const APP_RAIL_ITEM_IDS = [
   'orchMirror',
   'orchLog',
   'revealCurrent',
+  'orchBugNotes',
   'orchGuide',
   'orchSettings',
   'account'

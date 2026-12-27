@@ -3,6 +3,7 @@ import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from '
 import {
   Blocks,
   BookOpen,
+  Bug,
   CalendarClock,
   Compass,
   Files,
@@ -63,6 +64,7 @@ import {
 } from './app-rail-destinations'
 import { getTitlebarSidebarToggle } from '@/app-shell/chrome/titlebar-sidebar-toggle-ref'
 import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
+import { OrchBugNotesModal } from '@/web/orch-ui/OrchBugNotesModal'
 
 /** Icon-only app navigation below the left titlebar; one tab stop, arrow keys move within it. */
 export function AppRail({
@@ -90,6 +92,7 @@ export function AppRail({
   // Milestones sits at the top of the account menu, so Help's own list leaves it out; the menu has its own groups, so
   // Help's rows come grouped. The rail owns the controller so its feedback dialog outlives the account menu closing.
   const help = useHelpMenuController(null, 'grouped')
+  const [bugNotesOpen, setBugNotesOpen] = useState(false)
 
   const toolbarRef = useRef<HTMLDivElement | null>(null)
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null)
@@ -138,7 +141,7 @@ export function AppRail({
     (activityInbox ? 1 : 0) +
     (revealCurrentShown ? 1 : 0) +
     (workspaceBoardShown ? 1 : 0) +
-    (orchWebMode ? 4 : 0)
+    (orchWebMode ? 5 : 0)
   const partition = partitionAppRail(
     shownDestinations.length,
     Math.max(0, capacity - fixedExtraSlots)
@@ -157,7 +160,9 @@ export function AppRail({
       ? (['orchAssignmentBoard', 'orchMirror', 'orchLog'] as const)
       : []),
     ...(workspaceBoardShown ? (['workspaceBoard'] as const) : []),
-    ...(orchWebMode ? (['orchGuide', 'orchSettings'] as const) : (['account'] as const))
+    ...(orchWebMode
+      ? (['orchBugNotes', 'orchGuide', 'orchSettings'] as const)
+      : (['account'] as const))
   ]
   const shownCurrentDestination =
     currentDestination && shownDestinations.includes(currentDestination) ? currentDestination : null
@@ -316,6 +321,7 @@ export function AppRail({
     }
   }
   const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
+  const bugNotesLabel = t('orch.bugNotes.railLabel', isZh ? '问题记录' : 'Bug Notes')
   const orchGuideLabel = t('orch.help.orchGuide', isZh ? 'Orch 指南' : 'Orch Guide')
   const settingsLabel = t('auto.components.sidebar.SidebarSettingsHelpMenu.a428c25998', 'Settings')
 
@@ -453,6 +459,23 @@ export function AppRail({
           ) : null}
           {orchWebMode ? (
             <>
+              <RailItem tooltip={bugNotesLabel}>
+                <AppRailButton
+                  itemId="orchBugNotes"
+                  data-testid="orch-bug-notes-rail-button"
+                  icon={
+                    <Bug
+                      size={APP_RAIL_ICON_SIZE}
+                      strokeWidth={APP_RAIL_ICON_STROKE_WIDTH}
+                      aria-hidden
+                    />
+                  }
+                  label={bugNotesLabel}
+                  pressed={bugNotesOpen}
+                  tabStop={tabStopItem === 'orchBugNotes'}
+                  onClick={() => setBugNotesOpen(true)}
+                />
+              </RailItem>
               <RailItem tooltip={orchGuideLabel}>
                 <AppRailButton
                   itemId="orchGuide"
@@ -497,6 +520,9 @@ export function AppRail({
         </div>
         {/* Rendered outside the account menu so Send Feedback's dialog survives the menu closing. */}
         {help.dialog}
+        {orchWebMode ? (
+          <OrchBugNotesModal open={bugNotesOpen} onOpenChange={setBugNotesOpen} />
+        ) : null}
       </div>
     </AppRailFrame>
   )

@@ -164,6 +164,91 @@ function isOrchVirtualViewPath(rawPath?: string | null): boolean {
   return trimmed.startsWith('orch-view::') || trimmed.includes('/orch-view::')
 }
 
+export const ORCH_CANONICAL_WORKSPACE_MD_TEMPLATES: Record<string, string> = {
+  '.orch/goal.md': '# Project Goal\n\n',
+  '.orch/golden.md': '# Golden Board\n\n',
+  'task-board.md': '# Task Board\n\n',
+  'milestones.md': '# Milestones\n\n',
+  '.orch/bug-notes.md': '# Bug Notes\n\n'
+}
+
+function normalizeCanonicalRelPath(relPath: string): string {
+  return relPath.trim().replace(/^\.\/+/, '').replace(/^\/+/, '')
+}
+
+export function getCanonicalOrchMdTemplate(relPath: string): string | null {
+  const clean = normalizeCanonicalRelPath(relPath)
+  return ORCH_CANONICAL_WORKSPACE_MD_TEMPLATES[clean] ?? null
+}
+
+function isMissingFileError(err: unknown): boolean {
+  if (err instanceof OrchHttpError && err.status === 404) return true
+  const msg = err instanceof Error ? err.message : String(err ?? '')
+  return /\b404\b|ENOENT|not\s+found|no\s+such\s+file/i.test(msg)
+}
+
+export async function ensureCanonicalOrchMdFile(
+  projectId: string,
+  relPath: string
+): Promise<{ content: string; sha256?: string; mtimeMs: number } | null> {
+  const clean = normalizeCanonicalRelPath(relPath)
+  const template = getCanonicalOrchMdTemplate(clean)
+  if (!template) return null
+  try {
+    const saved = await orchFetchJson<{ ok?: boolean; sha256?: string; mtime?: number }>(
+      'file-save',
+      {
+        method: 'POST',
+        project: projectId,
+        body: { path: clean, content: template }
+      }
+    )
+    if (saved.sha256) sha256Cache.set(cacheKey(projectId, clean), saved.sha256)
+    return {
+      content: template,
+      sha256: saved.sha256,
+      mtimeMs: typeof saved.mtime === 'number' ? saved.mtime * 1000 : Date.now()
+    }
+  } catch {
+    const written = await orchFetchJson<{ ok?: boolean; sha256?: string; mtime?: number }>(
+      'hub/fs',
+      {
+        method: 'POST',
+        project: projectId,
+        body: { action: 'write', path: clean, content: template }
+      }
+    )
+    if (written.sha256) sha256Cache.set(cacheKey(projectId, clean), written.sha256)
+    return {
+      content: template,
+      sha256: written.sha256,
+      mtimeMs: typeof written.mtime === 'number' ? written.mtime * 1000 : Date.now()
+    }
+  }
+}
+
+export async function ensureCanonicalOrchMdFileIfMissing(
+  projectId: string,
+  relPath: string
+): Promise<boolean> {
+  const clean = normalizeCanonicalRelPath(relPath)
+  if (!getCanonicalOrchMdTemplate(clean)) return false
+  try {
+    const existing = await orchFetchJson<{ content?: string; sha256?: string }>('file', {
+      project: projectId,
+      query: { path: clean }
+    })
+    if (existing.sha256) {
+      sha256Cache.set(cacheKey(projectId, clean), existing.sha256)
+    }
+    return false
+  } catch (err) {
+    if (!isMissingFileError(err)) return false
+    await ensureCanonicalOrchMdFile(projectId, clean)
+    return true
+  }
+}
+
 function cacheKey(projectId: string, relPath: string): string {
   return `${projectId}\u0000${relPath}`
 }
@@ -270,16 +355,41 @@ export function createOrchFileApi(): NonNullable<Partial<PreloadApi>['fs']> {
           mimeType: mime.mimeType
         }
       }
-      const res = await orchFetchJson<{
+      let res: {
         content?: string
         sha256?: string
         kind?: string
         size?: number
         is_binary?: boolean
-      }>('file', {
-        project: projectId,
-        query: { path: relPath }
-      })
+      }
+      try {
+        res = await orchFetchJson<{
+          content?: string
+          sha256?: string
+          kind?: string
+          size?: number
+          is_binary?: boolean
+        }>('file', {
+          project: projectId,
+          query: { path: relPath }
+        })
+      } catch (err) {
+        if (isMissingFileError(err) && getCanonicalOrchMdTemplate(relPath)) {
+          const created = await ensureCanonicalOrchMdFile(projectId, relPath)
+          if (created) {
+            return {
+              content: created.content,
+              isBinary: false,
+              mediaUrl: rawUrl,
+              isImage: mime.isImage,
+              mimeType: mime.mimeType,
+              size: created.content.length,
+              ...(created.sha256 ? { fileIdentity: created.sha256 } : {})
+            }
+          }
+        }
+        throw err
+      }
       if (res.sha256) {
         sha256Cache.set(cacheKey(projectId, relPath), res.sha256)
       }
@@ -314,11 +424,25 @@ export function createOrchFileApi(): NonNullable<Partial<PreloadApi>['fs']> {
         } as never
       }
       const { projectId, relPath } = resolveProjectAndRelPath(filePath)
-      const res = await orchFetchJson<{ content?: string }>('file', {
-        project: projectId,
-        query: { path: relPath }
-      })
-      const full = res.content ?? ''
+      let full = ''
+      try {
+        const res = await orchFetchJson<{ content?: string }>('file', {
+          project: projectId,
+          query: { path: relPath }
+        })
+        full = res.content ?? ''
+      } catch (err) {
+        if (isMissingFileError(err) && getCanonicalOrchMdTemplate(relPath)) {
+          const created = await ensureCanonicalOrchMdFile(projectId, relPath)
+          if (created) {
+            full = created.content
+          } else {
+            throw err
+          }
+        } else {
+          throw err
+        }
+      }
       const slice = full.slice(offset, offset + length)
       return {
         content: slice,
@@ -450,15 +574,39 @@ export function createOrchFileApi(): NonNullable<Partial<PreloadApi>['fs']> {
         filePath,
         extractWorktreeHintFromArgs(args)
       )
-      const res = await orchFetchJson<{
+      let res: {
         ok: boolean
         exists: boolean
         entry?: { kind?: string; is_symlink?: boolean; size?: number; mtime?: number; sha256?: string }
-      }>('hub/fs', {
-        project: projectId,
-        query: { action: 'stat', path: relPath }
-      })
-      if (!res.exists || !res.entry) {
+      } | null = null
+      try {
+        res = await orchFetchJson<{
+          ok: boolean
+          exists: boolean
+          entry?: { kind?: string; is_symlink?: boolean; size?: number; mtime?: number; sha256?: string }
+        }>('hub/fs', {
+          project: projectId,
+          query: { action: 'stat', path: relPath }
+        })
+      } catch (err) {
+        if (!isMissingFileError(err) || !getCanonicalOrchMdTemplate(relPath)) {
+          throw err
+        }
+      }
+      if (!res || !res.exists || !res.entry) {
+        if (getCanonicalOrchMdTemplate(relPath)) {
+          const created = await ensureCanonicalOrchMdFile(projectId, relPath)
+          if (created) {
+            return {
+              isFile: true,
+              isDirectory: false,
+              isSymbolicLink: false,
+              size: created.content.length,
+              mtimeMs: created.mtimeMs,
+              ...(created.sha256 ? { fileIdentity: created.sha256 } : {})
+            } as never
+          }
+        }
         throw new Error(`ENOENT: no such file or directory, stat '${filePath}'`)
       }
       return {

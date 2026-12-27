@@ -51,6 +51,12 @@ PROVIDER_SPECS: Dict[str, Dict[str, Any]] = {
         "alt_key_envs": ("ANTHROPIC_API_KEY",),
         "default_efforts": list(FIXED_EFFORTS.get("claude", ())),
         "default_models": (
+            ("claude-opus-5-6", "Claude Opus 5.6"),
+            ("claude-fable-5-2", "Claude Fable 5.2"),
+            ("claude-sonnet-5-6", "Claude Sonnet 5.6"),
+            ("claude-opus-5-5", "Claude Opus 5.5"),
+            ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+            ("claude-haiku-5-5", "Claude Haiku 5.5"),
             ("claude-opus-4-6", "Claude Opus 4.6"),
             ("claude-sonnet-4-6", "Claude Sonnet 4.6"),
             ("claude-haiku-4-5", "Claude Haiku 4.5"),
@@ -96,8 +102,14 @@ PROVIDER_SPECS: Dict[str, Dict[str, Any]] = {
         "alt_key_envs": ("GOOGLE_API_KEY",),
         "default_efforts": list(FIXED_EFFORTS.get("agy", ())) or ["low", "medium", "high", "xhigh", "max"],
         "default_models": (
-            ("gemini-2.5-pro", "Gemini 2.5 Pro"),
-            ("gemini-2.5-flash", "Gemini 2.5 Flash"),
+            ("gemini-4-neon-high", "Gemini Neon"),
+            ("gemini-4-carbon-high", "Gemini Carbon"),
+            ("gemini-helium-high", "Gemini Helium"),
+            ("gemini-4-hydrogen-high", "Gemini Hydrogen"),
+            ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+            ("gemini-pro-orchestrator", "Orchestrator (Carbon)"),
+            ("claude-opus-5-5-high", "Claude Opus 5.5"),
+            ("claude-sonnet-5-5-high", "Claude Sonnet 5.5"),
         ),
     },
     "qwen": {
@@ -189,12 +201,19 @@ def _slugify_channel_id(raw: str, backend: str) -> str:
 
 
 def _default_run_cmd(args: Sequence[str], timeout: float = 2.5) -> Tuple[int, str]:
+    from . import system_status as rt_sys
+
+    arg_list = list(args)
+    binary = str(arg_list[0]) if arg_list else ""
+    is_agy = Path(binary).name == "agy" if binary else False
+    child_env = rt_sys.env_with_binary_path(binary, disable_agy_auto_update=is_agy) if binary else None
     try:
         proc = subprocess.run(
-            list(args),
+            arg_list,
             capture_output=True,
             text=True,
             timeout=timeout,
+            env=child_env,
             check=False,
         )
         return proc.returncode, (proc.stdout or proc.stderr or "")
@@ -425,6 +444,8 @@ def discover_providers(
     env: Optional[Mapping[str, str]] = None,
 ) -> List[Dict[str, Any]]:
     """Auto-discover all 6 local CLI harnesses and their non-secret account profiles."""
+    from . import system_status as rt_sys
+
     home = Path(home_dir).expanduser().resolve() if home_dir else Path.home().resolve()
     env_map = os.environ if env is None else env
     selected_map = _load_selected_accounts(home)
@@ -432,7 +453,7 @@ def discover_providers(
     out: List[Dict[str, Any]] = []
     for backend in SUPPORTED_BACKENDS:
         spec = PROVIDER_SPECS[backend]
-        binary = which_fn(str(spec["exe"])) or ""
+        binary = rt_sys.resolve_cli_binary(str(spec["exe"]), which_fn=which_fn, home_dir=home)
         installed = bool(binary)
         version = _probe_version(backend, binary, run_fn=run_fn) if installed else ""
         logged_in, accounts = _discover_backend_profiles(backend, home, env_map)
@@ -628,19 +649,188 @@ def discover_qwen_provider_routes(home_dir: Optional[Path] = None) -> Dict[str, 
     return routes
 
 
+_CLAUDE_LIST_MODELS_STDIN = (
+    json.dumps({
+        "type": "control_request",
+        "request_id": "orch-model-discovery",
+        "request": {"subtype": "list_models"},
+    })
+    + "\n"
+)
+
+
+def _claude_label_from_id(model_id: str) -> str:
+    clean = re.sub(r"-\d{8}(?=$|\[)", "", model_id.strip())
+    win_suffix = ""
+    m_win = re.search(r"\[([^\]]+)\]$", clean)
+    if m_win:
+        win_suffix = f" ({m_win.group(1).upper()} context)"
+        clean = clean[:m_win.start()]
+    parts = [p for p in clean.split("-") if p]
+    if not parts:
+        return model_id
+    out_parts: List[str] = []
+    i = 0
+    while i < len(parts):
+        p = parts[i]
+        if p.isdigit() and i + 1 < len(parts) and parts[i + 1].isdigit():
+            out_parts.append(f"{p}.{parts[i + 1]}")
+            i += 2
+            continue
+        out_parts.append(p.capitalize())
+        i += 1
+    return " ".join(out_parts) + win_suffix
+
+
+def parse_claude_model_list(stdout: str) -> List[Tuple[str, str, List[str], str]]:
+    """Parse Claude Code `control_response` for `list_models` into `(model_id, label, efforts, default_effort)`."""
+    for raw_line in (stdout or "").splitlines():
+        line = raw_line.strip()
+        if not line.startswith("{") or "control_response" not in line:
+            continue
+        try:
+            parsed = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(parsed, dict) or parsed.get("type") != "control_response":
+            continue
+        resp = parsed.get("response")
+        if not isinstance(resp, dict) or resp.get("subtype") != "success":
+            continue
+        inner = resp.get("response")
+        models = inner.get("models") if isinstance(inner, dict) else None
+        if not isinstance(models, list):
+            continue
+
+        out: List[Tuple[str, str, List[str], str]] = []
+        seen_ids: set[str] = set()
+        for entry in models:
+            if not isinstance(entry, dict) or entry.get("disabled") is True:
+                continue
+            val = str(entry.get("value") or "").strip()
+            resolved = str(entry.get("resolvedModel") or "").strip()
+            if not val:
+                continue
+            # Use versioned resolvedModel when value is a short alias (default/sonnet/haiku/opus) without [1m] suffix.
+            if val == "default":
+                if not resolved or resolved == "default":
+                    continue
+                canon_id = resolved
+            elif resolved and "[" not in val and resolved.lower() != val.lower():
+                canon_id = resolved
+            else:
+                canon_id = val
+
+            low = canon_id.lower()
+            if low in seen_ids:
+                continue
+            seen_ids.add(low)
+
+            disp = str(entry.get("displayName") or "").strip()
+            if not disp or val == "default" or (canon_id != val and disp.lower() in ("default", "sonnet", "haiku", "opus")):
+                label = _claude_label_from_id(canon_id)
+            else:
+                label = disp
+
+            raw_efforts = entry.get("supportedEffortLevels")
+            supports_effort = entry.get("supportsEffort")
+            if isinstance(raw_efforts, list) and raw_efforts:
+                efforts = [str(e).strip().lower() for e in raw_efforts if isinstance(e, str) and e.strip()]
+            elif supports_effort is False:
+                efforts = []
+            else:
+                efforts = list(FIXED_EFFORTS.get("claude", ()))
+
+            def_eff = "high" if "high" in efforts else (efforts[0] if efforts else "")
+            out.append((canon_id, label, efforts, def_eff))
+        if out:
+            return out
+    return []
+
+
+def _probe_claude_models(
+    binary_path: str,
+    *,
+    run_fn: Optional[Callable[[Sequence[str], float], Tuple[int, str]]] = None,
+    timeout: float = 4.0,
+) -> List[Tuple[str, str, List[str], str]]:
+    """Run zero-turn Claude Code `list_models` control_request over `--print stream-json`."""
+    from . import system_status as rt_sys
+
+    cmd = [binary_path, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
+    if run_fn is not None:
+        rc, out = run_fn(cmd, timeout)
+        return parse_claude_model_list(out) if (rc == 0 and out) else []
+
+    import select
+
+    child_env = rt_sys.env_with_binary_path(binary_path)
+    proc: Optional[subprocess.Popen[str]] = None
+    lines: List[str] = []
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            env=child_env,
+        )
+        if proc.stdin is not None:
+            proc.stdin.write(_CLAUDE_LIST_MODELS_STDIN)
+            proc.stdin.flush()
+        deadline = time.monotonic() + max(0.5, float(timeout))
+        while proc.stdout is not None and time.monotonic() < deadline:
+            remaining = max(0.05, deadline - time.monotonic())
+            ready, _, _ = select.select([proc.stdout], [], [], min(0.25, remaining))
+            if not ready:
+                if proc.poll() is not None:
+                    break
+                continue
+            line = proc.stdout.readline()
+            if not line:
+                break
+            lines.append(line)
+            if "control_response" in line:
+                parsed = parse_claude_model_list(line)
+                if parsed:
+                    return parsed
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    finally:
+        if proc is not None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=0.5)
+            except subprocess.SubprocessError:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=0.5)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+    return parse_claude_model_list("".join(lines))
+
+
+def _agy_default_efforts_for_model(model_id: str) -> Tuple[List[str], str]:
+    low = (model_id or "").strip().lower()
+    if "orchestrator" in low:
+        return [], ""
+    if low.startswith("claude-") or "carbon" in low:
+        return ["low", "medium", "high"], "high"
+    return ["low", "medium", "high", "xhigh"], "high"
+
+
 def _collapse_agy_models(out_text: str) -> List[Tuple[str, str, str, List[str], str]]:
-    """Parse `agy models` output (`<id>\\t<label>`) and collapse `-(low|medium|high|xhigh|max)` families.
+    """Parse `agy models` output (`<id>\\t<label>` or block format) and collapse `-(low|medium|high|xhigh|max)` families.
     Returns list of `(model_id, provider, clean_label, efforts, default_effort)`."""
     order: List[str] = []
     families: Dict[str, Dict[str, Any]] = {}
-    standalone: List[Tuple[str, str]] = []
+    standalone: List[Tuple[str, str, str, List[str], str]] = []
 
-    for line in (out_text or "").splitlines():
-        mid, tab, raw_label = line.partition("\t")
-        mid = mid.strip()
-        if not tab or not mid or " " in mid:
-            continue
-        label = raw_label.strip() or mid
+    def _add_pair(mid: str, label: str, *, explicit_provider: str = "", explicit_efforts: Optional[List[str]] = None) -> None:
         m = _AGY_SUFFIX_RE.search(mid)
         if m:
             level = m.group(1).lower()
@@ -651,14 +841,71 @@ def _collapse_agy_models(out_text: str) -> List[Tuple[str, str, str, List[str], 
                     "stem": stem,
                     "variants": {},
                     "label": _AGY_LEVEL_LABEL_RE.sub("", label).strip() or stem,
+                    "provider": explicit_provider,
                 }
             families[stem]["variants"][level] = mid
+            if explicit_provider and not families[stem]["provider"]:
+                families[stem]["provider"] = explicit_provider
             clean_lbl = _AGY_LEVEL_LABEL_RE.sub("", label).strip()
             if clean_lbl and level == "high":
                 families[stem]["label"] = clean_lbl
         else:
             order.append(f"one:{len(standalone)}")
-            standalone.append((mid, label))
+            prov = explicit_provider or ("Anthropic" if mid.lower().startswith("claude-") else "Google")
+            if explicit_efforts is not None:
+                effs = list(explicit_efforts)
+                def_eff = "high" if "high" in effs else (effs[0] if effs else "")
+            else:
+                effs, def_eff = ([], "")
+            standalone.append((mid, prov, label, effs, def_eff))
+
+    cur_block: Dict[str, str] = {}
+
+    def _flush_block() -> None:
+        mid = cur_block.get("model_id", "").strip()
+        if not mid:
+            cur_block.clear()
+            return
+        label = cur_block.get("label", "").strip() or mid
+        prov = cur_block.get("provider", "").strip()
+        raw_eff = cur_block.get("efforts", "").strip()
+        effs: Optional[List[str]] = None
+        if raw_eff:
+            effs = [e.strip().lower() for e in re.split(r"[,\s]+", raw_eff) if e.strip().lower() in _AGY_LEVEL_ORDER]
+        elif cur_block.get("supports_thinking", "").strip().lower() == "false":
+            effs = []
+        _add_pair(mid, label, explicit_provider=prov, explicit_efforts=effs)
+        cur_block.clear()
+
+    for line in (out_text or "").splitlines():
+        if "\t" in line:
+            _flush_block()
+            mid, _, raw_label = line.partition("\t")
+            mid = mid.strip()
+            if not mid or " " in mid:
+                continue
+            _add_pair(mid, raw_label.strip() or mid)
+            continue
+        stripped = line.strip()
+        if not stripped:
+            _flush_block()
+            continue
+        if ":" in stripped:
+            k, _, v = stripped.partition(":")
+            kl = k.strip().lower()
+            vl = v.strip()
+            if kl == "model id":
+                _flush_block()
+                cur_block["model_id"] = vl
+            elif kl in ("name", "display name", "label"):
+                cur_block["label"] = vl
+            elif kl == "provider":
+                cur_block["provider"] = vl
+            elif kl == "supports thinking":
+                cur_block["supports_thinking"] = vl
+            elif kl in ("thinking efforts", "efforts", "supported efforts"):
+                cur_block["efforts"] = vl
+    _flush_block()
 
     results: List[Tuple[str, str, str, List[str], str]] = []
     for token in order:
@@ -677,13 +924,11 @@ def _collapse_agy_models(out_text: str) -> List[Tuple[str, str, str, List[str], 
             else:
                 def_eff = efforts[-1]
                 canon_id = variants[def_eff]
-            provider = "Anthropic" if canon_id.lower().startswith("claude-") else "Google"
+            provider = fam.get("provider") or ("Anthropic" if canon_id.lower().startswith("claude-") else "Google")
             results.append((canon_id, provider, fam["label"], efforts, def_eff))
         else:
             idx = int(token[4:])
-            mid, label = standalone[idx]
-            provider = "Anthropic" if mid.lower().startswith("claude-") else "Google"
-            results.append((mid, provider, label, list(_AGY_LEVEL_ORDER), "high"))
+            results.append(standalone[idx])
     return results
 
 
@@ -833,9 +1078,13 @@ def _discover_models_for_backend(
                 effs, def_eff = qwen_efforts_for_model(str(mid))
                 add_model(str(mid), provider=mprov or default_provider, label=mlabel, efforts=effs, default_effort=def_eff)
 
+    elif backend == "claude" and probe_cli and binary_path:
+        for cid, clbl, ceffs, cdef in _probe_claude_models(binary_path, run_fn=run_fn, timeout=4.0):
+            add_model(cid, provider=default_provider, label=clbl, efforts=ceffs, default_effort=cdef)
+
     elif backend == "agy" and probe_cli and binary_path:
         runner = run_fn or _default_run_cmd
-        rc, out = runner([binary_path, "models"], 3.0)
+        rc, out = runner([binary_path, "models"], 8.0)
         if rc == 0 and out:
             for canon_id, prov, clean_lbl, effs, def_eff in _collapse_agy_models(out):
                 add_model(canon_id, provider=prov, label=clean_lbl, efforts=effs, default_effort=def_eff)
@@ -850,6 +1099,9 @@ def _discover_models_for_backend(
                     add_model(tok, provider=default_provider, label=tok)
 
     # Always supplement with well-known default models for installed harnesses so zero-YAML works out of the box.
+    seen_agy_stems = {
+        _AGY_SUFFIX_RE.sub("", item.model.lower()) for item in found if item.backend == "agy"
+    }
     for m_id, m_label in spec.get("default_models", ()):
         if backend == "opencode" and "/" in m_id:
             p, _, m = m_id.partition("/")
@@ -858,8 +1110,13 @@ def _discover_models_for_backend(
             effs, def_eff = qwen_efforts_for_model(m_id)
             add_model(m_id, provider=default_provider, label=m_label, efforts=effs, default_effort=def_eff)
         elif backend == "agy":
+            stem = _AGY_SUFFIX_RE.sub("", m_id.lower())
+            if stem in seen_agy_stems:
+                continue
+            seen_agy_stems.add(stem)
             prov = "Anthropic" if m_id.lower().startswith("claude-") else "Google"
-            add_model(m_id, provider=prov, label=m_label, efforts=list(_AGY_LEVEL_ORDER), default_effort="high")
+            effs, def_eff = _agy_default_efforts_for_model(m_id)
+            add_model(m_id, provider=prov, label=m_label, efforts=effs, default_effort=def_eff)
         else:
             add_model(m_id, provider=default_provider, label=m_label)
 
@@ -874,6 +1131,8 @@ def discover_cli_models(
     probe_cli: bool = True,
 ) -> Dict[str, List[ModelInfo]]:
     """Return `{backend: [ModelInfo, ...]}` for every installed local CLI harness."""
+    from . import system_status as rt_sys
+
     home = Path(home_dir).expanduser().resolve() if home_dir else Path.home().resolve()
     use_cache = run_fn is None and which_fn is shutil.which
     now = time.monotonic()
@@ -881,7 +1140,7 @@ def discover_cli_models(
     result: Dict[str, List[ModelInfo]] = {}
     for backend in SUPPORTED_BACKENDS:
         exe = str(PROVIDER_SPECS[backend]["exe"])
-        binary = which_fn(exe) or ""
+        binary = rt_sys.resolve_cli_binary(exe, which_fn=which_fn, home_dir=home)
         if not binary:
             continue
         cache_key = (backend, binary, str(home))
@@ -1689,6 +1948,7 @@ def get_accounts_payload(
     http_get_fn: Optional[Callable[..., Tuple[int, str, Dict[str, str]]]] = None,
     quota_run_fn: Optional[Callable[..., Tuple[int, str, str]]] = None,
     collect_live_quotas: bool = True,
+    include_quotas: bool = True,
 ) -> Dict[str, Any]:
     """Build the complete `GET /api/hub/accounts` response payload (strictly secret-free)."""
     from . import system_status as rt_sys
@@ -1700,13 +1960,31 @@ def get_accounts_payload(
     prov_filter = (provider or "").strip().lower()
     if prov_filter == "antigravity":
         prov_filter = "agy"
-    live_targets = [prov_filter] if prov_filter else ["claude", "codex", "agy", "opencode"]
+    all_quota_targets = ["claude", "codex", "agy", "opencode"]
     live_quotas: Dict[str, Dict[str, Any]] = {}
-    if collect_live_quotas:
+    if not include_quotas or not collect_live_quotas:
+        live_quotas = rt_sys.get_cached_provider_quotas(home_dir=home, backends=all_quota_targets)
+    elif prov_filter:
+        # Preserve cached quota snapshots for all sibling providers while refreshing `prov_filter`.
+        live_quotas = rt_sys.get_cached_provider_quotas(home_dir=home, backends=all_quota_targets)
+        try:
+            refreshed = rt_sys.collect_provider_quotas(
+                home_dir=home,
+                backends=[prov_filter],
+                refresh=refresh,
+                env=env,
+                which_fn=which_fn,
+                http_get_fn=http_get_fn,
+                run_cmd_fn=quota_run_fn,
+            )
+            live_quotas.update(refreshed)
+        except Exception:
+            pass
+    else:
         try:
             live_quotas = rt_sys.collect_provider_quotas(
                 home_dir=home,
-                backends=live_targets,
+                backends=all_quota_targets,
                 refresh=refresh,
                 env=env,
                 which_fn=which_fn,
@@ -1714,7 +1992,7 @@ def get_accounts_payload(
                 run_cmd_fn=quota_run_fn,
             )
         except Exception:
-            live_quotas = {}
+            live_quotas = rt_sys.get_cached_provider_quotas(home_dir=home, backends=all_quota_targets)
 
     now_ms = int(time.time() * 1000)
     for backend, row in usage.items():
@@ -1726,7 +2004,13 @@ def get_accounts_payload(
         row.setdefault("credits", None)
         live = live_quotas.get(backend)
         if isinstance(live, Mapping):
-            if live.get("status") == "ok":
+            has_live_windows = bool(
+                live.get("session")
+                or live.get("weekly")
+                or live.get("monthly")
+                or (isinstance(live.get("buckets"), list) and len(live["buckets"]) > 0)
+            )
+            if live.get("status") == "ok" or (live.get("stale") and has_live_windows):
                 row["session"] = live.get("session")
                 row["weekly"] = live.get("weekly")
                 row["monthly"] = live.get("monthly")
@@ -1740,8 +2024,9 @@ def get_accounts_payload(
                 if "buckets" in live:
                     row["buckets"] = live["buckets"]
                 row["status"] = "ok"
-                row["error"] = None
-                row["failure_kind"] = None
+                row["stale"] = bool(live.get("stale", False))
+                row["error"] = live.get("error") if row["stale"] else None
+                row["failure_kind"] = live.get("failure_kind") if row["stale"] else None
                 row["updated_at"] = live.get("updated_at") or now_ms
             else:
                 if live.get("plan") and not row.get("plan"):

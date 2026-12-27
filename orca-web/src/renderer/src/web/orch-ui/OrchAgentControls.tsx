@@ -1,7 +1,7 @@
 import { OrchRequestFeedback } from '@/components/settings/orch/OrchRequestFeedback'
 import { getUiLanguageTag, translate } from '@/i18n/i18n'
 import { useTranslate } from '@/i18n/use-translate'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, Plus, Users, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
@@ -27,12 +27,20 @@ import {
 } from '@/components/native-chat/session/options/controls/NativeChatSessionOptionPickers'
 import { NativeChatEffortControl } from '@/components/native-chat/session/options/controls/NativeChatEffortControl'
 import type { SessionOptionDescriptor } from '#shared/native-chat/input/native-chat-session-options'
-import { refreshOrchProjectState, useOrchHubStore } from '../orch-bridge/orch-hub-store'
+import {
+  refreshOrchProjectState,
+  updateOrchProjectNamingModelLocal,
+  useOrchHubStore
+} from '../orch-bridge/orch-hub-store'
 import { agentIsBusy, cleanOrchModelName, mapOrchBackendToOrcaAgent, openJobIds, type OrchRosterMember } from '../orch-bridge/orch-roster'
 import { orchFetchJson, sendOrchCommand, type OrchUserCommandType } from '../orch-bridge/orch-url'
 import {
+  fetchOrchNamingModelFast,
   getCachedOrchModels,
+  getCachedOrchNamingModel,
+  normalizeOrchNamingModel,
   setCachedOrchModels,
+  setCachedOrchNamingModel,
   type OrchModelEntry,
   type OrchModelsResponse
 } from '../orch-bridge/orch-skills-accounts-api'
@@ -243,32 +251,55 @@ export function filterOrchPickerModels(
   return deduped
 }
 
+const PICKER_TRAILING_EFFORT_RE = /-(minimal|low|medium|high|xhigh)$/i
+const PICKER_BARE_VENDOR_RE = /^(?:qwen\d*|glm|mini)$/i
+
+export function cleanOrchPickerModelName(model: string, effort?: string): string {
+  const withoutDiscovered = (model ?? '').trim().replace(/^discovered:[^:]+:/i, '')
+  const cleaned = cleanOrchModelName(withoutDiscovered, effort)
+  const trailing = PICKER_TRAILING_EFFORT_RE.exec(cleaned)
+  if (trailing) {
+    const stripped = cleaned.slice(0, -trailing[0].length)
+    if (stripped && !PICKER_BARE_VENDOR_RE.test(stripped)) {
+      return stripped
+    }
+  }
+  return cleaned
+}
+
 export function findMatchingOrchModel(
   models: readonly OrchModelEntry[],
   member: Pick<OrchRosterMember, 'model' | 'model_name' | 'backend' | 'effort'>
 ): OrchModelEntry | undefined {
-  const cleanMemberModel = cleanOrchModelName(member.model || '', member.effort).toLowerCase()
+  const cleanMemberModel = cleanOrchPickerModelName(member.model || '', member.effort).toLowerCase()
   const cleanMemberName = member.model_name
-    ? cleanOrchModelName(member.model_name, member.effort).toLowerCase()
+    ? cleanOrchPickerModelName(member.model_name, member.effort).toLowerCase()
     : ''
+  const targetHarness = member.backend ? mapOrchBackendToOrcaAgent(member.backend) : ''
+  const sameHarness = (m: OrchModelEntry): boolean =>
+    !targetHarness || mapOrchBackendToOrcaAgent(m.backend) === targetHarness
+  const matchesCleanName = (m: OrchModelEntry): boolean => {
+    const cleanId = cleanOrchPickerModelName(m.id, m.default_effort).toLowerCase()
+    const cleanModel = cleanOrchPickerModelName(m.model || '', m.default_effort).toLowerCase()
+    return (
+      (cleanMemberModel !== '' &&
+        (cleanId === cleanMemberModel || cleanModel === cleanMemberModel)) ||
+      (cleanMemberName !== '' &&
+        (cleanId === cleanMemberName || cleanModel === cleanMemberName))
+    )
+  }
+
   return (
+    models.find((m) => sameHarness(m) && m.id === member.model) ??
     models.find((m) => m.id === member.model) ??
-    models.find((m) => m.model === member.model) ??
     models.find(
       (m) =>
-        m.backend === member.backend &&
-        (m.model === member.model_name || m.model === member.model)
+        sameHarness(m) &&
+        (m.model === member.model || (Boolean(member.model_name) && m.model === member.model_name))
     ) ??
-    models.find((m) => {
-      const cleanId = cleanOrchModelName(m.id, m.default_effort).toLowerCase()
-      const cleanModel = cleanOrchModelName(m.model || '', m.default_effort).toLowerCase()
-      return (
-        (cleanMemberModel !== '' &&
-          (cleanId === cleanMemberModel || cleanModel === cleanMemberModel)) ||
-        (cleanMemberName !== '' &&
-          (cleanId === cleanMemberName || cleanModel === cleanMemberName))
-      )
-    })
+    models.find((m) => sameHarness(m) && matchesCleanName(m)) ??
+    models.find((m) => m.model === member.model) ??
+    models.find(matchesCleanName)
   )
 }
 
@@ -344,7 +375,7 @@ export function orchModelLabel(
 ): string {
   const raw = entry.model || entry.label || entry.id
   const safeEffort = sanitizeOrchEffortForModel(raw, entry.default_effort)
-  return cleanOrchModelName(raw, safeEffort)
+  return cleanOrchPickerModelName(raw, safeEffort)
 }
 
 export function orchEffortDescriptor(
@@ -384,7 +415,7 @@ export function OrchModelRow({ id, models = [], backend, name, effort, showProvi
   const source = entry?.backend || backend || id.split(/[./]/)[0] || ''
   const rawName = entry?.model || name || id
   const level = sanitizeOrchEffortForModel(rawName, effort || entry?.default_effort || '')
-  const label = cleanOrchModelName(rawName, level)
+  const label = cleanOrchPickerModelName(rawName, level)
   return <span title={id} className="inline-flex min-w-0 flex-wrap items-center gap-1.5 wrap-anywhere">
     {/^(claude|agy|antigravity|gemini|codex|opencode|qwen|qoder)$/i.test(source)
       ? <AgentVariantIcon agent={mapOrchBackendToOrcaAgent(source)} size={14} /> : <Users size={14} />}
@@ -1281,7 +1312,13 @@ function NamingPicker({ projectId, current, initialModels, onSave, onClose }: Pr
   const [chosenEffort, setEffort] = useState<string>()
   const save = useSubmission(onClose)
   const models = filterOrchPickerModels(data?.models ?? initialModels ?? []).filter(m => m.model)
-  const initial = models.find((m) => m.backend === current.backend && m.model === current.model)
+  const initial =
+    models.find((m) => m.backend === current.backend && m.model === current.model) ??
+    models.find(
+      (m) =>
+        mapOrchBackendToOrcaAgent(m.backend) === mapOrchBackendToOrcaAgent(current.backend) &&
+        cleanOrchPickerModelName(m.model) === cleanOrchPickerModelName(current.model)
+    )
   const model = isNone ? '' : (selected ?? initial?.id ?? models[0]?.id ?? '')
   const entry = isNone ? undefined : models.find(m => m.id === model)
   const effort = isNone ? '' : (chosenEffort ?? (initial ? current.effort : entry?.default_effort ?? ''))
@@ -1319,7 +1356,9 @@ function NamingPicker({ projectId, current, initialModels, onSave, onClose }: Pr
           const saved = await orchFetchJson<{ naming_model: Naming }>('hub/accounts', {
             project: projectId, body: { action: 'set_naming_model', naming_model }
           })
-          onSave(saved.naming_model ?? naming_model)
+          const finalValue = setCachedOrchNamingModel(projectId, saved.naming_model ?? naming_model)
+          updateOrchProjectNamingModelLocal(projectId, finalValue)
+          onSave({ backend: finalValue.backend, model: finalValue.model, effort: finalValue.effort })
         })}>{tr('orch.agentControls.saveNamingModel', "Save naming model")}</OrchCompactButton>
       </OrchCompactFooter>
     </Panel>
@@ -1332,20 +1371,60 @@ export function OrchNamingCard(props: { projectId: string; settings?: boolean; i
 
 function NamingCard({projectId, settings, initialModels}: {projectId: string; settings?: boolean; initialModels?: OrchModelEntry[]}) {
   const tr = useTranslate()
+  const { projects, activeProject } = useOrchHubStore()
+  const targetProject =
+    projects.find((p) => p.id === projectId) ??
+    (activeProject?.id === projectId ? activeProject : undefined)
+  const resolveSeedNaming = (): Naming | undefined => {
+    const cached = getCachedOrchNamingModel(projectId)
+    if (cached) {
+      return { backend: cached.backend, model: cached.model, effort: cached.effort }
+    }
+    if (targetProject && targetProject.naming_model !== undefined) {
+      const normalized = normalizeOrchNamingModel(targetProject.naming_model)
+      return { backend: normalized.backend, model: normalized.model, effort: normalized.effort }
+    }
+    if (targetProject) {
+      return { backend: 'none', model: '', effort: '' }
+    }
+    return undefined
+  }
   const [reload, retry] = useState(0)
-  const [current, setCurrent] = useState<Naming>()
+  const [current, setCurrent] = useState<Naming | undefined>(resolveSeedNaming)
   const [open, setOpen] = useState(false)
   const [error, setError] = useState('')
+  const hasCurrentRef = useRef(current !== undefined)
+  hasCurrentRef.current = current !== undefined
+
+  useEffect(() => {
+    if (current !== undefined) return
+    const seeded = resolveSeedNaming()
+    if (seeded !== undefined) {
+      setCurrent(seeded)
+    }
+  }, [current, projectId, targetProject])
+
   useEffect(() => {
     const controller = new AbortController()
-    void orchFetchJson<{ naming_model?: Naming }>('hub/accounts', { project: projectId, signal: controller.signal })
-      .then((result) => !controller.signal.aborted && setCurrent(result.naming_model ?? { backend: 'qwen', model: 'qwen3.8-flash', effort: '' }))
-      .catch((err) => { if (!controller.signal.aborted) setError(failure(err)) })
+    void fetchOrchNamingModelFast(projectId, { signal: controller.signal })
+      .then((resolved) => {
+        if (!controller.signal.aborted) {
+          setCurrent({ backend: resolved.backend, model: resolved.model, effort: resolved.effort })
+          setError('')
+        }
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          setError((prev) => (hasCurrentRef.current ? prev : failure(err)))
+        }
+      })
     function update(event: Event) {
       const detail = (event as CustomEvent<{projectId: string; value: Naming}>).detail
       if (detail.projectId !== projectId) return
       controller.abort()
-      setCurrent(detail.value)
+      const normalized = setCachedOrchNamingModel(projectId, detail.value)
+      updateOrchProjectNamingModelLocal(projectId, normalized)
+      setCurrent({ backend: normalized.backend, model: normalized.model, effort: normalized.effort })
       setError('')
     }
     window.addEventListener('orch:naming', update)

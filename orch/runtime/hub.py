@@ -70,7 +70,41 @@ _HIDDEN_HARNESS_AND_TOOL_DIRS = {
     ".agents", ".claude", ".codex", ".qoder", ".qwen", ".opencode", ".gemini", ".cursor",
     ".vscode", ".idea", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".vitest",
 }
-_ORCH_DOCS = {"goal.md", "golden.md", "artifacts.json"}
+_ORCH_DOCS = {"goal.md", "golden.md", "artifacts.json", "bug-notes.md"}
+AUTO_CREATE_MD_DEFAULTS: Dict[str, str] = {
+    ".orch/goal.md": "# Project Goal\n\n",
+    ".orch/golden.md": "# Golden Board\n\n",
+    "task-board.md": "# Task Board\n\n",
+    "milestones.md": "# Milestones\n\n",
+    ".orch/bug-notes.md": "# Bug Notes\n\n",
+}
+
+
+def ensure_auto_create_md(target: Path, disp: str) -> bool:
+    """Auto-create one of the 5 canonical workspace Markdown files with its minimal heading if missing.
+    FIFO/pipe-safe: checks `stat.S_ISREG` if the path already exists and never overwrites."""
+    default_text = AUTO_CREATE_MD_DEFAULTS.get(disp)
+    if default_text is None:
+        return False
+    try:
+        st = os.stat(target)
+        return stat.S_ISREG(st.st_mode)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fh = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent, delete=False)
+        try:
+            with fh:
+                fh.write(default_text)
+            os.replace(fh.name, target)
+        finally:
+            Path(fh.name).unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
 _SKIP_SEARCH_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
 
 
@@ -797,7 +831,10 @@ def fs_stat(workspace: Optional[Path], rel_path: str) -> Tuple[int, Dict[str, An
     assert target is not None and workspace is not None
     ws = Path(workspace).expanduser().resolve()
     if not target.exists():
-        return 200, {"ok": True, "exists": False, "entry": None}
+        if disp in AUTO_CREATE_MD_DEFAULTS:
+            ensure_auto_create_md(target, disp)
+        if not target.exists():
+            return 200, {"ok": True, "exists": False, "entry": None}
     if target == ws:
         st = ws.stat()
         return 200, {
@@ -1986,6 +2023,21 @@ class ProjectHub:
 
         jobs = _roster_jobs(state_dict)
         goal = _read_goal(slot.workspace)
+        naming_model: Dict[str, Any] = {}
+        try:
+            from . import accounts as rt_accounts
+
+            nm = rt_accounts.get_naming_model(slot.workspace)
+            if isinstance(nm, Mapping):
+                naming_model = {
+                    "model": str(nm.get("model") or ""),
+                    "provider": str(nm.get("provider") or nm.get("backend") or ""),
+                    "effort": str(nm.get("effort") or ""),
+                    "backend": str(nm.get("backend") or ""),
+                    "disabled": bool(nm.get("disabled", False)),
+                }
+        except Exception:
+            naming_model = {}
         return {
             "id": slot.id,
             "name": slot.name,
@@ -1999,6 +2051,7 @@ class ProjectHub:
             "has_orch_run": has_run,
             "mode": slot.mode,
             "is_primary": slot.is_primary,
+            "naming_model": naming_model,
             "jobs": jobs,
             "roster": build_team_roster(state_dict, jobs=jobs, goal_text=goal),
         }

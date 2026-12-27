@@ -10,6 +10,10 @@ import {
   worktreeIdForOrchProject,
   type OrchHubProject
 } from '../orch-bridge/orch-hub-store'
+import {
+  ensureCanonicalOrchMdFileIfMissing,
+  getCanonicalOrchMdTemplate
+} from '../orch-bridge/orch-fs-git-api'
 import { applyOrchLayoutCommand } from '../orch-bridge/orch-layout-host'
 import {
   bindOrchPendingTabInitialCommand,
@@ -492,21 +496,32 @@ export function openOrchWorkspaceFileTab(
       ? `${wsRoot}/${cleanRel}`
       : cleanRel
 
-  void useAppStore.getState().openFile(
-    {
-      filePath: fullPath,
-      relativePath: cleanRel,
-      worktreeId,
-      language: detectLanguage(cleanRel),
-      mode: 'edit'
-    },
-    {
-      preview: options?.preview ?? false,
-      focusEditor: true,
-      targetGroupId: options?.targetGroupId,
-      suppressActiveRuntimeFallback: true
-    }
-  )
+  const openNow = () => {
+    void useAppStore.getState().openFile(
+      {
+        filePath: fullPath,
+        relativePath: cleanRel,
+        worktreeId,
+        language: detectLanguage(cleanRel),
+        mode: 'edit'
+      },
+      {
+        preview: options?.preview ?? false,
+        focusEditor: true,
+        targetGroupId: options?.targetGroupId,
+        suppressActiveRuntimeFallback: true
+      }
+    )
+  }
+
+  if (getCanonicalOrchMdTemplate(cleanRel)) {
+    void ensureCanonicalOrchMdFileIfMissing(targetProject.id, cleanRel)
+      .catch(() => {})
+      .finally(openNow)
+    return
+  }
+
+  openNow()
 }
 
 export function parseOrchChatSessionTarget(

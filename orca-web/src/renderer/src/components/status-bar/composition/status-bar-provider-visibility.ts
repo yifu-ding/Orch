@@ -163,6 +163,12 @@ export function createPendingProviderSnapshot(providerId: UsageProviderId): Prov
   }
 }
 
+function isOrchWebShell(): boolean {
+  if (typeof window === 'undefined') return false
+  const w = window as { __ORCH_WEB_SHELL__?: boolean; __ORCA_WEB_CLIENT__?: boolean }
+  return Boolean(w.__ORCH_WEB_SHELL__ || w.__ORCA_WEB_CLIENT__)
+}
+
 export function isAntigravityUsageConfigured(options: {
   remoteOwned: boolean
   isWslOwner: boolean
@@ -170,6 +176,9 @@ export function isAntigravityUsageConfigured(options: {
   disabledTuiAgents: readonly TuiAgent[] | undefined
   antigravity: ProviderRateLimits | null | undefined
   antigravityAccounts: readonly AntigravityAccountUsage[] | undefined
+  isOrchWeb?: boolean
+  antigravityActiveAccountId?: string | null
+  antigravityPresentInOrch?: boolean
 }): boolean {
   const hasAccounts = (options.antigravityAccounts?.length ?? 0) > 0
   // Chats can bill a key or gcloud with no Google account saved at all.
@@ -196,9 +205,36 @@ export function isAntigravityUsageConfigured(options: {
   if (options.isWslOwner) {
     return hasAccounts
   }
+  const hasReadingData = Boolean(
+    (options.antigravity?.buckets?.length ?? 0) > 0 ||
+      options.antigravity?.session ||
+      options.antigravity?.weekly ||
+      options.antigravity?.monthly
+  )
   // If the displayed runtime proved agy is missing, do not let another runtime's PATH detection override it.
-  if (options.antigravity?.usageMetadata?.failureKind === 'cli-unavailable' && !hasAccounts) {
+  if (
+    options.antigravity?.usageMetadata?.failureKind === 'cli-unavailable' &&
+    !hasAccounts &&
+    !hasReadingData
+  ) {
     return false
+  }
+  const orchWeb = options.isOrchWeb ?? isOrchWebShell()
+  if (orchWeb) {
+    const hasStatus = Boolean(options.antigravity?.status && options.antigravity.status !== 'idle')
+    const hasAccountId = Boolean(
+      options.antigravityActiveAccountId || options.antigravity?.usageMetadata?.account?.id
+    )
+    if (
+      hasAccounts ||
+      chatsBilled ||
+      hasReadingData ||
+      hasStatus ||
+      hasAccountId ||
+      options.antigravityPresentInOrch === true
+    ) {
+      return true
+    }
   }
   return options.detectedAgentIds?.includes('antigravity') === true || hasAccounts || chatsBilled
 }
@@ -211,6 +247,39 @@ export function buildStatusBarUsageSettings(options: {
   detectedAgentIds: readonly TuiAgent[] | null
 }): Partial<UsageProviderSettings> {
   const { rateLimits, settings, remoteOwned } = options
+  const orchRateLimits = rateLimits as RateLimitState & {
+    orchProviders?: ReadonlyArray<{
+      backend: string
+      installed?: boolean
+      loggedIn?: boolean
+      session?: unknown
+      weekly?: unknown
+      buckets?: readonly unknown[]
+      status?: string
+    }>
+    activeAccountIdsByRuntime?: { antigravity?: string | null }
+  }
+  const isOrchWeb = 'orchProviders' in rateLimits || isOrchWebShell()
+  const antigravityPresentInOrch = Boolean(
+    orchRateLimits.orchProviders?.some(
+      (p) =>
+        (p.backend === 'agy' || p.backend === 'antigravity') &&
+        Boolean(
+          p.installed ||
+            p.loggedIn ||
+            p.session ||
+            p.weekly ||
+            (p.buckets && p.buckets.length > 0) ||
+            (p.status && p.status !== 'idle')
+        )
+    )
+  )
+  const settingsActiveAccount = (
+    settings as (GlobalSettings & { activeAccountIdsByRuntime?: { antigravity?: string | null } }) | null | undefined
+  )?.activeAccountIdsByRuntime?.antigravity
+  const antigravityActiveAccountId =
+    orchRateLimits.activeAccountIdsByRuntime?.antigravity ?? settingsActiveAccount ?? null
+
   // Use owner-specific durable setup flags; viewer credentials cannot establish remote configuration.
   return {
     ...(remoteOwned ? {} : settings),
@@ -228,7 +297,10 @@ export function buildStatusBarUsageSettings(options: {
       detectedAgentIds: options.detectedAgentIds,
       disabledTuiAgents: settings?.disabledTuiAgents,
       antigravity: rateLimits.antigravity,
-      antigravityAccounts: rateLimits.antigravityAccounts
+      antigravityAccounts: rateLimits.antigravityAccounts,
+      isOrchWeb,
+      antigravityActiveAccountId,
+      antigravityPresentInOrch
     })
   }
 }

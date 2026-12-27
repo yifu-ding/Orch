@@ -5,7 +5,12 @@ import type {
   SkillDiscoverySource
 } from '../../../../shared/skills/discovery/skills'
 import { noopUnsubscribe } from '../preload-api/web-storage'
-import { getOrchHubSnapshot, projectForWorktreePathOrId } from './orch-hub-store'
+import {
+  getOrchHubSnapshot,
+  projectForWorktreePathOrId,
+  updateOrchProjectNamingModelLocal,
+  type OrchProjectNamingModel
+} from './orch-hub-store'
 import { orchFetchJson, sendOrchCommand } from './orch-url'
 
 export type OrchSkillSourceTag = 'user' | 'orch_builtin' | 'harness_builtin'
@@ -370,8 +375,92 @@ export async function deleteOrchCustomChannel(id: string, projectId?: string): P
   })
 }
 
+export type OrchNamingModelConfig = {
+  backend: string
+  model: string
+  effort: string
+  provider?: string
+}
+
+const DEFAULT_FALLBACK_NAMING_MODEL: OrchNamingModelConfig = {
+  backend: 'qwen',
+  model: 'qwen3.8-flash',
+  effort: ''
+}
+
+export function normalizeOrchNamingModel(
+  raw: OrchProjectNamingModel | OrchNamingModelConfig | null | undefined
+): OrchNamingModelConfig {
+  if (!raw) {
+    return { backend: 'none', model: '', effort: '' }
+  }
+  const rawBackend = (raw.backend ?? raw.provider ?? '').trim()
+  const rawModel = (raw.model ?? '').trim()
+  const rawEffort = (raw.effort ?? '').trim()
+  if (!rawModel || rawBackend.toLowerCase() === 'none') {
+    return { backend: 'none', model: '', effort: '' }
+  }
+  return {
+    backend: rawBackend || 'qwen',
+    model: rawModel,
+    effort: rawEffort,
+    ...(raw.provider ? { provider: raw.provider } : {})
+  }
+}
+
+const namingModelCache = new Map<string, OrchNamingModelConfig>()
+
+export function getCachedOrchNamingModel(
+  projectId?: string
+): OrchNamingModelConfig | undefined {
+  const pid = projectId ?? getOrchHubSnapshot().activeProjectId
+  if (!pid) return undefined
+  return namingModelCache.get(pid)
+}
+
+export function setCachedOrchNamingModel(
+  projectId: string | undefined,
+  val: OrchProjectNamingModel | OrchNamingModelConfig | null
+): OrchNamingModelConfig {
+  const normalized = normalizeOrchNamingModel(val)
+  const pid = projectId ?? getOrchHubSnapshot().activeProjectId
+  if (pid) {
+    namingModelCache.set(pid, normalized)
+  }
+  return normalized
+}
+
+export async function fetchOrchNamingModelFast(
+  projectId?: string,
+  options?: { signal?: AbortSignal }
+): Promise<OrchNamingModelConfig> {
+  const pid = projectId ?? getOrchHubSnapshot().activeProjectId
+  const result = await orchFetchJson<{
+    naming_model?: OrchProjectNamingModel | OrchNamingModelConfig | null
+  }>('hub/accounts', {
+    project: pid,
+    query: { quotas: '0' },
+    signal: options?.signal
+  })
+  const resolved =
+    result.naming_model !== undefined
+      ? normalizeOrchNamingModel(result.naming_model)
+      : { ...DEFAULT_FALLBACK_NAMING_MODEL }
+  if (pid) {
+    namingModelCache.set(pid, resolved)
+    updateOrchProjectNamingModelLocal(pid, resolved)
+  }
+  return resolved
+}
+
+export function clearOrchNamingModelCacheForTests(): void {
+  namingModelCache.clear()
+}
+
 const ORCH_MODELS_CACHE_TTL_MS = 60_000
 const cachedModelsByQuery = new Map<string, { ts: number; data: OrchModelsResponse }>()
+let lastGlobalDiscoveredCatalog: { ts: number; data: OrchModelsResponse } | null = null
+let bootModelsWarmed = false
 
 function buildOrchModelsCacheKey(
   projectId: string | undefined,
@@ -388,10 +477,21 @@ function buildOrchModelsCacheKey(
 export function clearOrchModelsCache(): void {
   cachedModelsByQuery.clear()
   cachedAccountsByProject.clear()
+  lastGlobalDiscoveredCatalog = null
 }
 
 export function clearOrchModelsCacheForTests(): void {
   clearOrchModelsCache()
+  namingModelCache.clear()
+  bootModelsWarmed = false
+}
+
+export function warmOrchModelsCatalogOnce(projectId?: string): void {
+  if (bootModelsWarmed) return
+  const pid = projectId ?? getOrchHubSnapshot().activeProjectId
+  if (!pid) return
+  bootModelsWarmed = true
+  void fetchOrchModels(pid, { includeDiscovered: true }).catch(() => {})
 }
 
 export type OrchCliUpdateActionResult = {
@@ -443,10 +543,14 @@ export function setCachedOrchModels(
   data: OrchModelsResponse
 ): void {
   if (!projectId || !Array.isArray(data.models)) return
+  const now = Date.now()
   cachedModelsByQuery.set(buildOrchModelsCacheKey(projectId, query), {
-    ts: Date.now(),
+    ts: now,
     data
   })
+  if ((query?.includeDiscovered ?? false) && !query?.q && data.models.length > 0) {
+    lastGlobalDiscoveredCatalog = { ts: now, data }
+  }
 }
 
 export function getCachedOrchModels(
@@ -475,6 +579,27 @@ export function getCachedOrchModels(
   for (const [key, entry] of cachedModelsByQuery.entries()) {
     if (key.startsWith(prefix) && entry.data.models.length > 0) {
       return { data: entry.data, fresh: false, exact: false }
+    }
+  }
+  // Discovered CLI models (`include_discovered=1`) are host-wide: return any already-warmed
+  // discovered catalog entry immediately on project switch while background revalidation runs.
+  if (query?.includeDiscovered !== false && !query?.q) {
+    if (lastGlobalDiscoveredCatalog && lastGlobalDiscoveredCatalog.data.models.length > 0) {
+      return {
+        data: { models: lastGlobalDiscoveredCatalog.data.models },
+        fresh: false,
+        exact: false
+      }
+    }
+    for (const [key, entry] of cachedModelsByQuery.entries()) {
+      const parts = key.split('::')
+      if (parts[2] === '1' && !parts[3] && entry.data.models.length > 0) {
+        return {
+          data: { models: entry.data.models },
+          fresh: false,
+          exact: false
+        }
+      }
     }
   }
   return null

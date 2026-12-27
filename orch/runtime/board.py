@@ -34,7 +34,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
@@ -1768,6 +1768,7 @@ class Board:
         out["milestones"] = ("milestones.md", self.run_dir / "milestones.md")
         if ws is not None:
             out["goal"] = (".orch/goal.md", ws / ".orch" / "goal.md")
+            out["bug_notes"] = (".orch/bug-notes.md", ws / ".orch" / "bug-notes.md")
         return out
 
     def _mirror_worktree_parts(self, resolved: Path) -> Optional[Tuple[str, str, Path, Path]]:
@@ -1959,10 +1960,10 @@ class Board:
             return None, "", None, 403, "forbidden"
 
         # Restrict `.orch/` inside workspace: allow `.orch/golden.md` (already matched above),
-        # `.orch/artifacts.json` (#29), `.orch/goal.md` (#11), and read-only `.orch/skills/**`
+        # `.orch/artifacts.json` (#29), `.orch/goal.md` (#11), `.orch/bug-notes.md`, and read-only `.orch/skills/**`
         # (continue blocking settings.yaml, agents/*, runs/*).
         if rel_parts and rel_parts[0] == ".orch":
-            if len(rel_parts) == 2 and rel_parts[1] in ("artifacts.json", "goal.md"):
+            if len(rel_parts) == 2 and rel_parts[1] in ("artifacts.json", "goal.md", "bug-notes.md"):
                 if for_write and cand.is_symlink() and not _is_inside(resolved, ws):
                     return None, "", None, 403, "forbidden"
                 return resolved, rel.as_posix(), None, 0, ""
@@ -2064,25 +2065,26 @@ class Board:
         return {"files": entries[:FILES_RESULT_LIMIT]}
 
     def read_file(self, raw_path: str) -> Tuple[int, Dict[str, Any]]:
-        resolved, disp, _special, err_code, err_msg = self._resolve_safe_file(raw_path, for_write=False)
+        resolved, disp, special, err_code, err_msg = self._resolve_safe_file(raw_path, for_write=False)
         if err_code:
             return err_code, {"ok": False, "error": err_msg}
         assert resolved is not None
+        auto_key = disp if disp in rt_hub.AUTO_CREATE_MD_DEFAULTS else {
+            "goal": ".orch/goal.md",
+            "golden": ".orch/golden.md",
+            "task_board": "task-board.md",
+            "milestones": "milestones.md",
+            "bug_notes": ".orch/bug-notes.md",
+        }.get(special or "", "")
+        if not resolved.is_file():
+            if auto_key and not resolved.exists():
+                rt_hub.ensure_auto_create_md(resolved, auto_key)
         if not resolved.is_file():
             if disp == ".orch/artifacts.json":
                 return 200, {
                     "path": disp,
                     "kind": "text",
                     "content": "[]\n",
-                    "sha256": "",
-                    "size": 0,
-                    "mtime": 0.0,
-                }
-            if disp == ".orch/goal.md":
-                return 200, {
-                    "path": disp,
-                    "kind": "text",
-                    "content": "",
                     "sha256": "",
                     "size": 0,
                     "mtime": 0.0,
@@ -2375,13 +2377,15 @@ class Board:
         include = flag("include_harness_dirs")
         if action == "readdir":
             return rt_hub.fs_readdir(ws, path, show_hidden=flag("show_hidden"), include_harness_dirs=include)
-        if action in ("stat", "read"):
+        if action in ("stat", "read", "read_file"):
             special = self._hub_special(path)
             if special:
                 target, _, _, code, error = self._resolve_safe_file(special, for_write=False)
                 if code:
                     return code, {"ok": False, "error": error}
                 if action == "stat":
+                    if target is not None and not target.exists() and special in rt_hub.AUTO_CREATE_MD_DEFAULTS:
+                        rt_hub.ensure_auto_create_md(target, special)
                     entry = rt_hub._entry_dict(target.parent, target, include_sha=True)
                     if entry:
                         entry["path"] = path
@@ -2389,7 +2393,7 @@ class Board:
                 return self.read_file(special)
             if action == "stat":
                 return rt_hub.fs_stat(ws, path)
-            _, disp, code, error = rt_hub._resolve_hub_fs_path(ws, path)
+            _, disp, code, error = rt_hub._resolve_hub_fs_path(ws, path, allow_nonexistent=True)
             if code:
                 return code, {"ok": False, "error": error}
             return self.read_file(disp)
@@ -2438,9 +2442,62 @@ class Board:
             return rt_hub.git_diff(ws, one("path"), staged=staged, base=one("base"))
         return 400, {"ok": False, "error": f"Unknown git action: {action!r}"}
 
+    def get_bug_notes(self) -> Tuple[int, Dict[str, Any]]:
+        resolved, disp, _special, err_code, err_msg = self._resolve_safe_file(".orch/bug-notes.md", for_write=False)
+        if err_code or resolved is None:
+            return err_code or 403, {"ok": False, "error": err_msg or "forbidden"}
+        with self._file_lock:
+            if not resolved.exists():
+                rt_hub.ensure_auto_create_md(resolved, ".orch/bug-notes.md")
+            try:
+                st = os.stat(resolved)
+                if not stat.S_ISREG(st.st_mode):
+                    return 400, {"ok": False, "error": "target is not a regular file"}
+                text = resolved.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return 500, {"ok": False, "error": "could not read bug notes"}
+        return 200, {"ok": True, "path": disp or ".orch/bug-notes.md", "abs_path": str(resolved), "content": text}
+
+    def post_bug_notes(self, body: Any) -> Tuple[int, Dict[str, Any]]:
+        if not isinstance(body, dict):
+            return 400, {"ok": False, "error": "Invalid bug-notes request"}
+        raw_note = body.get("note")
+        if not isinstance(raw_note, str) or not raw_note.strip():
+            return 400, {"ok": False, "error": "note must be a non-empty string"}
+        resolved, disp, _special, err_code, err_msg = self._resolve_safe_file(".orch/bug-notes.md", for_write=True)
+        if err_code or resolved is None:
+            return err_code or 403, {"ok": False, "error": err_msg or "forbidden"}
+        utc_ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        entry_block = f"## {utc_ts}\n\n{raw_note.strip()}\n\n"
+        with self._file_lock:
+            if not resolved.exists():
+                rt_hub.ensure_auto_create_md(resolved, ".orch/bug-notes.md")
+            try:
+                st = os.stat(resolved)
+                if not stat.S_ISREG(st.st_mode):
+                    return 400, {"ok": False, "error": "target is not a regular file"}
+                existing = resolved.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return 500, {"ok": False, "error": "could not read bug notes"}
+            sep = "" if (not existing or existing.endswith("\n\n")) else ("\n" if existing.endswith("\n") else "\n\n")
+            updated = f"{existing}{sep}{entry_block}"
+            try:
+                resolved.parent.mkdir(parents=True, exist_ok=True)
+                fh = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=resolved.parent, delete=False)
+                try:
+                    with fh:
+                        fh.write(updated)
+                    os.replace(fh.name, resolved)
+                finally:
+                    Path(fh.name).unlink(missing_ok=True)
+            except OSError:
+                return 500, {"ok": False, "error": "could not save bug notes"}
+        return 200, {"ok": True, "path": disp or ".orch/bug-notes.md", "abs_path": str(resolved), "content": updated}
+
     def hub_accounts_get(self, q: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
         refresh = False
         provider = ""
+        include_quotas = True
         if isinstance(q, Mapping):
             raw_ref = q.get("refresh")
             if isinstance(raw_ref, (list, tuple)):
@@ -2450,12 +2507,18 @@ class Board:
             if isinstance(raw_prov, (list, tuple)):
                 raw_prov = raw_prov[0] if raw_prov else ""
             provider = str(raw_prov or "").strip().lower()
+            raw_quotas = q.get("quotas")
+            if isinstance(raw_quotas, (list, tuple)):
+                raw_quotas = raw_quotas[0] if raw_quotas else ""
+            if str(raw_quotas or "").strip().lower() in ("0", "false", "no"):
+                include_quotas = False
         return rt_accounts.get_accounts_payload(
             self._workspace_dir(),
             settings=self._settings_dict(),
             home_dir=self.home_dir,
             refresh=refresh,
             provider=provider,
+            include_quotas=include_quotas,
         )
 
     def hub_cli_updates_get(self, q: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
@@ -4696,7 +4759,7 @@ def _build_app(
             return denied
         path = request.path
 
-        if path == "/api/hub/workspaces":
+        if path in ("/api/hub/workspaces", "/api/hub/projects"):
             payload = await asyncio.to_thread(hub.list_workspaces)
             return _json_response(payload, 200)
         if path == "/api/hub/resources":
@@ -4782,6 +4845,9 @@ def _build_app(
                 return _json_response(target_board.list_files(one("q"), include_harness_dirs=include))
             if api == "file":
                 status, payload = target_board.read_file(one("path"))
+                return _json_response(payload, status)
+            if api == "bug-notes":
+                status, payload = target_board.get_bug_notes()
                 return _json_response(payload, status)
             if api == "file-raw":
                 status, data, ctype, hdrs = target_board.read_file_raw(one("path"))
@@ -4931,6 +4997,12 @@ def _build_app(
             if err is not None:
                 return err
             status, payload = target_board.save_file(body)
+            return _json_response(payload, status)
+        if path == "/api/bug-notes":
+            body, err = await _read_json_body(request, max_bytes=MAX_BODY)
+            if err is not None:
+                return err
+            status, payload = target_board.post_bug_notes(body)
             return _json_response(payload, status)
         return _json_response({"error": "not found"}, 404)
 
@@ -5092,16 +5164,34 @@ class _AioServer:
                     pass
 
         self._wake_cb = wake
-        for _pid, b in self.hub.all_local_boards():
+        warm_boards = list(self.hub.all_local_boards())
+        for _pid, b in warm_boards:
             self._register_board_wake(b)
-            try:
-                rt_accounts.warm_discovery_caches(
-                    b._peek_workspace_dir(),
-                    home_dir=b.home_dir,
-                    probe_cli=(b.home_dir is None),
-                )
-            except Exception:
-                pass
+
+        def _bg_warm() -> None:
+            warmed_quota_homes: Set[str] = set()
+            for _pid, b in warm_boards:
+                try:
+                    rt_accounts.warm_discovery_caches(
+                        b._peek_workspace_dir(),
+                        home_dir=b.home_dir,
+                        probe_cli=(b.home_dir is None),
+                    )
+                except Exception:
+                    pass
+                if b.home_dir is None:
+                    hkey = str(Path.home().resolve())
+                    if hkey not in warmed_quota_homes:
+                        warmed_quota_homes.add(hkey)
+                        try:
+                            rt_sys.collect_provider_quotas(
+                                backends=["claude", "codex", "agy", "opencode"],
+                                refresh=False,
+                            )
+                        except Exception:
+                            pass
+
+        threading.Thread(target=_bg_warm, name="orch-board-warm", daemon=True).start()
         app = _build_app(self.hub, self._preview_host, self._shutdown_ev, self._wake_ev, self._register_board_wake)
         runner = web.AppRunner(app, access_log=None, shutdown_timeout=2.0)
         await runner.setup()

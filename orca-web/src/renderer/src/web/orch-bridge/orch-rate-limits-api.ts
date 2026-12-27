@@ -341,20 +341,80 @@ function parseBuckets(rawBuckets: OrchRawUsageBucket[] | null | undefined): Rate
   return result
 }
 
+function synthesizeWindowFromBucket(
+  bucket: RateLimitBucket,
+  fallbackMinutes: number
+): RateLimitWindow {
+  return {
+    usedPercent: bucket.usedPercent,
+    windowMinutes: bucket.windowMinutes > 0 ? bucket.windowMinutes : fallbackMinutes,
+    resetsAt: bucket.resetsAt ?? null,
+    resetDescription: bucket.resetDescription ?? null
+  }
+}
+
+function pickSessionBucket(buckets: readonly RateLimitBucket[]): RateLimitBucket | null {
+  if (buckets.length === 0) return null
+  const shortWindow = buckets
+    .filter(
+      (b) =>
+        (b.windowMinutes > 0 && b.windowMinutes <= 720) ||
+        /\b5h\b|session|short/i.test(`${b.id ?? ''} ${b.windowName ?? ''} ${b.name}`)
+    )
+    .sort((a, b) => (a.windowMinutes || 300) - (b.windowMinutes || 300))
+  if (shortWindow.length > 0) return shortWindow[0]
+  const byReset = [...buckets].sort((a, b) => {
+    const ra = a.resetsAt ?? Number.POSITIVE_INFINITY
+    const rb = b.resetsAt ?? Number.POSITIVE_INFINITY
+    if (ra !== rb) return ra - rb
+    const ma = a.windowMinutes > 0 ? a.windowMinutes : Number.POSITIVE_INFINITY
+    const mb = b.windowMinutes > 0 ? b.windowMinutes : Number.POSITIVE_INFINITY
+    return ma - mb
+  })
+  return byReset[0] ?? buckets[0]
+}
+
+function pickWeeklyBucket(
+  buckets: readonly RateLimitBucket[],
+  sessionBucket: RateLimitBucket | null
+): RateLimitBucket | null {
+  if (buckets.length === 0) return null
+  const weeklyMatch = buckets
+    .filter(
+      (b) =>
+        b.windowMinutes >= 1440 ||
+        /\b7d\b|week/i.test(`${b.id ?? ''} ${b.windowName ?? ''} ${b.name}`)
+    )
+    .sort((a, b) => (b.windowMinutes || 10080) - (a.windowMinutes || 10080))
+  if (weeklyMatch.length > 0) return weeklyMatch[0]
+  const distinctLonger = buckets
+    .filter((b) => b !== sessionBucket && b.windowMinutes > (sessionBucket?.windowMinutes ?? 0))
+    .sort((a, b) => b.windowMinutes - a.windowMinutes)
+  return distinctLonger[0] ?? null
+}
+
 export function mapOrchRateLimits(accounts: Accounts): OrchUsageState {
   const state: OrchUsageState = { ...createEmptyRateLimitState(), orchProviders: [] }
   for (const provider of accounts.providers ?? []) {
     const { backend, label } = provider
-    const usage = accounts.usage?.[backend]
+    const usage =
+      accounts.usage?.[backend] ??
+      (backend === 'agy' ? accounts.usage?.antigravity : undefined) ??
+      (backend === 'antigravity' ? accounts.usage?.agy : undefined)
     const loggedIn = Boolean(provider.logged_in || usage?.logged_in)
     const installed = Boolean(provider.installed)
     const extraUsage = parseExtraUsage(usage?.extra_usage ?? usage?.extraUsage, usage?.credits)
     const rateLimitResetCredits = parseResetCredits(usage?.credits, usage?.reset_credits)
     const buckets = parseBuckets(usage?.buckets)
+    const rawSession = counter(usage?.session, 300)
+    const rawWeekly = counter(usage?.weekly, 10080)
+    const sessionBucket = !rawSession && buckets.length > 0 ? pickSessionBucket(buckets) : null
+    const weeklyBucket =
+      !rawWeekly && buckets.length > 0 ? pickWeeklyBucket(buckets, sessionBucket) : null
     const windows = {
       planType: usage?.plan || usage?.tier || null,
-      session: counter(usage?.session, 300),
-      weekly: counter(usage?.weekly, 10080),
+      session: rawSession ?? (sessionBucket ? synthesizeWindowFromBucket(sessionBucket, 300) : null),
+      weekly: rawWeekly ?? (weeklyBucket ? synthesizeWindowFromBucket(weeklyBucket, 10080) : null),
       monthly: counter(usage?.monthly, 43200),
       ...(buckets.length > 0 ? { buckets } : {}),
       ...(extraUsage ? { extraUsage } : {}),
@@ -466,17 +526,258 @@ export function mapOrchRateLimits(accounts: Accounts): OrchUsageState {
         state.opencodeGoApiKeyConfigured = true
       }
       if (key === 'antigravity') {
-        state.antigravityAccounts = (provider.accounts ?? []).map((a) => ({
+        const mappedAccounts = (provider.accounts ?? []).map((a) => ({
           accountId: a.id,
           email: a.email ?? null,
           displayName: a.label,
           active: a.id === accountId,
           rateLimits: a.id === accountId ? reading : null
         }))
+        state.antigravityAccounts =
+          mappedAccounts.length > 0
+            ? mappedAccounts
+            : loggedIn || hasUsage
+              ? [
+                  {
+                    accountId: accountId ?? 'default',
+                    email: account?.email ?? null,
+                    displayName: account?.label ?? 'Antigravity',
+                    active: true,
+                    rateLimits: reading
+                  }
+                ]
+              : []
       }
     }
   }
   return state
+}
+
+type RateLimitProviderSlot = 'claude' | 'codex' | 'antigravity' | 'opencodeGo'
+
+const SLOT_BACKENDS: Record<RateLimitProviderSlot, readonly string[]> = {
+  claude: ['claude'],
+  codex: ['codex'],
+  antigravity: ['agy', 'antigravity'],
+  opencodeGo: ['opencode', 'opencode-go', 'opencodego']
+}
+
+function normalizeProviderFilter(
+  provider?: string
+): { slot?: RateLimitProviderSlot; backends: Set<string> } | null {
+  const cleaned = provider?.trim().toLowerCase()
+  if (!cleaned) return null
+  if (cleaned === 'agy' || cleaned === 'antigravity') {
+    return { slot: 'antigravity', backends: new Set(SLOT_BACKENDS.antigravity) }
+  }
+  if (cleaned === 'opencode' || cleaned === 'opencode-go' || cleaned === 'opencodego') {
+    return { slot: 'opencodeGo', backends: new Set(SLOT_BACKENDS.opencodeGo) }
+  }
+  if (cleaned === 'claude' || cleaned === 'codex') {
+    return { slot: cleaned, backends: new Set([cleaned]) }
+  }
+  return { backends: new Set([cleaned]) }
+}
+
+function hasReadingWindows(
+  reading:
+    | Pick<ProviderRateLimits, 'session' | 'weekly' | 'monthly' | 'buckets' | 'extraUsage'>
+    | null
+    | undefined
+): boolean {
+  return Boolean(
+    reading &&
+      (reading.session ||
+        reading.weekly ||
+        reading.monthly ||
+        reading.extraUsage ||
+        (reading.buckets && reading.buckets.length > 0))
+  )
+}
+
+function isExplicitlyLoggedOut(
+  reading: ProviderRateLimits | null | undefined,
+  orchProv?: OrchReading
+): boolean {
+  return Boolean(
+    orchProv?.loggedIn === false || reading?.usageMetadata?.failureKind === 'missing-credentials'
+  )
+}
+
+function preserveProviderReading(
+  prev: ProviderRateLimits | null | undefined,
+  next: ProviderRateLimits | null | undefined,
+  nextOrch?: OrchReading
+): ProviderRateLimits | null {
+  if (!next) return prev ?? null
+  if (!prev) return next
+  if (hasReadingWindows(next) && next.status !== 'error' && next.status !== 'unavailable') {
+    return next
+  }
+  if (hasReadingWindows(prev) && !isExplicitlyLoggedOut(next, nextOrch)) {
+    return {
+      ...prev,
+      planType: next.planType ?? prev.planType,
+      session: next.session ?? prev.session,
+      weekly: next.weekly ?? prev.weekly,
+      monthly: next.monthly ?? prev.monthly,
+      ...(next.buckets?.length
+        ? { buckets: next.buckets }
+        : prev.buckets?.length
+          ? { buckets: prev.buckets }
+          : {}),
+      ...(next.extraUsage
+        ? { extraUsage: next.extraUsage }
+        : prev.extraUsage
+          ? { extraUsage: prev.extraUsage }
+          : {}),
+      ...(next.rateLimitResetCredits
+        ? { rateLimitResetCredits: next.rateLimitResetCredits }
+        : prev.rateLimitResetCredits
+          ? { rateLimitResetCredits: prev.rateLimitResetCredits }
+          : {}),
+      ...(next.apiSpend
+        ? { apiSpend: next.apiSpend }
+        : prev.apiSpend
+          ? { apiSpend: prev.apiSpend }
+          : {}),
+      status: 'ok',
+      error: null,
+      updatedAt: prev.updatedAt,
+      usageMetadata: prev.usageMetadata ?? next.usageMetadata
+    }
+  }
+  return next
+}
+
+function preserveOrchReading(
+  prev: OrchReading | undefined,
+  next: OrchReading | undefined
+): OrchReading | undefined {
+  if (!next) return prev
+  if (!prev) return next
+  if (hasReadingWindows(next) && next.status !== 'error' && next.status !== 'unavailable') {
+    return next
+  }
+  if (
+    hasReadingWindows(prev) &&
+    next.loggedIn !== false &&
+    next.failureKind !== 'missing-credentials'
+  ) {
+    return {
+      ...prev,
+      ...next,
+      planType: next.planType ?? prev.planType,
+      session: next.session ?? prev.session,
+      weekly: next.weekly ?? prev.weekly,
+      monthly: next.monthly ?? prev.monthly,
+      ...(next.buckets?.length
+        ? { buckets: next.buckets }
+        : prev.buckets?.length
+          ? { buckets: prev.buckets }
+          : {}),
+      ...(next.extraUsage
+        ? { extraUsage: next.extraUsage }
+        : prev.extraUsage
+          ? { extraUsage: prev.extraUsage }
+          : {}),
+      status: 'ok',
+      error: null
+    }
+  }
+  return next
+}
+
+function syncAntigravityAccounts(
+  accounts: OrchUsageState['antigravityAccounts'],
+  reading: ProviderRateLimits | null | undefined
+): OrchUsageState['antigravityAccounts'] {
+  if (!accounts || accounts.length === 0) return accounts
+  return accounts.map((acc) => (acc.active ? { ...acc, rateLimits: reading ?? acc.rateLimits } : acc))
+}
+
+export function mergeOrchUsageState(
+  previous: OrchUsageState | undefined,
+  incoming: OrchUsageState,
+  requestedProvider?: string
+): OrchUsageState {
+  if (!previous) return incoming
+  const filter = normalizeProviderFilter(requestedProvider)
+  if (filter) {
+    const merged: OrchUsageState = {
+      ...previous,
+      stale: incoming.stale,
+      orchProviders: [...previous.orchProviders]
+    }
+    const incomingOrch = incoming.orchProviders.find((p) =>
+      filter.backends.has(p.backend.toLowerCase())
+    )
+    const prevIdx = merged.orchProviders.findIndex((p) =>
+      filter.backends.has(p.backend.toLowerCase())
+    )
+    const prevOrch = prevIdx >= 0 ? merged.orchProviders[prevIdx] : undefined
+    const mergedOrch = preserveOrchReading(prevOrch, incomingOrch)
+    if (mergedOrch) {
+      if (prevIdx >= 0) {
+        merged.orchProviders[prevIdx] = mergedOrch
+      } else {
+        merged.orchProviders.push(mergedOrch)
+      }
+    }
+    if (filter.slot) {
+      const slot = filter.slot
+      merged[slot] = preserveProviderReading(previous[slot], incoming[slot], incomingOrch)
+      if (slot === 'antigravity') {
+        const baseAccounts = incoming.antigravityAccounts?.length
+          ? incoming.antigravityAccounts
+          : previous.antigravityAccounts
+        merged.antigravityAccounts = syncAntigravityAccounts(baseAccounts, merged.antigravity)
+      }
+      if (slot === 'opencodeGo' && incoming.opencodeGoApiKeyConfigured) {
+        merged.opencodeGoApiKeyConfigured = true
+      }
+    }
+    return merged
+  }
+
+  const prevOrchByBackend = new Map(
+    previous.orchProviders.map((p) => [p.backend.toLowerCase(), p] as const)
+  )
+  const seenBackends = new Set<string>()
+  const mergedOrchProviders: OrchReading[] = []
+  for (const nextOrch of incoming.orchProviders) {
+    const key = nextOrch.backend.toLowerCase()
+    seenBackends.add(key)
+    const mergedEntry = preserveOrchReading(prevOrchByBackend.get(key), nextOrch)
+    if (mergedEntry) mergedOrchProviders.push(mergedEntry)
+  }
+  for (const prevOrch of previous.orchProviders) {
+    const key = prevOrch.backend.toLowerCase()
+    if (!seenBackends.has(key) && hasReadingWindows(prevOrch)) {
+      mergedOrchProviders.push(prevOrch)
+    }
+  }
+
+  const merged: OrchUsageState = {
+    ...previous,
+    ...incoming,
+    orchProviders: mergedOrchProviders,
+    opencodeGoApiKeyConfigured: Boolean(
+      incoming.opencodeGoApiKeyConfigured || previous.opencodeGoApiKeyConfigured
+    )
+  }
+  for (const slot of ['claude', 'codex', 'antigravity', 'opencodeGo'] as const) {
+    const backends = SLOT_BACKENDS[slot]
+    const nextOrch = incoming.orchProviders.find((p) =>
+      backends.includes(p.backend.toLowerCase())
+    )
+    merged[slot] = preserveProviderReading(previous[slot], incoming[slot], nextOrch)
+  }
+  const baseAccounts = incoming.antigravityAccounts?.length
+    ? incoming.antigravityAccounts
+    : previous.antigravityAccounts
+  merged.antigravityAccounts = syncAntigravityAccounts(baseAccounts, merged.antigravity)
+  return merged
 }
 
 const listeners = new Set<(state: OrchUsageState) => void>()
@@ -527,14 +828,16 @@ export function readOrchUsage(options?: {
     project,
     ...(hasQuery ? { query } : {})
   })
-    .then(mapOrchRateLimits)
+    .then((accounts) =>
+      mergeOrchUsageState(last?.state, mapOrchRateLimits(accounts), options?.provider)
+    )
     .catch(() => ({
-      ...(last?.project === project ? last.state : mapOrchRateLimits({ providers: [] })),
+      ...(last?.state ?? mapOrchRateLimits({ providers: [] })),
       stale: true
     }))
     .then((state) => {
       const isCurrent = forceRefresh || pending?.promise === promise
-      if (isCurrent && project === getActiveOrchProjectId()) {
+      if (isCurrent) {
         last = { project, state }
         for (const listener of listeners) listener(state)
         const projectKey = project ?? '__default__'
@@ -572,9 +875,8 @@ export function subscribeOrchUsage(callback: (state: OrchUsageState) => void) {
   listeners.add(callback)
   if (listeners.size === 1) {
     unsubscribe = subscribeActiveOrchProjectId(() => {
-      last = undefined
+      // Quota is host-level CLI account usage: keep last.state visible (SWR) while revalidating.
       clearTimeout(coldRetryTimer)
-      for (const listener of listeners) listener(mapOrchRateLimits({ providers: [] }))
       void readOrchUsage()
     })
     poll = setInterval(() => {
@@ -582,7 +884,7 @@ export function subscribeOrchUsage(callback: (state: OrchUsageState) => void) {
     }, 60_000)
     void readOrchUsage()
   }
-  if (last?.project === getActiveOrchProjectId()) callback(last.state)
+  if (last) callback(last.state)
   return () => {
     listeners.delete(callback)
     if (!listeners.size) {

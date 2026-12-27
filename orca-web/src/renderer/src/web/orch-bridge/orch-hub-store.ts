@@ -14,11 +14,19 @@ import {
   setActiveOrchProjectId
 } from './orch-url'
 
+export type OrchProjectNamingModel = {
+  backend?: string
+  model?: string
+  provider?: string
+  effort?: string
+}
+
 export type OrchHubProject = {
   id: string
   name: string
   workspace: string
   goal?: string
+  naming_model?: OrchProjectNamingModel | null
   run_id: string
   run_dir: string
   is_git: boolean
@@ -295,7 +303,11 @@ export async function refreshOrchHubWorkspaces(): Promise<OrchHubStoreSnapshot> 
           : reply.active_project_id
       recomputeDerived(reply.projects ?? [], targetId, { loaded: true, loading: false, error: null })
       if (storeState.activeProject) {
-        void refreshOrchProjectState(storeState.activeProject.id).catch(() => {})
+        const activeId = storeState.activeProject.id
+        void refreshOrchProjectState(activeId).catch(() => {})
+        void import('./orch-skills-accounts-api')
+          .then((mod) => mod.warmOrchModelsCatalogOnce(activeId))
+          .catch(() => {})
       }
       notifyCatalogListeners()
       return storeState
@@ -363,11 +375,19 @@ export async function refreshOrchProjectState(
         : typeof runObj?.goal === 'string'
           ? runObj.goal
           : undefined
+    const stateSettings = (
+      state.settings && typeof state.settings === 'object' ? state.settings : undefined
+    ) as Record<string, unknown> | undefined
+    const hasStateNaming = Boolean(stateSettings && 'naming_model' in stateSettings)
+    const stateNamingModel = hasStateNaming
+      ? ((stateSettings?.naming_model as OrchProjectNamingModel | null | undefined) ?? null)
+      : undefined
     const nextProjects = storeState.projects.map((p) => {
       if (p.id !== target) return p
       return {
         ...p,
         ...(stateGoal !== undefined ? { goal: stateGoal } : {}),
+        ...(hasStateNaming ? { naming_model: stateNamingModel } : {}),
         paused: typeof state.paused === 'boolean' ? state.paused : p.paused,
         roster: updatedRoster.length > 0 || hasAgentsMap ? updatedRoster : p.roster
       }
@@ -492,6 +512,17 @@ export function updateOrchProjectGoalLocal(projectId: string, goal: string): voi
   if (idx < 0) return
   const nextProjects = [...storeState.projects]
   nextProjects[idx] = { ...nextProjects[idx]!, goal }
+  recomputeDerived(nextProjects, storeState.activeProjectId)
+}
+
+export function updateOrchProjectNamingModelLocal(
+  projectId: string,
+  namingModel: OrchProjectNamingModel | null
+): void {
+  const idx = storeState.projects.findIndex((p) => p.id === projectId)
+  if (idx < 0) return
+  const nextProjects = [...storeState.projects]
+  nextProjects[idx] = { ...nextProjects[idx]!, naming_model: namingModel }
   recomputeDerived(nextProjects, storeState.activeProjectId)
 }
 

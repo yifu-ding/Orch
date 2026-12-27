@@ -13,18 +13,20 @@ Regular users only need **Python 3.9+** and whichever logged-in CLI coding harne
 ### Option A — Direct Git install (recommended for users)
 
 ```bash
-pip install "git+https://github.com/zihao-jing/Orch.git@v2-dev"
+pip install "git+https://github.com/zihao-jing/Orch.git"
 ```
 
 ### Option B — Editable local clone
 
 ```bash
-git clone -b v2-dev https://github.com/zihao-jing/Orch.git
+git clone https://github.com/zihao-jing/Orch.git
 cd Orch
 pip install -e .
 ```
 
 Runtime Python dependencies (`aiohttp>=3.8`, `pyyaml>=5.4`, and `tomli>=1` on Python < 3.11) are installed automatically by `pip`.
+
+> **Legacy Orch v1 (`v1-legacy`)**: Orch v2 is the default on `main`. The previous Orch v1 codebase is preserved on the `v1-legacy` branch (`git checkout v1-legacy` or `pip install "git+https://github.com/zihao-jing/Orch.git@v1-legacy"`).
 
 ---
 

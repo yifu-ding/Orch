@@ -36595,7 +36595,7 @@
       "set": "設定",
       "thresholdSaved": "自動壓縮閾值已設為 {{value}}%",
       "windowSaved": "上下文長度已設為 {{value}}",
-      "contextThreshold": "上下文閾值自動壓縮 (%)",
+      "contextThreshold": "自動壓縮 (%)",
       "contextThresholdHint": "輪次結束時自動壓縮（0 = 關閉）"
     },
     "agentControls": {
@@ -36856,7 +36856,9 @@
       "nightModeInfo": "夜間模式說明",
       "nightModeTooltip": "夜間模式允許智能體自動核准常規評分標準並自主持續工作，無需等待人工審批。",
       "pauseInfo": "暫停模式說明",
-      "pauseTooltip": "暫停會讓目前進行中的輪次和背景工作正常完成，之後停止自動派發，並將新訊息排隊直至恢復。"
+      "pauseTooltip": "暫停會讓目前進行中的輪次和背景工作正常完成，之後停止自動派發，並將新訊息排隊直至恢復。",
+      "start": "開始",
+      "startTooltip": "啟動項目 —— 智能體將讀取 .orch/goal.md 並開始工作。"
     },
     "rubrics": {
       "criterion": "標準",
@@ -37503,7 +37505,7 @@
         "currentSummary": "目前策略：閒置 {{minutes}} 分鐘且上下文使用率超過 {{pct}}% 時壓縮。",
         "save": "儲存策略",
         "contextThresholdDescription": "輪次結束時上下文達到此佔比自動壓縮（0 = 關閉）。",
-        "contextThresholdLabel": "上下文閾值自動壓縮 (%)",
+        "contextThresholdLabel": "自動壓縮 (%)",
         "idleCompactDescription": "閒置滿 N 分鐘且上下文超下方閾值時壓縮（0 = 關閉）。",
         "idleCompactLabel": "閒置省 Token 自動壓縮（分鐘）",
         "idleThresholdDescription": "觸發閒置壓縮的最低上下文佔比。",
@@ -37702,7 +37704,12 @@
       "saving": "儲存中…",
       "stepGoal": "2. 填寫專案目標",
       "stepTeam": "1. 設定團隊代理程式",
-      "title": "專案設定引導"
+      "title": "專案設定引導",
+      "openGoalInEditor": "在編輯器中編寫 goal.md",
+      "startRun": "開始",
+      "starting": "啟動中…",
+      "needOneAgentToStart": "添加至少 1 個智能體並編寫 goal.md 後，點擊「開始」啟動。",
+      "readyToStart": "已就緒 —— 寫好 goal.md 後點擊「開始」即可啟動。"
     },
     "errorBoundary": {
       "reloadPage": "應用程式已更新 — 重新整理頁面",
@@ -37758,6 +37765,18 @@
         "autoUpdateEnabledShort": "已開啟自動更新。",
         "autoUpdateShort": "僅在乾淨的 main 分支閒置時自動更新。"
       }
+    },
+    "bugNotes": {
+      "railLabel": "問題記錄",
+      "title": "問題記錄",
+      "placeholder": "記錄問題或體驗反饋（自動追加到 .orch/bug-notes.md）…",
+      "append": "追加記錄",
+      "saving": "保存中…",
+      "saved": "已追加至 .orch/bug-notes.md",
+      "copyMarkdown": "複製 Markdown",
+      "copied": "已複製",
+      "downloadMd": "下載 .md",
+      "openInEditor": "打開文件"
     }
   }
 }

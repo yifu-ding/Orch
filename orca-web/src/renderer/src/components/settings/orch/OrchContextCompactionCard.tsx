@@ -285,21 +285,15 @@ export function OrchContextCompactionCard({
       )}
     >
       <SettingsRow
-        label={t(
-          'orch.settings.compaction.contextThresholdLabel',
-          'Context-Threshold Auto-Compact (%)'
-        )}
+        label={t('orch.settings.compaction.contextThresholdLabel', 'Auto-compact (%)')}
         description={t(
           'orch.pass4.compaction.contextThresholdShort',
           isZh ? '活跃轮次达阈值时压缩（0 = 关）' : 'Compact active turn at % (0 = off)'
         )}
         control={
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             <Input
-              aria-label={t(
-                'orch.settings.compaction.contextThresholdLabel',
-                'Context-Threshold Auto-Compact (%)'
-              )}
+              aria-label={t('orch.settings.compaction.contextThresholdLabel', 'Auto-compact (%)')}
               data-testid="orch-context-compact-threshold-input"
               type="number"
               min={0}
@@ -310,7 +304,7 @@ export function OrchContextCompactionCard({
                 setContextPct(event.target.value)
                 setFeedback(null)
               }}
-              className="w-20 text-right tabular-nums"
+              className="number-input-clean w-20 text-right tabular-nums"
               density="compact"
             />
             <span className="text-xs text-muted-foreground">%</span>
@@ -354,7 +348,7 @@ export function OrchContextCompactionCard({
                 setIdleMinutes(event.target.value)
                 setFeedback(null)
               }}
-              className="w-20 text-right tabular-nums"
+              className="number-input-clean w-20 text-right tabular-nums"
               density="compact"
             />
             <span className="text-xs text-muted-foreground">{t('orch.terms.minutes', 'min')}</span>
@@ -388,7 +382,7 @@ export function OrchContextCompactionCard({
                 setIdleThresholdPct(event.target.value)
                 setFeedback(null)
               }}
-              className="w-20 text-right tabular-nums"
+              className="number-input-clean w-20 text-right tabular-nums"
               density="compact"
             />
             <span className="text-xs text-muted-foreground">%</span>
@@ -422,7 +416,7 @@ export function OrchContextCompactionCard({
                 setStopIdleMinutes(event.target.value)
                 setFeedback(null)
               }}
-              className="w-20 text-right tabular-nums"
+              className="number-input-clean w-20 text-right tabular-nums"
               density="compact"
             />
             <span className="text-xs text-muted-foreground">{t('orch.terms.minutes', 'min')}</span>

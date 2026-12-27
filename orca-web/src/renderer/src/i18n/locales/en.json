@@ -36595,7 +36595,7 @@
       "set": "Set",
       "thresholdSaved": "Auto-compact set to {{value}}%",
       "windowSaved": "Context length set to {{value}}",
-      "contextThreshold": "Context-threshold auto-compact (%)",
+      "contextThreshold": "Auto-compact (%)",
       "contextThresholdHint": "Auto-compact at turn end (0 = off)"
     },
     "agentControls": {
@@ -36856,7 +36856,9 @@
       "nightModeInfo": "Night Mode info",
       "nightModeTooltip": "Night Mode lets agents auto-approve routine rubrics and continue working autonomously without waiting for manual approvals.",
       "pauseInfo": "Pause info",
-      "pauseTooltip": "Pause lets active turns and jobs finish normally, stops auto-dispatch afterward, and queues new messages until resumed."
+      "pauseTooltip": "Pause lets active turns and jobs finish normally, stops auto-dispatch afterward, and queues new messages until resumed.",
+      "start": "Start",
+      "startTooltip": "Start the project — agents will read .orch/goal.md and begin working."
     },
     "rubrics": {
       "criterion": "Criterion",
@@ -37503,7 +37505,7 @@
         "currentSummary": "Active policy: compact after {{minutes}} min idle when context > {{pct}}%.",
         "save": "Save policy",
         "contextThresholdDescription": "Auto-compact at turn end when context reaches this % (0 = off).",
-        "contextThresholdLabel": "Context-Threshold Auto-Compact (%)",
+        "contextThresholdLabel": "Auto-compact (%)",
         "idleCompactDescription": "Compact idle agents after N min when context exceeds the minimum % below (0 = off).",
         "idleCompactLabel": "Idle Token-Saving Auto-Compact (minutes)",
         "idleThresholdDescription": "Minimum context % required before idle compaction runs.",
@@ -37702,7 +37704,12 @@
       "saving": "Saving…",
       "stepGoal": "2. Project Goal",
       "stepTeam": "1. Configure Team",
-      "title": "Project Setup"
+      "title": "Project Setup",
+      "openGoalInEditor": "Edit goal.md in Editor",
+      "startRun": "Start",
+      "starting": "Starting…",
+      "needOneAgentToStart": "Add at least 1 runnable agent, write goal.md, then click Start.",
+      "readyToStart": "Ready — click Start when goal.md is set."
     },
     "errorBoundary": {
       "reloadPage": "Application updated — Reload page",
@@ -37758,6 +37765,18 @@
         "autoUpdateEnabledShort": "Auto-update enabled.",
         "autoUpdateShort": "Auto-pulls on clean main when idle."
       }
+    },
+    "bugNotes": {
+      "railLabel": "Bug Notes",
+      "title": "Bug Notes",
+      "placeholder": "Jot down an issue or UI note (appends to .orch/bug-notes.md)…",
+      "append": "Save Note",
+      "saving": "Saving…",
+      "saved": "Appended to .orch/bug-notes.md",
+      "copyMarkdown": "Copy Markdown",
+      "copied": "Copied",
+      "downloadMd": "Download .md",
+      "openInEditor": "Open .md"
     }
   }
 }

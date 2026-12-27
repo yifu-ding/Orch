@@ -1,5 +1,5 @@
 import { OrchRequestFeedback } from '@/components/settings/orch/OrchRequestFeedback'
-import { useTranslate } from '@/i18n/use-translate'
+import { useIntlLocale, useTranslate } from '@/i18n/use-translate'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
@@ -153,6 +153,8 @@ export function OrchInspectorPanel({
   onOpenAgentChat
 }: OrchInspectorPanelProps): React.JSX.Element {
   const tr = useTranslate()
+  const intlLocale = useIntlLocale()
+  const isZh = intlLocale.toLowerCase().startsWith('zh')
   const { activeProject, activeProjectId, projects, stateSnapshotsByProject } = useOrchHubStore()
   const pid = projectId ?? activeProjectId
   const project = useMemo(
@@ -194,6 +196,30 @@ export function OrchInspectorPanel({
 
     const managerId = resolveManagerId(agentsMap)
     const paused = typeof snap.paused === 'boolean' ? snap.paused : (project?.paused ?? false)
+    const runObj = isRecord(snap.run) ? snap.run : undefined
+    const rawRound =
+      typeof snap.round === 'number'
+        ? snap.round
+        : typeof snap.rounds === 'number'
+          ? snap.rounds
+          : typeof runObj?.round === 'number'
+            ? runObj.round
+            : 0
+    const round = Number.isFinite(rawRound) && rawRound > 0 ? rawRound : 0
+    let turnsCount = 0
+    if (typeof snap.turns_count === 'number' && Number.isFinite(snap.turns_count)) {
+      turnsCount = Math.max(0, snap.turns_count)
+    } else if (typeof snap.turnsCount === 'number' && Number.isFinite(snap.turnsCount)) {
+      turnsCount = Math.max(0, snap.turnsCount)
+    } else if (isRecord(snap.turns)) {
+      turnsCount = Object.values(snap.turns).filter((t) => {
+        if (!isRecord(t)) return Boolean(t)
+        return Boolean(t.id || t.started || t.ended || t.status)
+      }).length
+    } else if (Array.isArray(snap.turns)) {
+      turnsCount = snap.turns.length
+    }
+    const isInitialStart = paused && round === 0 && turnsCount === 0
     const snapRev = typeof snap.rev === 'number' ? snap.rev : undefined
     const closedGateSet = new Set(optimistic.closedGateIds)
 
@@ -335,6 +361,9 @@ export function OrchInspectorPanel({
     return {
       managerId,
       paused,
+      round,
+      turnsCount,
+      isInitialStart,
       discussion,
       gatesMap,
       openUserGates,
@@ -578,12 +607,15 @@ export function OrchInspectorPanel({
                 </TooltipContent>
               </Tooltip>
 
-              {/* Pause / Resume */}
+              {/* Start / Pause / Resume */}
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button
                     type="button"
                     data-testid="orch-inspector-pause-toggle"
+                    data-orch-run-action={
+                      parsed.isInitialStart ? 'start' : parsed.paused ? 'resume' : 'pause'
+                    }
                     variant={parsed.paused ? 'default' : 'outline'}
                     size="xs"
                     className="flex-auto px-1.5 text-[11px] whitespace-nowrap"
@@ -592,24 +624,36 @@ export function OrchInspectorPanel({
                       void runCommand('run-toggle', parsed.paused ? 'ResumeRun' : 'PauseRun')
                     }
                   >
-                    {parsed.paused ? (
+                    {parsed.isInitialStart ? (
                       <>
                         <Play className="size-3 shrink-0" />
-                        <span>{tr('orch.inspector.resume', "Resume")}</span>
+                        <span>{tr('orch.inspector.start', isZh ? '开始' : 'Start')}</span>
+                      </>
+                    ) : parsed.paused ? (
+                      <>
+                        <Play className="size-3 shrink-0" />
+                        <span>{tr('orch.inspector.resume', isZh ? '继续' : 'Resume')}</span>
                       </>
                     ) : (
                       <>
                         <Pause className="size-3 shrink-0" />
-                        <span>{tr('orch.inspector.pause', "Pause")}</span>
+                        <span>{tr('orch.inspector.pause', isZh ? '暂停' : 'Pause')}</span>
                       </>
                     )}
                   </Button>
                 </TooltipTrigger>
                 <TooltipContent side="bottom" className="max-w-60 text-xs leading-snug">
-                  {tr(
-                    'orch.inspector.pauseTooltip',
-                    'Pause lets active turns and jobs finish normally, stops auto-dispatch afterward, and queues new messages until resumed.'
-                  )}
+                  {parsed.isInitialStart
+                    ? tr(
+                        'orch.inspector.startTooltip',
+                        isZh
+                          ? '启动项目 —— 智能体将读取 .orch/goal.md 并开始工作。'
+                          : 'Start the project — agents will read .orch/goal.md and begin working.'
+                      )
+                    : tr(
+                        'orch.inspector.pauseTooltip',
+                        'Pause lets active turns and jobs finish normally, stops auto-dispatch afterward, and queues new messages until resumed.'
+                      )}
                 </TooltipContent>
               </Tooltip>
 
@@ -817,70 +861,105 @@ export function OrchInspectorPanel({
 
           <Separator />
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Button
-              type="button"
-              data-testid="orch-inspector-open-goal"
-              variant="secondary"
-              size="xs"
-              className="h-6 px-2 text-[11px]"
-              onClick={() =>
-                onOpenFile
-                  ? onOpenFile(parsed.goalPath)
-                  : openOrchWorkspaceFileTab(parsed.goalPath, { project })
-              }
-            >
-              <Target className="size-3 text-muted-foreground" />
-              <span>goal.md</span>
-            </Button>
+          <div
+            data-testid="orch-inspector-quick-open-row"
+            className="flex min-w-0 flex-nowrap items-center gap-1 overflow-hidden"
+          >
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  data-testid="orch-inspector-open-goal"
+                  variant="secondary"
+                  size="xs"
+                  title={parsed.goalPath}
+                  className="h-6 min-w-0 flex-1 gap-1 px-1.5 text-[11px]"
+                  onClick={() =>
+                    onOpenFile
+                      ? onOpenFile(parsed.goalPath)
+                      : openOrchWorkspaceFileTab(parsed.goalPath, { project })
+                  }
+                >
+                  <Target className="size-2.5 shrink-0 text-muted-foreground" />
+                  <span className="truncate">goal.md</span>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom" className="font-mono text-[11px]">
+                {parsed.goalPath}
+              </TooltipContent>
+            </Tooltip>
 
-            <Button
-              type="button"
-              data-testid="orch-inspector-open-golden"
-              variant="secondary"
-              size="xs"
-              className="h-6 px-2 text-[11px]"
-              onClick={() =>
-                onOpenFile
-                  ? onOpenFile(parsed.goldenPath)
-                  : openOrchWorkspaceFileTab(parsed.goldenPath, { project })
-              }
-            >
-              <BookOpen className="size-3 text-muted-foreground" />
-              <span>golden.md</span>
-            </Button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  data-testid="orch-inspector-open-golden"
+                  variant="secondary"
+                  size="xs"
+                  title={parsed.goldenPath}
+                  className="h-6 min-w-0 flex-1 gap-1 px-1.5 text-[11px]"
+                  onClick={() =>
+                    onOpenFile
+                      ? onOpenFile(parsed.goldenPath)
+                      : openOrchWorkspaceFileTab(parsed.goldenPath, { project })
+                  }
+                >
+                  <BookOpen className="size-2.5 shrink-0 text-muted-foreground" />
+                  <span className="truncate">golden.md</span>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom" className="font-mono text-[11px]">
+                {parsed.goldenPath}
+              </TooltipContent>
+            </Tooltip>
 
-            <Button
-              type="button"
-              data-testid="orch-inspector-open-tasks"
-              variant="secondary"
-              size="xs"
-              className="h-6 px-2 text-[11px]"
-              onClick={() =>
-                onOpenFile
-                  ? onOpenFile(parsed.taskBoardPath)
-                  : openOrchWorkspaceFileTab(parsed.taskBoardPath, { project })
-              }
-            >
-              <ListChecks className="size-3 text-muted-foreground" />
-              <span>task-board.md</span>
-            </Button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  data-testid="orch-inspector-open-tasks"
+                  variant="secondary"
+                  size="xs"
+                  title={parsed.taskBoardPath}
+                  className="h-6 min-w-0 flex-1 gap-1 px-1.5 text-[11px]"
+                  onClick={() =>
+                    onOpenFile
+                      ? onOpenFile(parsed.taskBoardPath)
+                      : openOrchWorkspaceFileTab(parsed.taskBoardPath, { project })
+                  }
+                >
+                  <ListChecks className="size-2.5 shrink-0 text-muted-foreground" />
+                  <span className="truncate">task-board.md</span>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom" className="font-mono text-[11px]">
+                {parsed.taskBoardPath}
+              </TooltipContent>
+            </Tooltip>
 
-            <Button
-              type="button"
-              data-testid="orch-inspector-open-milestones"
-              variant="secondary"
-              size="xs"
-              className="h-6 px-2 text-[11px]"
-              onClick={() =>
-                onOpenFile
-                  ? onOpenFile(parsed.milestonesPath)
-                  : openOrchWorkspaceFileTab(parsed.milestonesPath, { project })
-              }
-            >
-              <FileText className="size-3 text-muted-foreground" />
-              <span>milestones.md</span>
-            </Button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  data-testid="orch-inspector-open-milestones"
+                  variant="secondary"
+                  size="xs"
+                  title={parsed.milestonesPath}
+                  className="h-6 min-w-0 flex-1 gap-1 px-1.5 text-[11px]"
+                  onClick={() =>
+                    onOpenFile
+                      ? onOpenFile(parsed.milestonesPath)
+                      : openOrchWorkspaceFileTab(parsed.milestonesPath, { project })
+                  }
+                >
+                  <FileText className="size-2.5 shrink-0 text-muted-foreground" />
+                  <span className="truncate">milestones.md</span>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom" className="font-mono text-[11px]">
+                {parsed.milestonesPath}
+              </TooltipContent>
+            </Tooltip>
           </div>
         </CardContent>
       </Card>
@@ -1202,6 +1281,8 @@ function InspectorJobs({
   cancel: (id: string) => void
 }) {
   const tr = useTranslate()
+  const intlLocale = useIntlLocale()
+  const isZh = intlLocale.toLowerCase().startsWith('zh')
   const [open, setOpen] = useState(true)
   const [, setTick] = useState(0)
 
