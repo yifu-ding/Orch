@@ -103,10 +103,10 @@ function StatusPip({ member }: { member: OrchRosterMember }): React.JSX.Element 
   if (lifecycle.kind === 'working') {
     return (
       <span
-        className="inline-flex shrink-0 items-center text-emerald-500"
+        className="inline-flex shrink-0 items-center text-green-500 dark:text-green-400"
         aria-label={t('orch.status.working', isZh ? '工作中' : 'Working')}
       >
-        <LoadingSpinner className="size-3" />
+        <LoadingSpinner className="size-3.5 [&_svg]:stroke-[2.75] drop-shadow-[0_0_4px_rgba(34,197,94,0.55)]" />
       </span>
     )
   }
@@ -209,7 +209,7 @@ function RosterAgentButton({
         : statusKind === 'waiting_job'
           ? 'bg-orange-500/15 text-orange-700 tabular-nums dark:text-orange-300'
           : statusKind === 'working'
-            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+            ? 'bg-green-500/20 font-semibold text-green-600 dark:bg-green-500/20 dark:text-green-400'
             : statusKind === 'needs_you' || statusKind === 'paused'
               ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
               : statusKind === 'stopped' || statusKind === 'closed'
