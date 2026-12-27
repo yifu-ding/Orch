@@ -1667,6 +1667,99 @@ class PausedProjectRuntime:
         return self.store.messages(before=before, limit=limit, q=q, agent=agent)
 
 
+def materialize_paused_project_config(workspace: Path, snap: Any) -> bool:
+    """Write `.orch/settings.yaml` (`models:`) and `.orch/agents/<id>/agent.yaml` from a
+    UI-bootstrapped `PausedProjectRuntime` snapshot so `orch run . --resume` can launch cleanly.
+    Returns True if agents exist and config is ready."""
+    import yaml
+
+    ws = Path(workspace).expanduser().resolve()
+    orch_dir = ws / ".orch"
+    orch_dir.mkdir(parents=True, exist_ok=True)
+    agents = getattr(snap, "agents", {}) or {}
+    active = {aid: a for aid, a in agents.items() if getattr(a, "lifecycle", None) != Lifecycle.DELETED}
+    if not active:
+        return False
+
+    settings_path = orch_dir / "settings.yaml"
+    settings: Dict[str, Any] = {}
+    if settings_path.is_file():
+        try:
+            loaded = yaml.safe_load(settings_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                settings = loaded
+        except Exception:
+            settings = {}
+    settings.setdefault("agy_dangerously_skip_permissions", True)
+    models_cfg = settings.setdefault("models", {})
+    if not isinstance(models_cfg, dict):
+        models_cfg = {}
+        settings["models"] = models_cfg
+
+    def _slug(s: str) -> str:
+        return re.sub(r"[^a-z0-9._-]+", "-", (s or "").strip().lower()).strip("-") or "default"
+
+    goal_path = orch_dir / "goal.md"
+    if not goal_path.is_file():
+        goal_text = str(getattr(getattr(snap, "run", None), "goal", "") or "").strip()
+        goal_path.write_text((goal_text + "\n") if goal_text else "# Project Goal\n", encoding="utf-8")
+
+    for aid, a in active.items():
+        role = str(getattr(a, "role", "worker") or "worker")
+        ch = getattr(a, "choice", None)
+        backend = str(getattr(ch, "backend", "") or "agy").strip().lower()
+        provider = str(getattr(ch, "provider", "") or "").strip()
+        model = str(getattr(ch, "model", "") or "").strip()
+        effort = str(getattr(ch, "effort", "") or "").strip()
+        if not model:
+            continue
+        mid = f"{backend}.{_slug(provider)}.{_slug(model)}" if provider else f"{backend}.{_slug(model)}"
+        if effort and not mid.endswith(f"-{_slug(effort)}"):
+            mid = f"{mid}-{_slug(effort)}"
+        if mid not in models_cfg:
+            bo: Dict[str, Any] = {"model": model}
+            if backend == "agy":
+                bo["dangerously_skip_permissions"] = True
+            elif backend == "claude" and effort:
+                bo["effort"] = effort
+            elif backend == "codex":
+                cfg: List[str] = []
+                if provider:
+                    cfg.append(f'model_provider="{provider}"')
+                if effort:
+                    cfg.append(f'model_reasoning_effort="{effort}"')
+                if cfg:
+                    bo["config"] = cfg
+            models_cfg[mid] = {"backend": backend, "backend_options": bo}
+
+        adir = orch_dir / "agents" / aid
+        adir.mkdir(parents=True, exist_ok=True)
+        ayaml = adir / "agent.yaml"
+        if not ayaml.is_file():
+            doc: Dict[str, Any] = {
+                "role": "verifier" if role == "critic" else role,
+                "model": mid,
+            }
+            tier = str(getattr(a, "tier", "") or "").strip()
+            if role == "worker" and tier:
+                doc["tier"] = tier
+            if role == "manager":
+                doc["goal_file"] = str(goal_path)
+                doc["max_rounds"] = 400
+            ayaml.write_text(yaml.safe_dump(doc, sort_keys=False, allow_unicode=True), encoding="utf-8")
+
+    settings_path.write_text(yaml.safe_dump(settings, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    return True
+
+
+def _pick_free_loopback_port() -> int:
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
 def find_latest_run_dir(workspace: Path) -> Optional[Path]:
     """Find the most recent `<workspace>/.orch/runs/<monitor>/<run_id>` containing `state.json`, if any."""
     runs_root = Path(workspace).expanduser().resolve() / ".orch" / "runs"
@@ -2209,6 +2302,96 @@ class ProjectHub:
             "project": self._serialize_slot(slot),
             "active_project_id": active_id,
         }
+
+    def start_paused_project(self, project_id: str, command_id: str = "") -> Tuple[int, Dict[str, Any]]:
+        """Promote a UI-bootstrapped `PausedProjectRuntime` slot to a live background Orch controller
+        on ResumeRun/Start, upgrade the slot to proxy mode, and nudge Manager on fresh runs."""
+        import sys
+        import urllib.request
+        import uuid
+
+        slot = self.resolve_slot(project_id)
+        if slot is None or slot.board is None:
+            return 404, {"ok": False, "error": f"Unknown project: {project_id}"}
+        rt = getattr(slot.board, "runtime", None)
+        if not isinstance(rt, PausedProjectRuntime):
+            return 400, {"ok": False, "error": "Project is already running"}
+
+        # 1. Close pause gate on the bootstrapped store first
+        rt.submit(ResumeRun(id=command_id or f"resume-{int(time.time() * 1000)}"))
+        snap = rt.store.snapshot()
+        has_messages = bool(snap.messages)
+        has_manager = "manager" in snap.agents and snap.agents["manager"].lifecycle != Lifecycle.DELETED
+
+        if os.environ.get("ORCH_HUB_NO_AUTO_SPAWN") == "1":
+            return 200, {"ok": True}
+
+        if not materialize_paused_project_config(slot.workspace, snap):
+            return 200, {"ok": True, "warning": "No agents configured yet"}
+
+        port = _pick_free_loopback_port()
+        log_path = slot.workspace / ".orch" / f"orch-v2-{port}.log"
+        iso_reg = slot.workspace / ".orch" / "hub_projects.json"
+        cmd = [
+            sys.executable, "-m", "orch", "run", ".",
+            "--resume", "--serve",
+            "--host", "127.0.0.1", "--port", str(port),
+            "--hub-registry", str(iso_reg),
+        ]
+        try:
+            with open(log_path, "ab") as lf:
+                subprocess.Popen(
+                    cmd,
+                    cwd=str(slot.workspace),
+                    stdout=lf,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
+        except OSError as exc:
+            return 500, {"ok": False, "error": f"Failed to spawn project controller: {exc}"}
+
+        base_url = f"http://127.0.0.1:{port}"
+        ready = False
+        for _ in range(30):
+            time.sleep(0.4)
+            try:
+                with urllib.request.urlopen(f"{base_url}/api/state", timeout=2) as r:
+                    if r.status == 200:
+                        ready = True
+                        break
+            except Exception:
+                pass
+        if not ready:
+            return 502, {"ok": False, "error": f"Controller failed to start on port {port}; see {log_path}"}
+
+        with self._lock:
+            slot.mode = "proxy"
+            slot.proxy_url = base_url
+            slot.board = None
+            slot.has_orch_run = True
+        self._save_registry()
+
+        # Nudge manager automatically on a brand-new run so it reads goal.md and begins
+        if has_manager and not has_messages:
+            nudge = {
+                "type": "Chat",
+                "id": "x" + uuid.uuid4().hex[:12],
+                "agent": "manager",
+                "text": "The project has started. Please read `.orch/goal.md`, inspect the current workspace progress and existing deliverables, and lay out your plan and initial assignments.",
+            }
+            try:
+                req = urllib.request.Request(
+                    f"{base_url}/api/command",
+                    data=json.dumps(nudge).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=5):
+                    pass
+            except Exception:
+                pass
+
+        return 200, {"ok": True, "data": {"port": port, "proxy_url": base_url, "nudged_manager": has_manager and not has_messages}}
 
     def switch_workspace(self, project_id: str) -> Tuple[int, Dict[str, Any]]:
         pid = (project_id or "").strip()

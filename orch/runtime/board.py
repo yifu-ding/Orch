@@ -4979,6 +4979,15 @@ def _build_app(
             body, err = await _read_json_body(request, max_bytes=MAX_BODY)
             if err is not None:
                 return err
+            if (
+                isinstance(body, dict)
+                and body.get("type") == "ResumeRun"
+                and isinstance(getattr(target_board, "runtime", None), rt_hub.PausedProjectRuntime)
+            ):
+                status, payload = await asyncio.to_thread(
+                    hub.start_paused_project, slot.id, str(body.get("id") or "")
+                )
+                return _json_response(payload, status)
             status, payload = target_board.command(body)
             return _json_response(payload, status)
         if path == "/api/skills":
