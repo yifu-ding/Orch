@@ -166,6 +166,7 @@ export function OrchInspectorPanel({
   const optimistic = useOrchOptimisticGateState(pid)
 
   const [showDone, setShowDone] = useState(true)
+  const [showAllAssignments, setShowAllAssignments] = useState(false)
   const night = isRecord(snap.settings) && snap.settings.night === true
   const [busyAction, setBusyAction] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
@@ -491,6 +492,13 @@ export function OrchInspectorPanel({
 
   const visibleCards = parsed.cards.filter(card =>
     showDone || !DONE_CARD_STATUSES.has((card.status ?? '').toLowerCase()))
+  const DEFAULT_VISIBLE_ASSIGNMENTS = 5
+  const hasMoreAssignments = visibleCards.length > DEFAULT_VISIBLE_ASSIGNMENTS
+  const displayedCards =
+    showAllAssignments || !hasMoreAssignments
+      ? visibleCards
+      : visibleCards.slice(0, DEFAULT_VISIBLE_ASSIGNMENTS)
+  const hiddenAssignmentsCount = visibleCards.length - displayedCards.length
   const discussionPhase = parsed.discussion?.phase
   const isDiscussionOpen = discussionPhase === 'open'
   const isDiscussionApplying = discussionPhase === 'applying'
@@ -1038,8 +1046,15 @@ export function OrchInspectorPanel({
           {visibleCards.length === 0 ? (
             <p className="text-xs text-muted-foreground">{tr('orch.inspector.noActiveAssignmentsYet', "No active assignments yet.")}</p>
           ) : (
-            <div className="space-y-1.5" data-testid="orch-inspector-assignment-list">
-              {visibleCards.map((card) => {
+            <div className="space-y-1.5">
+              <div
+                className={cn(
+                  'space-y-1.5',
+                  showAllAssignments && 'max-h-[420px] overflow-y-auto pr-0.5'
+                )}
+                data-testid="orch-inspector-assignment-list"
+              >
+                {displayedCards.map((card) => {
                 const hasRubric = Boolean(card.rubric_id || parsed.rubricsMap[card.id])
                 const isDone = DONE_CARD_STATUSES.has((card.status ?? '').toLowerCase())
                 return (
@@ -1128,6 +1143,19 @@ export function OrchInspectorPanel({
                   </div>
                 )
               })}
+              </div>
+              {hasMoreAssignments ? (
+                <button
+                  type="button"
+                  data-testid="orch-inspector-assignments-show-more"
+                  onClick={() => setShowAllAssignments((prev) => !prev)}
+                  className="flex w-full items-center justify-center gap-1 rounded-md border border-border/70 bg-muted/30 px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  {showAllAssignments
+                    ? tr('orch.inspector.showLess', 'Show less')
+                    : `${tr('orch.inspector.showMore', 'Show more')} (+${hiddenAssignmentsCount})`}
+                </button>
+              ) : null}
             </div>
           )}
         </CardContent>

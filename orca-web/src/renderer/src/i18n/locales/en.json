@@ -36858,7 +36858,9 @@
       "pauseInfo": "Pause info",
       "pauseTooltip": "Pause lets active turns and jobs finish normally, stops auto-dispatch afterward, and queues new messages until resumed.",
       "start": "Start",
-      "startTooltip": "Start the project — agents will read .orch/goal.md and begin working."
+      "startTooltip": "Start the project — agents will read .orch/goal.md and begin working.",
+      "showMore": "Show more",
+      "showLess": "Show less"
     },
     "rubrics": {
       "criterion": "Criterion",

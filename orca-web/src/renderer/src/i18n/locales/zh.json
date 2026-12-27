@@ -36858,7 +36858,9 @@
       "pauseInfo": "暂停模式说明",
       "pauseTooltip": "暂停会让当前进行中的轮次和后台任务正常完成，之后停止自动派发，并将新消息排队直至恢复。",
       "start": "开始",
-      "startTooltip": "启动项目 —— 智能体将读取 .orch/goal.md 并开始工作。"
+      "startTooltip": "启动项目 —— 智能体将读取 .orch/goal.md 并开始工作。",
+      "showMore": "显示更多",
+      "showLess": "收起"
     },
     "rubrics": {
       "criterion": "标准",
