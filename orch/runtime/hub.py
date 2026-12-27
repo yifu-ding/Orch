@@ -333,7 +333,11 @@ def _agent_is_open(a: Mapping[str, Any]) -> bool:
 
 def _choice_id(choice: Any) -> str:
     if isinstance(choice, Mapping):
-        return str(choice.get("model_id") or choice.get("id") or choice.get("model") or "")
+        mid = str(choice.get("model_id") or choice.get("id") or choice.get("model") or "")
+        effort = str(choice.get("effort") or "").strip().lower()
+        if mid and effort and "@" not in mid and not mid.lower().endswith(f"-{effort}"):
+            return f"{mid}@{effort}"
+        return mid
     return choice if isinstance(choice, str) else ""
 
 
@@ -1598,30 +1602,48 @@ class PausedProjectRuntime:
             if a is None:
                 return {"ok": False, "error": f"Unknown agent: {command.agent}"}
             choices_map = rt_models.catalog_choices(self.settings)
-            chosen = choices_map.get(command.model_id)
-            if chosen is None:
-                chosen = Choice(
-                    backend=a.choice.backend or "claude",
-                    model=command.model_id,
-                    effort=command.effort or a.choice.effort,
-                    model_id=command.model_id,
-                )
-            elif command.effort:
-                chosen = Choice(
-                    backend=chosen.backend,
-                    provider=chosen.provider,
-                    model=chosen.model,
-                    effort=command.effort,
-                    model_id=chosen.model_id,
-                    options=dict(chosen.options),
-                    env=dict(chosen.env),
-                )
+
+            def _resolve_choice(raw_id: str, explicit_effort: str = "", fallback_choice: Optional[Choice] = None) -> Choice:
+                base_id, _, inline_effort = (raw_id or "").strip().partition("@")
+                eff = (explicit_effort or inline_effort or "").strip()
+                c = choices_map.get(base_id) or rt_models._resolve_discovered_choice(base_id, self.settings)
+                if c is None:
+                    fb = fallback_choice or a.choice
+                    backend = base_id.split(".", 1)[0] if "." in base_id else (fb.backend or "claude")
+                    c = Choice(
+                        backend=backend,
+                        model=base_id or fb.model,
+                        effort=eff or fb.effort,
+                        model_id=base_id or fb.model_id,
+                    )
+                elif eff:
+                    c = Choice(
+                        backend=c.backend,
+                        provider=c.provider,
+                        model=c.model,
+                        effort=eff,
+                        model_id=c.model_id,
+                        options=dict(c.options),
+                        env=dict(c.env),
+                    )
+                return c
+
+            want_model = (command.model or "").strip() or a.choice.model_id
+            chosen = _resolve_choice(want_model, command.effort or "", a.choice)
+            if command.backups is not None:
+                backup_choices = [
+                    _resolve_choice(bid)
+                    for bid in command.backups
+                    if isinstance(bid, str) and bid.strip() and bid.strip().partition("@")[0] != chosen.model_id
+                ]
+            else:
+                backup_choices = [ch for ch in a.choices[1:] if ch.model_id != chosen.model_id]
             with self.store._mutex, self.store._change() as c:
                 ag = c.known(command.agent)
                 ag.choice = chosen
-                ag.choices = [chosen] + [ch for ch in ag.choices if ch.model_id != chosen.model_id]
+                ag.choices = [chosen] + backup_choices
                 ag.session_key = chosen.session_key
-            return {"ok": True, "data": {"agent": command.agent, "choice": chosen.public()}}
+            return {"ok": True, "data": {"agent": command.agent, "choice": chosen.public(), "backups": [_choice_id(b.public()) for b in backup_choices]}}
         if isinstance(command, ResumeRun):
             closes = [CloseGate(g.id, answer="Resumed") for g in snap.open_gates() if g.kind == GateKind.PAUSE]
             if closes:

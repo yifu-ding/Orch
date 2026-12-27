@@ -32,7 +32,7 @@ import {
   updateOrchProjectNamingModelLocal,
   useOrchHubStore
 } from '../orch-bridge/orch-hub-store'
-import { agentIsBusy, cleanOrchModelName, mapOrchBackendToOrcaAgent, openJobIds, type OrchRosterMember } from '../orch-bridge/orch-roster'
+import { agentIsBusy, cleanOrchModelName, mapOrchBackendToOrcaAgent, openJobIds, resolveOrchEffectiveEffort, type OrchRosterMember } from '../orch-bridge/orch-roster'
 import { orchFetchJson, sendOrchCommand, type OrchUserCommandType } from '../orch-bridge/orch-url'
 import {
   fetchOrchNamingModelFast,
@@ -510,6 +510,22 @@ function ModelFields({ models, model, effort, onPick, onEffort, template, useDef
   )
 }
 
+function splitBackupSpec(raw: string): { baseId: string; effort: string } {
+  const at = raw.indexOf('@')
+  if (at > 0) {
+    return { baseId: raw.slice(0, at), effort: raw.slice(at + 1).trim() }
+  }
+  return { baseId: raw, effort: resolveOrchEffectiveEffort(raw) }
+}
+
+function encodeBackupSpec(baseId: string, effort: string): string {
+  const cleanId = baseId.trim()
+  const cleanEff = sanitizeOrchEffortForModel(cleanId, effort)
+  if (!cleanId || !cleanEff) return cleanId
+  if (cleanId.toLowerCase().endsWith(`-${cleanEff.toLowerCase()}`)) return cleanId
+  return `${cleanId}@${cleanEff}`
+}
+
 export function BackupList({ models, model, backups, onChange, demandModelCatalog }: {
   models: OrchModelEntry[]
   model: string
@@ -518,7 +534,10 @@ export function BackupList({ models, model, backups, onChange, demandModelCatalo
   demandModelCatalog?: () => void
 }) {
   const tr = useTranslate()
-  const available = filterOrchPickerModels(models).filter((m) => m.id !== model && !backups.includes(m.id))
+  const backupBaseIds = new Set(backups.map((b) => splitBackupSpec(b).baseId))
+  const available = filterOrchPickerModels(models).filter(
+    (m) => m.id !== model && !backupBaseIds.has(m.id)
+  )
   function move(index: number, offset: number) {
     const next = backups.slice()
     next.splice(index, 1)
@@ -530,37 +549,40 @@ export function BackupList({ models, model, backups, onChange, demandModelCatalo
       <legend className="font-medium">{tr('orch.agentControls.backupModels', "Backup Models")}</legend>
       <p className="text-xs text-muted-foreground">{tr('orch.agentControls.triedInOrderIfThePrimary', "Tried in order if the primary fails.")}</p>
       <ol className="space-y-1">
-        {backups.map((id, i) => {
-          const rowChoices = filterOrchPickerModels(models, id).filter(
-            (m) => m.id !== model && (m.id === id || !backups.includes(m.id))
+        {backups.map((rawId, i) => {
+          const { baseId, effort: rowEffort } = splitBackupSpec(rawId)
+          const rowChoices = filterOrchPickerModels(models, baseId).filter(
+            (m) => m.id !== model && (m.id === baseId || !backupBaseIds.has(m.id))
           )
           return (
-            <li key={id} className="flex items-center gap-1 rounded border-b py-1">
+            <li key={rawId} className="flex items-center gap-1 rounded border-b py-1">
               <span className="text-xs tabular-nums text-muted-foreground">{i + 1}.</span>
               <div className="min-w-0 flex-1" data-testid={`orch-backup-row-${i}`}>
                 {rowChoices.length > 0 ? (
                   <OrchDraftModelPicker
                     models={rowChoices}
-                    modelId={id}
-                    effort=""
-                    showEffort={false}
+                    modelId={baseId}
+                    effort={rowEffort}
+                    showEffort
                     closeOnPick
-                    ariaLabel={tr('orch.agentControls.changeBackupModel', 'Change backup {{value0}}', { value0: id })}
+                    ariaLabel={tr('orch.agentControls.changeBackupModel', 'Change backup {{value0}}', { value0: baseId })}
                     demandModelCatalog={demandModelCatalog}
-                    onChange={(nextId) => {
-                      if (!nextId || nextId === id) return
+                    onChange={(nextId, nextEffort) => {
+                      if (!nextId) return
+                      const encoded = encodeBackupSpec(nextId, nextEffort)
+                      if (encoded === rawId) return
                       const next = backups.slice()
-                      next[i] = nextId
+                      next[i] = encoded
                       onChange(next)
                     }}
                   />
                 ) : (
-                  <span className="min-w-0 truncate" title={id}><OrchModelRow showProvider id={id} models={models} /></span>
+                  <span className="min-w-0 truncate" title={rawId}><OrchModelRow showProvider id={baseId} models={models} /></span>
                 )}
               </div>
-              <Button variant="outline" size={ORCH_BTN_ICON_XS_SIZE} aria-label={tr('orch.agentControls.moveUp', "Move {{value0}} up", { value0: id })} disabled={!i} onClick={() => move(i, -1)}><ArrowUp /></Button>
-              <Button variant="outline" size={ORCH_BTN_ICON_XS_SIZE} aria-label={tr('orch.agentControls.moveDown', "Move {{value0}} down", { value0: id })} disabled={i === backups.length - 1} onClick={() => move(i, 1)}><ArrowDown /></Button>
-              <Button variant="outline" size={ORCH_BTN_ICON_XS_SIZE} aria-label={tr('orch.agentControls.remove', "Remove {{value0}}", { value0: id })} onClick={() => onChange(backups.filter((x) => x !== id))}><X /></Button>
+              <Button variant="outline" size={ORCH_BTN_ICON_XS_SIZE} aria-label={tr('orch.agentControls.moveUp', "Move {{value0}} up", { value0: baseId })} disabled={!i} onClick={() => move(i, -1)}><ArrowUp /></Button>
+              <Button variant="outline" size={ORCH_BTN_ICON_XS_SIZE} aria-label={tr('orch.agentControls.moveDown', "Move {{value0}} down", { value0: baseId })} disabled={i === backups.length - 1} onClick={() => move(i, 1)}><ArrowDown /></Button>
+              <Button variant="outline" size={ORCH_BTN_ICON_XS_SIZE} aria-label={tr('orch.agentControls.remove', "Remove {{value0}}", { value0: baseId })} onClick={() => onChange(backups.filter((x) => x !== rawId))}><X /></Button>
             </li>
           )
         })}
@@ -570,7 +592,7 @@ export function BackupList({ models, model, backups, onChange, demandModelCatalo
           models={available}
           modelId=""
           effort=""
-          showEffort={false}
+          showEffort
           closeOnPick
           disabled={!available.length}
           placeholderLabel={tr('orch.agentControls.addBackup', "+ Add backup")}
@@ -581,9 +603,9 @@ export function BackupList({ models, model, backups, onChange, demandModelCatalo
             </Button>
           }
           demandModelCatalog={demandModelCatalog}
-          onChange={(nextId) => {
-            if (!nextId || backups.includes(nextId) || nextId === model) return
-            onChange([...backups, nextId])
+          onChange={(nextId, nextEffort) => {
+            if (!nextId || backupBaseIds.has(nextId) || nextId === model) return
+            onChange([...backups, encodeBackupSpec(nextId, nextEffort)])
           }}
         />
       </div>

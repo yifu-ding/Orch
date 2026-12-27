@@ -132,10 +132,14 @@ def _resolve_discovered_choice(
     *,
     home_dir: Optional[Path] = None,
 ) -> Optional[Choice]:
-    """Resolve a synthesized `cli_discovered` model ID dynamically against the unified CLI catalog."""
+    """Resolve a synthesized `cli_discovered` model ID dynamically against the unified CLI catalog.
+    Supports optional `@<effort>` suffix (used by backup model specs with explicit effort)."""
     if not mid:
         return None
-    low = mid.strip().lower()
+    base_id, _, inline_effort = mid.strip().partition("@")
+    if not base_id:
+        return None
+    low = base_id.lower()
     is_discovered_shape = low.startswith("discovered:") or (
         "." in low and low.split(".", 1)[0] in ("claude", "codex", "opencode", "agy", "qwen", "qoder")
     )
@@ -144,12 +148,15 @@ def _resolve_discovered_choice(
     from . import model_picker
 
     disc = model_picker.resolve_discovered_model_map(settings, home_dir=home_dir, probe_cli=False)
-    found = disc.get(mid)
+    found = disc.get(base_id)
     if found is None and low.startswith("discovered:"):
         disc = model_picker.resolve_discovered_model_map(settings, home_dir=home_dir, probe_cli=True)
-        found = disc.get(mid)
+        found = disc.get(base_id)
     if found is not None:
-        return copy.deepcopy(found)
+        out = copy.deepcopy(found)
+        if inline_effort:
+            out.effort = inline_effort.strip()
+        return out
     return None
 
 
