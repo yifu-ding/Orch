@@ -2,7 +2,10 @@ import {
   buildHttpLinkActions,
   httpLinkDestinationLabel
 } from '@/lib/browser/navigation/http-link-destinations'
-import { canShowWorkspaceFileBrowserAction } from '@/lib/browser/documents/file-preview'
+import {
+  canShowWorkspaceFileBrowserAction,
+  openFileInBrowserTab
+} from '@/lib/browser/documents/file-preview'
 import { beginLinkOpenRequest } from '@/lib/links/link-open-request'
 import {
   isLiveCwdLink,
@@ -176,11 +179,14 @@ export function buildFileLinkActions(
         primary: {
           external: true,
           label: t('auto.components.right.sidebar.FileExplorerRow.dd112c81d2', 'Open in Browser'),
-          run: () =>
-            openDetectedFilePath(filePath, line, column, {
-              ...deps,
-              explicitDestination: 'orca-browser'
+          run: () => {
+            // Must invoke window.open synchronously in the click gesture so browsers do not block the popup.
+            openFileInBrowserTab({
+              worktreeId: deps.worktreeId,
+              filePath: mappedPath,
+              placementWorkspaceId: deps.worktreeId
             })
+          }
         },
         alternate: {
           label: t(
