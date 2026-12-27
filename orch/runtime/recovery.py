@@ -908,6 +908,10 @@ class _Decide:
             if r is not None:
                 self.retry(a, None)
             return
+        if self.s.paused:
+            if sw is not None and sw.reason == SwitchReason.USER:
+                return self.switch_tick(a, sw)
+            return
         if sw is not None:
             return self.switch_tick(a, sw)
         if a.queued_model and not self.blocked(a) and not _running(self.s.turns.get(a.id)) and not self.s.running_jobs(a.id):
@@ -1007,6 +1011,12 @@ class _Decide:
         """OrchStarted (REC-7): the effect of the last step may not have happened, or its result is lost."""
         sw = a.switch
         if not a.is_open:
+            return
+        if self.s.paused:
+            if sw is not None and sw.reason == SwitchReason.USER and (
+                sw.step == T or sw.step == O and not (a.retry and a.retry.until)
+            ):
+                self.step(sw, sw.step)
             return
         if sw is not None:
             if sw.step == T or sw.step == O and not (a.retry and a.retry.until):
