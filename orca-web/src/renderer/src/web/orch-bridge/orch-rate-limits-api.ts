@@ -485,7 +485,13 @@ export function mapOrchRateLimits(accounts: Accounts): OrchUsageState {
             ...accountMeta
           }
         }
-      } else if (isApiKeyBilled && apiSpend) {
+      } else if (
+        isApiKeyBilled &&
+        apiSpend &&
+        explicitStatus !== 'unavailable' &&
+        explicitFailureKind !== 'missing-credentials' &&
+        explicitFailureKind !== 'no-subscription'
+      ) {
         reading = {
           ...windows,
           provider: key === 'opencodeGo' ? 'opencode-go' : key,
@@ -522,7 +528,7 @@ export function mapOrchRateLimits(accounts: Accounts): OrchUsageState {
       }
 
       state[key] = reading
-      if (key === 'opencodeGo' && (loggedIn || hasUsage || (isApiKeyBilled && apiSpend))) {
+      if (key === 'opencodeGo' && hasUsage) {
         state.opencodeGoApiKeyConfigured = true
       }
       if (key === 'antigravity') {
