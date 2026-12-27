@@ -165,7 +165,7 @@ export function OrchInspectorPanel({
   const snap = (rawSnap ?? {}) as Record<string, unknown>
   const optimistic = useOrchOptimisticGateState(pid)
 
-  const [showDone, setShowDone] = useState(true)
+  const [showDone, setShowDone] = useState(false)
   const [showAllAssignments, setShowAllAssignments] = useState(false)
   const night = isRecord(snap.settings) && snap.settings.night === true
   const [busyAction, setBusyAction] = useState<string | null>(null)

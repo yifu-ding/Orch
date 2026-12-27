@@ -302,7 +302,7 @@ function ProjectBoard({
     if (initialPendingAssignment) return 'assignment'
     return requestedMode === 'kanban' ? 'kanban' : 'assignment'
   })
-  const [showDone, setShowDone] = useState(true)
+  const [showDone, setShowDone] = useState(false)
   const [detailsId, setDetailsId] = useState(initialPendingAssignment)
   const [detailsDraft, setDetailsDraft] = useState<Draft>()
   const [createDraft, setCreateDraft] = useState<Draft>()
