@@ -366,8 +366,8 @@
   --chat-strong-mix: 98%;
   --chat-faint-mix: 100%;
   --chat-hint-mix: 72%;
-  --chat-user-mix: 4%;
-  --chat-user-border-mix: 7%;
+  --chat-user-mix: 2.6%;
+  --chat-user-border-mix: 4.5%;
   --chat-code-mix: 2%;
   --chat-code-base: var(--chat-canvas);
   --chat-inline-code-mix: 4%;
@@ -572,8 +572,8 @@
   --chat-strong-mix: 98%;
   --chat-faint-mix: 83%;
   --chat-hint-mix: 67%;
-  --chat-user-mix: 7%;
-  --chat-user-border-mix: 6%;
+  --chat-user-mix: 4.5%;
+  --chat-user-border-mix: 4%;
   --chat-code-mix: 3.5%;
   --chat-code-base: transparent;
   --chat-inline-code-mix: 6%;

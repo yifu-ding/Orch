@@ -37,6 +37,11 @@ import type { AppState } from '@/store/types'
 import type { AiVaultAgent } from '../../../../../shared/ai-vault/contracts/ai-vault-types'
 import type { RuntimeClientTarget } from '../../../../../shared/remote-runtime/host-catalog/runtime-client-target'
 import type { TerminalPaneLayoutNode } from '../../../../../shared/workspace-layout/terminal-tab-types'
+import {
+  openOrchTerminalTab,
+  parseOrchChatSessionTarget,
+  resolveOrchTerminalTargetForSession
+} from '@/web/orch-ui/orch-tab-actions'
 
 export { useNativeChatCliForkPending }
 
@@ -116,6 +121,16 @@ export async function runNativeChatCliFork(args: {
   onComplete?: () => void
 }): Promise<void> {
   const { subject, tab } = args
+  const isOrchWeb =
+    (typeof window !== 'undefined' &&
+      Boolean((window as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__)) ||
+    parseOrchChatSessionTarget(subject.sessionId) !== null
+  if (isOrchWeb) {
+    const target = resolveOrchTerminalTargetForSession(subject.sessionId, tab.worktreeId)
+    openOrchTerminalTab(target.project, target.cwd ? { cwd: target.cwd } : undefined)
+    args.onComplete?.()
+    return
+  }
   const identity = { ...subject, executionHostScope: subject.request.executionHostScope }
   const owner = captureAiVaultCliForkOwner(subject.request.executionHostScope)
   const controller = new AbortController()

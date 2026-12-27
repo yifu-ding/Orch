@@ -36589,7 +36589,18 @@
     "undo": "Undo"
   },
   "orch": {
+    "contextUsage": {
+      "threshold": "Auto-compact threshold (%)",
+      "window": "Context length",
+      "set": "Set",
+      "thresholdSaved": "Auto-compact set to {{value}}%",
+      "windowSaved": "Context length set to {{value}}"
+    },
     "agentControls": {
+      "showFull": "Show full",
+      "showSummary": "Show summary",
+      "manage": "Manage",
+      "saveBackups": "Save backups",
       "queuedAppliesAfterCurrentTurnFinishes": "Queued — applies after current turn finishes",
       "appliesImmediatelyAgentIsIdle": "Applies immediately (agent is idle)",
       "effort": "Effort",

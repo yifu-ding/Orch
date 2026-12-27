@@ -174,6 +174,9 @@ function OrchContextControlsSection({
   usage: OrchContextUsageSummary
   onInteracting: () => void
 }): React.JSX.Element {
+  const t = useTranslate()
+  const thresholdLabel = t('orch.contextUsage.threshold', 'Auto-compact threshold (%)')
+  const windowLabel = t('orch.contextUsage.window', 'Context length')
   const conversation = useContext(NativeChatViewTabContext)?.conversation
   const { activeProjectId, stateSnapshotsByProject } = useOrchHubStore()
   const parsedConv = /(?:^|:)orch:([^:]+):([^:]+)$/.exec(conversation ?? '')
@@ -202,8 +205,8 @@ function OrchContextControlsSection({
 
   const [thresholdInput, setThresholdInput] = useState(String(serverThreshold))
   const [windowInput, setWindowInput] = useState(String(serverWindow))
-  const [busyAction, setBusyAction] = useState<'threshold' | 'window' | 'compact' | null>(null)
-  const [feedback, setFeedback] = useState<string | null>(null)
+  const [busyAction, setBusyAction] = useState<'threshold' | 'window' | null>(null)
+  const [feedback, setFeedback] = useState<{ threshold: number } | { tokens: number } | { error: string } | null>(null)
 
   useEffect(() => {
     setThresholdInput(String(serverThreshold))
@@ -225,9 +228,9 @@ function OrchContextControlsSection({
         projectId
       )
       await refreshOrchProjectState(projectId)
-      setFeedback(`Auto-compact set to ${Math.round(parsed)}%`)
+      setFeedback({ threshold: Math.round(parsed) })
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : String(err))
+      setFeedback({ error: err instanceof Error ? err.message : String(err) })
     } finally {
       setBusyAction(null)
     }
@@ -247,24 +250,9 @@ function OrchContextControlsSection({
         projectId
       )
       await refreshOrchProjectState(projectId)
-      setFeedback(`Context length set to ${formatContextTokenCount(rounded)}`)
+      setFeedback({ tokens: rounded })
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusyAction(null)
-    }
-  }
-
-  const handleCompactNow = async (): Promise<void> => {
-    if (busyAction) return
-    setBusyAction('compact')
-    setFeedback(null)
-    try {
-      await sendOrchCommand('CompactWorker', { agent: agentId }, projectId)
-      await refreshOrchProjectState(projectId)
-      setFeedback('Compaction requested')
-    } catch (err) {
-      setFeedback(err instanceof Error ? err.message : String(err))
+      setFeedback({ error: err instanceof Error ? err.message : String(err) })
     } finally {
       setBusyAction(null)
     }
@@ -281,9 +269,9 @@ function OrchContextControlsSection({
         <div className="flex items-center justify-between gap-2 text-xs">
           <label
             htmlFor="orch-context-threshold-field"
-            className="text-muted-foreground"
+            className="shrink-0 whitespace-nowrap text-muted-foreground"
           >
-            Auto-compact threshold (%)
+            {thresholdLabel}
           </label>
           <div className="flex items-center gap-1">
             <Input
@@ -292,7 +280,7 @@ function OrchContextControlsSection({
               min={0}
               max={100}
               density="compact"
-              aria-label="Auto-compact threshold (%)"
+              aria-label={thresholdLabel}
               data-testid="orch-context-threshold-input"
               className="h-6 w-16 px-1.5 text-right text-xs tabular-nums"
               value={thresholdInput}
@@ -309,11 +297,12 @@ function OrchContextControlsSection({
               type="button"
               variant="outline"
               size="xs"
+              className="shrink-0 whitespace-nowrap"
               data-testid="orch-context-threshold-apply"
               disabled={busyAction !== null}
               onClick={() => void commitThreshold()}
             >
-              Set
+              {t('orch.contextUsage.set', 'Set')}
             </Button>
           </div>
         </div>
@@ -323,9 +312,9 @@ function OrchContextControlsSection({
         <div className="flex items-center justify-between gap-2 text-xs">
           <label
             htmlFor="orch-context-window-field"
-            className="text-muted-foreground"
+            className="shrink-0 whitespace-nowrap text-muted-foreground"
           >
-            Context length
+            {windowLabel}
           </label>
           <div className="flex items-center gap-1">
             <Input
@@ -334,7 +323,7 @@ function OrchContextControlsSection({
               min={1000}
               step={1000}
               density="compact"
-              aria-label="Context length"
+              aria-label={windowLabel}
               data-testid="orch-context-window-input"
               className="h-6 w-24 px-1.5 text-right text-xs tabular-nums"
               value={windowInput}
@@ -351,15 +340,16 @@ function OrchContextControlsSection({
               type="button"
               variant="outline"
               size="xs"
+              className="shrink-0 whitespace-nowrap"
               data-testid="orch-context-window-apply"
               disabled={busyAction !== null}
               onClick={() => void commitContextWindow()}
             >
-              Set
+              {t('orch.contextUsage.set', 'Set')}
             </Button>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1.5 pt-1.5">
           {CONTEXT_WINDOW_PRESETS.map((preset) => (
             <Button
               key={preset.value}
@@ -368,7 +358,7 @@ function OrchContextControlsSection({
               size="xs"
               data-testid={`orch-context-preset-${preset.label}`}
               disabled={busyAction !== null}
-              className="h-5 px-1.5 text-[11px] tabular-nums"
+              className="h-5 shrink-0 whitespace-nowrap px-1.5 text-[11px] tabular-nums"
               onClick={() => void commitContextWindow(preset.value)}
             >
               {preset.label}
@@ -377,28 +367,17 @@ function OrchContextControlsSection({
         </div>
       </div>
 
-      <div className="flex items-center justify-between gap-2 pt-0.5">
-        {feedback ? (
-          <span
-            data-testid="orch-context-feedback"
-            className="min-w-0 truncate text-[11px] text-muted-foreground"
-          >
-            {feedback}
-          </span>
-        ) : (
-          <span />
-        )}
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          data-testid="orch-context-compact-now"
-          disabled={busyAction !== null}
-          onClick={() => void handleCompactNow()}
-        >
-          Compact Now
-        </Button>
-      </div>
+      {feedback && (
+        <p role="status" data-testid="orch-context-feedback" className="wrap-anywhere text-xs text-muted-foreground">
+          {'threshold' in feedback
+            ? t('orch.contextUsage.thresholdSaved', 'Auto-compact set to {{value}}%', { value: feedback.threshold })
+            : 'tokens' in feedback
+              ? t('orch.contextUsage.windowSaved', 'Context length set to {{value}}', {
+                  value: formatContextTokenCount(feedback.tokens)
+                })
+              : feedback.error}
+        </p>
+      )}
     </div>
   )
 }
@@ -509,7 +488,7 @@ export function NativeChatContextUsageRing({
           side="top"
           align="end"
           sideOffset={8}
-          className="w-72"
+          className={orchWeb ? 'w-80' : 'w-72'}
           onOpenAutoFocus={(event) => event.preventDefault()}
           // Closing on pointer leave or Escape would otherwise focus the ring and strand typing.
           onCloseAutoFocus={(event) => event.preventDefault()}
@@ -519,12 +498,12 @@ export function NativeChatContextUsageRing({
               <span className="font-medium text-foreground">
                 {t('components.native-chat.contextUsage.title', 'Context')}
               </span>
-              <span className="tabular-nums text-muted-foreground">
+              <span className="shrink-0 whitespace-nowrap tabular-nums text-muted-foreground">
                 {tokens ? `${tokens.used}/${tokens.window} (${percent}%)` : `${percent}%`}
               </span>
             </div>
             <Progress value={filled} aria-label={label} className="mt-2 h-1.5" />
-            {counted.length > 0 ? <ContextUsageRowList rows={counted} className="mt-3" /> : null}
+            {!orchWeb && counted.length > 0 ? <ContextUsageRowList rows={counted} className="mt-3" /> : null}
             {deferred.length > 0 ? (
               <div className="mt-3 border-t border-border pt-3">
                 <p className="text-2xs text-muted-foreground">

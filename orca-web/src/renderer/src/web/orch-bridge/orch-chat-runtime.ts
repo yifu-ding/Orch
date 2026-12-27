@@ -78,7 +78,6 @@ import {
 } from './orch-hub-store'
 import {
   buildOrchAgentMessageSource,
-  buildOrchUserTypedBy,
   resolveOrchInputAttribution,
   stripRedundantSenderLeadLine
 } from '../orch-ui/OrchInputAttribution'
@@ -166,6 +165,7 @@ type SessionState = {
   localEchoItems: Map<string, AgentJournalRenderItem>
   appliedWireSeqs: Set<string>
   assistantSegmentByTurn: Map<string, number>
+  turnOpenerByTurn: Map<string, string>
   optimisticPermissionMode: AgentChatPermissionMode | null
   submissions: AgentJournalSubmission[]
   queuedMessages: AgentJournalQueuedDraft[]
@@ -860,6 +860,7 @@ function getOrCreateSessionState(sessionId: string): SessionState {
       localEchoItems: new Map(),
       appliedWireSeqs: new Set(),
       assistantSegmentByTurn: new Map(),
+      turnOpenerByTurn: new Map(),
       optimisticPermissionMode: null,
       submissions: [],
       queuedMessages: [],
@@ -910,6 +911,7 @@ function isV2WireStreamItem(raw: Record<string, unknown>): boolean {
     kind === 'tool_start' ||
     kind === 'tool_output' ||
     kind === 'tool_end' ||
+    kind === 'retry' ||
     kind === 'question' ||
     kind === 'gate' ||
     kind === 'boundary'
@@ -1234,6 +1236,18 @@ function convertOrchEventsToRenderItems(
     const turnScope = turnItemId
       ? ({ kind: 'turn', turnItemId } as const)
       : ({ kind: 'thread' } as const)
+    const ensureAfterTurnSeq = (candidateSeq: number): number => {
+      const turnSeq = turnItemId ? (session.itemsById.get(turnItemId)?.sequence ?? 0) : 0
+      const resolved = turnSeq > 0 ? Math.max(candidateSeq, turnSeq + 1) : candidateSeq
+      if (resolved > session.latestSeq) {
+        session.latestSeq = resolved
+      }
+      return resolved
+    }
+
+    if (kind === 'retry') {
+      continue
+    }
 
     if (kind === 'turn_start') {
       if (isDuplicateWireEvent && turnItemId && session.itemsById.has(turnItemId)) {
@@ -1245,6 +1259,11 @@ function convertOrchEventsToRenderItems(
       }
       const id = turnItemId ?? `turn:${seq}`
       const prev = session.itemsById.get(id)
+      const openerId = turnKey ? session.turnOpenerByTurn.get(turnKey) : undefined
+      const prevUserItemId =
+        prev?.body.kind === 'turn' && prev.body.userItemId && prev.body.userItemId !== id
+          ? prev.body.userItemId
+          : undefined
       const item: AgentJournalRenderItem = {
         itemId: id,
         revision: (prev?.revision ?? 0) + 1,
@@ -1255,6 +1274,7 @@ function convertOrchEventsToRenderItems(
           kind: 'turn',
           turnId: turnKey || String(seq),
           state: 'running',
+          userItemId: openerId ?? prevUserItemId ?? id,
           startedAt: prev?.observedAt ?? observedAt
         }
       }
@@ -1273,7 +1293,23 @@ function convertOrchEventsToRenderItems(
       session.isWorking = false
       const id = turnItemId ?? `turn:${seq}`
       const prev = session.itemsById.get(id)
-      const startedAt = prev?.observedAt ?? observedAt
+      const hasDurationMs =
+        typeof ev.duration_ms === 'number' &&
+        Number.isFinite(ev.duration_ms) &&
+        ev.duration_ms >= 0
+      const measuredDurationMs = hasDurationMs ? Math.round(ev.duration_ms!) : undefined
+      const startedAt =
+        prev?.observedAt ??
+        (measuredDurationMs !== undefined ? Math.max(0, observedAt - measuredDurationMs) : observedAt)
+      const completedAt = Math.max(startedAt, observedAt)
+      const durationMs = measuredDurationMs ?? Math.max(0, completedAt - startedAt)
+      const prevUserItemId = prev?.body.kind === 'turn' ? prev.body.userItemId : undefined
+      const openerId = turnKey ? session.turnOpenerByTurn.get(turnKey) : undefined
+      const userItemId =
+        (prevUserItemId && prevUserItemId !== id ? prevUserItemId : undefined) ??
+        openerId ??
+        prevUserItemId ??
+        id
       const item: AgentJournalRenderItem = {
         itemId: id,
         revision: (prev?.revision ?? 0) + 1,
@@ -1284,9 +1320,10 @@ function convertOrchEventsToRenderItems(
           kind: 'turn',
           turnId: turnKey || String(seq),
           state: 'completed',
+          userItemId,
           startedAt,
-          completedAt: observedAt,
-          durationMs: Math.max(0, observedAt - startedAt)
+          completedAt,
+          durationMs
         }
       }
       session.itemsById.set(id, item)
@@ -1352,6 +1389,30 @@ function convertOrchEventsToRenderItems(
         typeof ev.message_id === 'string' && ev.message_id.trim()
           ? `msg:input:${ev.message_id.trim()}`
           : `msg:user:${turnKey || 'turn'}:${rawWireSeq || seq}`
+      if (turnKey && !opts?.isPendingInput) {
+        if (!session.turnOpenerByTurn.has(turnKey)) {
+          session.turnOpenerByTurn.set(turnKey, msgKey)
+        }
+        if (session.turnOpenerByTurn.get(turnKey) === msgKey && turnItemId) {
+          const existingTurn = session.itemsById.get(turnItemId)
+          if (
+            existingTurn &&
+            existingTurn.body.kind === 'turn' &&
+            existingTurn.body.userItemId !== msgKey
+          ) {
+            const updatedTurn: AgentJournalRenderItem = {
+              ...existingTurn,
+              revision: existingTurn.revision + 1,
+              body: {
+                ...existingTurn.body,
+                userItemId: msgKey
+              }
+            }
+            session.itemsById.set(turnItemId, updatedTurn)
+            produced.push(updatedTurn)
+          }
+        }
+      }
       const prev = session.itemsById.get(msgKey)
       if (isDuplicateWireEvent && prev) {
         continue
@@ -1368,8 +1429,6 @@ function convertOrchEventsToRenderItems(
       const displayBodyText = agentFrom
         ? stripRedundantSenderLeadLine(bodyText, attribution)
         : bodyText
-      const userTypedBy =
-        attribution.senderRole === 'user' ? buildOrchUserTypedBy(session.agentId) : undefined
       // If a pending input was displayed before its turn started and now arrives inside the real turn, promote its sequence & turnScope
       const nextSequence =
         !opts?.isPendingInput && rawWireSeq > 0
@@ -1400,7 +1459,6 @@ function convertOrchEventsToRenderItems(
           role: 'user',
           blocks: [{ type: 'text', text: displayBodyText }],
           ...(agentFrom ? { from: agentFrom } : {}),
-          ...(userTypedBy ? { typedBy: userTypedBy } : {}),
           state: 'completed',
           completedAt: observedAt
         }
@@ -1425,10 +1483,11 @@ function convertOrchEventsToRenderItems(
           : ''
       const isDelta = kind === 'thinking' || kind === 'thinking_delta'
       const merged = isDelta ? prevText + text : text
+      const itemSeq = ensureAfterTurnSeq(prev?.sequence ?? seq)
       const item: AgentJournalRenderItem = {
         itemId: id,
         revision: (prev?.revision ?? 0) + 1,
-        sequence: prev?.sequence ?? seq,
+        sequence: itemSeq,
         observedAt: prev?.observedAt ?? observedAt,
         turnScope,
         body: {
@@ -1492,10 +1551,11 @@ function convertOrchEventsToRenderItems(
         ev.input ??
         prevTool?.input ??
         (ev.call ? { command: ev.call } : ev.label ? { command: ev.label } : {})
+      const itemSeq = ensureAfterTurnSeq(prev?.sequence ?? seq)
       const item: AgentJournalRenderItem = {
         itemId: id,
         revision: (prev?.revision ?? 0) + 1,
-        sequence: prev?.sequence ?? seq,
+        sequence: itemSeq,
         observedAt: prev?.observedAt ?? observedAt,
         turnScope,
         ...(truncated ? { shortened: true as const } : {}),
@@ -1596,10 +1656,11 @@ function convertOrchEventsToRenderItems(
         : ''
     const isProseDelta = kind === 'text' || kind === 'writing_delta'
     const nextText = isProseDelta ? prevProse + prose : prose
+    const itemSeq = ensureAfterTurnSeq(prev?.sequence ?? seq)
     const item: AgentJournalRenderItem = {
       itemId: id,
       revision: (prev?.revision ?? 0) + 1,
-      sequence: prev?.sequence ?? seq,
+      sequence: itemSeq,
       observedAt: prev?.observedAt ?? observedAt,
       turnScope,
       body: {
@@ -2049,6 +2110,7 @@ function resetSessionClientJournalAndEmit(session: SessionState): void {
   session.localEchoItems.clear()
   session.appliedWireSeqs.clear()
   session.assistantSegmentByTurn.clear()
+  session.turnOpenerByTurn.clear()
   session.pendingInputIds.clear()
   session.queuedMessages = []
   session.isWorking = false
@@ -2187,6 +2249,7 @@ function handleAgentStreamFrame(
     session.localEchoItems.clear()
     session.appliedWireSeqs.clear()
     session.assistantSegmentByTurn.clear()
+    session.turnOpenerByTurn.clear()
     session.pendingInputIds.clear()
     session.queuedMessages = []
     session.wireLatestSeq = typeof cursor?.seq === 'number' ? cursor.seq : 0

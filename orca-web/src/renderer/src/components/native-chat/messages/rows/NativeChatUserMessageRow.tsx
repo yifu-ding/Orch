@@ -22,6 +22,10 @@ import { useFoldedIntoBotRequest } from '../../bot-request-folded-mail'
 import { NATIVE_CHAT_ROW_LANDING_RING } from './native-chat-row-landing-ring'
 import { NativeChatBotFindUnfoldedContext } from '../../viewport/find/native-chat-find-query'
 import { NativeChatAgentMessageCard } from './NativeChatAgentMessageCard'
+import {
+  OrchInputAttributionCard,
+  extractOrchIncomingAttributionFromSource
+} from '@/web/orch-ui/OrchInputAttribution'
 import { NativeChatAgentMessageSenders } from '../agent-senders/NativeChatAgentMessageSenders'
 import { NativeChatConnectorAskerTag } from '../../NativeChatConnectorAskerTag'
 import { NativeChatTypedByTag, useOtherPersonTypist } from '../../NativeChatTypedByTag'
@@ -148,6 +152,7 @@ export function NativeChatUserMessageRow({
   const t = useTranslate()
   // Agent-authored input belongs to the turn but uses a left-aligned sender row instead of the person’s bubble.
   const from = message.from
+  const orchIncomingAttribution = from ? extractOrchIncomingAttributionFromSource(from) : null
   const sending = deliveryNotice?.sending === true
   const temporary = isNativeChatTemporaryUserMessage(message)
   // Only the transcript's own message keeps its id: a pending send or launch prompt loses it on
@@ -209,13 +214,23 @@ export function NativeChatUserMessageRow({
         <NativeChatConnectorNoAccessNote messageId={message.id} asker={message.asker} />
       ) : null}
       {from ? (
-        <NativeChatAgentMessageCard
-          message={message}
-          from={from}
-          textAttachmentContent={structuredAttachments ? markdown : undefined}
-          runtimeContext={runtimeContext}
-          onRefolded={onRefolded}
-        />
+        orchIncomingAttribution ? (
+          <OrchInputAttributionCard
+            text={markdown}
+            attribution={orchIncomingAttribution}
+            messageId={message.id}
+            timestamp={message.timestamp}
+            onToggleExpand={() => requestAnimationFrame(onRefolded)}
+          />
+        ) : (
+          <NativeChatAgentMessageCard
+            message={message}
+            from={from}
+            textAttachmentContent={structuredAttachments ? markdown : undefined}
+            runtimeContext={runtimeContext}
+            onRefolded={onRefolded}
+          />
+        )
       ) : (
         <NativeChatUserBubble className="select-text">
           {temporary ? (

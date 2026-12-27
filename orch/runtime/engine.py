@@ -54,6 +54,7 @@ class Engine:
         self._refresh_mcp = set()
         self._live_seq = {}
         self._tool_started = {}
+        self._turn_emitted_text: set[tuple[str, str]] = set()
         self._input_generation = 0
         self.strict = settings.get("strict_actions", modules is not None)
         if modules is None:
@@ -828,6 +829,7 @@ class Engine:
 
         if isinstance(ev, (C.TurnStarted, C.Received)):
             if isinstance(ev, C.TurnStarted):
+                self._turn_emitted_text.discard((name, turn.id))
                 emit(kind.TURN_START)
                 ids = turn.started_by
             elif ev.taken and ev.message_id in turn.joined:
@@ -849,6 +851,8 @@ class Engine:
                      reminders=reminders, delivery_target=msg.delivery_target, receipt=msg.receipt,
                      sender=sender_name, sender_role=sender_role)
         elif isinstance(ev, C.Text):
+            if ev.text and not ev.thinking:
+                self._turn_emitted_text.add((name, turn.id))
             emit((kind.THINKING if ev.thinking else kind.TEXT) if ev.text else kind.RETRY,
                  text=C.redact(ev.text), block_id=ev.block_id)
         elif isinstance(ev, C.ToolStart):
@@ -873,6 +877,12 @@ class Engine:
             for key in list(self._tool_started):
                 if key[0] == name:
                     del self._tool_started[key]
+            streamed = (name, turn.id) in self._turn_emitted_text
+            self._turn_emitted_text.discard((name, turn.id))
+            # The store persists Turn.text as "output" in the round record.
+            output = getattr(turn, "output", None) or getattr(turn, "text", "")
+            if not streamed and (output or "").strip():
+                emit(kind.TEXT, text=C.redact(output), block_id="final")
             emit(kind.TURN_END, status=str(turn.status), duration_ms=max(0, round((turn.ended - turn.started) * 1000)))
 
     def _stream(self, snap, agent, kind, at, **fields):

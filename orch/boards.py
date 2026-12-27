@@ -480,6 +480,32 @@ def parse_rubric(markdown, previous=None, *, used_ids=()):
     return nodes
 
 
+def format_rubric_markdown(nodes: Dict[str, C.RubricNode], *, include_ids: bool = False) -> str:
+    """Render criteria in outline order without recursing down deep trees."""
+    if not nodes:
+        return "*(No criteria)*"
+    children = defaultdict(list)
+    for node in sorted(nodes.values(), key=lambda n: (n.order, n.id)):
+        children[node.parent].append(node)
+    stack = [(node, 0) for node in reversed(children[""])]
+    lines = []
+    while stack:
+        node, depth = stack.pop()
+        marker = f"[{node.id}] " if include_ids else ""
+        lines.append(f"{'  ' * depth}- {marker}{node.text}")
+        stack.extend((child, depth + 1) for child in reversed(children.get(node.id, ())))
+    return "\n".join(lines)
+
+
+def format_rubric_diff_summary(diff: C.RubricDiff) -> str:
+    # Rewording criteria retains their IDs. Make clear that the scope did not grow.
+    if diff.edited and not (diff.added or diff.moved or diff.removed):
+        return f"0 added, {len(diff.edited)} edited"
+    changes = (("added", diff.added), ("edited", diff.edited),
+               ("moved", diff.moved), ("removed", diff.removed))
+    return ", ".join(f"{len(ids)} {label}" for label, ids in changes if ids) or "no structural changes"
+
+
 def rubric_diff(old, new):
     diff = C.RubricDiff(added=[i for i in new if i not in old], removed=[i for i in old if i not in new])
     for key, node in new.items():

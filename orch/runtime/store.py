@@ -32,6 +32,7 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 import threading
 import time
 import uuid
@@ -1446,8 +1447,7 @@ class Store:
         rid = card.rubric_id or f"rubric-{assignment_id}"
         return c.s.rubrics.get(rid, C.MindMapRubric(rid, assignment_id))
 
-    @staticmethod
-    def _save_rubric(c, rubric, event):
+    def _save_rubric(self, c, rubric, event):
         card = c.s.work_board.items[rubric.assignment_id]
         c.s.work_board = replace(c.s.work_board, items={**c.s.work_board.items,
                                  card.id: replace(card, rubric_id=rubric.id, updated=c.now)})
@@ -1456,12 +1456,32 @@ class Store:
         recipient = USER if event in ("proposed", "night") else c.s.manager.id
         label = {"proposed": "awaiting approval", "night": "activated in Night Mode",
                  "approved": "approved by user", "edited": "edited by user"}[event]
-        body = f"{card.id} rubric v{v.rubric_version} {label}. {v.reason} {json.dumps(to_dict(v.diff))}"
+        markdown = B.format_rubric_markdown(v.nodes)
+        run_dir = getattr(self, "run_dir", None) or (self.path.parent if getattr(self, "path", None) else None)
+        rubric_md_path = None
+        if run_dir and Path(run_dir).is_dir():
+            directory = Path(run_dir) / "rubrics"
+            if directory.is_symlink() or not re.fullmatch(r"[\w.-]+", card.id):
+                raise ValueError("Unsafe rubric path")
+            directory.mkdir(parents=True, exist_ok=True)
+            rubric_md_path = directory / f"{card.id}.md"
+            heading = f"# Rubric: {card.id} (v{v.rubric_version} — {label})"
+            reason = f"\n\nReason: {v.reason}" if v.reason else ""
+            # Keep the previous version intact until the entire document is written.
+            tmp = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False)
+            try:
+                with tmp:
+                    tmp.write(f"{heading}{reason}\n\n{markdown}\n")
+                os.replace(tmp.name, rubric_md_path)
+            finally:
+                Path(tmp.name).unlink(missing_ok=True)
+
+        body = f"{card.id} rubric v{v.rubric_version} {label} ({B.format_rubric_diff_summary(v.diff)})."
+        if v.reason:
+            body += f" {v.reason}"
         if recipient != USER:
-            # The manager must see what was approved, including user changes
-            # to a pending proposal. Node IDs alone do not communicate edits.
-            body += "\n" + json.dumps({k: {"text": n.text, "parent": n.parent, "order": n.order}
-                                      for k, n in v.nodes.items()}, ensure_ascii=False)
+            body += f"\n\nRubric file: {rubric_md_path}\n" if rubric_md_path else "\n\n"
+            body += markdown
         mid = f"{rubric.id}-{v.rubric_version}-{event}"
         c.actions([Send(Message(C.new_id("rubric", C.EngineEvent(uid=mid)), C.ORCH, recipient, body, urgent=True))])
         return copy.deepcopy(v)

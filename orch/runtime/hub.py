@@ -431,7 +431,9 @@ def build_team_roster(state_dict: Mapping[str, Any], *, jobs: Optional[List[Dict
         effort = str(choice.get("effort") or "")
         display = str(a.get("display") or aid)
         role = _norm_role(a.get("role"))
-        tier = str(a.get("tier") or "deep").strip().lower() or "deep"
+        tier = ""
+        if role == Role.WORKER.value:
+            tier = str(a.get("tier") or "deep").strip().lower() or "deep"
         status = str(a.get("status") or "idle").strip().lower() or "idle"
         unread = len(inbox_by_agent.get(aid) or ())
         owned = [job for job in jobs if job["agent"] == aid]

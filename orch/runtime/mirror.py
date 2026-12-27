@@ -1,14 +1,13 @@
 """One user-armed comparison. Git writes are confined to setup and explicit deletion."""
 from __future__ import annotations
 
-import json
 import os
 import re
 import subprocess
 from dataclasses import replace
 from pathlib import Path
 
-from .. import boards
+from .. import boards as B
 from . import contracts as C, models, workers
 
 
@@ -260,11 +259,9 @@ def _review_prompt(snap, group):
     card = snap.work_board.items.get(group.assignment_id)
     rubric = snap.rubrics.get(card.rubric_id or f"rubric-{card.id}") if card else None
     if rubric and rubric.assignment_id == card.id:
-        for v in boards.rubric_for(rubric, C.Role.CRITIC, assigned=True):
+        for v in B.rubric_for(rubric, C.Role.CRITIC, assigned=True):
             if v.approved_by:
-                nodes = [dict(id=n.id, parent=n.parent, order=n.order, text=n.text, weight=n.weight)
-                         for n in v.nodes.values()]
-                text += f"\n\nApproved criteria v{v.rubric_version}\n" + json.dumps(nodes, ensure_ascii=False)
+                text += f"\n\nApproved criteria v{v.rubric_version}\n" + B.format_rubric_markdown(v.nodes, include_ids=True)
     # Never include a report, model label or per-lane roster in a review request.
     names = {c.model for c in group.candidates.values()}
     names.update(snap.agents[w].choice.model for w in group.worker_ids)

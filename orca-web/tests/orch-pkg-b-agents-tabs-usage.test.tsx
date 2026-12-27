@@ -168,16 +168,28 @@ it('offers card controls by right-click and requires confirmation to delete', as
   expect(posts[0]).toMatchObject({ type: 'WorkerDelete', agent: 'worker', jobs: 'finish' })
 })
 
-it.each([
-  ['Compact Session', { type: 'CompactWorker', agent: 'worker' }],
-  ['Set Tier · Deep', { type: 'SetWorkerTier', agent: 'worker', tier: 'deep' }],
-  ['Cancel Job', { type: 'StopJobCommand', job_id: 'worker/1' }]
-] as const)('opens Agent Settings and targets only one worker for %s', async (label, payload) => {
+it('compacts only the selected worker from its card menu', async () => {
+  await team()
+  fireEvent.contextMenu(screen.getByTestId('orch-roster-agent-worker'))
+  fireEvent.click(menu('Compact Session'))
+  expect(posts[0]).toMatchObject({ type: 'CompactWorker', agent: 'worker' })
+})
+
+it('sets Deep inline on the worker Tier row in Agent Settings', async () => {
   await team()
   settings('worker')
-  expect(screen.getByText('Active & Recent Jobs')).toBeTruthy()
-  click(label)
-  expect(posts[0]).toMatchObject(payload)
+  const tier = within(screen.getByRole('dialog')).getByLabelText('Tier')
+  fireEvent.click(within(tier).getByRole('radio', { name: 'Deep' }))
+  expect(posts[0]).toMatchObject({ type: 'SetWorkerTier', agent: 'worker', tier: 'deep' })
+})
+
+it('cancels the active worker job from Agent Settings', async () => {
+  await team()
+  settings('worker')
+  const dialog = within(screen.getByRole('dialog'))
+  expect(dialog.getByText('Active & Recent Jobs')).toBeTruthy()
+  fireEvent.click(dialog.getByRole('button', { name: 'Cancel Job' }))
+  expect(posts[0]).toMatchObject({ type: 'StopJobCommand', job_id: 'worker/1' })
 })
 
 it('starts just the stopped agent using the card menu', () => {
@@ -191,8 +203,8 @@ it('starts just the stopped agent using the card menu', () => {
 
 it('waits for explicit reset confirmation on the manager', async () => {
   await team()
-  settings('manager')
-  click('Reset Session')
+  fireEvent.contextMenu(screen.getByTestId('orch-roster-agent-manager'))
+  fireEvent.click(menu('Reset Session'))
   expect(posts).toEqual([])
   click('Confirm reset')
   expect(posts[0]).toMatchObject({ type: 'ResetSession', agent: 'manager' })
@@ -200,8 +212,8 @@ it('waits for explicit reset confirmation on the manager', async () => {
 
 it('edits the coupled backup order and confirms a busy switch without staging a message', async () => {
   await team()
-  settings('worker')
-  click('Switch Model & Backups')
+  fireEvent.contextMenu(screen.getByTestId('orch-roster-agent-worker'))
+  fireEvent.click(menu('Switch Model & Backups'))
   await screen.findByText('Queued — applies after current turn finishes')
   fireEvent.click(await screen.findByRole('option', { name: 'model-b' }))
   fireEvent.keyDown(screen.getByRole('slider'), { key: 'End' })

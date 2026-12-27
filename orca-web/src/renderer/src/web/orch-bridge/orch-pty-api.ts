@@ -37,6 +37,18 @@ type ActivePtySocket = {
 }
 
 const MAX_REPLAY_CHARS = 65536
+const pendingTabCwds = new Map<string, string>()
+
+export function setOrchPendingTabCwd(tabId: string, cwd: string): void {
+  const cleanTab = tabId.trim()
+  const cleanCwd = cwd.trim()
+  if (!cleanTab || !cleanCwd) return
+  pendingTabCwds.set(cleanTab, cleanCwd)
+}
+
+export function getOrchPendingTabCwd(tabId: string): string | undefined {
+  return pendingTabCwds.get(tabId.trim())
+}
 
 export function orchPanePtyId(tabId: string, leafId: string): string {
   const cleanTab = tabId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 20) || 'tab'
@@ -185,6 +197,7 @@ export function createOrchPtyApi(): NonNullable<Partial<PreloadApi>['pty']> {
     cell?: PtyCellSize
     cwd?: string
     worktreeId?: string
+    tabId?: string
     sessionId?: string
     replacesPtyId?: string
     attachOnlyView?: boolean
@@ -203,7 +216,8 @@ export function createOrchPtyApi(): NonNullable<Partial<PreloadApi>['pty']> {
     const project =
       projectForWorktreePathOrId(opts.worktreeId ?? opts.cwd) ?? getOrchHubSnapshot().activeProject
     const projectId = project?.id ?? getOrchHubSnapshot().activeProjectId
-    const cwd = opts.cwd || project?.workspace || '~'
+    const tabPreferredCwd = opts.tabId ? pendingTabCwds.get(opts.tabId) : undefined
+    const cwd = opts.cwd || tabPreferredCwd || project?.workspace || '~'
     const cols = Math.max(20, opts.cols ?? 80)
     const rows = Math.max(5, opts.rows ?? 24)
 
@@ -292,10 +306,13 @@ export function createOrchPtyApi(): NonNullable<Partial<PreloadApi>['pty']> {
       const paneSessionId = orchPanePtyId(req.tabId, req.leafId)
       let existing = sessions.get(paneSessionId)
       if (!existing || existing.closed) {
+        const preferredCwd = pendingTabCwds.get(req.tabId)
         await spawnOrAttach({
           cols: req.cols,
           rows: req.rows,
           worktreeId: req.worktreeId,
+          tabId: req.tabId,
+          ...(preferredCwd ? { cwd: preferredCwd } : {}),
           sessionId: paneSessionId
         })
         existing = sessions.get(paneSessionId)

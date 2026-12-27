@@ -36566,7 +36566,18 @@
     "undo": "復原"
   },
   "orch": {
+    "contextUsage": {
+      "threshold": "自動壓縮閾值 (%)",
+      "window": "上下文長度",
+      "set": "設定",
+      "thresholdSaved": "自動壓縮閾值已設為 {{value}}%",
+      "windowSaved": "上下文長度已設為 {{value}}"
+    },
     "agentControls": {
+      "showFull": "顯示完整內容",
+      "showSummary": "顯示摘要",
+      "manage": "管理",
+      "saveBackups": "儲存備用模型",
       "queuedAppliesAfterCurrentTurnFinishes": "已排隊，當前輪次結束後生效",
       "appliesImmediatelyAgentIsIdle": "立即生效（智能體空閒）",
       "effort": "推理強度",

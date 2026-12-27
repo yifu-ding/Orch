@@ -21,6 +21,11 @@ import {
   type NativeChatCliForkIdentity,
   type NativeChatTabSession
 } from '../../../tab-bar/session-actions/tab-session-history-switch'
+import {
+  openOrchTerminalTab,
+  parseOrchChatSessionTarget,
+  resolveOrchTerminalTargetForSession
+} from '@/web/orch-ui/orch-tab-actions'
 
 function createExecutionHostSelector(
   tabId: string,
@@ -78,11 +83,15 @@ export function NativeChatResumeInCliButton({
     executionHostScope ? { executionHostScope, sessionId: nativeChat.sessionId } : null
   )
   const agent = AI_VAULT_AGENTS.find((candidate) => candidate === nativeChat.agent)
+  const isOrchWebSession =
+    (typeof window !== 'undefined' &&
+      Boolean((window as { __ORCH_WEB_SHELL__?: boolean }).__ORCH_WEB_SHELL__)) ||
+    parseOrchChatSessionTarget(nativeChat.sessionId) !== null
   const label = t(
     'components.tab.bar.SortableTabContextMenu.openTerminalCopy',
     'Open a copy in terminal'
   )
-  if (!executionHostScope || !agent) {
+  if (!isOrchWebSession && (!executionHostScope || !agent)) {
     return null
   }
   return (
@@ -93,15 +102,20 @@ export function NativeChatResumeInCliButton({
           variant="pane-title"
           size="icon-xs"
           aria-label={label}
-          disabled={pending}
-          aria-busy={pending || undefined}
+          disabled={!isOrchWebSession && pending}
+          aria-busy={(!isOrchWebSession && pending) || undefined}
           onClick={(event) => {
             event.stopPropagation()
+            if (isOrchWebSession) {
+              const target = resolveOrchTerminalTargetForSession(nativeChat.sessionId, worktreeId)
+              openOrchTerminalTab(target.project, target.cwd ? { cwd: target.cwd } : undefined)
+              return
+            }
             const subject = resolveTabSessionHistorySubject(useAppStore.getState(), {
               tab,
               nativeChat
             })
-            if (subject?.kind === 'chat') {
+            if (subject?.kind === 'chat' && agent) {
               void runNativeChatCliFork({ subject, tab, agent, confirm })
             }
           }}

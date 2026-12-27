@@ -2019,6 +2019,7 @@ class Board:
                 legacy_by_turn.setdefault(tid, []).append((idx, item))
 
         rounds_dir = self.run_dir / "rounds"
+        had_round_turns = False
         if rounds_dir.is_dir():
             round_turns: List[Tuple[float, str, str, Dict[str, Any]]] = []
             for rdir in sorted(rounds_dir.glob("r*")):
@@ -2027,6 +2028,7 @@ class Board:
                 for t in read_turns(rdir):
                     if t.get("agent") != agent:
                         continue
+                    had_round_turns = True
                     tid = str(t.get("turn_id") or "")
                     if tid and tid in excluded:
                         continue
@@ -2158,7 +2160,9 @@ class Board:
                     "call": redact(str(item.get("call") or "")),
                 })
 
-        if not synthesized:
+        # A fully covered native stream also has an empty prefix. Only runs
+        # without turn history need the message ledger as a last resort.
+        if not synthesized and not had_round_turns and not excluded:
             fn = getattr(self.runtime, "messages", None)
             if callable(fn):
                 try:
@@ -2166,7 +2170,7 @@ class Board:
                 except Exception:
                     hist_msgs = []
                 for m in hist_msgs:
-                    if m.drop is not None:
+                    if m.drop is not None or m.turn in covered_turns or m.reply_turn in covered_turns:
                         continue
                     if m.recipient == agent and (m.taken_at or m.answered_at or m.reply_turn):
                         raw_m = m.body or (self._say(to_dict(m.text)) if m.text else "")
@@ -2185,7 +2189,7 @@ class Board:
                             "sender": s_name,
                             "sender_role": s_role,
                         })
-                    elif m.sender == agent and m.body.strip():
+                    elif m.sender == agent and m.recipient == USER and m.body.strip():
                         synthesized.append({
                             "kind": StreamKind.TEXT.value,
                             "agent": agent,

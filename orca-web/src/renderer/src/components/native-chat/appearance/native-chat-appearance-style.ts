@@ -212,8 +212,8 @@ function applyTerminalChatColors(
   Object.assign(style, {
     '--chat-canvas-mix': '0%',
     '--chat-faint-mix': `${CHAT_FAINT_MIX[mode]}%`,
-    '--chat-user-mix': light ? '4%' : '7%',
-    '--chat-user-border-mix': light ? '7%' : '6%',
+    '--chat-user-mix': light ? '2.6%' : '4.5%',
+    '--chat-user-border-mix': light ? '4.5%' : '4%',
     '--chat-code-mix': light ? '2%' : '3.5%',
     '--chat-code-base': light ? 'var(--chat-canvas)' : 'transparent',
     '--chat-inline-code-mix': light ? '4%' : '6%',

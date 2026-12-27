@@ -1,13 +1,21 @@
 import React, { useState } from 'react'
-import { ChevronDown, ChevronRight } from 'lucide-react'
+import { ChevronDown, ChevronRight, SquareTerminal } from 'lucide-react'
+import { AgentVariantIcon } from '@/components/agent/icons/AgentVariantIcon'
+import { NativeChatMarkdown } from '@/components/native-chat/markdown/NativeChatMarkdown'
+import { NativeChatCodeBlock } from '@/components/native-chat/markdown/code/NativeChatCodeBlock'
+import { NativeChatMessageTimestamp } from '@/components/native-chat/messages/rows/NativeChatMessageTimestamp'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { getUiLanguageTag, translate } from '@/i18n/i18n'
 import { useTranslate, type Translate } from '@/i18n/use-translate'
 import { cn } from '@/lib/class-names'
+import type { TuiAgent } from '../../../../shared/agent-launch/catalog/tui-agent'
 import type { AgentJournalTypedBy } from '../../../../shared/agent-session/journal/agent-journal-typed-by'
 import type { AgentMessageSource } from '../../../../shared/agent-session/journal/agent-session-message-source'
+import { getOrchHubSnapshot } from '../orch-bridge/orch-hub-store'
 import {
+  mapOrcaAgentToOrchBackend,
   mapOrchBackendToOrcaAgent,
   type OrchRosterMember
 } from '../orch-bridge/orch-roster'
@@ -53,6 +61,16 @@ export type OrchInputSenderRole =
   | 'fixer'
   | 'auditor'
   | 'system'
+
+const ORCH_NON_USER_ROLES = new Set<string>([
+  'manager',
+  'worker',
+  'critic',
+  'monitor',
+  'fixer',
+  'auditor',
+  'system'
+])
 
 export type OrchResolvedInputAttribution = {
   senderId: string
@@ -165,7 +183,7 @@ export function buildOrchAgentMessageSource(
           address:
             attribution.senderRole === 'system'
               ? 'orch-system'
-              : `orch:${projectId}:${attribution.senderId}`,
+              : `orch:${projectId}:${attribution.senderId}:${attribution.senderRole}`,
           terminalHandle: null,
           orcaSessionId: null
         },
@@ -176,6 +194,59 @@ export function buildOrchAgentMessageSource(
     ],
     orchestration: null
   }
+}
+
+export function extractOrchIncomingAttributionFromSource(
+  from: AgentMessageSource | undefined
+): OrchResolvedInputAttribution | null {
+  if (!from || from.kind !== 'agent') return null
+  const sender = from.senders[0]
+  if (!sender) return null
+  const address = sender.party?.address ?? ''
+  if (address === 'orch-system') {
+    return resolveOrchInputAttribution({ sender: 'orch', sender_role: 'system' })
+  }
+  if (!address.startsWith('orch:')) {
+    return null
+  }
+  const parts = address.split(':')
+  const maybeTrailingRole = parts.length >= 4 ? (parts[parts.length - 1] ?? '').trim().toLowerCase() : ''
+  const hasExplicitRole = Boolean(maybeTrailingRole && ORCH_NON_USER_ROLES.has(maybeTrailingRole))
+  const projectId = parts.length >= 3 ? (parts[1] ?? '').trim() : ''
+  const senderId = hasExplicitRole
+    ? parts.slice(2, -1).join(':').trim()
+    : parts.length >= 3
+      ? parts.slice(2).join(':').trim()
+      : (parts[1] ?? '').trim()
+  const snap = getOrchHubSnapshot()
+  const project =
+    (projectId ? snap.projects.find((p) => p.id === projectId) : undefined) ?? snap.activeProject
+  const roster = project?.roster ?? []
+  const roleHint =
+    (hasExplicitRole ? maybeTrailingRole : '') ||
+    (sender.relation === 'coordinator'
+      ? 'manager'
+      : sender.relation === 'worker'
+        ? 'worker'
+        : '')
+  const fallbackSender =
+    senderId ||
+    (sender.name ? sender.name.replace(/^from\s+/i, '').trim() : '') ||
+    'orch'
+  const resolved = resolveOrchInputAttribution(
+    {
+      sender: fallbackSender,
+      ...(roleHint ? { sender_role: roleHint } : {})
+    },
+    roster
+  )
+  if (!resolved.backend && sender.agent && resolved.senderRole !== 'system') {
+    return {
+      ...resolved,
+      backend: mapOrcaAgentToOrchBackend(sender.agent)
+    }
+  }
+  return resolved
 }
 
 export function buildOrchUserTypedBy(targetAgentId?: string): AgentJournalTypedBy {
@@ -247,26 +318,50 @@ export function summarizeOrchCollapsedPreview(text: string, maxPreviewLines = 4,
   return slice
 }
 
+function roleAccentBorderClass(role: OrchInputSenderRole): string {
+  switch (role) {
+    case 'manager':
+      return 'border-l-blue-500/55'
+    case 'worker':
+      return 'border-l-emerald-500/55'
+    case 'critic':
+    case 'monitor':
+    case 'fixer':
+    case 'auditor':
+      return 'border-l-amber-500/55'
+    case 'system':
+    case 'user':
+    default:
+      return 'border-l-muted-foreground/45'
+  }
+}
+
 export type OrchInputAttributionCardProps = {
   text: string
   attribution: OrchResolvedInputAttribution
   defaultExpanded?: boolean
   className?: string
+  messageId?: string
+  timestamp?: number | null
+  onToggleExpand?: () => void
 }
 
 export function OrchInputAttributionCard({
   text,
   attribution,
   defaultExpanded = false,
-  className
+  className,
+  messageId,
+  timestamp = null,
+  onToggleExpand
 }: OrchInputAttributionCardProps): React.JSX.Element {
   const t = useTranslate()
   const zh = isChineseUiLanguage()
   const collapsible = shouldCollapseOrchInput(text)
   const [expanded, setExpanded] = useState(defaultExpanded || !collapsible)
+  const isCollapsed = collapsible && !expanded
   const lineCount = text.split('\n').length
-  const shownText =
-    collapsible && !expanded ? summarizeOrchCollapsedPreview(text) : text
+  const shownText = isCollapsed ? summarizeOrchCollapsedPreview(text) : text
   const localizedBadge = formatLocalizedOrchAttributionBadge(attribution, t)
   const showLessLabel = t('orch.inputAttribution.showLess', zh ? '收起' : 'Show less')
   const showAllLabel = t(
@@ -274,25 +369,47 @@ export function OrchInputAttributionCard({
     zh ? '展开全部 ({{count}} 行)' : 'Show all ({{count}} lines)',
     { count: lineCount }
   )
+  const orcaAgent: TuiAgent | null =
+    attribution.senderRole === 'system'
+      ? null
+      : attribution.backend
+        ? mapOrchBackendToOrcaAgent(attribution.backend)
+        : null
 
   return (
     <div
       data-testid={`orch-input-card-${attribution.senderId}`}
       data-orch-sender-role={attribution.senderRole}
-      data-orch-collapsed={collapsible && !expanded ? 'true' : 'false'}
+      data-orch-collapsed={isCollapsed ? 'true' : 'false'}
       className={cn(
-        'rounded-xl border border-border/80 bg-muted/35 px-3 py-2 text-sm text-foreground shadow-2xs',
+        'w-full rounded-xl border border-border/65 border-l-[2.5px] bg-muted/30 px-3.5 py-2.5 text-sm text-chat-foreground dark:bg-foreground/[0.038]',
+        roleAccentBorderClass(attribution.senderRole),
         className
       )}
     >
-      <div className="mb-1 flex items-center justify-between gap-2">
-        <Badge
-          variant="chatSender"
-          data-testid="orch-input-attribution-badge"
-          className="px-1.5 py-0 text-[11px] font-medium"
-        >
-          {localizedBadge}
-        </Badge>
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {orcaAgent ? (
+            <AgentVariantIcon agent={orcaAgent} size={14} className="shrink-0" />
+          ) : (
+            <SquareTerminal
+              className="size-3.5 shrink-0 text-muted-foreground"
+              aria-hidden="true"
+            />
+          )}
+          <Badge
+            variant="chatSender"
+            data-testid="orch-input-attribution-badge"
+            className="px-1.5 py-0 text-[11px] font-medium"
+          >
+            {localizedBadge}
+          </Badge>
+          {timestamp !== null ? (
+            <TooltipProvider>
+              <NativeChatMessageTimestamp timestamp={timestamp} />
+            </TooltipProvider>
+          ) : null}
+        </div>
         {collapsible ? (
           <Button
             type="button"
@@ -300,7 +417,10 @@ export function OrchInputAttributionCard({
             size="xs"
             data-testid="orch-input-collapse-toggle"
             aria-expanded={expanded}
-            onClick={() => setExpanded((prev) => !prev)}
+            onClick={() => {
+              setExpanded((prev) => !prev)
+              onToggleExpand?.()
+            }}
           >
             {expanded ? (
               <>
@@ -319,9 +439,22 @@ export function OrchInputAttributionCard({
       <div
         data-testid="orch-input-body"
         data-native-chat-quote-source=""
-        className="whitespace-pre-wrap break-words text-[13px] leading-relaxed"
+        className="mt-1.5 min-w-0 select-text break-words text-sm leading-relaxed"
       >
-        {shownText}
+        {isCollapsed ? (
+          <div className="whitespace-pre-wrap text-[13px] leading-relaxed text-chat-foreground/85">
+            {shownText}
+          </div>
+        ) : (
+          <NativeChatMarkdown
+            rowKey={messageId}
+            data-native-chat-find-entry={messageId}
+            content={shownText}
+            variant="document"
+            className="text-sm"
+            renderCodeBlock={NativeChatCodeBlock}
+          />
+        )}
       </div>
     </div>
   )

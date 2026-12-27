@@ -425,7 +425,7 @@ describe('Round 2 Package 1 (Task 30) — Streaming, Attribution, Gate Stability
     expect(inputItem).toBeDefined()
     expect(inputItem.body.role).toBe('user')
     expect(inputItem.body.blocks[0]?.text).toBe('Inspect worker-1 results')
-    expect(inputItem.body.typedBy?.account).toBe('From User')
+    expect(inputItem.body.typedBy).toBeUndefined()
 
     // 3. Streaming text deltas concatenated cleanly ('Hello ' + 'world!' === 'Hello world!'), separate from post-tool 'Done checking.'
     const block1 = items.find((it) => it.itemId === 'msg:assistant:t-live:b1') as {
@@ -768,11 +768,11 @@ describe('Round 2 Package 1 (Task 30) — Streaming, Attribution, Gate Stability
       ).toBe(true)
     })
 
-    fireEvent.click(screen.getByTestId('orch-context-compact-now'))
+    expect(screen.queryByTestId('orch-context-compact-now')).toBeNull()
     await waitFor(() => {
-      expect(
-        sentCommands.some((c) => c.type === 'CompactWorker' && c.agent === 'critic-1')
-      ).toBe(true)
+      const feedbackText = screen.getByTestId('orch-context-feedback').textContent ?? ''
+      expect(feedbackText.toLowerCase()).toContain('context length')
+      expect(feedbackText.toLowerCase()).toContain('400k')
     })
   })
 

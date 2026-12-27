@@ -36575,7 +36575,18 @@
     "undo": "撤销"
   },
   "orch": {
+    "contextUsage": {
+      "threshold": "自动压缩阈值 (%)",
+      "window": "上下文长度",
+      "set": "设置",
+      "thresholdSaved": "自动压缩阈值已设为 {{value}}%",
+      "windowSaved": "上下文长度已设为 {{value}}"
+    },
     "agentControls": {
+      "showFull": "显示完整内容",
+      "showSummary": "显示摘要",
+      "manage": "管理",
+      "saveBackups": "保存备用模型",
       "queuedAppliesAfterCurrentTurnFinishes": "已排队，当前轮次结束后生效",
       "appliesImmediatelyAgentIsIdle": "立即生效（智能体空闲）",
       "effort": "推理强度",
