@@ -35,7 +35,7 @@ from urllib.parse import quote, urlparse
 
 from ..recorder import read_json
 from .contracts import (
-    CONTRACT_VERSION, Choice, CloseGate, CommandReply, Gate, GateKind, Message, OpenGate,
+    CONTRACT_VERSION, Choice, CloseGate, CommandReply, Gate, GateKind, Lifecycle, Message, OpenGate,
     PauseRun, ResumeRun, Role, RunInfo, SetFixerTimer, SwitchModel, WorkerAdd, WorkerClose,
     WorkerDelete, WorkerReopen, WorkerRestore, CriticAdd, clean_display_name, public_state,
     reply_json, to_dict,
@@ -1571,6 +1571,8 @@ class PausedProjectRuntime:
 
     def submit(self, command: Any) -> Dict[str, Any]:
         from . import models as rt_models, routing as rt_routing, supervisor as rt_supervisor, workers as rt_workers
+        if self.store.readonly:
+            return {"ok": False, "error": "Controller is starting"}
 
         snap = self.store.snapshot()
         now = self.clock.now()
@@ -1678,7 +1680,10 @@ def materialize_paused_project_config(workspace: Path, snap: Any) -> bool:
                 settings = loaded
         except Exception:
             settings = {}
-    settings.setdefault("agy_dangerously_skip_permissions", True)
+    from ..config import with_shared_models
+    shared = with_shared_models({}).get("models", {})
+    if not shared:
+        settings.setdefault("agy_dangerously_skip_permissions", True)
     models_cfg = settings.setdefault("models", {})
     if not isinstance(models_cfg, dict):
         models_cfg = {}
@@ -1704,7 +1709,12 @@ def materialize_paused_project_config(workspace: Path, snap: Any) -> bool:
         mid = f"{backend}.{_slug(provider)}.{_slug(model)}" if provider else f"{backend}.{_slug(model)}"
         if effort and not mid.endswith(f"-{_slug(effort)}"):
             mid = f"{mid}-{_slug(effort)}"
-        if mid not in models_cfg:
+        # Reference a selected catalog entry by ID. Synthesizing it from the
+        # display name loses provider routing, executable and environment.
+        selected = str(getattr(ch, "model_id", "") or "")
+        if selected and (selected in shared or selected in models_cfg):
+            mid = selected
+        elif mid not in models_cfg:
             bo: Dict[str, Any] = {"model": model}
             if backend == "agy":
                 bo["dangerously_skip_permissions"] = True
@@ -1728,6 +1738,8 @@ def materialize_paused_project_config(workspace: Path, snap: Any) -> bool:
                 "role": "verifier" if role == "critic" else role,
                 "model": mid,
             }
+            if mid == selected and effort:
+                doc["backend_options"] = {"effort": effort}
             tier = str(getattr(a, "tier", "") or "").strip()
             if role == "worker" and tier:
                 doc["tier"] = tier
@@ -2305,14 +2317,13 @@ class ProjectHub:
         if not isinstance(rt, PausedProjectRuntime):
             return 400, {"ok": False, "error": "Project is already running"}
 
-        # 1. Close pause gate on the bootstrapped store first
-        rt.submit(ResumeRun(id=command_id or f"resume-{int(time.time() * 1000)}"))
         snap = rt.store.snapshot()
         has_messages = bool(snap.messages)
         has_manager = "manager" in snap.agents and snap.agents["manager"].lifecycle != Lifecycle.DELETED
 
+        resume = ResumeRun(id=command_id or f"resume-{int(time.time() * 1000)}")
         if os.environ.get("ORCH_HUB_NO_AUTO_SPAWN") == "1":
-            return 200, {"ok": True}
+            return 200, rt.submit(resume)
 
         if not materialize_paused_project_config(slot.workspace, snap):
             return 200, {"ok": True, "warning": "No agents configured yet"}
@@ -2326,6 +2337,23 @@ class ProjectHub:
             "--host", "127.0.0.1", "--port", str(port),
             "--hub-registry", str(iso_reg),
         ]
+        # Hand the exclusive run lock to the controller. While it starts, the
+        # hub may read the last snapshot but must not write a second copy.
+        with self._lock:
+            if rt.store.readonly:
+                return 409, {"ok": False, "error": "Controller is starting"}
+            rt.submit(resume)
+            rt.store.close()
+            rt.store.readonly = True
+
+        def restore_paused() -> None:
+            from .store import Store, StoreError
+            try:
+                rt.store = Store(rt.run_dir, rt.clock)
+            except StoreError:
+                return  # A live controller owns the lock.
+            rt.submit(PauseRun(id="failed-start-" + uuid.uuid4().hex))
+
         try:
             with open(log_path, "ab") as lf:
                 subprocess.Popen(
@@ -2336,6 +2364,7 @@ class ProjectHub:
                     start_new_session=True,
                 )
         except OSError as exc:
+            restore_paused()
             return 500, {"ok": False, "error": f"Failed to spawn project controller: {exc}"}
 
         base_url = f"http://127.0.0.1:{port}"
@@ -2350,6 +2379,7 @@ class ProjectHub:
             except Exception:
                 pass
         if not ready:
+            restore_paused()
             return 502, {"ok": False, "error": f"Controller failed to start on port {port}; see {log_path}"}
 
         with self._lock:

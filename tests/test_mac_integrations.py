@@ -31,6 +31,48 @@ class MacFeatures(unittest.TestCase):
         self.assertEqual(model_picker._infer_provider_and_model("c", "codex",
                          {"app_server_args": ["-c", 'model_provider="demo"']})[0], "demo")
 
+    def test_ui_project_keeps_provider_without_copying_settings(self):
+        import yaml
+        from orch.runtime.hub import materialize_paused_project_config
+
+        shared = self.root / "shared.yaml"
+        shared.write_text("models:\n  via-plan:\n    backend: codex\n    backend_options: "
+                          "{model: demo, executable: demo-wrapper}\n")
+        choice = C.Choice(backend="codex", model="demo", model_id="via-plan", effort="high")
+        snap = C.Snapshot(agents={"manager": C.Agent("manager", C.Role.MANAGER, choice=choice)})
+        with patch.dict("os.environ", ORCH_MODEL_SETTINGS=str(shared)):
+            self.assertTrue(materialize_paused_project_config(self.root, snap))
+            settings = config.project_settings(self.root / ".orch")
+            agent = yaml.safe_load((self.root / ".orch/agents/manager/agent.yaml").read_text())
+            actual = models.choices(settings, agent)[0]
+            self.assertEqual((actual.model_id, actual.options["executable"], actual.effort),
+                             ("via-plan", "demo-wrapper", "high"))
+            self.assertNotIn("demo-wrapper", (self.root / ".orch/settings.yaml").read_text())
+
+    def test_start_releases_lock_and_restores_pause_if_spawn_fails(self):
+        import threading
+        from types import SimpleNamespace
+        from orch.runtime import hub, store
+        from orch.runtime.adapters.base import SystemClock
+
+        rd = hub.bootstrap_paused_run(self.root)
+        rt = hub.PausedProjectRuntime(rd, self.root)
+        slot = SimpleNamespace(board=SimpleNamespace(runtime=rt), workspace=self.root)
+        service = SimpleNamespace(resolve_slot=lambda _: slot, _lock=threading.RLock())
+        def fail_spawn(*args, **kwargs):
+            other = store.Store(rd, SystemClock())
+            other.close()
+            raise OSError("test spawn failure")
+        try:
+            with patch.dict("os.environ", ORCH_HUB_NO_AUTO_SPAWN="0"), \
+                    patch.object(hub, "materialize_paused_project_config", return_value=True), \
+                    patch.object(hub.subprocess, "Popen", side_effect=fail_spawn):
+                code, _ = hub.ProjectHub.start_paused_project(service, "demo")
+            self.assertEqual(code, 500)
+            self.assertTrue(rt.store.snapshot().paused)
+        finally:
+            rt.store.close()
+
     def test_provider_aliases(self):
         shared = self.root / "shared.yaml"
         shared.write_text("model_aliases: {alpha-1-2: alpha-1.2, alpha-1-2-lite: alpha-1.2-lite}")
