@@ -21,6 +21,7 @@ import re
 from dataclasses import replace
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Type
 
+from .adapters.base import sanitize_error_detail
 from .contracts import (Action, AdvanceSwitch, Agent, AgentFailed, CheckSwitchSession, Choice, CloseGate, CommandReply, Drop, DropReason,
                         AgentEvent, ErrorClass, Event, FailCause, ForceSwitch, Gate, GateAnswer, GateCause, GateKind, HoldAgent,
                         HoldReason, MarkFailed, Message, MessageStatus, OpenGate, OrchStarted, ProcessExited, QueueModel, Refusal, RouteChanged,
@@ -470,7 +471,7 @@ class _Decide:
 
     def fail(self, a: Agent, state: RetryState, sw: Optional[Switch] = None) -> None:
         """REC-2, 3, 6: nothing is left to try."""
-        why = state.why or str(state.error)
+        why = sanitize_error_detail(state.why or str(state.error))
         self.add(MarkFailed(a.id, why))
         self.retry(a, replace(state, until=0.0) if state.turn else None)
         if sw is not None:

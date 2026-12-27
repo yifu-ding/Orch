@@ -76,6 +76,11 @@ def job_id(agent: str, cli_id: object) -> str:
     return f"{agent}/{cli_id}"
 
 
+_AUTH = re.compile(
+    r"CE-011|\b403004\b|被禁止访问该模型|违规请求被禁止|invalid[_ ]api[_ ]key|"
+    r"authentication[ _]failed|unauthorized|access denied|permission denied for model",
+    re.I,
+)
 _BILLING = re.compile(r"credit balance is too low|insufficient[_ ]quota|exceeded your current quota|billing|"
                       r"payment required|purchase (more )?credits|account (has been |is )?(suspended|disabled|"
                       r"deactivated)", re.I)
@@ -84,9 +89,40 @@ _TRANSIENT = re.compile(r"API Error|can't receive replies|portal\.anthropic\.com
                         r"usage limit|too many requests|\b(429|5\d\d)\b|timed? ?out|connection|network", re.I)
 
 
+def sanitize_error_detail(text: str, max_len: int = 400) -> str:
+    """Strip echoed prompt/tool payloads from gateway error strings and cap length so
+    huge system-prompt dumps never pollute state.json or Manager context."""
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    if ("'prompt':" in raw or '"prompt":' in raw) and len(raw) > 240:
+        code_m = re.search(r"['\"]code['\"]\s*:\s*['\"]([^'\"]+)['\"]", raw)
+        std_m = re.search(r"['\"]standard_code['\"]\s*:\s*(\d+)", raw)
+        msg_m = re.search(r"['\"]error['\"]\s*:\s*\{[^{}]*['\"]message['\"]\s*:\s*['\"]([^'\"]+)['\"]", raw)
+        if not msg_m:
+            msg_m = re.search(r"['\"]message['\"]\s*:\s*['\"]([^'\"]+)['\"]", raw)
+        model_m = re.search(r"['\"]model['\"]\s*:\s*['\"]([^'\"]+)['\"]", raw)
+        parts: List[str] = []
+        if code_m:
+            parts.append(code_m.group(1))
+        if std_m:
+            parts.append(f"HTTP {std_m.group(1)}")
+        prefix = f"({' / '.join(parts)}) " if parts else ""
+        msg = msg_m.group(1).strip() if msg_m else raw.split("{", 1)[0].strip()
+        model_suffix = f" [model: {model_m.group(1)}]" if model_m and model_m.group(1) not in msg else ""
+        cleaned = f"{prefix}{msg}{model_suffix}".strip()
+        if cleaned:
+            raw = cleaned
+    if len(raw) > max_len:
+        raw = raw[: max_len - 1].rstrip() + "…"
+    return raw
+
+
 def classify_error(text: str) -> ErrorClass:
     """The class of a CLI's error text (today's patterns). Pass only the CLI's or provider's own words, never the
     agent's cut-off reply. An adapter decides SESSION_LOST itself, from its CLI's own error."""
+    if _AUTH.search(text or ""):
+        return ErrorClass.AUTH
     if _BILLING.search(text or ""):
         return ErrorClass.BILLING
     if _MISSING.search(text or ""):

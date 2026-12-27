@@ -37,7 +37,8 @@ from ..contracts import (AgentEvent, AgentSpec, Caps, Choice, Clock, ErrorClass,
 from ..mcp_server import build_client_config, extract_spec_mcp
 from ..models import same_model
 from .base import (AdapterError, BaseAdapter, SteerRejected, apply_permission_mode_options,
-                   classify_error, describe_delivery_target, job_id, running_process_start)
+                   classify_error, describe_delivery_target, job_id, running_process_start,
+                   sanitize_error_detail)
 
 UNLOAD_SECS = 31536000  # thread_unload_delay_secs: jobs must outlive a client-less minute
 TURN_STATUS_POLL_SECS = 15  # recover a missing turn/completed notification from the server's history
@@ -189,6 +190,12 @@ def _args(v: Any) -> List[str]:
 
 
 def _error_class(info: Any, message: str) -> ErrorClass:
+    # Permanent auth/ban/billing/missing-CLI errors embedded inside a gateway disconnect
+    # (e.g. CE-011 / 403004 wrapped in responseStreamDisconnected) must trigger immediate
+    # backup failover instead of retrying the banned model as transient.
+    msg_class = classify_error(message)
+    if msg_class in (ErrorClass.AUTH, ErrorClass.BILLING, ErrorClass.MISSING_CLI):
+        return msg_class
     name = info if isinstance(info, str) else (next(iter(info)) if isinstance(info, dict) and info else "")
     if name in _BILLING:
         return ErrorClass.BILLING
@@ -198,7 +205,7 @@ def _error_class(info: Any, message: str) -> ErrorClass:
         return ErrorClass.SESSION_LOST
     if name and name not in ("other", "badRequest"):
         return ErrorClass.OTHER
-    return classify_error(message)
+    return msg_class
 
 
 def _user_text(item: Dict[str, Any]) -> str:
@@ -906,8 +913,9 @@ class CodexAdapter(BaseAdapter):
         err = turn.get("error") or {}
         error, detail = None, ""
         if status == "failed":
-            detail = str(err.get("message") or t.err or "the turn failed")
-            error = _error_class(err.get("codexErrorInfo"), detail)
+            raw_detail = str(err.get("message") or t.err or "the turn failed")
+            error = _error_class(err.get("codexErrorInfo"), raw_detail)
+            detail = sanitize_error_detail(raw_detail)
         ts = {"completed": TurnStatus.OK, "interrupted": TurnStatus.STOPPED}.get(status, TurnStatus.ERROR)
         pos = f"{t.id}/{t.last_item}"
         meta: Dict[str, Any] = {}
