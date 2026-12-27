@@ -862,6 +862,13 @@ function ProjectBoard({
                 </DialogTitle>
                 {!detailsDraft && (
                   <div className="flex shrink-0 items-center gap-1">
+                    <ReportButton
+                      project={projectId}
+                      scope="assignment"
+                      item={details.id}
+                      variant="pill"
+                      onBeforeOpen={closeDetailsDialog}
+                    />
                     <Button
                       type="button"
                       size="xs"
@@ -983,7 +990,7 @@ function ProjectBoard({
                     className="scrollbar-sleek flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto whitespace-nowrap py-0.5"
                   >
                     {details.assignees?.length ? (
-                      details.assignees.map((id) => (
+                      Array.from(new Set(details.assignees)).map((id) => (
                         <Button
                           key={id}
                           size="xs"

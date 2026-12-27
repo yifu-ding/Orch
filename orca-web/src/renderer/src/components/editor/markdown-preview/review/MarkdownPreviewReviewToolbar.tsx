@@ -1,6 +1,4 @@
-import { MessageSquare } from 'lucide-react'
 import { SendNotesSlot } from '../../review-note-delivery/SendNotesButton'
-import { useTranslate } from '@/i18n/use-translate'
 import { NotesSendMenu } from '../../review-note-delivery/NotesSendMenu'
 import {
   diffNotesClearRequest,
@@ -18,68 +16,52 @@ export function MarkdownPreviewReviewToolbar({
   foundation: MarkdownPreviewFoundation
   reviewActions: MarkdownPreviewReviewActions
   filePath: string
-}): React.JSX.Element {
-  const t = useTranslate()
+}): React.JSX.Element | null {
   const {
     markdownReviewNotes,
     commentOwner,
     notesKnown,
     sourceWorktree,
     unsentMarkdownReviewScope,
-    clearDeliveredDiffComments
+    clearDeliveredDiffComments,
+    reviewRailOpen
   } = foundation
-  const { scrollToReviewNote, handleCopyMarkdownReviewNotes } = reviewActions
+  const { handleCopyMarkdownReviewNotes } = reviewActions
   const clearConfirm = useClearNotesConfirm()
+
+  // The toggle button now lives in EditorPanelHeader; only show the batch send bar when open with notes.
+  if (!reviewRailOpen || !sourceWorktree || markdownReviewNotes.length === 0) {
+    return clearConfirm.dialog ? <>{clearConfirm.dialog}</> : null
+  }
 
   return (
     <div className="markdown-review-toolbar">
-      <button
-        type="button"
-        className="markdown-review-toolbar-button"
-        onClick={() => {
-          const firstNote = markdownReviewNotes[0]
-          if (firstNote) {
-            scrollToReviewNote(firstNote)
+      <SendNotesSlot fitContent>
+        <NotesSendMenu
+          // Until the shown copy is listed its notes are unknown, not all sent.
+          owner={notesKnown ? commentOwner : null}
+          worktreeId={sourceWorktree.id}
+          groupId={sourceWorktree.id}
+          modeIdParts={['markdown-notes', sourceWorktree.id, filePath, 'preview-toolbar']}
+          scopes={unsentMarkdownReviewScope}
+          batchTrigger={{}}
+          menuFooter={
+            commentOwner ? (
+              <NotesMenuCopyClearItems
+                onCopy={() => void handleCopyMarkdownReviewNotes()}
+                onClear={() =>
+                  clearConfirm.requestClear(
+                    diffNotesClearRequest(commentOwner, markdownReviewNotes, filePath)
+                  )
+                }
+              />
+            ) : null
           }
-        }}
-        disabled={markdownReviewNotes.length === 0}
-        title={t('auto.components.editor.MarkdownPreview.0f9969a159', 'Jump to first review note')}
-        aria-label={t(
-          'auto.components.editor.MarkdownPreview.0f9969a159',
-          'Jump to first review note'
-        )}
-      >
-        <MessageSquare className="size-3.5" />
-        <span>{t('auto.components.editor.MarkdownPreview.322afab6ff', 'Review notes')}</span>
-      </button>
-      {sourceWorktree ? (
-        <SendNotesSlot fitContent>
-          <NotesSendMenu
-            // Until the shown copy is listed its notes are unknown, not all sent.
-            owner={notesKnown ? commentOwner : null}
-            worktreeId={sourceWorktree.id}
-            groupId={sourceWorktree.id}
-            modeIdParts={['markdown-notes', sourceWorktree.id, filePath, 'preview-toolbar']}
-            scopes={unsentMarkdownReviewScope}
-            batchTrigger={{}}
-            menuFooter={
-              commentOwner ? (
-                <NotesMenuCopyClearItems
-                  onCopy={() => void handleCopyMarkdownReviewNotes()}
-                  onClear={() =>
-                    clearConfirm.requestClear(
-                      diffNotesClearRequest(commentOwner, markdownReviewNotes, filePath)
-                    )
-                  }
-                />
-              ) : null
-            }
-            onDelivered={(notes) =>
-              void (commentOwner && clearDeliveredDiffComments(commentOwner, notes))
-            }
-          />
-        </SendNotesSlot>
-      ) : null}
+          onDelivered={(notes) =>
+            void (commentOwner && clearDeliveredDiffComments(commentOwner, notes))
+          }
+        />
+      </SendNotesSlot>
       {clearConfirm.dialog}
     </div>
   )

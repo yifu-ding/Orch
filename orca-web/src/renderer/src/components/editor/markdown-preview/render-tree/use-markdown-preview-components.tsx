@@ -38,6 +38,7 @@ import {
   parseMarkdownImageCarousel
 } from '../../../../../../shared/markdown/markdown-carousel'
 import { getMarkdownPreviewTreeText } from './markdown-preview-tree-content'
+import { ChevronRight, FileText, Sparkles } from 'lucide-react'
 import { MarkdownGitHubCallout } from '@/components/comment-markdown/markdown-github-callout'
 import { useLatestHandler } from '@/lib/use-latest-handler'
 import { readGitHubCalloutKind } from '../../../../../../shared/github/markdown/github-callouts'
@@ -118,16 +119,63 @@ const annotatedBlockComponents = {
   },
   blockquote: function MarkdownPreviewBlockquote({ node, children, ...props }) {
     const { wrapAnnotatedBlock } = useMarkdownPreviewAnnotations()
-    const calloutKind = readGitHubCalloutKind(node?.properties.dataCallout)
-    return wrapAnnotatedBlock(
-      'blockquote',
-      node as MarkdownPreviewPositionNode,
-      calloutKind ? (
-        <MarkdownGitHubCallout kind={calloutKind}>{children}</MarkdownGitHubCallout>
-      ) : (
-        <blockquote {...props}>{children}</blockquote>
+    const rawKind = node?.properties.dataCallout
+    const calloutKind =
+      rawKind === 'summary' || rawKind === 'example' ? rawKind : readGitHubCalloutKind(rawKind)
+    const calloutTitle =
+      typeof node?.properties.dataCalloutTitle === 'string' && node.properties.dataCalloutTitle.trim()
+        ? node.properties.dataCalloutTitle.trim()
+        : undefined
+    const calloutFold =
+      node?.properties.dataCalloutFold === 'open' || node?.properties.dataCalloutFold === 'closed'
+        ? node.properties.dataCalloutFold
+        : undefined
+    const customIcon =
+      calloutKind === 'summary' ? (
+        <FileText aria-hidden className="markdown-callout-icon size-[1em] shrink-0" />
+      ) : calloutKind === 'example' ? (
+        <Sparkles aria-hidden className="markdown-callout-icon size-[1em] shrink-0" />
+      ) : null
+    let body: React.ReactNode
+    if (calloutKind && calloutFold) {
+      body = (
+        <details
+          className="markdown-callout markdown-callout-fold"
+          data-callout={calloutKind}
+          open={calloutFold === 'open'}
+        >
+          <summary className="markdown-callout-summary">
+            <ChevronRight aria-hidden className="markdown-callout-chevron size-3.5 shrink-0" />
+            {customIcon}
+            <span>{calloutTitle ?? calloutKind}</span>
+          </summary>
+          <div className="markdown-callout-body">{children}</div>
+        </details>
       )
-    )
+    } else if (calloutKind === 'summary' || calloutKind === 'example') {
+      body = (
+        <div role="note" data-callout={calloutKind} className="markdown-callout">
+          <div className="markdown-callout-title flex items-center gap-1.5 font-semibold">
+            {customIcon}
+            <span>{calloutTitle ?? (calloutKind === 'summary' ? 'Summary' : 'Example')}</span>
+          </div>
+          <div className="markdown-callout-body">{children}</div>
+        </div>
+      )
+    } else if (calloutKind) {
+      body = (
+        <MarkdownGitHubCallout
+          kind={calloutKind}
+          title={calloutTitle}
+          className="markdown-callout"
+        >
+          {children}
+        </MarkdownGitHubCallout>
+      )
+    } else {
+      body = <blockquote {...props}>{children}</blockquote>
+    }
+    return wrapAnnotatedBlock('blockquote', node as MarkdownPreviewPositionNode, body)
   },
   table: function MarkdownPreviewTable({ node, children, ...props }) {
     const { wrapAnnotatedBlock } = useMarkdownPreviewAnnotations()
@@ -284,7 +332,69 @@ export function useMarkdownPreviewComponents({
 
     return {
       ...annotatedBlockComponents,
+      figure: function MarkdownPreviewFigure({ node, children, style, ...props }) {
+        const rawWidth = node?.properties.dataVmlWidth
+        const numWidth = typeof rawWidth === 'string' ? Number(rawWidth) : NaN
+        const nextStyle =
+          Number.isFinite(numWidth) && numWidth > 0 && numWidth <= 1
+            ? { ...style, width: `${numWidth * 100}%` }
+            : style
+        return (
+          <figure {...props} style={nextStyle}>
+            {children}
+          </figure>
+        )
+      },
+      div: function MarkdownPreviewDiv({ node, children, className, style, ...props }) {
+        const rawWidth = node?.properties.dataVmlWidth
+        const numWidth = typeof rawWidth === 'string' ? Number(rawWidth) : NaN
+        const nextStyle =
+          typeof className === 'string' &&
+          className.includes('vml-row') &&
+          Number.isFinite(numWidth) &&
+          numWidth > 0 &&
+          numWidth <= 1
+            ? { ...style, width: `${numWidth * 100}%`, marginInline: 'auto' }
+            : style
+        return (
+          <div {...props} className={className} style={nextStyle}>
+            {children}
+          </div>
+        )
+      },
       a: function MarkdownPreviewAnchor({ href, children, className, ...props }) {
+        if (
+          typeof href === 'string' &&
+          href.startsWith('#') &&
+          typeof className === 'string' &&
+          (className.includes('vml-ref-link') || className.includes('vml-heading-link'))
+        ) {
+          const targetId = href.slice(1)
+          return (
+            <a
+              {...props}
+              href={href}
+              className={className}
+              onClick={(event) => {
+                event.preventDefault()
+                const root = event.currentTarget.closest('.markdown-preview')
+                const target = root?.querySelector<HTMLElement>(`#${CSS.escape(targetId)}`)
+                if (!target) return
+                for (let p = target.parentElement; p; p = p.parentElement) {
+                  if (p.tagName === 'DETAILS') (p as HTMLDetailsElement).open = true
+                }
+                target.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                target.classList.remove('vml-target-flash')
+                void target.offsetWidth
+                target.classList.add('vml-target-flash')
+                window.setTimeout(() => target.classList.remove('vml-target-flash'), 1200)
+              }}
+              style={{ cursor: 'pointer' }}
+            >
+              {children}
+            </a>
+          )
+        }
         const docLinkTarget = parseMarkdownDocLinkHref(href)
         if (docLinkTarget !== null) {
           const index = React.use(MarkdownPreviewDocIndexContext)

@@ -10,37 +10,102 @@ import { openOrchWorkspaceFileTab } from './orch-tab-actions'
 
 type Info = { run: string; path: string; version: string; title: string; skill: boolean }
 
-export function ReportButton({ project, scope, item }: {
+export function ReportButton({ project, scope, item, variant = 'icon', onBeforeOpen }: {
   project: string
   scope: 'assignment' | 'milestone' | 'project'
   item: string
+  variant?: 'icon' | 'pill'
+  onBeforeOpen?: () => void
 }) {
   const zh = useIntlLocale().startsWith('zh')
-  const [open, setOpen] = useState(false)
+  const [dialog, setDialog] = useState<{ info?: Info; error?: string } | null>(null)
+  const [checking, setChecking] = useState(false)
   const label = zh ? '报告' : 'Report'
+
+  async function handleClick() {
+    if (checking) return
+    setChecking(true)
+    try {
+      const info = await orchFetchJson<Info>('reports', { project, query: { scope, key: item } })
+      if (info.version && info.path) {
+        const target = getOrchHubSnapshot().projects.find(p => p.id === project)
+        if (target) {
+          onBeforeOpen?.()
+          openOrchWorkspaceFileTab(info.path, { project: target, preview: true })
+          return
+        }
+      }
+      setDialog({ info })
+    } catch (e) {
+      setDialog({ error: String(e) })
+    } finally {
+      setChecking(false)
+    }
+  }
+
   return <>
-    <Button size="icon-xs" variant="ghost-muted" aria-label={label + ' · ' + item}
-      title={label} onClick={() => setOpen(true)}><FileText className="size-3.5" /></Button>
-    {open && <ReportDialog key={JSON.stringify([project, scope, item])} project={project} scope={scope}
-      item={item} zh={zh} close={() => setOpen(false)} />}
+    {variant === 'pill' ? (
+      <Button
+        type="button"
+        size="xs"
+        variant="outline"
+        className="h-6 rounded-full px-2 text-[11px]"
+        disabled={checking}
+        aria-label={label + ' · ' + item}
+        title={label}
+        onClick={() => void handleClick()}
+      >
+        <FileText className="size-3" /> {label}
+      </Button>
+    ) : (
+      <Button
+        size="icon-xs"
+        variant="ghost-muted"
+        disabled={checking}
+        aria-label={label + ' · ' + item}
+        title={label}
+        onClick={() => void handleClick()}
+      >
+        <FileText className="size-3.5" />
+      </Button>
+    )}
+    {dialog && (
+      <ReportDialog
+        key={JSON.stringify([project, scope, item])}
+        project={project}
+        scope={scope}
+        item={item}
+        zh={zh}
+        initialInfo={dialog.info}
+        initialError={dialog.error}
+        close={() => setDialog(null)}
+      />
+    )}
   </>
 }
 
-function ReportDialog({ project, scope, item, zh, close }: {
-  project: string; scope: string; item: string; zh: boolean; close: () => void
+function ReportDialog({ project, scope, item, zh, initialInfo, initialError, close }: {
+  project: string
+  scope: string
+  item: string
+  zh: boolean
+  initialInfo?: Info
+  initialError?: string
+  close: () => void
 }) {
-  const [info, setInfo] = useState<Info>()
+  const [info, setInfo] = useState<Info | undefined>(initialInfo)
   const [request, setRequest] = useState('')
-  const [error, setError] = useState('')
+  const [error, setError] = useState(initialError ?? '')
   const [busy, setBusy] = useState(false)
   const [sent, setSent] = useState(false)
   const [id] = useState(() => 'report_' + Date.now() + '_' + Math.random().toString(36).slice(2))
   useEffect(() => {
+    if (initialInfo || initialError) return
     const controller = new AbortController()
     void orchFetchJson<Info>('reports', { project, query: { scope, key: item }, signal: controller.signal })
       .then(setInfo).catch(e => { if (!controller.signal.aborted) setError(String(e)) })
     return () => controller.abort()
-  }, [project, scope, item])
+  }, [project, scope, item, initialInfo, initialError])
 
   async function send() {
     if (!info || busy || sent) return
@@ -55,11 +120,11 @@ function ReportDialog({ project, scope, item, zh, close }: {
     } catch (e) { setError(String(e)) } finally { setBusy(false) }
   }
 
-  const action = info?.version ? (zh ? '更新报告' : 'Update report') : (zh ? '生成报告' : 'Generate report')
+  const action = zh ? '生成报告' : 'Generate report'
   return <Dialog open onOpenChange={value => { if (!value) close() }}>
     <DialogContent>
       <DialogHeader>
-        <DialogTitle>{info ? action : (zh ? '报告' : 'Report')} · {item}</DialogTitle>
+        <DialogTitle>{action} · {item}</DialogTitle>
         <DialogDescription>{info?.title ?? '…'}</DialogDescription>
       </DialogHeader>
       {info && <>
@@ -74,10 +139,6 @@ function ReportDialog({ project, scope, item, zh, close }: {
       </>}
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       <DialogFooter>
-        {info?.version && <Button variant="outline" onClick={() => {
-          const target = getOrchHubSnapshot().projects.find(p => p.id === project)
-          if (target) { close(); openOrchWorkspaceFileTab(info.path, { project: target, preview: true }) }
-        }}>{zh ? '打开原文' : 'Open report'}</Button>}
         {sent ? <Button onClick={close}>{zh ? '关闭' : 'Close'}</Button>
           : <Button disabled={!info?.skill || busy} onClick={() => void send()}>{busy ? '…' : action}</Button>}
       </DialogFooter>

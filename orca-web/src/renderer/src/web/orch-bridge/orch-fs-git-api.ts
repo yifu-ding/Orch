@@ -347,6 +347,24 @@ export function createOrchFileApi(): NonNullable<Partial<PreloadApi>['fs']> {
       const mime = inferMimeType(relPath)
       const rawUrl = orchApiUrl('file-raw', { path: relPath }, { project: projectId })
       if (mime.isBinary) {
+        if (mime.isImage) {
+          const resp = await fetch(rawUrl, {
+            headers: projectId ? { 'X-Orch-Project': projectId } : undefined
+          })
+          if (!resp.ok) {
+            throw new Error(`HTTP ${resp.status} loading image ${relPath}`)
+          }
+          const buf = await resp.arrayBuffer()
+          return {
+            content: '',
+            isBinary: true,
+            binaryBytes: new Uint8Array(buf),
+            mediaUrl: rawUrl,
+            isImage: true,
+            mimeType: resp.headers.get('content-type')?.split(';')[0]?.trim() || mime.mimeType,
+            size: buf.byteLength
+          }
+        }
         return {
           content: '',
           isBinary: true,
@@ -394,11 +412,30 @@ export function createOrchFileApi(): NonNullable<Partial<PreloadApi>['fs']> {
         sha256Cache.set(cacheKey(projectId, relPath), res.sha256)
       }
       if (res.is_binary || res.kind === 'binary' || res.kind === 'image') {
+        const isImg = mime.isImage || res.kind === 'image'
+        if (isImg) {
+          const resp = await fetch(rawUrl, {
+            headers: projectId ? { 'X-Orch-Project': projectId } : undefined
+          })
+          if (resp.ok) {
+            const buf = await resp.arrayBuffer()
+            return {
+              content: '',
+              isBinary: true,
+              binaryBytes: new Uint8Array(buf),
+              mediaUrl: rawUrl,
+              isImage: true,
+              mimeType: resp.headers.get('content-type')?.split(';')[0]?.trim() || mime.mimeType,
+              size: buf.byteLength,
+              fileIdentity: res.sha256
+            }
+          }
+        }
         return {
           content: '',
           isBinary: true,
           mediaUrl: rawUrl,
-          isImage: mime.isImage || res.kind === 'image',
+          isImage: isImg,
           mimeType: mime.mimeType,
           size: res.size,
           fileIdentity: res.sha256

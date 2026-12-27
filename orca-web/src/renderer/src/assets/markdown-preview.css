@@ -36,6 +36,62 @@
   --md-rail-space: calc(32px + var(--md-rail-width));
 }
 
+/* When review notes rail is collapsed (Word-style Simple Markup), reclaim the right gutter for wider reading. */
+.markdown-preview.has-markdown-review-collapsed > .markdown-body {
+  --md-measure: max(calc(var(--markdown-reading-measure-em) * 1em), 980px);
+  --md-rail-space: 0px;
+}
+
+.markdown-preview.has-markdown-review-collapsed .markdown-annotation-block,
+.markdown-preview.has-markdown-review-collapsed .markdown-annotation-list-block {
+  grid-template-columns: minmax(0, 1fr) 0px;
+  column-gap: 0;
+  margin-right: 0;
+}
+
+.markdown-preview.has-markdown-review-collapsed .markdown-annotation-controls {
+  position: absolute;
+  top: 0;
+  right: -28px;
+  width: 24px;
+  z-index: 2;
+}
+
+.markdown-preview.has-markdown-review-collapsed .markdown-annotation-note-stack {
+  display: none;
+}
+
+.markdown-preview.has-markdown-review-rail .markdown-annotation-simple-marker {
+  display: none;
+}
+
+.markdown-annotation-simple-marker {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 20px;
+  min-width: 20px;
+  padding: 0 4px;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, var(--primary) 35%, var(--border));
+  background: color-mix(in srgb, var(--primary) 10%, var(--background));
+  color: var(--primary);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.markdown-annotation-simple-marker:hover {
+  background: color-mix(in srgb, var(--primary) 18%, var(--background));
+}
+
+.markdown-review-toolbar-button[aria-pressed='true'] {
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+  background: color-mix(in srgb, var(--primary) 10%, var(--background));
+  color: var(--foreground);
+}
+
 .markdown-preview:focus-visible {
   outline: none;
 }
@@ -705,10 +761,201 @@
 
 /* Border and title colors come from the callout component. */
 .markdown-body [data-callout] {
-  margin: 0.75em 0;
-  padding: 0.25em 1em;
-  border-left-width: 3px;
-  border-left-style: solid;
+  margin: 1em 0;
+  padding: 12px 18px;
+  border-left: 3px solid var(--border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--muted) 55%, transparent);
+}
+
+/* Obsidian-style summary (teal) and example (purple) callouts match the reference report styling. */
+.markdown-body [data-callout='summary'] {
+  border-left: none;
+  border-radius: 10px;
+  padding: 14px 20px;
+  background: rgba(0, 176, 166, 0.1);
+}
+
+.markdown-dark .markdown-body [data-callout='summary'] {
+  background: rgba(0, 191, 165, 0.12);
+}
+
+.markdown-body [data-callout='summary'] .markdown-callout-title,
+.markdown-body [data-callout='summary'] .markdown-callout-summary,
+.markdown-body [data-callout='summary'] .markdown-callout-icon {
+  color: #00a89a;
+}
+
+.markdown-dark .markdown-body [data-callout='summary'] .markdown-callout-title,
+.markdown-dark .markdown-body [data-callout='summary'] .markdown-callout-summary,
+.markdown-dark .markdown-body [data-callout='summary'] .markdown-callout-icon {
+  color: #2dd4bf;
+}
+
+.markdown-body [data-callout='summary'] .markdown-callout-title {
+  margin-bottom: 8px;
+  font-size: 0.95em;
+}
+
+.markdown-body [data-callout='example'] {
+  border-left: none;
+  border-radius: 10px;
+  padding: 14px 20px;
+  background: rgba(120, 82, 238, 0.09);
+}
+
+.markdown-dark .markdown-body [data-callout='example'] {
+  background: rgba(147, 112, 255, 0.13);
+}
+
+.markdown-body [data-callout='example'] .markdown-callout-title,
+.markdown-body [data-callout='example'] .markdown-callout-summary,
+.markdown-body [data-callout='example'] .markdown-callout-icon {
+  color: #6d4de6;
+}
+
+.markdown-dark .markdown-body [data-callout='example'] .markdown-callout-title,
+.markdown-dark .markdown-body [data-callout='example'] .markdown-callout-summary,
+.markdown-dark .markdown-body [data-callout='example'] .markdown-callout-icon {
+  color: #a78bfa;
+}
+
+.markdown-body [data-callout='example'] .markdown-callout-title {
+  margin-bottom: 8px;
+  font-size: 0.95em;
+}
+
+.markdown-body [data-callout='note'] {
+  border-left-color: var(--callout-note, var(--primary));
+  background: color-mix(in srgb, var(--callout-note, var(--primary)) 6%, var(--background));
+}
+
+.markdown-body [data-callout='tip'] {
+  border-left-color: var(--status-success);
+  background: color-mix(in srgb, var(--status-success) 7%, var(--background));
+}
+
+.markdown-body [data-callout='important'] {
+  border-left-color: var(--callout-important, var(--primary));
+  background: color-mix(in srgb, var(--callout-important, var(--primary)) 7%, var(--background));
+}
+
+.markdown-body [data-callout='warning'] {
+  border-left-color: var(--status-warning);
+  background: color-mix(in srgb, var(--status-warning) 8%, var(--background));
+}
+
+.markdown-body [data-callout='caution'] {
+  border-left-color: var(--destructive);
+  background: color-mix(in srgb, var(--destructive) 7%, var(--background));
+}
+
+.markdown-body details.markdown-callout-fold > summary.markdown-callout-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  font-size: 0.95em;
+  cursor: pointer;
+  list-style: none;
+}
+
+.markdown-body details.markdown-callout-fold > summary.markdown-callout-summary::-webkit-details-marker {
+  display: none;
+}
+
+.markdown-body details.markdown-callout-fold > summary .markdown-callout-chevron {
+  transition: transform 140ms ease;
+}
+
+.markdown-body details.markdown-callout-fold[open] > summary .markdown-callout-chevron {
+  transform: rotate(90deg);
+}
+
+.markdown-body details.markdown-callout-fold[open] > .markdown-callout-body {
+  margin-top: 8px;
+}
+
+.markdown-body .markdown-callout-body > :first-child {
+  margin-top: 0;
+}
+
+.markdown-body .markdown-callout-body > :last-child {
+  margin-bottom: 0;
+}
+
+/* Preview-only Adjustable Media (VML) layout, captions, and cross-reference links. */
+.markdown-body .vml-layout {
+  margin: 1.25em auto;
+}
+
+.markdown-body .vml-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px;
+  align-items: center;
+  margin: 1.25em auto;
+}
+
+.markdown-body .vml-figure {
+  margin: 0 auto;
+  text-align: center;
+}
+
+.markdown-body .vml-figure img {
+  display: block;
+  margin: 0 auto;
+  max-width: 100%;
+  border-radius: 6px;
+}
+
+.markdown-body .vml-caption {
+  margin-top: 8px;
+  font-size: 0.9em;
+  line-height: 1.55;
+  color: var(--muted-foreground);
+  text-align: left;
+}
+
+.markdown-body figcaption.vml-caption {
+  text-align: center;
+}
+
+.markdown-body .vml-caption-label {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.markdown-body a.vml-ref-link,
+.markdown-body a.vml-heading-link {
+  color: var(--primary);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.markdown-body a.vml-ref-link:hover,
+.markdown-body a.vml-heading-link:hover {
+  text-decoration: underline;
+}
+
+.markdown-body .vml-ref-missing {
+  color: var(--muted-foreground);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.9em;
+}
+
+@keyframes vml-flash {
+  0% {
+    background-color: color-mix(in srgb, var(--primary) 18%, transparent);
+    border-radius: 6px;
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.markdown-body .vml-target-flash {
+  animation: vml-flash 1.2s ease-out;
 }
 
 .markdown-body table {

@@ -11,8 +11,93 @@ import type { Root } from 'hast'
 import { visitParents } from 'unist-util-visit-parents'
 import { remarkMarkdownDocLinks } from '../../markdown/documents/markdown-doc-links'
 import { MARKDOWN_FRONT_MATTER_FORMATS } from '../../markdown/source-scanning/markdown-frontmatter'
-import { GITHUB_CALLOUT_SANITIZE_ATTRIBUTE } from '../../../../../../shared/github/markdown/github-callouts'
+import { rehypeVmlNumbering, remarkVmlBlocks } from './markdown-preview-vml'
+import {
+  GITHUB_CALLOUT_SANITIZE_ATTRIBUTE,
+  readGitHubCalloutKind
+} from '../../../../../../shared/github/markdown/github-callouts'
 import { remarkGitHubCallouts } from '../../../../../../shared/markdown/remark-github-callouts'
+
+const OBSIDIAN_CALLOUT_MARKER = /^\[!([\w-]+)\]([+-])?(?:[ \t]+([^\r\n]*))?(?:\r?\n|$)/
+const OBSIDIAN_CALLOUT_KIND_MAP: Record<string, string> = {
+  summary: 'summary',
+  abstract: 'summary',
+  tldr: 'summary',
+  note: 'note',
+  info: 'note',
+  todo: 'note',
+  tip: 'tip',
+  hint: 'tip',
+  success: 'tip',
+  check: 'tip',
+  done: 'tip',
+  important: 'important',
+  warning: 'warning',
+  attention: 'warning',
+  question: 'warning',
+  help: 'warning',
+  faq: 'warning',
+  caution: 'caution',
+  danger: 'caution',
+  error: 'caution',
+  failure: 'caution',
+  fail: 'caution',
+  missing: 'caution',
+  bug: 'caution',
+  example: 'example'
+}
+
+// Handle Obsidian-style callouts (inline title, collapsible +/-, summary/tldr/info/etc.)
+// that strict GitHub alert syntax leaves as plain blockquotes.
+function remarkObsidianCallouts() {
+  return (tree: unknown) => {
+    const visit = (node: unknown): void => {
+      if (!isMdastNodeLike(node)) return
+      if (node.type === 'blockquote') {
+        const quote = node as {
+          children?: Array<{ type?: string; children?: Array<{ type?: string; value?: string }> }>
+          data?: { hProperties?: Record<string, unknown> }
+        }
+        if (!readGitHubCalloutKind(quote.data?.hProperties?.dataCallout)) {
+          const firstPara = quote.children?.[0]
+          const firstText = firstPara?.type === 'paragraph' ? firstPara.children?.[0] : undefined
+          if (firstText?.type === 'text' && typeof firstText.value === 'string') {
+            const match = OBSIDIAN_CALLOUT_MARKER.exec(firstText.value)
+            if (match) {
+              const rawKind = match[1].toLowerCase()
+              const kind = OBSIDIAN_CALLOUT_KIND_MAP[rawKind] ?? 'note'
+              const fold = match[2] === '-' ? 'closed' : match[2] === '+' ? 'open' : undefined
+              const title = match[3]?.trim() || rawKind.charAt(0).toUpperCase() + rawKind.slice(1)
+              const remainder = firstText.value.slice(match[0].length)
+              if (remainder) {
+                firstText.value = remainder
+              } else {
+                const next = firstPara?.children?.[1]
+                firstPara?.children?.splice(0, next?.type === 'break' ? 2 : 1)
+                if ((firstPara?.children?.length ?? 0) === 0) {
+                  quote.children?.splice(0, 1)
+                }
+              }
+              quote.data = {
+                ...quote.data,
+                hProperties: {
+                  ...quote.data?.hProperties,
+                  dataCallout: kind,
+                  dataCalloutTitle: title,
+                  ...(fold ? { dataCalloutFold: fold } : {})
+                }
+              }
+            }
+          }
+        }
+      }
+      if (node.type !== 'list' && Array.isArray(node.children)) {
+        for (const child of node.children) visit(child)
+      }
+    }
+    visit(tree)
+  }
+}
 import { remarkLineBreaks } from '../../../../../../shared/markdown/remark-line-breaks'
 import { remarkSkipImpossibleGfm } from '../../../../../../shared/markdown/remark-gfm-probes'
 import { remarkGfmTagFilter } from '../../../../../../shared/markdown/remark-gfm-tag-filter'
@@ -111,7 +196,17 @@ export const MARKDOWN_PREVIEW_HTML_ID_PREFIX = 'user-content-'
 const markdownPreviewSanitizeSchema = {
   ...defaultSchema,
   clobberPrefix: MARKDOWN_PREVIEW_HTML_ID_PREFIX,
-  tagNames: [...(defaultSchema.tagNames ?? []), 'details', 'summary', 'kbd', 'sub', 'sup', 'ins'],
+  tagNames: [
+    ...(defaultSchema.tagNames ?? []),
+    'details',
+    'summary',
+    'figure',
+    'figcaption',
+    'kbd',
+    'sub',
+    'sup',
+    'ins'
+  ],
   protocols: {
     ...defaultSchema.protocols,
     // Why: keep file:// through sanitize so the click handler can open the target.
@@ -122,16 +217,53 @@ const markdownPreviewSanitizeSchema = {
   attributes: {
     ...defaultSchema.attributes,
     '*': [...(defaultSchema.attributes?.['*'] ?? []), 'id'],
-    a: [...(defaultSchema.attributes?.a ?? []), 'href', 'title'],
+    a: [
+      ...(defaultSchema.attributes?.a ?? []),
+      'href',
+      'title',
+      ['className', /^vml-[\w-]+$/],
+      'dataVmlRef',
+      'dataVmlHeading'
+    ],
+    p: [
+      ...(defaultSchema.attributes?.p ?? []),
+      ['className', /^vml-[\w-]+$/],
+      'dataVmlTarget'
+    ],
+    figure: [
+      ['className', /^vml-[\w-]+$/],
+      'id',
+      'dataVmlTarget',
+      'dataVmlWidth'
+    ],
+    figcaption: [
+      ['className', /^vml-[\w-]+$/],
+      'id',
+      'dataVmlTarget'
+    ],
     blockquote: [
       ...(defaultSchema.attributes?.blockquote ?? []),
-      GITHUB_CALLOUT_SANITIZE_ATTRIBUTE
+      [
+        GITHUB_CALLOUT_SANITIZE_ATTRIBUTE[0],
+        'summary',
+        'example',
+        ...GITHUB_CALLOUT_SANITIZE_ATTRIBUTE.slice(1)
+      ],
+      'dataCalloutTitle',
+      ['dataCalloutFold', 'open', 'closed']
     ],
     code: [
       ...(defaultSchema.attributes?.code ?? []),
       ['className', /^language-[\w-]+$/, 'math-inline', 'math-display']
     ],
-    div: [...(defaultSchema.attributes?.div ?? []), ['className', /^language-[\w-]+$/], 'align'],
+    div: [
+      ...(defaultSchema.attributes?.div ?? []),
+      ['className', /^language-[\w-]+$/, /^vml-[\w-]+$/],
+      'align',
+      'dataVmlWidth',
+      'dataVmlHeight',
+      'dataVmlCols'
+    ],
     details: [
       ...(defaultSchema.attributes?.details ?? []),
       'open',
@@ -160,6 +292,8 @@ export const MARKDOWN_REMARK_PLUGINS: MarkdownPluginList = [
   remarkAutolinkLiteralProseBoundary,
   remarkCjkFriendly,
   remarkGitHubCallouts,
+  remarkObsidianCallouts,
+  remarkVmlBlocks,
   remarkLineBreaks,
   remarkGfmTagFilter,
   [remarkFrontmatter, MARKDOWN_FRONT_MATTER_FORMATS],
@@ -172,7 +306,8 @@ export const MARKDOWN_REMARK_PLUGINS: MarkdownPluginList = [
 export const MARKDOWN_REHYPE_NORMALIZATION_PLUGINS: MarkdownPluginList = [
   rehypeNamedAnchorIds,
   [rehypeSanitize, markdownPreviewSanitizeSchema],
-  rehypeSlug
+  rehypeSlug,
+  rehypeVmlNumbering
 ]
 export const MARKDOWN_REHYPE_EXPANSION_PLUGINS: MarkdownPluginList = [
   rehypePierreHighlight,
