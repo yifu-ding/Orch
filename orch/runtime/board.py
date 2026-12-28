@@ -3223,7 +3223,7 @@ class Board:
             writing_since = float(a.get("writing_since") or 0.0)
             elapsed = int(max(0.0, now - writing_since)) if (status == "writing" and writing_since > 0) else 0
             role_str = str(a.get("role") or "").lower()
-            unread = len(inbox_by_agent.get(aid) or ()) if role_str in ("manager", "fixer") else 0
+            unread = len(inbox_by_agent.get(aid) or ()) if role_str in ("manager", "fixer", "advisor") else 0
             t = turns.get(aid) or {}
             reply = t.get("reply") if isinstance(t, dict) else None
             split_summary = reply.get("split_summary") if isinstance(reply, dict) else None

@@ -166,6 +166,38 @@ class MacFeatures(unittest.TestCase):
         res = rt_board.Board.models_catalog(fake_board, include_discovered=False)
         self.assertEqual([m["provider"] for m in res["models"]], ["DeepSeek 官方按量"])
 
+    def test_add_advisor_persists_advisor_role(self):
+        import yaml
+        from orch.runtime import engine as rt_engine, workers
+
+        worker_dir = self.root / ".orch" / "agents" / "worker"
+        worker_dir.mkdir(parents=True)
+        (worker_dir / "agent.yaml").write_text("role: worker\nmodel: m1\n", encoding="utf-8")
+        snap = C.Snapshot(
+            run=C.RunInfo(workspace=str(self.root)),
+            agents={
+                "worker": C.Agent("worker", C.Role.WORKER, "worker-1", str(self.root), "never",
+                                  C.Lifecycle.OPEN, choice=C.Choice(backend="claude", model="m1"))
+            },
+            catalog=[C.ModelInfo(id="m1", backend="claude", model="m1", label="m1")],
+        )
+        cmd = C.from_dict(C.UserCommand, {
+            "id": "adv-1",
+            "type": "WorkerAdd",
+            "role": "advisor",
+            "model_id": "m1",
+        })
+        acts = workers.decide(snap, cmd, (), {"m1": C.Choice(backend="claude", model="m1", model_id="m1")})
+        add_act = next(a for a in acts if isinstance(a, C.AddWorker))
+        self.assertEqual(add_act.agent.role, C.Role.ADVISOR)
+        self.assertEqual(add_act.agent.id, "advisor-1")
+
+        fake_engine = object.__new__(rt_engine.Engine)
+        fake_engine.store = type("S", (), {"snapshot": lambda _self: snap})()
+        rt_engine.Engine._effect_action(fake_engine, C.Intent(id="i1", action=add_act), replay=False)
+        saved = yaml.safe_load((self.root / ".orch" / "agents" / "advisor-1" / "agent.yaml").read_text())
+        self.assertEqual(saved["role"], "advisor")
+
     def test_parallel_groups(self):
         from orch import boards
         from orch.runtime import migrate, store

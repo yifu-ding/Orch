@@ -1405,7 +1405,11 @@ class Engine:
                 raise ValueError("orch.config.add_worker is unavailable")
             try:
                 snap = self.store.snapshot()
-                role = "fixer" if a.agent.role == C.Role.FIXER else ""
+                role = (
+                    "fixer" if a.agent.role == C.Role.FIXER
+                    else "advisor" if a.agent.role == C.Role.ADVISOR
+                    else ""
+                )
                 if a.agent.role == C.Role.CRITIC and a.like in snap.agents and snap.agents[a.like].role == C.Role.WORKER:
                     role = "verifier"  # First Critic, explicitly inheriting from a Worker template.
                 add(Path(snap.run.workspace), a.like, a.agent.id, **({"role": role} if role else {}))
