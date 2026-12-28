@@ -82,6 +82,9 @@ class _Module:
         if snap.file_backed:
             actions = [C.SetDiscussion(a.id, None)]
             if isinstance(ev, C.DiscussionApply):
+                for g in snap.open_gates():
+                    if g.kind == C.GateKind.QUESTION:
+                        actions.append(C.CloseGate(g.id, withdrawn=True))
                 prompt = TextRef(K.DISCUSSION_APPLY, {"request": ev.text.strip(), "milestone_change": False})
                 actions.append(C.Send(C.Message(C.new_id(NAME, ev), C.USER, a.id, text=prompt,
                                                 trigger=C.Trigger.USER_CHAT, when_idle=True)))
