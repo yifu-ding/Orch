@@ -577,7 +577,6 @@ export function OrchInspectorPanel({
               >
                 {parsed.paused ? tr('orch.inspector.paused', "Paused") : tr('orch.inspector.active', "Active")}
               </Badge>
-              {project && <SoundSettings members={project.roster} night={night} />}
               {isDiscussionOpen ? (
                 <Badge
                   data-testid="orch-inspector-mode-badge"
@@ -750,6 +749,7 @@ export function OrchInspectorPanel({
                   </TooltipContent>
                 </Tooltip>
               )}
+              {project && <SoundSettings members={project.roster} night={night} />}
             </div>
 
             {isDiscussionOpen ? (
@@ -1199,18 +1199,20 @@ export function OrchInspectorPanel({
                 {tr('orch.inspector.milestones', "Milestones")}
               </span>
             </div>
-            {pid && parsed.milestones.length === 0 && <ReportButton project={pid} scope="project" item="project" />}
-            <Badge
-              data-testid="orch-inspector-milestone-mode"
-              variant="compactOutline"
-              className="text-[10px]"
-            >
-              {parsed.milestoneMode === 'multiple'
-                ? tr('orch.inspector.multiple', "Multiple")
-                : parsed.milestones.length === 0 && parsed.taskGroups.length > 0
-                  ? isZh ? '任务组' : 'Task groups'
-                  : tr('orch.inspector.single', "Single")}
-            </Badge>
+            <div className="flex items-center gap-1.5">
+              {pid && parsed.milestones.length === 0 && <ReportButton project={pid} scope="project" item="project" />}
+              <Badge
+                data-testid="orch-inspector-milestone-mode"
+                variant="compactOutline"
+                className="text-[10px]"
+              >
+                {parsed.milestoneMode === 'multiple'
+                  ? tr('orch.inspector.multiple', "Multiple")
+                  : parsed.milestones.length === 0 && parsed.taskGroups.length > 0
+                    ? isZh ? '任务组' : 'Task groups'
+                    : tr('orch.inspector.single', "Single")}
+              </Badge>
+            </div>
           </div>
 
           {parsed.milestonesError ? (

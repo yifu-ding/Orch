@@ -118,7 +118,7 @@ export function SoundSettings({ members, night }: { members: OrchRosterMember[];
     setOpen(false)
   }
   return <>
-    <Button variant="outline" size="icon-xs" title={label} aria-label={label} onClick={() => setOpen(true)}><Icon /></Button>
+    <Button variant="outline" size="icon-xs" className="shrink-0" title={label} aria-label={label} onClick={() => setOpen(true)}><Icon /></Button>
     <Dialog open={open} onOpenChange={value => { if (!value) close() }}>
       <DialogContent>
         <DialogHeader>
