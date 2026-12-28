@@ -676,9 +676,24 @@ export function OrchSwitchModelDialog({ member, projectId, isWorking, backupsOnl
   return (
     <Panel wide pending={save.pending} title={backupsOnly ? tr('orch.agentControls.backupModels', 'Backup Models') : tr('orch.agentControls.switchModelBackups', "Switch Model & Backups")} description={member.display || member.id} onClose={onClose}>
       {(backupsOnly || model !== member.model || effort !== member.effort) && <MemberModel member={member} models={data?.models} />}
-      <div className="rounded-md bg-muted px-3 py-2">
-        <strong>{orchApplyTiming(busy)}</strong>
-        <PendingModels member={member} models={data?.models} />
+      <div className="flex items-center justify-between gap-3 rounded-md bg-muted px-3 py-2">
+        <div className="min-w-0 flex-1">
+          <strong>{orchApplyTiming(busy)}</strong>
+          <PendingModels member={member} models={data?.models} />
+        </div>
+        {(member.queued_model || member.switching_model) && (
+          <OrchCompactButton
+            variant="secondary"
+            className="shrink-0"
+            data-testid="orch-switch-model-now"
+            disabled={save.pending}
+            onClick={() =>
+              save.run(() => command(projectId, 'CancelTurn', { agent: member.id }), false)
+            }
+          >
+            {tr('orch.agentControls.switchNow', getUiLanguageTag().toLowerCase().startsWith('zh') ? '立即切换' : 'Switch now')}
+          </OrchCompactButton>
+        )}
       </div>
       {error && <div role="alert"><OrchRequestFeedback detail={error} /></div>}
       {!backupsOnly && (
@@ -707,21 +722,6 @@ export function OrchSwitchModelDialog({ member, projectId, isWorking, backupsOnl
       {save.error}
       <OrchCompactFooter>
         <OrchCompactButton variant="outline" disabled={save.pending} onClick={onClose}>{tr('orch.agentControls.cancel', "Cancel")}</OrchCompactButton>
-        {busy && (
-          <OrchCompactButton
-            variant="secondary"
-            data-testid="orch-switch-model-now"
-            disabled={!model || !data || save.pending}
-            onClick={() =>
-              save.run(async () => {
-                await command(projectId, 'SwitchModel', { agent: member.id, model, effort, backups })
-                await command(projectId, 'CancelTurn', { agent: member.id }).catch(() => undefined)
-              })
-            }
-          >
-            {tr('orch.agentControls.switchNow', getUiLanguageTag().toLowerCase().startsWith('zh') ? '立即切换' : 'Switch now')}
-          </OrchCompactButton>
-        )}
         <OrchCompactButton disabled={!model || !data || save.pending} onClick={() => save.run(() =>
           command(projectId, 'SwitchModel', { agent: member.id, model, effort, backups })
         )}>{backupsOnly ? tr('orch.agentControls.saveBackups', 'Save backups') : tr('orch.agentControls.confirmSwitch', "Confirm switch")}</OrchCompactButton>
