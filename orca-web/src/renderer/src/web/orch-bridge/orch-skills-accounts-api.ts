@@ -375,35 +375,68 @@ export async function deleteOrchCustomChannel(id: string, projectId?: string): P
   })
 }
 
+export type OrchNamingModelBackup = {
+  backend: string
+  model: string
+  effort: string
+}
+
 export type OrchNamingModelConfig = {
   backend: string
   model: string
   effort: string
   provider?: string
+  backups?: OrchNamingModelBackup[]
 }
 
 const DEFAULT_FALLBACK_NAMING_MODEL: OrchNamingModelConfig = {
   backend: 'qwen',
   model: 'qwen3.8-flash',
-  effort: ''
+  effort: '',
+  backups: []
+}
+
+function normalizeNamingBackups(
+  rawBackups: unknown,
+  primaryBackend: string,
+  primaryModel: string
+): OrchNamingModelBackup[] {
+  if (!Array.isArray(rawBackups)) return []
+  const seen = new Set<string>([`${primaryBackend.toLowerCase()}::${primaryModel}`])
+  const out: OrchNamingModelBackup[] = []
+  for (const item of rawBackups) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Record<string, unknown>
+    const b = String(rec.backend ?? rec.provider ?? '').trim().toLowerCase()
+    const m = String(rec.model ?? '').trim()
+    const e = String(rec.effort ?? '').trim()
+    if (!b || b === 'none' || b === 'disabled' || !m) continue
+    const key = `${b}::${m}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ backend: b, model: m, effort: e })
+  }
+  return out
 }
 
 export function normalizeOrchNamingModel(
   raw: OrchProjectNamingModel | OrchNamingModelConfig | null | undefined
 ): OrchNamingModelConfig {
   if (!raw) {
-    return { backend: 'none', model: '', effort: '' }
+    return { backend: 'none', model: '', effort: '', backups: [] }
   }
   const rawBackend = (raw.backend ?? raw.provider ?? '').trim()
   const rawModel = (raw.model ?? '').trim()
   const rawEffort = (raw.effort ?? '').trim()
   if (!rawModel || rawBackend.toLowerCase() === 'none') {
-    return { backend: 'none', model: '', effort: '' }
+    return { backend: 'none', model: '', effort: '', backups: [] }
   }
+  const backend = rawBackend || 'qwen'
   return {
-    backend: rawBackend || 'qwen',
+    backend,
     model: rawModel,
     effort: rawEffort,
+    backups: normalizeNamingBackups(raw.backups, backend, rawModel),
     ...(raw.provider ? { provider: raw.provider } : {})
   }
 }

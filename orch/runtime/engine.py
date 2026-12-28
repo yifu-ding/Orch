@@ -373,7 +373,10 @@ class Engine:
 
     def state(self, *, dashboard: bool = False) -> Dict[str, Any]:
         with self._lock:
-            return C.public_state(self.store.snapshot(), dashboard=dashboard)
+            out = C.public_state(self.store.snapshot(), dashboard=dashboard)
+            if self._flash and hasattr(self._flash, "status"):
+                out["naming_model_status"] = self._flash.status()
+            return out
 
     def dashboard_state(self) -> Dict[str, Any]:
         return self.state(dashboard=True)
@@ -563,10 +566,21 @@ class Engine:
     def _current_naming_sig(self):
         nm = self.settings.get("naming_model")
         if isinstance(nm, dict):
+            raw_backups = nm.get("backups")
+            backups_sig = tuple(
+                (
+                    str(b.get("backend") or "").strip().lower(),
+                    str(b.get("model") or "").strip(),
+                    str(b.get("effort") or "").strip(),
+                )
+                for b in (raw_backups if isinstance(raw_backups, list) else [])
+                if isinstance(b, dict)
+            )
             return (
                 str(nm.get("backend") or "").strip().lower(),
                 str(nm.get("model") or "").strip(),
                 str(nm.get("effort") or "").strip(),
+                backups_sig,
             )
         return None
 

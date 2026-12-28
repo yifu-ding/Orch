@@ -571,15 +571,49 @@ def resolve_flash_client_from_settings(
         )
 
     if n_backend and n_model:
-        resolved = _resolve_naming_model_endpoint(n_backend, n_model, settings)
-        if resolved is not None:
-            r_base, r_key, r_proto, r_model = resolved
-            return build_http_flash_client(
-                base_url=r_base,
-                api_key=r_key,
-                model=r_model,
-                protocol=r_proto,
-            )
+        chain_specs: list[Tuple[str, str, bool]] = [(n_backend, n_model, False)]
+        raw_backups = naming.get("backups") if isinstance(naming, Mapping) else None
+        if isinstance(raw_backups, list):
+            for item in raw_backups:
+                if not isinstance(item, Mapping):
+                    continue
+                bb = str(item.get("backend") or "").strip().lower()
+                bm = str(item.get("model") or "").strip()
+                if bb and bb not in ("none", "disabled") and bm:
+                    chain_specs.append((bb, bm, True))
+
+        resolved_clients: list[Tuple[str, FlashCompletionFn, bool]] = []
+        for cand_backend, cand_model, is_backup in chain_specs:
+            resolved = _resolve_naming_model_endpoint(cand_backend, cand_model, settings)
+            if resolved is not None:
+                r_base, r_key, r_proto, r_model = resolved
+                resolved_clients.append((
+                    r_model,
+                    build_http_flash_client(
+                        base_url=r_base,
+                        api_key=r_key,
+                        model=r_model,
+                        protocol=r_proto,
+                    ),
+                    is_backup,
+                ))
+
+        if len(resolved_clients) == 1 and not resolved_clients[0][2]:
+            return resolved_clients[0][1]
+        if resolved_clients:
+            def _failover_call(system_prompt: str, user_prompt: str, timeout_s: float) -> str:
+                last_exc: Optional[Exception] = None
+                for _, client_fn, _ in resolved_clients:
+                    try:
+                        out = client_fn(system_prompt, user_prompt, timeout_s)
+                        if isinstance(out, str) and out.strip():
+                            return out
+                    except Exception as exc:  # noqa: BLE001
+                        last_exc = exc
+                if last_exc is not None:
+                    raise last_exc
+                return ""
+            return _failover_call
     return None
 
 
@@ -756,11 +790,34 @@ class FlashSummarizerService:
         self._gen_lock = threading.Lock()
         self._generations: Dict[str, int] = {}
         self._latest_summaries: Dict[str, SummaryResult] = {}
+        self._inflight: int = 0
+        self._last_active_at: float = 0.0
         self._closed = False
 
     @property
     def is_configured(self) -> bool:
         return self._completion_fn is not None and not self._closed
+
+    def status(self) -> Dict[str, Any]:
+        with self._gen_lock:
+            inflight = self._inflight
+            last_at = self._last_active_at
+        return {
+            "active": inflight > 0,
+            "inflight": inflight,
+            "configured": self.is_configured,
+            "last_active_at": last_at,
+        }
+
+    def _begin_call(self) -> None:
+        with self._gen_lock:
+            self._inflight += 1
+            self._last_active_at = time.time()
+
+    def _end_call(self) -> None:
+        with self._gen_lock:
+            self._inflight = max(0, self._inflight - 1)
+            self._last_active_at = time.time()
 
     def reconfigure(self, settings: Optional[Mapping[str, Any]]) -> None:
         """Hot-reload the Flash client when `settings['naming_model']` changes at runtime."""
@@ -789,17 +846,20 @@ class FlashSummarizerService:
             raise RuntimeError("Flash completion provider is not configured or service is closed.")
         fn = self._completion_fn
         loop = asyncio.get_running_loop()
+        self._begin_call()
+        try:
+            if inspect.iscoroutinefunction(fn):
+                return await asyncio.wait_for(fn(system_prompt, user_prompt, timeout_s), timeout=timeout_s)
 
-        if inspect.iscoroutinefunction(fn):
-            return await asyncio.wait_for(fn(system_prompt, user_prompt, timeout_s), timeout=timeout_s)
+            def _run_sync() -> Any:
+                return fn(system_prompt, user_prompt, timeout_s)
 
-        def _run_sync() -> Any:
-            return fn(system_prompt, user_prompt, timeout_s)
-
-        result = await asyncio.wait_for(loop.run_in_executor(self._executor, _run_sync), timeout=timeout_s)
-        if inspect.isawaitable(result):
-            return await asyncio.wait_for(result, timeout=timeout_s)
-        return str(result or "")
+            result = await asyncio.wait_for(loop.run_in_executor(self._executor, _run_sync), timeout=timeout_s)
+            if inspect.isawaitable(result):
+                return await asyncio.wait_for(result, timeout=timeout_s)
+            return str(result or "")
+        finally:
+            self._end_call()
 
     async def summarize(
         self,
@@ -872,6 +932,7 @@ class FlashSummarizerService:
             if not cleaned_prompt or self._completion_fn is None or self._closed:
                 res = immediate
             else:
+                self._begin_call()
                 try:
                     out = self._completion_fn(SUMMARY_SYSTEM_PROMPT, cleaned_prompt, eff_timeout)
                     if inspect.isawaitable(out):
@@ -883,6 +944,8 @@ class FlashSummarizerService:
                     )
                 except Exception:  # noqa: BLE001
                     res = deterministic_summary(text, fallback_title=fallback_title)
+                finally:
+                    self._end_call()
 
             if self.is_current_generation(key, gen):
                 if key:
@@ -917,6 +980,7 @@ class FlashSummarizerService:
             if not cleaned_prompt or fn is None or self._closed:
                 line = immediate
             else:
+                self._begin_call()
                 try:
                     out = fn(ASSIGNMENT_SYSTEM_PROMPT, cleaned_prompt, eff_timeout)
                     if inspect.isawaitable(out):
@@ -924,6 +988,8 @@ class FlashSummarizerService:
                     line = parse_assignment_response(str(out or ""), original_text=text)
                 except Exception:  # noqa: BLE001
                     line = immediate
+                finally:
+                    self._end_call()
 
             if line and self.is_current_generation(key, gen) and on_result is not None:
                 try:
@@ -955,6 +1021,7 @@ class FlashSummarizerService:
             if not cleaned_cmd or fn is None or self._closed:
                 label = immediate
             else:
+                self._begin_call()
                 try:
                     out = fn(JOB_SYSTEM_PROMPT, cleaned_cmd, eff_timeout)
                     if inspect.isawaitable(out):
@@ -966,6 +1033,8 @@ class FlashSummarizerService:
                     )
                 except Exception:  # noqa: BLE001
                     label = immediate
+                finally:
+                    self._end_call()
 
             if label and self.is_current_generation(key, gen) and on_result is not None:
                 try:

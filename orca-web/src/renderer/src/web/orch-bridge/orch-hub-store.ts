@@ -14,11 +14,18 @@ import {
   setActiveOrchProjectId
 } from './orch-url'
 
+export type OrchProjectNamingBackup = {
+  backend: string
+  model: string
+  effort?: string
+}
+
 export type OrchProjectNamingModel = {
   backend?: string
   model?: string
   provider?: string
   effort?: string
+  backups?: OrchProjectNamingBackup[]
 }
 
 export type OrchHubProject = {

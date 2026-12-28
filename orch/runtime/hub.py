@@ -2169,6 +2169,7 @@ class ProjectHub:
                     "effort": str(nm.get("effort") or ""),
                     "backend": str(nm.get("backend") or ""),
                     "disabled": bool(nm.get("disabled", False)),
+                    "backups": list(nm.get("backups") or []),
                 }
         except Exception:
             naming_model = {}
