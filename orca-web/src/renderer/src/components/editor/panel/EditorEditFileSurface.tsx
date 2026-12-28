@@ -167,12 +167,14 @@ export function EditorEditFileSurface({
       fileContent.mimeType === 'text/html' || /\.html?$/i.test(activeFile.filePath)
     if (fileContent.mediaUrl && isHtmlDocument) {
       return (
-        <iframe
-          key={`${viewStateScopeId}\u0000${fileContent.mediaUrl}`}
-          src={fileContent.mediaUrl}
-          title={activeFile.relativePath || activeFile.filePath}
-          className="h-full w-full flex-1 border-0 bg-white"
-        />
+        <div className="relative flex-1 min-h-0 min-w-0 overflow-hidden bg-white">
+          <iframe
+            key={`${viewStateScopeId}\u0000${fileContent.mediaUrl}`}
+            src={fileContent.mediaUrl}
+            title={activeFile.relativePath || activeFile.filePath}
+            className="absolute inset-0 block h-full w-full border-0 bg-white"
+          />
+        </div>
       )
     }
     const isAudioOrVideo =
