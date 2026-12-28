@@ -58,6 +58,7 @@ import type { SlackPeople } from '../../../../../shared/connectors/slack-message
 import { NativeChatLinkPeekContext } from '../links/previews/native-chat-link-peek-context'
 import { useNativeChatLinkClick } from '../links/actions/native-chat-link-click-context'
 import { renderNativeChatFindDrawnSource } from '../viewport/find/NativeChatFindDrawnSource'
+import { NativeChatMarkdownTable } from './NativeChatMarkdownTable'
 import './native-chat-markdown.css'
 
 /** Existing words stay opaque when a reply first starts growing. */
@@ -223,6 +224,11 @@ const NATIVE_CHAT_TEXT_BLOCK_COMPONENTS: CommentMarkdownExtension['components'] 
     <MarkdownListItem node={node} value={value} className="[&>input]:pointer-events-none">
       {children}
     </MarkdownListItem>
+  ),
+  table: ({ node, children }) => (
+    <NativeChatMarkdownTable dir={markdownNodeDirection(node)}>
+      {children}
+    </NativeChatMarkdownTable>
   )
 }
 

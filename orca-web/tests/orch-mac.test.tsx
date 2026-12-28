@@ -8,6 +8,7 @@ import {
   shouldHideOrchMessage
 } from '@/web/orch-ui/OrchInputAttribution'
 import { formatOrchJobElapsed } from '@/web/orch-ui/orch-ui-primitives'
+import { htmlTableToMarkdown } from '@/components/native-chat/markdown/native-chat-table-markdown'
 
 it('consumes muted arrivals, starts silently and chooses the newest audible sender', () => {
   const snap = { audible_inbox: { worker: 2, manager: 3 }, agents: {
@@ -61,4 +62,23 @@ it('detects silent replies and internal fixer check prompts', () => {
   expect(isSilentOrchReplyText('Real output')).toBe(false)
   expect(isInternalOrchCheckPrompt('Inspect this Orch run for critical runtime faults. Repair a confirmed critical fault and briefly report what changed. Otherwise reply exactly <silent/>.')).toBe(true)
   expect(isInternalOrchCheckPrompt('Regular user message')).toBe(false)
+})
+
+it('converts rendered html tables to GFM markdown preserving alignment and inline syntax', () => {
+  const table = document.createElement('table')
+  table.innerHTML = [
+    '<thead><tr><th>Name</th><th align="center">Score</th><th align="right">Note</th></tr></thead>',
+    '<tbody>',
+    '<tr><td><strong>Alpha</strong></td><td><code>98%</code></td><td>a | b</td></tr>',
+    '<tr><td><a href="https://example.com">Beta</a></td><td>92%</td><td>ok</td></tr>',
+    '</tbody>'
+  ].join('')
+  expect(htmlTableToMarkdown(table)).toBe(
+    [
+      '| Name | Score | Note |',
+      '| --- | :---: | ---: |',
+      '| **Alpha** | `98%` | a \\| b |',
+      '| [Beta](https://example.com) | 92% | ok |'
+    ].join('\n')
+  )
 })
