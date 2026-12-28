@@ -75,33 +75,37 @@ export function NativeChatMarkdownTable({
     : tr('orch.markdown.copyTableMarkdown', isZh ? '复制 Markdown 表格' : 'Copy table as Markdown')
 
   return (
-    <div
-      className="group/md-table relative my-3 max-w-full overflow-x-auto rounded-md border border-border/60"
-      onCopy={handleCopyEvent}
-    >
-      <button
-        type="button"
-        data-testid="native-chat-copy-table-markdown"
-        aria-label={label}
-        title={label}
-        onClick={() => void handleCopyButton()}
-        className={cn(
-          'absolute top-1.5 right-1.5 z-10 inline-flex h-6 items-center gap-1 rounded border border-border/70 bg-background/90 px-1.5 text-[11px] font-medium text-muted-foreground shadow-2xs backdrop-blur-xs transition-opacity',
-          copied
-            ? 'opacity-100 text-emerald-600 dark:text-emerald-400'
-            : 'opacity-0 hover:bg-accent hover:text-foreground focus-visible:opacity-100 group-hover/md-table:opacity-100'
-        )}
+    <div className="group/md-table my-3 max-w-full">
+      <div className="mb-1 flex justify-end">
+        <button
+          type="button"
+          data-testid="native-chat-copy-table-markdown"
+          aria-label={label}
+          title={label}
+          onClick={() => void handleCopyButton()}
+          className={cn(
+            'inline-flex h-5 items-center gap-1 rounded border border-border/70 bg-background/90 px-1.5 text-[11px] font-medium text-muted-foreground shadow-2xs transition-opacity',
+            copied
+              ? 'opacity-100 text-emerald-600 dark:text-emerald-400'
+              : 'opacity-0 hover:bg-accent hover:text-foreground focus-visible:opacity-100 group-hover/md-table:opacity-100'
+          )}
+        >
+          {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
+          <span>{copied ? (isZh ? '已复制' : 'Copied') : 'MD'}</span>
+        </button>
+      </div>
+      <div
+        className="max-w-full overflow-x-auto rounded-md border border-border/60"
+        onCopy={handleCopyEvent}
       >
-        {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
-        <span>{copied ? (isZh ? '已复制' : 'Copied') : 'MD'}</span>
-      </button>
-      <table
-        ref={tableRef}
-        dir={dir}
-        className="min-w-full border-collapse text-[13px] [&_td]:border [&_td]:border-border/50 [&_td]:px-2 [&_td]:py-1.5 [&_th]:border [&_th]:border-border/50 [&_th]:bg-muted/60 [&_th]:px-2 [&_th]:py-1.5 [&_th]:text-start [&_th]:font-semibold"
-      >
-        {children}
-      </table>
+        <table
+          ref={tableRef}
+          dir={dir}
+          className="min-w-full border-collapse text-[13px] [&_td]:border [&_td]:border-border/50 [&_td]:px-2 [&_td]:py-1.5 [&_th]:border [&_th]:border-border/50 [&_th]:bg-muted/60 [&_th]:px-2 [&_th]:py-1.5 [&_th]:text-start [&_th]:font-semibold"
+        >
+          {children}
+        </table>
+      </div>
     </div>
   )
 }
