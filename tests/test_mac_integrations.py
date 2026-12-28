@@ -315,3 +315,48 @@ class MacFeatures(unittest.TestCase):
         (self.root / "reports").symlink_to(self.root)
         with self.assertRaises(ValueError):
             reports.describe(self.state, "milestone", "m1")
+
+    def test_switch_model_preserves_backup_effort(self):
+        from orch.runtime import engine as rt_engine
+
+        eng = object.__new__(rt_engine.Engine)
+        eng.settings = {
+            "models": {
+                "primary-m": {"backend": "agy", "backend_options": {"model": "gemini-4-hydrogen", "effort": "low"}},
+                "backup-m": {"backend": "claude", "backend_options": {"model": "glm-5.3-flash", "effort": "low"}},
+            }
+        }
+        primary = C.Choice("agy", "", "gemini-4-hydrogen", "low", "primary-m")
+        backup = C.Choice("claude", "", "glm-5.3-flash", "low", "backup-m", name="backup-m")
+        agent = C.Agent("monitor", C.Role.MONITOR, choice=primary, choices=[primary, backup])
+        saved = {}
+
+        class FakeStore:
+            def set_agent(self, aid, **kwargs):
+                saved[aid] = kwargs
+
+        eng.store = FakeStore()
+        cmd = C.SwitchModel("monitor", 1.0, "cmd-1", model="primary-m", effort="low", backups=("backup-m@high",))
+        actions = eng._switch_model(C.Snapshot(agents={"monitor": agent}), agent, cmd)
+        self.assertTrue(actions and actions[0].ok)
+        self.assertEqual(saved["monitor"]["choices"][1].model_id, "backup-m")
+        self.assertEqual(saved["monitor"]["choices"][1].effort, "high")
+
+    def test_hub_rename_workspace(self):
+        from orch.runtime import hub as rt_hub
+
+        h = object.__new__(rt_hub.ProjectHub)
+        h._lock = rt_hub.threading.RLock()
+        slot = rt_hub.ProjectSlot(
+            id="documents", name="Documents", workspace=self.root, mode="proxy", is_primary=True
+        )
+        h._slots = {"documents": slot}
+        h._order = ["documents"]
+        h._active_id = "documents"
+        h._save_registry = lambda: None
+        code, res = h.handle_workspaces_post({"action": "rename", "project_id": "documents", "name": "量子纠错"})
+        self.assertEqual(code, 200)
+        self.assertTrue(res["ok"])
+        self.assertEqual(slot.name, "量子纠错")
+        bad_code, _ = h.handle_workspaces_post({"action": "rename", "project_id": "documents", "name": "   "})
+        self.assertEqual(bad_code, 400)

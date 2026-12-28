@@ -9,7 +9,8 @@ import {
   ORCH_BTN_INLINE_SIZE,
   ORCH_BTN_SIZE,
   OrchCompactButton,
-  OrchCompactFooter
+  OrchCompactFooter,
+  formatOrchJobElapsed
 } from './orch-ui-primitives'
 import {
   ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger
@@ -706,6 +707,21 @@ export function OrchSwitchModelDialog({ member, projectId, isWorking, backupsOnl
       {save.error}
       <OrchCompactFooter>
         <OrchCompactButton variant="outline" disabled={save.pending} onClick={onClose}>{tr('orch.agentControls.cancel', "Cancel")}</OrchCompactButton>
+        {busy && (
+          <OrchCompactButton
+            variant="secondary"
+            data-testid="orch-switch-model-now"
+            disabled={!model || !data || save.pending}
+            onClick={() =>
+              save.run(async () => {
+                await command(projectId, 'SwitchModel', { agent: member.id, model, effort, backups })
+                await command(projectId, 'CancelTurn', { agent: member.id }).catch(() => undefined)
+              })
+            }
+          >
+            {tr('orch.agentControls.switchNow', getUiLanguageTag().toLowerCase().startsWith('zh') ? '立即切换' : 'Switch now')}
+          </OrchCompactButton>
+        )}
         <OrchCompactButton disabled={!model || !data || save.pending} onClick={() => save.run(() =>
           command(projectId, 'SwitchModel', { agent: member.id, model, effort, backups })
         )}>{backupsOnly ? tr('orch.agentControls.saveBackups', 'Save backups') : tr('orch.agentControls.confirmSwitch', "Confirm switch")}</OrchCompactButton>
@@ -750,7 +766,7 @@ function AgentJobs({ member, projectId }: AgentProps) {
           </div>
           {job.command && <code className="block break-all whitespace-pre-wrap">{job.command}</code>}
           <p className="text-muted-foreground">
-            {tr('orch.terms.' + (job.state ?? '').toLowerCase(), (job.state) ?? '')}{job.elapsed_sec != null && ' · ' + job.elapsed_sec + tr('orch.terms.seconds','s')}
+            {tr('orch.terms.' + (job.state ?? '').toLowerCase(), (job.state) ?? '')}{job.elapsed_sec != null && ' · ' + formatOrchJobElapsed(Number(job.elapsed_sec))}
             {job.exit_code != null && tr('orch.agentControls.exitPrefix', " · exit ") + job.exit_code}
           </p>
         </div>
@@ -986,17 +1002,25 @@ export function OrchAgentControls({ projectId, member, children, trigger, isWork
                     <Badge
                       variant={statusVariant}
                       data-testid="orch-agent-status-badge"
-                      className={isFail || isWorkingStatus ? 'px-1.5 py-0 text-2xs' : undefined}
+                      className="px-1.5 py-0 text-2xs"
                     >
                       {tr('orch.terms.' + statusLower, status)}
                     </Badge>
                     {member.switching_model && !isSwitchingStatus ? (
-                      <Badge variant="compactWarning" data-testid="orch-agent-switching-badge">
+                      <Badge
+                        variant="compactWarning"
+                        data-testid="orch-agent-switching-badge"
+                        className="px-1.5 py-0 text-2xs"
+                      >
                         {tr('orch.agentControls.switchingLabel', isZh ? '切换中' : 'Switching')}
                       </Badge>
                     ) : null}
                     {member.on_backup ? (
-                      <Badge variant="compactOutline" data-testid="orch-agent-backup-badge">
+                      <Badge
+                        variant="compactOutline"
+                        data-testid="orch-agent-backup-badge"
+                        className="px-1.5 py-0 text-2xs"
+                      >
                         {tr('orch.agentControls.backup', isZh ? '备用' : 'Backup')}
                       </Badge>
                     ) : null}

@@ -72,3 +72,40 @@ export function OrchInfoTooltip({
     </Tooltip>
   )
 }
+
+export const ORCH_SHOW_DONE_STORAGE_KEY = 'orch-board-show-done'
+export const ORCH_RUBRIC_OUTLINE_STORAGE_KEY = 'orch-rubric-outline'
+
+export function readOrchBooleanPreference(key: string, fallback: boolean): boolean {
+  try {
+    const raw = localStorage.getItem(key)
+    if (raw === 'true') return true
+    if (raw === 'false') return false
+    return fallback
+  } catch {
+    return fallback
+  }
+}
+
+export function writeOrchBooleanPreference(key: string, value: boolean): void {
+  try {
+    localStorage.setItem(key, String(value))
+  } catch {
+    // Ignore storage quota/privacy failures.
+  }
+}
+
+/** Format a job's elapsed duration using hours and minutes (never seconds). */
+export function formatOrchJobElapsed(seconds: number): string {
+  const safe = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0))
+  const totalMinutes = Math.floor(safe / 60)
+  const hours = Math.floor(totalMinutes / 60)
+  const minutes = totalMinutes % 60
+  if (hours > 0) {
+    return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`
+  }
+  if (totalMinutes > 0) {
+    return `${totalMinutes}m`
+  }
+  return '<1m'
+}

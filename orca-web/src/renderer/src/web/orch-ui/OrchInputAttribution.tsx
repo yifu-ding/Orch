@@ -318,6 +318,17 @@ export function useOrchMessageVisibility(): OrchMessageVisibility {
   )
 }
 
+export function isSilentOrchReplyText(text: string | undefined | null): boolean {
+  if (!text) return false
+  return /^<silent\s*\/?>$/i.test(text.trim())
+}
+
+export function isInternalOrchCheckPrompt(text: string | undefined | null): boolean {
+  if (!text) return false
+  const trimmed = text.trim()
+  return trimmed.startsWith('Inspect this Orch run for critical runtime faults.')
+}
+
 export function shouldHideOrchMessage(
   from: AgentMessageSource | undefined,
   visibility: OrchMessageVisibility

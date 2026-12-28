@@ -749,9 +749,19 @@ class Engine:
         plan = model_picker.compute_coupled_backups(mid, old_primary=primary.model_id, current_backups=old,
                 explicit_backups=cmd.backups, settings=self.settings, old_primary_healthy=not (a.failed_why or a.on_backup))
         available = {**{c.model_id: c for c in a.choices}, **catalog}
-        if any(k not in available for k in plan.backups):
-            raise ValueError("Choose listed backups")
-        backups = [replace(available[k], name=k) for k in plan.backups]
+        backups = []
+        for raw_k in plan.backups:
+            base_k, _, inline_effort = raw_k.partition("@")
+            base_k = base_k.strip()
+            inline_effort = inline_effort.strip().lower()
+            entry = available.get(raw_k) or available.get(base_k)
+            if entry is None:
+                raise ValueError("Choose listed backups")
+            resolved_name = entry.model_id or base_k
+            if inline_effort:
+                backups.append(replace(entry, name=resolved_name, effort=inline_effort))
+            else:
+                backups.append(replace(entry, name=resolved_name))
         changes = {}
         if cmd.skills is not None:
             changes["skills"] = routing.checked_skills(snap, replace(a, choice=target), cmd.skills)
@@ -1467,13 +1477,26 @@ class Engine:
             if a.command_id:
                 if read_reply(self.run_dir, a.command_id) is not None:
                     return True
+                why = "Could not stop the job"
                 try:
-                    stopped = bool(job and (job.state != C.JobState.RUNNING or (
-                        job.agent in self.adapters and self.adapters[job.agent].stop_job(job.id))))
-                except (AdapterError, OSError, ValueError):
+                    if not job or job.state != C.JobState.RUNNING:
+                        stopped = bool(job)
+                    else:
+                        adapter = self.adapters.get(job.agent)
+                        if adapter is None:
+                            stopped = False
+                            why = "Could not stop the job (agent is not running)"
+                        elif not getattr(getattr(adapter, "caps", None), "stops_jobs", True):
+                            stopped = False
+                            backend = str(getattr(adapter, "backend", "") or getattr(job, "backend", "") or "this backend")
+                            why = f"Could not stop the job ({backend} does not support canceling individual background jobs)"
+                        else:
+                            stopped = bool(adapter.stop_job(job.id))
+                except (AdapterError, OSError, ValueError) as exc:
                     stopped = False
+                    why = f"Could not stop the job: {exc}"
                 actions = [C.CommandReply(a.command_id, ok=stopped,
-                                          data={} if stopped else {"why": "Could not stop the job"})]
+                                          data={} if stopped else {"why": why})]
                 if stopped:
                     self.store.confirm_job_stop(a.job_id)
                 self._perform(self.store.act(intent.id + "/reply", actions))

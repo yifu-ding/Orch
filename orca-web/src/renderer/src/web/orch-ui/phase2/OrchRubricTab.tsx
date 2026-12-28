@@ -1,5 +1,10 @@
 import { OrchRequestFeedback } from '@/components/settings/orch/OrchRequestFeedback'
 import { getUiLanguageTag } from '@/i18n/i18n'
+import {
+  ORCH_RUBRIC_OUTLINE_STORAGE_KEY,
+  readOrchBooleanPreference,
+  writeOrchBooleanPreference
+} from '../orch-ui-primitives'
 import { useTranslate } from '@/i18n/use-translate'
 import { createPortal } from 'react-dom'
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -829,7 +834,9 @@ function RubricEditor({
   const childCards = cards.filter((c) => c.parent === activeCard.id)
 
   const [pickerOpen, setPickerOpen] = useState(false)
-  const [outline, setOutline] = useState<boolean>(() => isMobileViewport())
+  const [outline, setOutline] = useState<boolean>(() =>
+    readOrchBooleanPreference(ORCH_RUBRIC_OUTLINE_STORAGE_KEY, isMobileViewport())
+  )
   const [selectedVersion, setSelectedVersion] = useState<number>(0)
   const [reason, setReason] = useState<string>(() => rubric?.draft?.reason ?? '')
   const reasonTouchedRef = useRef(false)
@@ -1309,7 +1316,13 @@ function RubricEditor({
             size="xs"
             aria-label={tr('orch.rubrics.toggleOutline', "Toggle outline")}
             aria-pressed={outline}
-            onClick={() => setOutline((prev) => !prev)}
+            onClick={() =>
+              setOutline((prev) => {
+                const next = !prev
+                writeOrchBooleanPreference(ORCH_RUBRIC_OUTLINE_STORAGE_KEY, next)
+                return next
+              })
+            }
           >
             {outline ? <Network className="size-3.5" /> : <ListTree className="size-3.5" />}
             {outline ? tr('orch.rubrics.mindMap', "Mind Map") : tr('orch.rubrics.outline', "Outline")}
