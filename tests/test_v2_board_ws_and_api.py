@@ -334,6 +334,90 @@ class TestV2ConversationWebSocket(unittest.TestCase):
 
         asyncio.run(scenario())
 
+    def test_compact_preserves_history_and_pushes_batch_until_reset(self):
+        async def scenario():
+            _write_v2_events(self.run_dir, "manager", [
+                {
+                    "kind": "text",
+                    "cursor": {"epoch": 0, "seq": 1},
+                    "agent": "manager",
+                    "turn": "t1",
+                    "at": 1001.0,
+                    "text": "before-compact",
+                },
+            ])
+            self.board.invalidate_state()
+
+            ws_url = f"http://127.0.0.1:{self.port}/api/ws"
+            async with aiohttp.ClientSession() as sess:
+                async with sess.ws_connect(ws_url) as ws:
+                    await ws.send_json({"type": "hello", "clientId": "tab-compact"})
+                    fence = {"clientId": "tab-compact", "subscriptionId": 1, "agent": "manager"}
+                    await ws.send_json({
+                        "type": "subscribe",
+                        "agent": "manager",
+                        "fence": fence,
+                        "cursor": None,
+                        "viewer": {"viewerId": "v1", "shown": True, "seq": 1},
+                        "limit": 20,
+                        "mobile": False,
+                    })
+                    snap = await self._recv_kind(ws, "snapshot")
+                    self.assertEqual(snap["cursor"], {"epoch": 0, "seq": 1})
+                    self.assertEqual([e["text"] for e in snap["events"]], ["before-compact"])
+
+                    # Compact bumps raw stream_epoch -> effective epoch stays 0 and pushes batch
+                    with self.rt.store._mutex:
+                        self.rt.store.state.snap.agents["manager"].stream_epoch = 1
+                    _write_v2_events(self.run_dir, "manager", [
+                        {
+                            "kind": "boundary",
+                            "cursor": {"epoch": 1, "seq": 1},
+                            "agent": "manager",
+                            "turn": "",
+                            "at": 1010.0,
+                            "text": "Context compacted",
+                            "status": "compacted",
+                        },
+                        {
+                            "kind": "text",
+                            "cursor": {"epoch": 1, "seq": 2},
+                            "agent": "manager",
+                            "turn": "t2",
+                            "at": 1011.0,
+                            "text": "after-compact",
+                        },
+                    ], append=True)
+                    self.board.invalidate_state()
+                    batch = await self._recv_kind(ws, "batch", predicate=lambda f: bool(f["events"]))
+                    self.assertEqual(batch["cursor"], {"epoch": 0, "seq": 3})
+                    self.assertEqual([e["text"] for e in batch["events"]], ["Context compacted", "after-compact"])
+
+                    epoch, all_events = self.board.stream_events("manager")
+                    self.assertEqual(epoch, 0)
+                    self.assertEqual([e["cursor"]["seq"] for e in all_events], [1, 2, 3])
+                    self.assertEqual([e["text"] for e in all_events], ["before-compact", "Context compacted", "after-compact"])
+
+                    # Subsequent reset boundary still clears via reset frame at epoch 2
+                    self.rt.store.reset_session("manager")
+                    _write_v2_events(self.run_dir, "manager", [
+                        {
+                            "kind": "boundary",
+                            "cursor": {"epoch": 2, "seq": 1},
+                            "agent": "manager",
+                            "turn": "",
+                            "at": 1020.0,
+                            "text": "New session",
+                            "status": "reset",
+                        },
+                    ], append=True)
+                    self.board.invalidate_state()
+                    reset_frame = await self._recv_kind(ws, "reset")
+                    self.assertEqual(reset_frame["cursor"], {"epoch": 2, "seq": 1})
+                    self.assertEqual([e["status"] for e in reset_frame["events"]], ["reset"])
+
+        asyncio.run(scenario())
+
     def test_snapshot_and_before_byte_budgets(self):
         # 50 events of ~50 KiB each (~2.5 MiB total) -> snapshot <= 1 MiB, before <= 2 MiB
         chunk = "A" * (50 * 1024)
