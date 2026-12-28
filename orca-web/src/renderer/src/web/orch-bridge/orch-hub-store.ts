@@ -195,7 +195,22 @@ export function toOrcaRepo(project: OrchHubProject): Repo {
   }
 }
 
+const REVIEW_COMMENTS_STORAGE_PREFIX = 'orch.reviewComments.v1.'
+
+function readCachedReviewComments(projectId: string): Worktree['diffComments'] {
+  if (typeof window === 'undefined' || !window.localStorage) return undefined
+  try {
+    const raw = window.localStorage.getItem(`${REVIEW_COMMENTS_STORAGE_PREFIX}${projectId}`)
+    if (!raw) return undefined
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) && parsed.length > 0 ? (parsed as Worktree['diffComments']) : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export function toOrcaWorktree(project: OrchHubProject): Worktree {
+  const cachedComments = readCachedReviewComments(project.id)
   return {
     id: worktreeIdForOrchProject(project),
     repoId: project.id,
@@ -206,6 +221,7 @@ export function toOrcaWorktree(project: OrchHubProject): Worktree {
     isMainWorktree: true,
     displayName: project.name || project.id,
     comment: '',
+    ...(cachedComments ? { diffComments: cachedComments } : {}),
     linkedIssue: null,
     linkedLinearIssue: null,
     linkedPR: null,
