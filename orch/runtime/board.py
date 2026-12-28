@@ -3021,6 +3021,58 @@ class Board:
             ev["cursor"] = {"epoch": 0, "seq": seq_num}
         return synthesized
 
+    @staticmethod
+    def _visible_stream_slice(
+        v2_events: List[Dict[str, Any]],
+        state_epoch: int,
+        v1_prefix: List[Dict[str, Any]],
+    ) -> Tuple[int, List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """Build `(effective_epoch, active_v1_prefix, ordered_events)` keeping history across compactions.
+
+        `COMPACTED` bumps `stream_epoch` in the controller so each compaction boundary starts a new
+        raw epoch in `live/<agent>.jsonl`, whereas `RESET` starts a fresh conversation. Keep all events
+        from the latest `status == "reset"` boundary onward (or from epoch 0 when none exists) and
+        expose them under a single monotonic `effective_epoch` so compacting never clears the UI feed.
+        """
+        if not v2_events:
+            active_v1 = list(v1_prefix) if state_epoch == 0 else []
+            return state_epoch, active_v1, active_v1
+
+        max_ev_epoch = max(e["cursor"]["epoch"] for e in v2_events)
+        max_epoch = max(state_epoch, max_ev_epoch)
+        reset_epochs = [
+            e["cursor"]["epoch"]
+            for e in v2_events
+            if e.get("kind") == "boundary"
+            and e.get("status") == "reset"
+            and e["cursor"]["epoch"] <= max_epoch
+        ]
+        effective_epoch = max(reset_epochs) if reset_epochs else 0
+        active_v1 = list(v1_prefix) if effective_epoch == 0 else []
+        shift = len(active_v1)
+
+        visible = [
+            e for e in v2_events
+            if effective_epoch <= e["cursor"]["epoch"] <= max_epoch
+        ]
+        visible.sort(key=lambda e: (e["cursor"]["epoch"], e["cursor"]["seq"]))
+
+        spans_multiple = any(e["cursor"]["epoch"] != effective_epoch for e in visible)
+        if spans_multiple:
+            mapped = [
+                {**e, "cursor": {"epoch": effective_epoch, "seq": shift + idx}}
+                for idx, e in enumerate(visible, 1)
+            ]
+        elif shift:
+            mapped = [
+                {**e, "cursor": {"epoch": effective_epoch, "seq": shift + e["cursor"]["seq"]}}
+                for e in visible
+            ]
+        else:
+            mapped = visible
+
+        return effective_epoch, active_v1, (active_v1 + mapped if active_v1 else mapped)
+
     # -- v2 StreamEvent reading & deterministic v1-to-v2 synthesis
     def stream_events(self, agent: str) -> Tuple[int, List[Dict[str, Any]]]:
         """Return `(current_epoch, events_for_current_epoch)` for `agent`.
@@ -3050,17 +3102,9 @@ class Board:
             if live_sig == (c_ino, c_size, c_mtime):
                 if entry["state_epoch"] == state_epoch:
                     return entry["epoch"], entry["epoch_events"]
-                max_ev_epoch = entry["max_ev_epoch"]
-                current_epoch = max(state_epoch, max_ev_epoch)
-                v1_prefix = entry["v1_prefix"] if current_epoch == 0 else []
-                shift = len(v1_prefix)
-                epoch_v2 = [e for e in entry["v2_events"] if e["cursor"]["epoch"] == current_epoch]
-                epoch_v2.sort(key=lambda e: e["cursor"]["seq"])
-                if shift:
-                    shifted = [{**e, "cursor": {"epoch": 0, "seq": shift + e["cursor"]["seq"]}} for e in epoch_v2]
-                    epoch_events = list(v1_prefix) + shifted
-                else:
-                    epoch_events = epoch_v2
+                current_epoch, v1_prefix, epoch_events = self._visible_stream_slice(
+                    entry["v2_events"], state_epoch, entry["v1_prefix"]
+                )
                 with self._lock:
                     entry["state_epoch"] = state_epoch
                     entry["epoch"] = current_epoch
@@ -3090,28 +3134,9 @@ class Board:
                     v2_events = list(entry["v2_events"])
                     v2_events.extend(appended)
                     max_ev_epoch = max(entry["max_ev_epoch"], *(e["cursor"]["epoch"] for e in appended))
-                    current_epoch = max(state_epoch, max_ev_epoch)
-                    v1_prefix = entry["v1_prefix"] if current_epoch == 0 else []
-                    shift = len(v1_prefix)
-                    if current_epoch == entry["epoch"] and all(e["cursor"]["epoch"] == current_epoch for e in appended):
-                        prev_last = entry["epoch_events"][-1]["cursor"]["seq"] if entry["epoch_events"] else -1
-                        to_add = (
-                            [{**e, "cursor": {"epoch": 0, "seq": shift + e["cursor"]["seq"]}} for e in appended]
-                            if shift else appended
-                        )
-                        epoch_events = list(entry["epoch_events"])
-                        epoch_events.extend(to_add)
-                        if any(e["cursor"]["seq"] < prev_last for e in to_add):
-                            epoch_events.sort(key=lambda e: e["cursor"]["seq"])
-                    else:
-                        epoch_v2 = [e for e in v2_events if e["cursor"]["epoch"] == current_epoch]
-                        epoch_v2.sort(key=lambda e: e["cursor"]["seq"])
-                        if shift:
-                            epoch_events = list(v1_prefix) + [
-                                {**e, "cursor": {"epoch": 0, "seq": shift + e["cursor"]["seq"]}} for e in epoch_v2
-                            ]
-                        else:
-                            epoch_events = epoch_v2
+                    current_epoch, v1_prefix, epoch_events = self._visible_stream_slice(
+                        v2_events, state_epoch, entry["v1_prefix"]
+                    )
                     with self._lock:
                         self._stream_cache[agent] = {
                             "mode": "v2",
@@ -3120,7 +3145,7 @@ class Board:
                             "state_epoch": state_epoch,
                             "max_ev_epoch": max_ev_epoch,
                             "epoch": current_epoch,
-                            "v1_prefix": v1_prefix,
+                            "v1_prefix": entry["v1_prefix"],
                             "v2_events": v2_events,
                             "epoch_events": epoch_events,
                         }
@@ -3153,20 +3178,15 @@ class Board:
 
         if v2_events:
             max_ev_epoch = max(e["cursor"]["epoch"] for e in v2_events)
-            current_epoch = max(state_epoch, max_ev_epoch)
-            epoch_v2 = [e for e in v2_events if e["cursor"]["epoch"] == current_epoch]
-            epoch_v2.sort(key=lambda e: e["cursor"]["seq"])
-            v1_prefix: List[Dict[str, Any]] = []
-            if current_epoch == 0:
-                v2_turns = {str(e.get("turn") or "") for e in epoch_v2 if e.get("turn")}
-                v1_prefix = self._synthesize_v1_prefix(agent, legacy_items, exclude_turns=v2_turns, state=st)
-            if v1_prefix:
-                shift = len(v1_prefix)
-                epoch_events = list(v1_prefix) + [
-                    {**e, "cursor": {"epoch": 0, "seq": shift + e["cursor"]["seq"]}} for e in epoch_v2
-                ]
-            else:
-                epoch_events = epoch_v2
+            epoch_zero_turns = {
+                str(e.get("turn") or "")
+                for e in v2_events
+                if e["cursor"]["epoch"] == 0 and e.get("turn")
+            }
+            v1_prefix = self._synthesize_v1_prefix(agent, legacy_items, exclude_turns=epoch_zero_turns, state=st)
+            current_epoch, active_v1, epoch_events = self._visible_stream_slice(
+                v2_events, state_epoch, v1_prefix
+            )
             with self._lock:
                 self._stream_cache[agent] = {
                     "mode": "v2",
