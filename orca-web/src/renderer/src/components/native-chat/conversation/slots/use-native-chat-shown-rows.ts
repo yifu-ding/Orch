@@ -14,19 +14,24 @@ import type { NativeChatTurnRows } from './use-native-chat-turn-membership'
 
 function messagePlainText(msg: NativeChatMessage): string {
   const parts: string[] = []
-  const maybeContent = (msg as { content?: unknown }).content
-  if (typeof maybeContent === 'string') {
-    parts.push(maybeContent)
-  } else if (Array.isArray(maybeContent)) {
-    for (const block of maybeContent) {
-      if (block && typeof block === 'object' && 'text' in block && typeof (block as { text?: unknown }).text === 'string') {
-        parts.push((block as { text: string }).text)
+  if (Array.isArray(msg.blocks)) {
+    for (const block of msg.blocks) {
+      if (block && block.type === 'text' && typeof block.text === 'string') {
+        parts.push(block.text)
       }
     }
   }
-  const maybeText = (msg as { text?: unknown }).text
-  if (typeof maybeText === 'string' && !parts.length) {
-    parts.push(maybeText)
+  if (!parts.length) {
+    const maybeContent = (msg as { content?: unknown }).content
+    if (typeof maybeContent === 'string') {
+      parts.push(maybeContent)
+    } else if (Array.isArray(maybeContent)) {
+      for (const block of maybeContent) {
+        if (block && typeof block === 'object' && 'text' in block && typeof (block as { text?: unknown }).text === 'string') {
+          parts.push((block as { text: string }).text)
+        }
+      }
+    }
   }
   return parts.join('\n')
 }

@@ -280,6 +280,17 @@ class MacFeatures(unittest.TestCase):
         s.messages["q"] = C.Message("q", sender=C.USER, recipient="lead", reply_turn="t")
         self.assertEqual(C.public_state(s, dashboard=True)["audible_inbox"], {"lead": 3})
 
+    def test_fixer_silent_reply_does_not_create_unread_or_sound(self):
+        fixer = C.Agent("fixer-1", C.Role.FIXER)
+        check = C.Message("fc", recipient="fixer-1", text=C.TextRef(C.TextKey.FIXER_CHECK), reply_turn="ft")
+        answer = C.Message("fr", sender="fixer-1", recipient=C.USER, seq=7, turn="ft")
+        turn = C.Turn(id="ft", agent="fixer-1", status=C.TurnStatus.OK, reply=C.Reply(text="<silent/>"))
+        s = C.Snapshot(agents={"fixer-1": fixer}, messages={"fc": check, "fr": answer}, turns={"fixer-1": turn})
+        pub = C.public_state(s, dashboard=True)
+        self.assertEqual(pub["inbox_seqs"], [])
+        self.assertEqual(pub["inbox_by_agent"], {})
+        self.assertEqual(pub["audible_inbox"], {})
+
     def test_request_and_stale_update(self):
         with patch.object(Path, "home", return_value=self.root):
             skill = self.root / ".codex/skills/report/SKILL.md"

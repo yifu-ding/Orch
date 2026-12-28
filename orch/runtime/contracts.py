@@ -3111,17 +3111,28 @@ def public_state(snap: Snapshot, *, dashboard: bool = False) -> Dict[str, Any]:
             if msg.reply_turn:
                 key = (msg.recipient, msg.reply_turn)
                 patrol_only[key] = patrol_only.get(key, True) and msg.sender == ORCH and msg.key in patrols
+        silent_turn_ids = {
+            (aid, t.id)
+            for aid, t in snap.turns.items()
+            if t.reply and re.fullmatch(r"<silent\s*/>", (t.reply.text or "").strip())
+        }
         revision = hashlib.sha256()
         for m in snap.messages.values():
             if m.id in assignments or (m.sender == ORCH and m.recipient == USER and
                                        (m.key == TextKey.NOTE_MIGRATED or m.created >= snap.now - 60)):
                 d["messages"][m.id] = to_dict(m)
             if m.recipient == USER and m.sender != ORCH:
-                d["inbox_seqs"].append(m.seq)
-                d["inbox_by_agent"].setdefault(m.sender, []).append(m.seq)
-                sender = snap.agents.get(m.sender)
-                if sender and not (sender.role == Role.MANAGER and patrol_only.get((m.sender, m.turn))):
-                    d["audible_inbox"][m.sender] = max(m.seq, d["audible_inbox"].get(m.sender, 0))
+                msg_text = m.text if isinstance(m.text, str) else ""
+                is_silent_reply = (
+                    (m.sender, m.turn) in silent_turn_ids
+                    or bool(re.fullmatch(r"<silent\s*/>", msg_text.strip()))
+                )
+                if not is_silent_reply:
+                    d["inbox_seqs"].append(m.seq)
+                    d["inbox_by_agent"].setdefault(m.sender, []).append(m.seq)
+                    sender = snap.agents.get(m.sender)
+                    if sender and not (sender.role in (Role.MANAGER, Role.FIXER, Role.ADVISOR) and patrol_only.get((m.sender, m.turn))):
+                        d["audible_inbox"][m.sender] = max(m.seq, d["audible_inbox"].get(m.sender, 0))
             d["latest_seq"] = max(d["latest_seq"], m.seq)
             revision.update(repr((m.id, m.seq, str(m.status), m.drop, m.holds, m.reply_turn, m.attempts,
                                   m.taken_at, m.answered_at, m.error, m.insert_turn)).encode())
