@@ -14,7 +14,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { cn } from '@/lib/class-names'
 import { useIntlLocale, useTranslate } from '@/i18n/use-translate'
 import { useAppStore } from '@/store'
-import { useOrchHubStore } from '../orch-bridge/orch-hub-store'
+import { getOrchServerNowSec, useOrchHubStore } from '../orch-bridge/orch-hub-store'
 import { OrchAgentControls, OrchNamingCard, OrchTeamActions } from './OrchAgentControls'
 import {
   cleanOrchModelName,
@@ -181,20 +181,21 @@ function RosterAgentButton({
   const modelText = cleanOrchModelName(member.model_name || member.model, effectiveEffort)
   const orcaAgent = mapOrchBackendToOrcaAgent(member.backend)
   const openJobs = openJobIds(member)
-  const [batchNow, setBatchNow] = useState(() => Date.now() / 1000)
+  const [batchNow, setBatchNow] = useState(() => getOrchServerNowSec(projectId))
   const rawBatchUntil = typeof member.batch_until === 'number' ? member.batch_until : 0
   useEffect(() => {
-    if (!(rawBatchUntil > Date.now() / 1000)) return
-    setBatchNow(Date.now() / 1000)
+    const initialNow = getOrchServerNowSec(projectId)
+    setBatchNow(initialNow)
+    if (!(rawBatchUntil > initialNow)) return
     const id = window.setInterval(() => {
-      const now = Date.now() / 1000
+      const now = getOrchServerNowSec(projectId)
       setBatchNow(now)
       if (now >= rawBatchUntil) {
         window.clearInterval(id)
       }
     }, 1000)
     return () => window.clearInterval(id)
-  }, [rawBatchUntil])
+  }, [projectId, rawBatchUntil])
 
   const lifecycle = resolveOrchAgentLifecycleBadge(member, batchNow)
   const statusKind = lifecycle.kind

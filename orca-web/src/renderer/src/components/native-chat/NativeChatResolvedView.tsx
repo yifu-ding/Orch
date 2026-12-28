@@ -56,25 +56,28 @@ import { NativeChatMarkdownImageOwnerContext } from './media/images/native-chat-
 import { useRecheckNativeChatFileLinksWhenTurnEnds } from './links/actions/use-native-chat-file-link-existence'
 import { useNativeChatLocalCommandAnswer } from './session/options/terminal/use-native-chat-local-command-answer'
 import { appStoreActions } from '@/store/actions'
+import { getOrchServerNowSec } from '@/web/orch-bridge/orch-hub-store'
 
 function OrchBatchWindowStrip(): React.JSX.Element | null {
   const isZh = useIntlLocale().toLowerCase().startsWith('zh')
   const owner = useOrchChatOwner()
   const member = owner?.member ?? null
+  const projectId = owner?.projectId
   const batchUntil = typeof member?.batch_until === 'number' ? member.batch_until : 0
   const status = (member?.status || 'idle').trim().toLowerCase()
-  const [nowSec, setNowSec] = useState(() => Date.now() / 1000)
+  const [nowSec, setNowSec] = useState(() => getOrchServerNowSec(projectId))
 
   useEffect(() => {
-    if (!(batchUntil > Date.now() / 1000) || status !== 'idle') return
-    setNowSec(Date.now() / 1000)
+    const initialNow = getOrchServerNowSec(projectId)
+    setNowSec(initialNow)
+    if (!(batchUntil > initialNow) || status !== 'idle') return
     const id = window.setInterval(() => {
-      const now = Date.now() / 1000
+      const now = getOrchServerNowSec(projectId)
       setNowSec(now)
       if (now >= batchUntil) window.clearInterval(id)
     }, 1000)
     return () => window.clearInterval(id)
-  }, [batchUntil, status])
+  }, [projectId, batchUntil, status])
 
   if (!member || status !== 'idle' || !(batchUntil > nowSec)) return null
   const remaining = Math.max(1, Math.ceil(batchUntil - nowSec))

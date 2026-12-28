@@ -367,6 +367,17 @@ export async function refreshOrchHubWorkspaces(): Promise<OrchHubStoreSnapshot> 
   return inflightRefresh
 }
 
+const serverClockOffsetByProject = new Map<string, number>()
+
+/** Current time in server epoch seconds for `projectId`, calibrated from `/api/state`'s `now`. */
+export function getOrchServerNowSec(projectId?: string | null): number {
+  const localSec = Date.now() / 1000
+  const pid = projectId ?? storeState.activeProjectId
+  if (!pid) return localSec
+  const offset = serverClockOffsetByProject.get(pid)
+  return typeof offset === 'number' && Number.isFinite(offset) ? localSec + offset : localSec
+}
+
 export async function refreshOrchProjectState(
   projectId?: string
 ): Promise<Record<string, unknown> | null> {
@@ -374,6 +385,9 @@ export async function refreshOrchProjectState(
   if (!target) return null
   try {
     const state = await orchFetchJson<Record<string, unknown>>('state', { project: target })
+    if (typeof state.now === 'number' && Number.isFinite(state.now) && state.now > 1_000_000_000) {
+      serverClockOffsetByProject.set(target, state.now - Date.now() / 1000)
+    }
     const rawAgents = (state.agents ?? {}) as Record<string, Record<string, unknown>>
     const inboxByAgent = (state.inbox_by_agent ?? {}) as Record<string, unknown>
     const hasInboxMap = Boolean(state.inbox_by_agent && typeof state.inbox_by_agent === 'object')
