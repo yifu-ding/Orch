@@ -2278,6 +2278,13 @@ class RegisterRemoteJob(UserCommand):
 
 
 @dataclass(frozen=True)
+class AssignmentAction(UserCommand):
+    """Assignment board edit forwarded from a read-only Hub Viewer to the live controller."""
+    action: str = ""
+    payload: Dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class StopAgents(UserCommand):
     """REC-9. agents empty: all. Store: stopped_by_user, their running jobs stopped_by_user. Engine: HoldAgent STOPPED,
     stop the CLIs."""
@@ -3012,6 +3019,8 @@ def _fits(tp: Any, v: Any) -> bool:
         return any(_fits(a, v) for a in args)
     if origin in (tuple, Tuple):
         return isinstance(v, (list, tuple)) and all(_fits(args[0], x) for x in v)
+    if origin in (dict, Dict):
+        return isinstance(v, dict)
     if issubclass(tp, Enum):
         return v in [e.value for e in tp]
     if tp is float:

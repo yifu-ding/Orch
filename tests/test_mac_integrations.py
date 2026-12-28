@@ -198,6 +198,52 @@ class MacFeatures(unittest.TestCase):
         saved = yaml.safe_load((self.root / ".orch" / "agents" / "advisor-1" / "agent.yaml").read_text())
         self.assertEqual(saved["role"], "advisor")
 
+    def test_readonly_hub_forwards_assignment_upsert(self):
+        from orch.runtime import board as rt_board, engine as rt_engine
+
+        submitted = []
+
+        class _RoStore:
+            readonly = True
+
+        class _RoRuntime:
+            _store = _RoStore()
+
+            def submit(self, cmd):
+                submitted.append(cmd)
+                return {"ok": True, "data": {"item": {"id": "t1", "status": "done"}, "work_board": {"items": {}}}}
+
+        b = object.__new__(rt_board.Board)
+        b.runtime = _RoRuntime()
+        b.invalidate_state = lambda: None
+        status, payload = rt_board.Board.handle_assignments(b, {"action": "upsert", "id": "t1", "status": "done"})
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["item"]["status"], "done")
+        self.assertEqual(len(submitted), 1)
+        self.assertIsInstance(submitted[0], C.AssignmentAction)
+        self.assertEqual(submitted[0].action, "upsert")
+        # Round-trip through UserCommand serialization (as Viewer -> commands/ -> Engine does)
+        decoded = C.from_dict(C.UserCommand, C.to_dict(submitted[0]))
+        self.assertIsInstance(decoded, C.AssignmentAction)
+        self.assertEqual(decoded.payload["status"], "done")
+
+        # Controller-side execution via Engine._assignment_command
+        fake_engine = object.__new__(rt_engine.Engine)
+        fake_engine.run_dir = self.root
+
+        class _RwStore:
+            def upsert_assignment(self, aid, *, mark_ui_dirty=False, **patch):
+                return C.WorkItem(id=aid, status=patch["status"])
+
+            def snapshot(self):
+                return C.Snapshot()
+
+        fake_engine.store = _RwStore()
+        replies = rt_engine.Engine._assignment_command(fake_engine, decoded)
+        self.assertTrue(replies[0].ok)
+        self.assertEqual(replies[0].data["item"]["status"], "done")
+
     def test_parallel_groups(self):
         from orch import boards
         from orch.runtime import migrate, store

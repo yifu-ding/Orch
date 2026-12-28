@@ -32,6 +32,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 from collections import deque
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -52,6 +53,7 @@ from .contracts import (
     USER,
     Agent,
     AgentStatus,
+    AssignmentAction,
     Chat,
     CriticTell,
     EngineEvent,
@@ -1352,6 +1354,24 @@ class Board:
             return 400, {"ok": False, "error": "Invalid assignment request"}
         action = str(body.get("action") or "").strip().lower()
         store = self._store()
+        if store is not None and getattr(store, "readonly", False):
+            if action not in ("upsert", "move", "notify_manager"):
+                return 400, {"ok": False, "error": f"Unknown assignment action: {action!r}"}
+            cmd = AssignmentAction(
+                id=f"board-{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}",
+                action=action,
+                payload=dict(body),
+            )
+            reply = getattr(self.runtime, "submit_dashboard", self.runtime.submit)(cmd)
+            if not reply.get("ok"):
+                data = reply.get("data") if isinstance(reply.get("data"), dict) else {}
+                raw_status = data.get("status")
+                code = int(raw_status) if isinstance(raw_status, int) else 503
+                err_msg = str(data.get("why") or reply.get("error") or reply.get("shown") or "Assignment update failed")
+                return code, {"ok": False, "error": err_msg}
+            self.invalidate_state()
+            data = reply.get("data") if isinstance(reply.get("data"), dict) else {}
+            return 200, {"ok": True, **data}
         if action == "upsert":
             assignment_id = str(body.get("id") or body.get("assignment_id") or "")
             allowed = {
@@ -3945,6 +3965,14 @@ class Viewer:
                     return reply
                 time.sleep(0.1)
             return {"ok": False, "shown": "Still waiting for Orch to confirm the side chat ended. Try Close again."}
+        if isinstance(command, AssignmentAction):
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline and self.orch_running():
+                reply = read_reply(self.run_dir, command.id)
+                if reply is not None:
+                    return reply
+                time.sleep(0.05)
+            return {"ok": False, "error": "Timed out waiting for the project controller to update the task board."}
         return {"ok": True, "queued": True}
 
     def message(self, id: str) -> Optional[Message]:
@@ -5074,7 +5102,7 @@ def _build_app(
             body, err = await _read_json_body(request, max_bytes=MAX_BODY)
             if err is not None:
                 return err
-            status, payload = target_board.handle_assignments(body)
+            status, payload = await asyncio.to_thread(target_board.handle_assignments, body)
             return _json_response(payload, status)
         if path == "/api/rubrics":
             body, err = await _read_json_body(request, max_bytes=MAX_BODY)
