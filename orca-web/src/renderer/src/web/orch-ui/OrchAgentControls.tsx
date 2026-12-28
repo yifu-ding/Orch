@@ -1272,6 +1272,7 @@ function AddAgent({ projectId, onClose }: ProjectPanelProps) {
                     modelId={model}
                     effort={effort}
                     placeholderLabel={loading && !models.length ? tr('orch.agentControls.loading', 'Loading…') : workerPlaceholder}
+                    placeholderBackend={template?.backend}
                     ariaLabel={
                       role === 'worker'
                         ? tr('orch.agentControls.workerModel', 'Worker Model')
@@ -1311,6 +1312,7 @@ function AddAgent({ projectId, onClose }: ProjectPanelProps) {
                       modelId={criticModel}
                       effort={criticEffort}
                       placeholderLabel={loading && !models.length ? tr('orch.agentControls.loading', 'Loading…') : criticPlaceholder}
+                      placeholderBackend={criticTemplate?.backend}
                       ariaLabel={tr('orch.agentControls.criticModel', 'Critic Model')}
                       disabled={save.pending}
                       demandModelCatalog={() => setCatalogRequest((n) => n + 1)}
