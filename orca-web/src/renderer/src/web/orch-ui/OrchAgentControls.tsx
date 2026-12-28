@@ -688,7 +688,7 @@ export function OrchSwitchModelDialog({ member, projectId, isWorking, backupsOnl
             data-testid="orch-switch-model-now"
             disabled={save.pending}
             onClick={() =>
-              save.run(() => command(projectId, 'CancelTurn', { agent: member.id }), false)
+              save.run(() => command(projectId, 'ForceSwitch', { agent: member.id, confirmed: true }), false)
             }
           >
             {tr('orch.agentControls.switchNow', getUiLanguageTag().toLowerCase().startsWith('zh') ? '立即切换' : 'Switch now')}
