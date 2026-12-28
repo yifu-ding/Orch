@@ -138,6 +138,12 @@ function inferMimeType(path: string): { mimeType: string; isImage: boolean; isBi
       return { mimeType: 'image/gif', isImage: true, isBinary: true }
     case 'webp':
       return { mimeType: 'image/webp', isImage: true, isBinary: true }
+    case 'avif':
+      return { mimeType: 'image/avif', isImage: true, isBinary: true }
+    case 'bmp':
+      return { mimeType: 'image/bmp', isImage: true, isBinary: true }
+    case 'ico':
+      return { mimeType: 'image/x-icon', isImage: true, isBinary: true }
     case 'svg':
       return { mimeType: 'image/svg+xml', isImage: true, isBinary: false }
     case 'pdf':
@@ -347,6 +353,26 @@ export function createOrchFileApi(): NonNullable<Partial<PreloadApi>['fs']> {
       const mime = inferMimeType(relPath)
       const rawUrl = orchApiUrl('file-raw', { path: relPath }, { project: projectId })
       if (mime.isBinary) {
+        if (mime.isImage) {
+          try {
+            const resp = await fetch(rawUrl)
+            if (resp.ok) {
+              const buf = await resp.arrayBuffer()
+              const binaryBytes = new Uint8Array(buf)
+              return {
+                content: '',
+                isBinary: true,
+                binaryBytes,
+                mediaUrl: rawUrl,
+                isImage: true,
+                mimeType: mime.mimeType,
+                size: binaryBytes.byteLength
+              }
+            }
+          } catch {
+            // Fall through to metadata-only response when fetch fails.
+          }
+        }
         return {
           content: '',
           isBinary: true,
