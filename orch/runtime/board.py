@@ -249,10 +249,41 @@ def _apply_viewport_limits(event: Dict[str, Any], *, mobile: bool = False) -> Di
     return out
 
 
+def _coalesce_text_events(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Merge adjacent `kind == 'text'` delta chunks from the same (agent, turn, block_id, epoch).
+
+    `agy` streams ~24-char `text_delta` lines; without coalescing, `SNAPSHOT_MAX_ITEMS` cuts
+    long replies mid-message by raw line count instead of by logical message count.
+    Each merged event keeps the last chunk's cursor so incremental `batch` resume stays exact.
+    """
+    if len(events) < 2:
+        return events
+    merged: List[Dict[str, Any]] = []
+    for ev in events:
+        if (
+            merged
+            and ev.get("kind") == "text"
+            and merged[-1].get("kind") == "text"
+            and ev.get("agent") == merged[-1].get("agent")
+            and ev.get("turn") == merged[-1].get("turn")
+            and ev.get("block_id") == merged[-1].get("block_id")
+            and ev.get("block_id")
+            and (ev.get("cursor") or {}).get("epoch") == (merged[-1].get("cursor") or {}).get("epoch")
+        ):
+            prev = merged[-1]
+            combined = dict(ev)
+            combined["text"] = f"{prev.get('text') or ''}{ev.get('text') or ''}"
+            merged[-1] = combined
+        else:
+            merged.append(ev)
+    return merged
+
+
 def _fit_json_budget(events: List[Dict[str, Any]], max_items: int, max_bytes: int) -> Tuple[List[Dict[str, Any]], bool]:
     """Take up to `max_items` newest events fitting within `max_bytes` of serialized JSON."""
     if not events:
         return [], False
+    events = _coalesce_text_events(events)
     window = events[-max_items:] if len(events) > max_items else events
     kept_rev: List[Dict[str, Any]] = []
     used = 2  # []
@@ -4616,10 +4647,30 @@ def _build_app(
                     if req_epoch != epoch:
                         older: List[Dict[str, Any]] = []
                     else:
+                        cutoff = req_seq
+                        # If req_seq points to the tail cursor of a coalesced text run, skip
+                        # earlier chunks from the same (agent, turn, block_id, epoch) run so
+                        # scrolling up never duplicates that message.
+                        idx_match = next(
+                            (i for i, e in enumerate(events) if e["cursor"]["seq"] == req_seq),
+                            None,
+                        )
+                        if idx_match is not None and events[idx_match].get("kind") == "text" and events[idx_match].get("block_id"):
+                            ref = events[idx_match]
+                            key = (ref.get("agent"), ref.get("turn"), ref.get("block_id"), (ref.get("cursor") or {}).get("epoch"))
+                            first_i = idx_match
+                            while first_i > 0:
+                                pe = events[first_i - 1]
+                                pkey = (pe.get("agent"), pe.get("turn"), pe.get("block_id"), (pe.get("cursor") or {}).get("epoch"))
+                                if pe.get("kind") == "text" and pkey == key:
+                                    first_i -= 1
+                                else:
+                                    break
+                            cutoff = events[first_i]["cursor"]["seq"]
                         older = [
                             _apply_viewport_limits(e, mobile=sub.mobile)
                             for e in events
-                            if e["cursor"]["seq"] < req_seq
+                            if e["cursor"]["seq"] < cutoff
                         ]
                     page, has_older = _fit_json_budget(older, limit, BEFORE_MAX_BYTES)
                     frame_cursor = {"epoch": req_epoch, "seq": page[-1]["cursor"]["seq"] if page else 0}
