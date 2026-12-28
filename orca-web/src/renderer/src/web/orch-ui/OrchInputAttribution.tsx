@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useState, useSyncExternalStore } from 'react'
 import { ChevronDown, ChevronRight, SquareTerminal } from 'lucide-react'
 import { AgentVariantIcon } from '@/components/agent/icons/AgentVariantIcon'
 import { NativeChatMarkdown } from '@/components/native-chat/markdown/NativeChatMarkdown'
@@ -60,6 +60,7 @@ export type OrchInputSenderRole =
   | 'monitor'
   | 'fixer'
   | 'auditor'
+  | 'advisor'
   | 'system'
 
 const ORCH_NON_USER_ROLES = new Set<string>([
@@ -69,6 +70,7 @@ const ORCH_NON_USER_ROLES = new Set<string>([
   'monitor',
   'fixer',
   'auditor',
+  'advisor',
   'system'
 ])
 
@@ -93,6 +95,7 @@ function normalizeSenderRole(rawRole?: string, rawSender?: string): OrchInputSen
   if (r === 'monitor' || s.startsWith('monitor')) return 'monitor'
   if (r === 'fixer' || s.startsWith('fixer')) return 'fixer'
   if (r === 'auditor' || s.startsWith('auditor')) return 'auditor'
+  if (r === 'advisor' || s.startsWith('advisor')) return 'advisor'
   return 'system'
 }
 
@@ -247,6 +250,88 @@ export function extractOrchIncomingAttributionFromSource(
     }
   }
   return resolved
+}
+
+export type OrchMessageVisibility = {
+  hideSystemMessages: boolean
+  hideOtherAgentMessages: boolean
+}
+
+const HIDE_SYSTEM_KEY = 'orch-hide-system-messages'
+const HIDE_OTHER_AGENTS_KEY = 'orch-hide-other-agent-messages'
+const visibilityListeners = new Set<() => void>()
+let cachedVisibility: OrchMessageVisibility | null = null
+
+function readVisibilityFromStorage(): OrchMessageVisibility {
+  try {
+    return {
+      hideSystemMessages: localStorage.getItem(HIDE_SYSTEM_KEY) === 'true',
+      hideOtherAgentMessages: localStorage.getItem(HIDE_OTHER_AGENTS_KEY) === 'true'
+    }
+  } catch {
+    return { hideSystemMessages: false, hideOtherAgentMessages: false }
+  }
+}
+
+export function getOrchMessageVisibility(): OrchMessageVisibility {
+  if (!cachedVisibility) {
+    cachedVisibility = readVisibilityFromStorage()
+  }
+  return cachedVisibility
+}
+
+export function setOrchMessageVisibility(patch: Partial<OrchMessageVisibility>): void {
+  const next: OrchMessageVisibility = {
+    ...getOrchMessageVisibility(),
+    ...patch
+  }
+  cachedVisibility = next
+  try {
+    localStorage.setItem(HIDE_SYSTEM_KEY, String(next.hideSystemMessages))
+    localStorage.setItem(HIDE_OTHER_AGENTS_KEY, String(next.hideOtherAgentMessages))
+  } catch {
+    // Ignore storage quota/privacy failures; keep in-memory state.
+  }
+  for (const listener of visibilityListeners) listener()
+}
+
+function subscribeOrchMessageVisibility(listener: () => void): () => void {
+  visibilityListeners.add(listener)
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === HIDE_SYSTEM_KEY || event.key === HIDE_OTHER_AGENTS_KEY) {
+      cachedVisibility = readVisibilityFromStorage()
+      listener()
+    }
+  }
+  window.addEventListener('storage', onStorage)
+  return () => {
+    visibilityListeners.delete(listener)
+    window.removeEventListener('storage', onStorage)
+  }
+}
+
+export function useOrchMessageVisibility(): OrchMessageVisibility {
+  return useSyncExternalStore(
+    subscribeOrchMessageVisibility,
+    getOrchMessageVisibility,
+    getOrchMessageVisibility
+  )
+}
+
+export function shouldHideOrchMessage(
+  from: AgentMessageSource | undefined,
+  visibility: OrchMessageVisibility
+): boolean {
+  if (!from || (!visibility.hideSystemMessages && !visibility.hideOtherAgentMessages)) {
+    return false
+  }
+  const attr = extractOrchIncomingAttributionFromSource(from)
+  if (!attr) return false
+  if (visibility.hideSystemMessages && attr.senderRole === 'system') return true
+  if (visibility.hideOtherAgentMessages && attr.senderRole !== 'system' && attr.senderRole !== 'user') {
+    return true
+  }
+  return false
 }
 
 export function buildOrchUserTypedBy(targetAgentId?: string): AgentJournalTypedBy {
