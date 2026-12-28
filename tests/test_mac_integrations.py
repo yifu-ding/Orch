@@ -81,6 +81,91 @@ class MacFeatures(unittest.TestCase):
             self.assertTrue(models.same_model(choice, "alpha-1-2"))
             self.assertFalse(models.same_model(choice, "alpha-1-2-lite"))
 
+    def test_migrated_label_and_claude_discovery_providers(self):
+        from orch.runtime import accounts
+
+        self.assertEqual(model_picker.infer_provider_from_label("qwen4-max（CNY 10/30 /1M，千问）"), "千问")
+        self.assertEqual(model_picker.infer_provider_from_label("doubao-seed-2.1-lite（0.5×; audio: 4.5，Ark）"), "Ark")
+        self.assertEqual(model_picker.infer_provider_from_label("qwen4-max（千问AI平台（按量付费））"), "千问AI平台（按量付费）")
+        self.assertEqual(model_picker.infer_provider_from_label("Ccs Claude Glm (1M context)"), "")
+
+        settings = {
+            "models": {
+                "qwen4-max-qianwen": {
+                    "backend": "claude",
+                    "label": "qwen4-max（CNY 10/30 /1M，千问）",
+                    "backend_options": {"model": "qwen4-max", "effort": "high"},
+                },
+                "glm-5.3-zenmux": {
+                    "backend": "claude",
+                    "label": "glm-5.3（ZenMux）",
+                    "backend_options": {"model": "z-ai/glm-5.3"},
+                },
+                "doubao-seed-2.1-lite-ark": {
+                    "backend": "claude",
+                    "label": "doubao-seed-2.1-lite（0.5×; audio: 4.5，Ark）",
+                    "backend_options": {"model": "doubao-seed-2.1-lite"},
+                },
+                "gpt-5.6-luna-cch": {
+                    "backend": "codex",
+                    "label": "gpt-5.6-luna（CCH）",
+                    "backend_options": {"model": "gpt-5.6-luna"},
+                },
+                "deepseek-v4.1-flash-qianwen": {
+                    "backend": "claude",
+                    "label": "deepseek-v4.1-flash-1017（千问）",
+                    "backend_options": {"model": "ccs-claude-qianwenai--deepseek-v4.1-flash-1017"},
+                },
+            }
+        }
+        listed = {
+            "claude": [
+                C.ModelInfo(id="glm-5.3-zenmux", backend="claude", model="z-ai/glm-5.3", label="glm-5.3（ZenMux）"),
+            ]
+        }
+        picker = model_picker.build_picker_catalog(settings, listed, include_discovered=True, which_fn=lambda e: f"/usr/bin/{e}")
+        by_id = {m.id: m for m in picker}
+        self.assertEqual(by_id["qwen4-max-qianwen"].provider, "千问")
+        self.assertEqual((by_id["glm-5.3-zenmux"].provider, by_id["glm-5.3-zenmux"].model), ("ZenMux", "glm-5.3"))
+        self.assertEqual(by_id["doubao-seed-2.1-lite-ark"].provider, "Ark")
+        self.assertEqual(by_id["gpt-5.6-luna-cch"].provider, "CCH")
+        self.assertEqual(by_id["deepseek-v4.1-flash-qianwen"].provider, "千问")
+        self.assertNotIn("discovered:claude:z-ai/glm-5.3", by_id)
+
+        fake_claude = [
+            ("ccs-claude-qianwenai--qwen3.8-max[1M]", "qwen3.8-max（千问AI平台）", ["low", "high"], "high"),
+            ("ccs-claude-glm--glm-5.4[1m]", "Ccs Claude Glm Glm 5.4 (1M context)", ["high"], "high"),
+            ("claude-opus-5-6", "Claude Opus 5.6", ["high"], "high"),
+        ]
+        with patch.object(accounts, "_probe_claude_models", return_value=fake_claude):
+            discovered = accounts._discover_models_for_backend("claude", "/usr/bin/claude", self.root, probe_cli=True)
+        disc_by_model = {m.model: m for m in discovered}
+        self.assertEqual(disc_by_model["ccs-claude-qianwenai--qwen3.8-max[1M]"].provider, "千问AI平台")
+        self.assertEqual(disc_by_model["ccs-claude-glm--glm-5.4[1m]"].provider, "glm")
+        self.assertEqual(disc_by_model["claude-opus-5-6"].provider, "Anthropic")
+
+        # Also check Board.models_catalog() fallback inference for snap.catalog entries missing from settings.yaml
+        from orch.runtime import board as rt_board
+        fake_board = object.__new__(rt_board.Board)
+        fake_board.home_dir = self.root
+        fake_board._settings_dict = lambda: {}
+        fake_board.dashboard_state = lambda: {
+            "catalog": [
+                {
+                    "id": "deepseek-flash-deepseek",
+                    "backend": "claude",
+                    "provider": "",
+                    "model": "ccs-claude-deepseek--deepseek-flash",
+                    "label": "DeepSeek V4.1 Flash 1214（DeepSeek 官方按量）",
+                    "efforts": ["high"],
+                    "default_effort": "high",
+                }
+            ],
+            "agents": {},
+        }
+        res = rt_board.Board.models_catalog(fake_board, include_discovered=False)
+        self.assertEqual([m["provider"] for m in res["models"]], ["DeepSeek 官方按量"])
+
     def test_parallel_groups(self):
         from orch import boards
         from orch.runtime import migrate, store

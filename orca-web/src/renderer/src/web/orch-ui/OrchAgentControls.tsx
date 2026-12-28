@@ -164,8 +164,43 @@ export function isDiscoveredOrchModelId(id: string | undefined): boolean {
   return /^discovered:/i.test((id ?? '').trim())
 }
 
+function inferOrchProviderFromLabel(label: string | undefined): string {
+  const text = (label ?? '').trim()
+  if (!text.endsWith('）')) return ''
+  let depth = 0
+  let start = -1
+  for (let i = text.length - 1; i >= 0; i--) {
+    const ch = text[i]
+    if (ch === '）') depth++
+    else if (ch === '（') {
+      depth--
+      if (depth === 0) {
+        start = i
+        break
+      }
+    }
+  }
+  if (start < 0) return ''
+  const inner = text.slice(start + 1, -1).trim()
+  if (!inner) return ''
+  depth = 0
+  let lastComma = -1
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i]
+    if (ch === '（') depth++
+    else if (ch === '）') depth = Math.max(0, depth - 1)
+    else if (ch === '，' && depth === 0) lastComma = i
+  }
+  return (lastComma >= 0 ? inner.slice(lastComma + 1) : inner).trim()
+}
+
+function inferOrchProviderFromCcsModel(model: string | undefined): string {
+  const match = /^ccs-claude-([\w-]+)--/.exec((model ?? '').trim())
+  return match?.[1] ?? ''
+}
+
 export function normalizeOrchProviderLabel(
-  entry: Pick<OrchModelEntry, 'backend' | 'provider' | 'id' | 'model'> | undefined,
+  entry: Pick<OrchModelEntry, 'backend' | 'provider' | 'id' | 'model' | 'label'> | undefined,
   fallbackBackend?: string
 ): string {
   const raw = (entry?.provider ?? '').trim()
@@ -178,6 +213,16 @@ export function normalizeOrchProviderLabel(
     (entryModel !== '' && raw === entryModel)
   if (!looksInvalid) {
     return NORMALIZED_PROVIDER_NAMES[raw.toLowerCase()] ?? raw
+  }
+  const fromLabel = inferOrchProviderFromLabel(entry?.label)
+  if (fromLabel) {
+    return NORMALIZED_PROVIDER_NAMES[fromLabel.toLowerCase()] ?? fromLabel
+  }
+  const fromCcs =
+    inferOrchProviderFromCcsModel(entryModel) ||
+    inferOrchProviderFromCcsModel(entryId.replace(/^discovered:[^:]+:/i, ''))
+  if (fromCcs) {
+    return NORMALIZED_PROVIDER_NAMES[fromCcs.toLowerCase()] ?? fromCcs
   }
   const source = (entry?.backend || fallbackBackend || '').trim().toLowerCase()
   if (source === 'opencode' && entryId && !isDiscoveredOrchModelId(entryId)) {

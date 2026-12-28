@@ -835,6 +835,13 @@ class Board:
                 info = from_dict(ModelInfo, entry)
             except Exception:
                 continue
+            if not info.provider:
+                inferred = (
+                    model_picker.infer_provider_from_label(info.label)
+                    or model_picker.infer_provider_from_model_id(info.backend, info.model)
+                )
+                if inferred:
+                    info = replace(info, provider=inferred)
             if info.backend:
                 listed.setdefault(info.backend, []).append(info)
 
@@ -865,6 +872,7 @@ class Board:
                 active_ids=active_ids,
             )
         known_ids = {m.id for m in picker_models}
+        fallback_keys: Set[Tuple[str, str, str]] = set()
         # Fallback for runtimes/tests that populate snap.catalog without settings.yaml.
         for entry in raw_catalog:
             if not isinstance(entry, dict):
@@ -878,20 +886,27 @@ class Board:
             known_ids.add(mid)
             h_meta = model_picker.HARNESS_METADATA.get(backend, {"label": backend.title(), "aliases": ()})
             m_name = str(entry.get("model") or mid)
+            m_label = str(entry.get("label") or m_name)
+            m_provider = (
+                str(entry.get("provider") or "").strip()
+                or model_picker.infer_provider_from_label(m_label)
+                or model_picker.infer_provider_from_model_id(backend, m_name)
+            )
             effs = tuple(entry.get("efforts") or ())
             def_eff = str(entry.get("default_effort") or "")
             if not effs and backend in model_picker._CLI_DEFAULT_EFFORT_BACKENDS:
                 effs = model_picker._CLI_DEFAULT_EFFORTS
                 if not def_eff:
                     def_eff = "high"
+            fallback_keys.add((backend, m_provider.lower(), m_name.lower()))
             picker_models.append(
                 model_picker.PickerModel(
                     id=mid,
                     backend=backend,
                     harness_label=str(h_meta.get("label") or backend),
-                    provider=str(entry.get("provider") or ""),
+                    provider=m_provider,
                     model=m_name,
-                    label=str(entry.get("label") or m_name),
+                    label=m_label,
                     aliases=tuple(h_meta.get("aliases", ())),
                     efforts=effs,
                     default_effort=def_eff,
@@ -899,6 +914,14 @@ class Board:
                     available=True,
                 )
             )
+        if fallback_keys:
+            picker_models = [
+                m for m in picker_models
+                if not (
+                    m.source == "discovered"
+                    and (m.backend, m.provider.lower(), m.model.lower()) in fallback_keys
+                )
+            ]
 
         out_models: List[Dict[str, Any]] = []
         for m in picker_models:

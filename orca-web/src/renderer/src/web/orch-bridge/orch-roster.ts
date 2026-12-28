@@ -74,6 +74,7 @@ export function normalizeOrchDisplayName(
 
 export function cleanOrchModelName(model: string, effort?: string): string {
   const name = model.trim().split('/').pop()!
+    .replace(/^ccs-claude-[\w-]+--/, '')
     .replace(/^(?:claude|codex|opencode|agy|qwen|qoder)\.[a-z][\w-]*\.(?=[a-z])/i, '')
     .replace(/^(?:(?:claude|codex|opencode|agy|qwen|qoder|openai|anthropic|google)[.:])+/i, '')
     .replace(/(?:\s*[·|:]\s*|\s+)(?:minimal|low|medium|high|xhigh)$/i, '')
