@@ -78,11 +78,30 @@ const reviewCommentsCache = new Map<string, unknown[]>()
 function resolveProjectIdFromWorktreeId(worktreeId: string): string {
   const snap = getOrchHubSnapshot()
   const raw = (worktreeId || '').trim()
-  const stripped = raw.includes('::') ? raw.split('::').pop() || raw : raw
+  const prefix = raw.includes('::') ? raw.split('::')[0] || raw : raw
+  const suffix = raw.includes('::') ? raw.split('::').pop() || raw : raw
   const found =
-    snap.projects.find((p) => p.id === raw || p.id === stripped || p.workspace === raw) ??
-    snap.activeProject
-  return found?.id || stripped || 'default'
+    snap.projects.find(
+      (p) =>
+        p.id === raw ||
+        p.id === prefix ||
+        p.id === suffix ||
+        p.workspace === raw ||
+        p.workspace === suffix
+    ) ?? snap.activeProject
+  return found?.id || prefix || 'default'
+}
+
+function readReviewCommentsFromStorage(storageKey: string): unknown[] {
+  if (typeof window === 'undefined' || !window.localStorage) return []
+  try {
+    const raw = window.localStorage.getItem(storageKey)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
 }
 
 async function loadOrchReviewComments(projectId: string): Promise<unknown[]> {
@@ -90,12 +109,18 @@ async function loadOrchReviewComments(projectId: string): Promise<unknown[]> {
     return reviewCommentsCache.get(projectId) ?? []
   }
   const storageKey = `${REVIEW_COMMENTS_STORAGE_PREFIX}${projectId}`
+  const localList = readReviewCommentsFromStorage(storageKey)
   try {
     const res = await orchFetchJson<{ ok?: boolean; diffComments?: unknown[] }>(
       'review-comments',
       { project: projectId }
     )
     if (Array.isArray(res?.diffComments)) {
+      // If browser localStorage holds unsynced comments from before a controller restart, preserve them.
+      if (res.diffComments.length === 0 && localList.length > 0) {
+        reviewCommentsCache.set(projectId, localList)
+        return localList
+      }
       reviewCommentsCache.set(projectId, res.diffComments)
       writeJson(storageKey, res.diffComments)
       return res.diffComments
@@ -103,10 +128,8 @@ async function loadOrchReviewComments(projectId: string): Promise<unknown[]> {
   } catch {
     // Older project process before restart: fall back to browser localStorage seamlessly
   }
-  const local = readJson<unknown[]>(storageKey, [])
-  const list = Array.isArray(local) ? local : []
-  reviewCommentsCache.set(projectId, list)
-  return list
+  reviewCommentsCache.set(projectId, localList)
+  return localList
 }
 
 async function persistOrchReviewComments(
