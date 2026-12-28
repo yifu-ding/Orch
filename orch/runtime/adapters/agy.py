@@ -179,6 +179,7 @@ class AgyAdapter(BaseAdapter):
         self._receipt_off = 0
         self._claimed_emitted: Set[str] = set()
         self._send_next_queue: List[Tuple[str, str]] = []
+        self._last_step_usage: Optional[Dict[str, Any]] = None
 
     @staticmethod
     def _write_private_json(path: Path, payload: Dict[str, Any]) -> None:
@@ -312,6 +313,7 @@ class AgyAdapter(BaseAdapter):
     def _forget(self) -> None:
         self.queue.clear()
         self.taken, self.job_map, self.step_job, self.tool_cmd, self.tool_done = set(), {}, {}, {}, {}
+        self._last_step_usage = None
         self.tr_off, self.tr_since = 0, (_epoch_lstart(self.lstart) - 2 if self.lstart else 0.0)
 
     def _init_conv(self) -> str:
@@ -688,6 +690,8 @@ class AgyAdapter(BaseAdapter):
                 change = SessionChange.COMPACTED if r.get("status") == "SUCCESS" else SessionChange.COMPACT_FAILED
                 if change == SessionChange.COMPACTED:
                     self.context_usage_pct = None
+                    self.context_tokens_used = 0
+                    self._last_step_usage = None
                 return [(SessionChanged, {"session_id": conv, "change": change})]
             self.turn_open = False
             meta = {k: r[k] for k in ("usage", "num_turns", "duration_seconds") if k in r}
@@ -732,13 +736,16 @@ class AgyAdapter(BaseAdapter):
             return round(max(0.0, min(100.0, pct)), 2)
         opts = (self.spec.choice.options or {}) if self.spec else {}
         win = opts.get("context_window")
-        if not isinstance(win, (int, float)) or win <= 0 or not usage:
+        # agy's result.usage is cumulative over the conversation lifetime, not the active window;
+        # use the latest agent_response step_update usage instead.
+        step_usage = self._last_step_usage
+        if not isinstance(win, (int, float)) or win <= 0 or not step_usage:
             return None
         used = sum(
-            int(usage.get(k) or 0)
-            for k in ("input_tokens", "prompt_tokens", "cache_read_input_tokens", "output_tokens", "total_tokens")
-            if k != "total_tokens" and isinstance(usage.get(k), (int, float))
-        ) or int(usage.get("total_tokens") or 0)
+            int(step_usage.get(k) or 0)
+            for k in ("input_tokens", "cache_read_tokens", "output_tokens")
+            if isinstance(step_usage.get(k), (int, float)) and not isinstance(step_usage.get(k), bool)
+        )
         if used <= 0:
             return None
         self.context_tokens_used = int(used)
@@ -758,8 +765,12 @@ class AgyAdapter(BaseAdapter):
             return [(TurnStarted, {"message_ids": (mid,) if mid else ()})]
         if self.compacting:
             return []
-        if kind == "agent_response" and s.get("text_delta"):
-            return [(Text, {"text": str(s["text_delta"]), "block_id": idx})]
+        if kind == "agent_response":
+            if isinstance(s.get("usage"), dict) and s["usage"]:
+                self._last_step_usage = s["usage"]
+            if s.get("text_delta"):
+                return [(Text, {"text": str(s["text_delta"]), "block_id": idx})]
+            return []
         if kind == "tool":
             name, info = str(s.get("tool_name", "")), s.get("tool_info") or {}
             if state == "ACTIVE":
