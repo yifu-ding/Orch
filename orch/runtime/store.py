@@ -416,6 +416,19 @@ class _Change:
         self.st.turn_no += 1
         t = Turn(f"r{self.st.round:03d}-t{self.st.turn_no:02d}-{a.id}", a.id, started=at)
         mine = [m for m in self.s.messages.values() if m.recipient == a.id and m.status == MessageStatus.DELIVERED]
+        if not ids and not mine:
+            # Adapters whose TurnStarted arrives before Received can leave the triggering
+            # sent_at>0 message in WAITING; claim it so single_pending queues never deadlock.
+            sent_waiting = sorted(
+                (m for m in self.s.messages.values()
+                 if m.recipient == a.id and m.status == MessageStatus.WAITING and m.sent_at and not m.drop and not m.taken_at),
+                key=lambda m: (m.sent_at, m.seq),
+            )
+            if sent_waiting:
+                first_sent = self.message(sent_waiting[0].id)
+                first_sent.status = MessageStatus.DELIVERED
+                first_sent.delivered_at = first_sent.delivered_at or at
+                mine = [first_sent]
         first = list(ids) or [m.id for m in mine if not m.taken_at]
         for i in first + [m.id for m in mine if m.taken_at and not m.reply_turn]:
             if i not in t.started_by:
