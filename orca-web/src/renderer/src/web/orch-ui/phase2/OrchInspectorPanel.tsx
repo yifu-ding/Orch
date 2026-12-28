@@ -1308,6 +1308,7 @@ function InspectorJobs({
   const intlLocale = useIntlLocale()
   const isZh = intlLocale.toLowerCase().startsWith('zh')
   const [open, setOpen] = useState(true)
+  const [expandedJobCmds, setExpandedJobCmds] = useState<Record<string, boolean>>({})
   const [, setTick] = useState(0)
 
   const serverNow = jobTime(snap.now)
@@ -1438,8 +1439,13 @@ function InspectorJobs({
                       'cursor-pointer px-1.5 pb-1.5 transition-colors hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none'
                   )}
                 >
-                  <div className="flex items-center justify-between gap-1.5">
-                    <strong className="truncate">{String(job.label || id)}</strong>
+                  <div className="flex items-start justify-between gap-1.5">
+                    <strong
+                      className="line-clamp-2 text-[12px] leading-snug font-medium"
+                      title={String(job.label || id)}
+                    >
+                      {String(job.label || id)}
+                    </strong>
                     {jobAgent ? (
                       <Badge
                         variant={
@@ -1458,19 +1464,33 @@ function InspectorJobs({
                       </Badge>
                     ) : null}
                   </div>
-                  <code
-                    className="line-clamp-2 block break-all text-[11px] text-muted-foreground"
-                    title={String(job.command ?? '')}
-                  >
-                    {String(job.command ?? '')}
-                  </code>
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <Badge variant={row.active ? 'warning' : 'compactMuted'}>
                       {tr('orch.terms.' + (state ?? '').toLowerCase(), state ?? '')}
                     </Badge>
-                    <span className="tabular-nums" title={tr('orch.inspector.elapsed', "Elapsed")}>
+                    <span className="tabular-nums text-[11px] text-muted-foreground" title={tr('orch.inspector.elapsed', "Elapsed")}>
                       {duration}
                     </span>
+                    {String(job.command ?? '').trim() ? (
+                      <button
+                        type="button"
+                        data-testid={`orch-inspector-job-cmd-toggle-${id}`}
+                        aria-expanded={Boolean(expandedJobCmds[id])}
+                        title={tr('orch.inspector.toggleCommand', 'Show raw command')}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setExpandedJobCmds((prev) => ({ ...prev, [id]: !prev[id] }))
+                        }}
+                        className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 font-mono text-[10px] text-muted-foreground/75 transition-colors hover:bg-muted/70 hover:text-foreground"
+                      >
+                        {expandedJobCmds[id] ? (
+                          <ChevronDown className="size-2.5" />
+                        ) : (
+                          <ChevronRight className="size-2.5" />
+                        )}
+                        <span>cmd</span>
+                      </button>
+                    ) : null}
                     {row.active ? (
                       <Button
                         size="xs"
@@ -1485,6 +1505,15 @@ function InspectorJobs({
                       </Button>
                     ) : null}
                   </div>
+                  {expandedJobCmds[id] && String(job.command ?? '').trim() ? (
+                    <code
+                      data-testid={`orch-inspector-job-cmd-${id}`}
+                      onClick={(e) => e.stopPropagation()}
+                      className="block max-h-28 overflow-y-auto rounded bg-muted/50 px-1.5 py-1 font-mono text-[10.5px] break-all text-muted-foreground select-text"
+                    >
+                      {String(job.command ?? '')}
+                    </code>
+                  ) : null}
                 </div>
               )
             })}

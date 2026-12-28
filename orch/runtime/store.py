@@ -1862,6 +1862,37 @@ class Store:
                 c.s.turns[agent] = replace(t, reply=reply)
             return True
 
+    def set_assignment_line(self, agent: str, message_id: str, line: str, *, mark_requested: bool = True) -> bool:
+        """Update an agent's current assignment summary line only if it still points to `message_id`."""
+        with self._mutex:
+            a = self.state.snap.agents.get(agent)
+            if not a or not a.assignment or a.assignment.message_id != message_id:
+                return False
+            clean = redact(line.strip())[:160] if line and line.strip() else a.assignment.line
+            requested = bool(mark_requested or a.assignment.summary_requested)
+            if clean == a.assignment.line and requested == a.assignment.summary_requested:
+                return False
+            with self._change() as c:
+                ca = c.agent(agent)
+                if ca and ca.assignment and ca.assignment.message_id == message_id:
+                    ca.assignment = replace(ca.assignment, summary_requested=requested, line=clean)
+            return True
+
+    def set_job_label(self, job_id: str, label: str) -> bool:
+        """Replace a job's display label with a concise summary while preserving its raw command."""
+        clean = redact((label or "").strip())[:120]
+        if not clean:
+            return False
+        with self._mutex:
+            j = self.state.snap.jobs.get(job_id)
+            if not j or j.label == clean:
+                return False
+            with self._change() as c:
+                cj = c.job(job_id)
+                if cj:
+                    cj.label = clean
+            return True
+
     def configure(self, **kw: Any) -> None:
         """run, settings, catalog, night, orch_started; golden_path."""
         with self._mutex, self._change() as c:
