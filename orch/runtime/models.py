@@ -562,10 +562,25 @@ def _plain(model: str) -> str:
 # ------------------------------------------------------------------------------------------------ the files
 
 
-def save_choice(agent_yaml: Path, choice: Choice, *, backups: Optional[Sequence[str]] = None) -> None:
-    """MOD-3: the choice replaces the old model and effort lines (and optional `backups`); everything else stays."""
+def save_choice(
+    agent_yaml: Path,
+    choice: Choice,
+    *,
+    backups: Optional[Sequence[str]] = None,
+    backup_efforts: Optional[Dict[str, str]] = None,
+) -> None:
+    """MOD-3: the choice replaces the old model and effort lines (and optional `backups` / `backup_efforts`); everything else stays."""
     path = Path(agent_yaml).resolve()
-    _write(path, with_choice(path.read_text(encoding="utf-8"), choice.model_id, choice.effort, backups=backups))
+    _write(
+        path,
+        with_choice(
+            path.read_text(encoding="utf-8"),
+            choice.model_id,
+            choice.effort,
+            backups=backups,
+            backup_efforts=backup_efforts,
+        ),
+    )
 
 
 def save_coupled_choice(
@@ -603,6 +618,7 @@ def save_coupled_choice(
 
 
 def with_choice(text: str, model_id: str, effort: str = "", backups: Optional[Sequence[str]] = None,
+                backup_efforts: Optional[Dict[str, str]] = None,
                 drop_env: Sequence[str] = (), drop_options: Sequence[str] = ()) -> str:
     """The text of an agent.yaml that refers to `model_id` (and, for MOD-4 / OQ-6, to `backups` when provided)."""
     if not model_id:
@@ -614,13 +630,17 @@ def with_choice(text: str, model_id: str, effort: str = "", backups: Optional[Se
         text = _remove(text, [key])
         want.pop(key, None)
     if backups is not None:
-        if "backup_efforts" in want:
-            efforts = want.pop("backup_efforts")
-            text = _remove(text, ["backup_efforts"])
-            for mid in backups:
-                if mid in efforts:
-                    text = _set_child(text, "backup_efforts", mid, efforts[mid])
-                    want.setdefault("backup_efforts", {})[mid] = efforts[mid]
+        existing_efforts = dict(want.get("backup_efforts") or {}) if isinstance(want.get("backup_efforts"), dict) else {}
+        if backup_efforts is not None:
+            merged_efforts = {mid: str(eff).strip() for mid, eff in backup_efforts.items() if mid in backups and str(eff).strip()}
+        else:
+            merged_efforts = {mid: str(existing_efforts[mid]).strip() for mid in backups if mid in existing_efforts and str(existing_efforts[mid]).strip()}
+        text = _remove(text, ["backup_efforts"])
+        want.pop("backup_efforts", None)
+        for mid in backups:
+            if mid in merged_efforts:
+                text = _set_child(text, "backup_efforts", mid, merged_efforts[mid])
+                want.setdefault("backup_efforts", {})[mid] = merged_efforts[mid]
         text = _remove(text, ["backup2"])
         want.pop("backup2", None)
         if backups:

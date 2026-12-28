@@ -336,11 +336,17 @@ class MacFeatures(unittest.TestCase):
                 saved[aid] = kwargs
 
         eng.store = FakeStore()
+        agent_yaml = self.root / "agent.yaml"
+        agent_yaml.write_text("model: primary-m\nbackend_options:\n  effort: low\n")
+        eng._agent_yaml = lambda _aid: agent_yaml
         cmd = C.SwitchModel("monitor", 1.0, "cmd-1", model="primary-m", effort="low", backups=("backup-m@high",))
         actions = eng._switch_model(C.Snapshot(agents={"monitor": agent}), agent, cmd)
         self.assertTrue(actions and actions[0].ok)
         self.assertEqual(saved["monitor"]["choices"][1].model_id, "backup-m")
         self.assertEqual(saved["monitor"]["choices"][1].effort, "high")
+        persisted = agent_yaml.read_text()
+        self.assertIn("backup: backup-m", persisted)
+        self.assertIn("backup-m: high", persisted)
 
     def test_hub_rename_workspace(self):
         from orch.runtime import hub as rt_hub
