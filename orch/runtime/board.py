@@ -45,7 +45,7 @@ from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
 from .. import boards as B
 from ..boards import digest as text_digest
 from ..recorder import read_json
-from . import accounts as rt_accounts, hub as rt_hub, model_picker, skills as rt_skills, system_status as rt_sys
+from . import accounts as rt_accounts, hub as rt_hub, model_picker, reports, skills as rt_skills, system_status as rt_sys
 from .contracts import (
     CONTRACT_VERSION,
     ORCH,
@@ -5006,6 +5006,13 @@ def _build_app(
             if api == "hub/accounts":
                 payload = await asyncio.to_thread(target_board.hub_accounts_get, q)
                 return _json_response(payload, 200)
+            if api == "reports":
+                try:
+                    info = await asyncio.to_thread(reports.describe, target_board.dashboard_state(),
+                                                   one("scope"), one("key"))
+                    return _json_response(info)
+                except (ValueError, OSError) as exc:
+                    return _json_response({"error": str(exc)}, 400)
             if api == "state":
                 view = one("view")
                 if view == "board":
@@ -5159,6 +5166,16 @@ def _build_app(
             if err is not None:
                 return err
             status, payload = await asyncio.to_thread(target_board.hub_accounts_post, body)
+            return _json_response(payload, status)
+        if path == "/api/reports":
+            body, err = await _read_json_body(request, max_bytes=MAX_BODY)
+            if err is not None:
+                return err
+            try:
+                cmd = reports.request_command(target_board.dashboard_state(), body)
+            except (ValueError, OSError) as exc:
+                return _json_response({"error": str(exc)}, 400)
+            status, payload = target_board.command(cmd)
             return _json_response(payload, status)
         if path == "/api/command":
             body, err = await _read_json_body(request, max_bytes=MAX_BODY)

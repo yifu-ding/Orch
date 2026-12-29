@@ -3,6 +3,7 @@ import {
   readOrchBooleanPreference,
   writeOrchBooleanPreference
 } from '../orch-ui-primitives'
+import { ReportButton } from '../ReportButton'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   ArrowLeft,
@@ -877,6 +878,13 @@ function ProjectBoard({
                 </div>
                 {!detailsDraft && (
                   <div className="flex shrink-0 items-center gap-1">
+                    <ReportButton
+                      project={projectId}
+                      scope="assignment"
+                      item={details.id}
+                      variant="pill"
+                      onBeforeOpen={closeDetailsDialog}
+                    />
                     <Button
                       type="button"
                       size="xs"
