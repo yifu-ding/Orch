@@ -294,6 +294,24 @@ def parse_models(raw: Any, where: str = "models") -> Dict[str, Dict[str, Any]]:
 
 def _model(models: Dict[str, Dict[str, Any]], mid: Any, where: str) -> Dict[str, Any]:
     mid = str(mid)
+    if mid not in models and mid.startswith("discovered:"):
+        # Synthesize runtime entry for UI-selected discovered models (`discovered:<backend>:<provider>/<model>`).
+        parts = mid.split(":", 2)
+        if len(parts) == 3 and parts[1].strip() and parts[2].strip():
+            backend = parts[1].strip().lower()
+            raw_model = parts[2].strip()
+            model_name = raw_model.split("/", 1)[-1] if "/" in raw_model else raw_model
+            inherited_env: Dict[str, str] = {}
+            for existing in models.values():
+                if isinstance(existing, dict) and str(existing.get("backend") or "").lower() == backend:
+                    if isinstance(existing.get("env"), dict) and existing["env"]:
+                        inherited_env = dict(existing["env"])
+                        break
+            models[mid] = {
+                "backend": backend,
+                "backend_options": {"model": model_name},
+                "env": inherited_env,
+            }
     if mid not in models:
         raise ConfigError(f"{where}: unknown model id {mid!r}; the project's model list has: "
                           f"{', '.join(sorted(models)) or '(none: add `models:` to the project settings)'}")
