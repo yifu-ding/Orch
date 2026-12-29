@@ -1257,7 +1257,10 @@ class Engine:
             except (OSError, ValueError, TypeError, KeyError) as exc:
                 LOG.warning("Cannot read command %s: %s", path.name, exc)
                 continue
-            self._command(command)
+            reply = self._command(command)
+            if isinstance(command, C.AssignmentAction):
+                # Synchronous callers wait on the reply file.
+                self._write(command_reply_path(self.run_dir, command.id), json.dumps(reply))
             path.unlink(missing_ok=True)
             happened = True
             if self._stop_requested:
@@ -1281,7 +1284,52 @@ class Engine:
             happened = True
         return happened
 
+    def _assignment_command(self, ev: C.AssignmentAction) -> List[C.Action]:
+        action = str(ev.action or "").strip().lower()
+        body = ev.payload if isinstance(ev.payload, dict) else {}
+        try:
+            if action == "upsert":
+                assignment_id = str(body.get("id") or body.get("assignment_id") or "")
+                allowed = {
+                    "title", "kind", "status", "parent", "order", "description",
+                    "milestone_id", "assignees", "flow_after", "artifacts",
+                }
+                patch: Dict[str, Any] = {}
+                for k in allowed:
+                    if k in body:
+                        if body[k] is None and k != "flow_after":
+                            continue
+                        patch[k] = body[k]
+                if "flow_revision" in body and body["flow_revision"] is not None:
+                    patch["base"] = body["flow_revision"]
+                elif "base" in body and body["base"] is not None:
+                    patch["base"] = body["base"]
+                item = self.store.upsert_assignment(assignment_id, mark_ui_dirty=True, **patch)
+                wb = self.store.snapshot().work_board
+                return [C.CommandReply(ev.id, ok=True, data={"item": C.to_dict(item), "work_board": C.to_dict(wb)})]
+            if action == "move":
+                source = str(body.get("id") or body.get("source") or "").strip()
+                target = str(body.get("target_id") or body.get("target") or "").strip()
+                mode = str(body.get("mode") or "").strip()
+                base = body.get("flow_revision")
+                if base is None:
+                    base = body.get("base", "")
+                wb = self.store.move_stage(source, target, mode, base, mark_ui_dirty=True)
+                return [C.CommandReply(ev.id, ok=True, data={"work_board": C.to_dict(wb)})]
+            if action == "notify_manager":
+                note = str(body.get("note") or "")
+                notified, tb_path = self.store.notify_manager_work_board(note=note)
+                path_str = str(tb_path) if tb_path else str(self.run_dir / "task-board.md")
+                return [C.CommandReply(ev.id, ok=True, data={"notified": bool(notified), "path": path_str})]
+            return [C.CommandReply(ev.id, ok=False, data={"why": f"Unknown assignment action: {action!r}", "status": 400})]
+        except ValueError as exc:
+            msg = str(exc)
+            code = 409 if "flow_revision" in msg.lower() or "stale" in msg.lower() else 400
+            return [C.CommandReply(ev.id, ok=False, data={"why": msg, "status": code})]
+
     def _engine_command(self, ev: C.UserCommand, snap: C.Snapshot):
+        if isinstance(ev, C.AssignmentAction):
+            return self._assignment_command(ev)
         if isinstance(ev, (C.StopJobCommand, C.ResetSession, C.SwitchModel, C.SetWorkerTier,
                            C.ConfigureRun, C.PauseRun, C.ResumeRun, C.MirrorActivate, C.MirrorCancel,
                            C.MirrorDeleteCandidate)):
