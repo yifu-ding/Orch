@@ -344,7 +344,7 @@ function syncDocumentTitle(
   const name = (project?.name || project?.id || '').trim()
   const baseTitle = name ? `Orch - ${name}` : 'Orch'
   const needsYouCount = countNeedsYouAcrossProjects(projects, snapshots)
-  document.title = needsYouCount > 0 ? `(${needsYouCount} Needs you) ${baseTitle}` : baseTitle
+  document.title = needsYouCount > 0 ? `● ${baseTitle}` : baseTitle
   updateBrowserTabNeedsYouFavicon(needsYouCount > 0)
 }
 
