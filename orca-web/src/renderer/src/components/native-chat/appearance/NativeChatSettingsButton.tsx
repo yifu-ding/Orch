@@ -2,7 +2,11 @@ import { Minus, Plus, RotateCcw, Settings } from 'lucide-react'
 import { useShallow } from '@/store/shallow'
 import { useAppStoreFields } from '@/store/use-app-store-keys'
 import { formatPrimaryShortcutLabel } from '@/lib/keyboard/useShortcutLabel'
-import { useTranslate } from '@/i18n/use-translate'
+import { useIntlLocale, useTranslate } from '@/i18n/use-translate'
+import {
+  setOrchMessageVisibility,
+  useOrchMessageVisibility
+} from '@/web/orch-ui/OrchInputAttribution'
 import {
   DEFAULT_NATIVE_CHAT_FONT_SIZE,
   MAX_NATIVE_CHAT_FONT_SIZE,
@@ -13,6 +17,7 @@ import {
 import { Button } from '../../ui/button'
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -34,6 +39,8 @@ import { writeNativeChatFontSize } from './native-chat-font-size-write'
 // Mounted only while the menu is open so closed pane headers hold no settings subscriptions.
 function NativeChatSettingsMenuItems(): React.JSX.Element {
   const t = useTranslate()
+  const zh = useIntlLocale().startsWith('zh')
+  const visibility = useOrchMessageVisibility()
   const { nativeChatAppearance, windowNativeChatFontSize, terminalFontSize, keybindings } =
     useAppStoreFields(
       ['settings', 'nativeChatFontSize', 'keybindings'],
@@ -117,6 +124,31 @@ function NativeChatSettingsMenuItems(): React.JSX.Element {
           </DropdownMenuRadioItem>
         ))}
       </DropdownMenuRadioGroup>
+      <DropdownMenuSeparator />
+      <DropdownMenuLabel>
+        {t('components.native-chat.messageVisibility', zh ? '消息显示' : 'Messages')}
+      </DropdownMenuLabel>
+      <DropdownMenuCheckboxItem
+        checked={visibility.hideSystemMessages}
+        onSelect={(event) => {
+          event.preventDefault()
+          setOrchMessageVisibility({ hideSystemMessages: !visibility.hideSystemMessages })
+        }}
+      >
+        {t('components.native-chat.hideSystemMessages', zh ? '隐藏系统消息' : 'Hide system messages')}
+      </DropdownMenuCheckboxItem>
+      <DropdownMenuCheckboxItem
+        checked={visibility.hideOtherAgentMessages}
+        onSelect={(event) => {
+          event.preventDefault()
+          setOrchMessageVisibility({ hideOtherAgentMessages: !visibility.hideOtherAgentMessages })
+        }}
+      >
+        {t(
+          'components.native-chat.hideOtherAgentMessages',
+          zh ? '隐藏其他智能体消息' : 'Hide other agent messages'
+        )}
+      </DropdownMenuCheckboxItem>
     </>
   )
 }
