@@ -14,18 +14,11 @@ import {
   setActiveOrchProjectId
 } from './orch-url'
 
-export type OrchProjectNamingBackup = {
-  backend: string
-  model: string
-  effort?: string
-}
-
 export type OrchProjectNamingModel = {
   backend?: string
   model?: string
   provider?: string
   effort?: string
-  backups?: OrchProjectNamingBackup[]
 }
 
 export type OrchHubProject = {
@@ -195,22 +188,7 @@ export function toOrcaRepo(project: OrchHubProject): Repo {
   }
 }
 
-const REVIEW_COMMENTS_STORAGE_PREFIX = 'orch.reviewComments.v1.'
-
-function readCachedReviewComments(projectId: string): Worktree['diffComments'] {
-  if (typeof window === 'undefined' || !window.localStorage) return undefined
-  try {
-    const raw = window.localStorage.getItem(`${REVIEW_COMMENTS_STORAGE_PREFIX}${projectId}`)
-    if (!raw) return undefined
-    const parsed = JSON.parse(raw)
-    return Array.isArray(parsed) && parsed.length > 0 ? (parsed as Worktree['diffComments']) : undefined
-  } catch {
-    return undefined
-  }
-}
-
 export function toOrcaWorktree(project: OrchHubProject): Worktree {
-  const cachedComments = readCachedReviewComments(project.id)
   return {
     id: worktreeIdForOrchProject(project),
     repoId: project.id,
@@ -221,7 +199,6 @@ export function toOrcaWorktree(project: OrchHubProject): Worktree {
     isMainWorktree: true,
     displayName: project.name || project.id,
     comment: '',
-    ...(cachedComments ? { diffComments: cachedComments } : {}),
     linkedIssue: null,
     linkedLinearIssue: null,
     linkedPR: null,
@@ -367,17 +344,6 @@ export async function refreshOrchHubWorkspaces(): Promise<OrchHubStoreSnapshot> 
   return inflightRefresh
 }
 
-const serverClockOffsetByProject = new Map<string, number>()
-
-/** Current time in server epoch seconds for `projectId`, calibrated from `/api/state`'s `now`. */
-export function getOrchServerNowSec(projectId?: string | null): number {
-  const localSec = Date.now() / 1000
-  const pid = projectId ?? storeState.activeProjectId
-  if (!pid) return localSec
-  const offset = serverClockOffsetByProject.get(pid)
-  return typeof offset === 'number' && Number.isFinite(offset) ? localSec + offset : localSec
-}
-
 export async function refreshOrchProjectState(
   projectId?: string
 ): Promise<Record<string, unknown> | null> {
@@ -385,9 +351,6 @@ export async function refreshOrchProjectState(
   if (!target) return null
   try {
     const state = await orchFetchJson<Record<string, unknown>>('state', { project: target })
-    if (typeof state.now === 'number' && Number.isFinite(state.now) && state.now > 1_000_000_000) {
-      serverClockOffsetByProject.set(target, state.now - Date.now() / 1000)
-    }
     const rawAgents = (state.agents ?? {}) as Record<string, Record<string, unknown>>
     const inboxByAgent = (state.inbox_by_agent ?? {}) as Record<string, unknown>
     const hasInboxMap = Boolean(state.inbox_by_agent && typeof state.inbox_by_agent === 'object')
@@ -568,6 +531,17 @@ export function updateOrchProjectNamingModelLocal(
   const nextProjects = [...storeState.projects]
   nextProjects[idx] = { ...nextProjects[idx]!, naming_model: namingModel }
   recomputeDerived(nextProjects, storeState.activeProjectId)
+}
+
+export async function renameOrchHubProject(projectId: string, name: string): Promise<void> {
+  const trimmed = name.trim()
+  if (!trimmed) return
+  await orchFetchJson('hub/workspaces', {
+    method: 'POST',
+    omitProject: true,
+    body: { action: 'rename', project_id: projectId, name: trimmed }
+  })
+  await refreshOrchHubWorkspaces()
 }
 
 export async function removeOrchHubProject(projectId: string): Promise<void> {

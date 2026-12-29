@@ -1,3 +1,4 @@
+import { SoundSettings } from '../TalkSounds'
 import { OrchRequestFeedback } from '@/components/settings/orch/OrchRequestFeedback'
 import { useIntlLocale, useTranslate } from '@/i18n/use-translate'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -728,6 +729,7 @@ export function OrchInspectorPanel({
                   </TooltipContent>
                 </Tooltip>
               )}
+              <SoundSettings members={project?.roster ?? []} night={night} />
             </div>
 
             {isDiscussionOpen ? (
