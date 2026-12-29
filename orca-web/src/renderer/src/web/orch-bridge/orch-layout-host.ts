@@ -103,7 +103,12 @@ export function subscribeOrchLayout(
 }
 
 export function applyOrchLayoutCommand(command: LayoutCommand): LayoutApplyReply {
-  const outcome = applyLayoutCommand(layoutModel, command, createLayoutContext())
+  // Desktop RPC normalizes the guarded wire alias `setDrawnGroupRatios` to `setGroupRatios` via Zod.
+  const normalizedCommand: LayoutCommand =
+    (command as { type?: string }).type === 'setDrawnGroupRatios'
+      ? ({ ...(command as Record<string, unknown>), type: 'setGroupRatios' } as LayoutCommand)
+      : command
+  const outcome = applyLayoutCommand(layoutModel, normalizedCommand, createLayoutContext())
   if (!outcome.ok) {
     return { ok: false, code: outcome.code, frameSeq: layoutSeq }
   }
@@ -111,7 +116,7 @@ export function applyOrchLayoutCommand(command: LayoutCommand): LayoutApplyReply
     layoutModel = outcome.model
     layoutSeq += 1
     persistLayoutModel()
-    emitWorkspaceChange(command.workspace)
+    emitWorkspaceChange(normalizedCommand.workspace)
   }
   return {
     ok: true,
