@@ -2557,6 +2557,64 @@ class Board:
             return rt_hub.git_diff(ws, one("path"), staged=staged, base=one("base"))
         return 400, {"ok": False, "error": f"Unknown git action: {action!r}"}
 
+    def get_review_comments(self) -> Tuple[int, Dict[str, Any]]:
+        ws = self._workspace_dir()
+        if ws is None:
+            return 404, {"ok": False, "error": "workspace not found"}
+        path = ws / ".orch" / "review-comments.json"
+        with self._file_lock:
+            if not path.is_file():
+                return 200, {"ok": True, "diffComments": []}
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                comments = data if isinstance(data, list) else (data.get("diffComments") if isinstance(data, dict) else [])
+                if not isinstance(comments, list):
+                    comments = []
+                return 200, {"ok": True, "diffComments": comments}
+            except (OSError, ValueError):
+                return 200, {"ok": True, "diffComments": []}
+
+    def post_review_comments(self, body: Any) -> Tuple[int, Dict[str, Any]]:
+        if not isinstance(body, dict):
+            return 400, {"ok": False, "error": "Invalid review-comments payload"}
+        ws = self._workspace_dir()
+        if ws is None:
+            return 404, {"ok": False, "error": "workspace not found"}
+        orch_dir = ws / ".orch"
+        path = orch_dir / "review-comments.json"
+        with self._file_lock:
+            existing: List[Dict[str, Any]] = []
+            if path.is_file():
+                try:
+                    raw = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(raw, list):
+                        existing = [x for x in raw if isinstance(x, dict)]
+                    elif isinstance(raw, dict) and isinstance(raw.get("diffComments"), list):
+                        existing = [x for x in raw["diffComments"] if isinstance(x, dict)]
+                except (OSError, ValueError):
+                    existing = []
+
+            if "diffComments" in body and isinstance(body["diffComments"], list):
+                next_comments = [x for x in body["diffComments"] if isinstance(x, dict)]
+            elif "deliveredDiffCommentSnapshots" in body and isinstance(body["deliveredDiffCommentSnapshots"], list):
+                delivered_ids = {
+                    str(item.get("id") or "")
+                    for item in body["deliveredDiffCommentSnapshots"]
+                    if isinstance(item, dict) and item.get("id")
+                }
+                next_comments = [c for c in existing if str(c.get("id") or "") not in delivered_ids]
+            else:
+                next_comments = existing
+
+            try:
+                orch_dir.mkdir(parents=True, exist_ok=True)
+                tmp = path.with_suffix(".json.tmp")
+                tmp.write_text(json.dumps(next_comments, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                os.replace(tmp, path)
+            except OSError as exc:
+                return 500, {"ok": False, "error": f"Failed to write review-comments.json: {exc}"}
+            return 200, {"ok": True, "diffComments": next_comments}
+
     def get_bug_notes(self) -> Tuple[int, Dict[str, Any]]:
         resolved, disp, _special, err_code, err_msg = self._resolve_safe_file(".orch/bug-notes.md", for_write=False)
         if err_code or resolved is None:
@@ -5022,6 +5080,9 @@ def _build_app(
             if api == "bug-notes":
                 status, payload = target_board.get_bug_notes()
                 return _json_response(payload, status)
+            if api == "review-comments":
+                status, payload = target_board.get_review_comments()
+                return _json_response(payload, status)
             if api == "file-raw":
                 status, data, ctype, hdrs = target_board.read_file_raw(one("path"))
                 headers = {"Content-Type": ctype, **hdrs}
@@ -5198,6 +5259,12 @@ def _build_app(
             if err is not None:
                 return err
             status, payload = target_board.post_bug_notes(body)
+            return _json_response(payload, status)
+        if path == "/api/review-comments":
+            body, err = await _read_json_body(request, max_bytes=MAX_FILE)
+            if err is not None:
+                return err
+            status, payload = target_board.post_review_comments(body)
             return _json_response(payload, status)
         return _json_response({"error": "not found"}, 404)
 

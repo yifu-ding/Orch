@@ -24,11 +24,48 @@ export function OrchWorkspaceCoordinator(): React.JSX.Element {
   const activeWorktreeId = useAppStoreKey('activeWorktreeId')
   const worktreesByRepo = useAppStoreKey('worktreesByRepo')
   const autoOpenedProjectsRef = useRef(new Set<string>())
+  const hydratedCommentsProjectsRef = useRef(new Set<string>())
   const lastSyncedProjectIdRef = useRef<string | null>(null)
 
   useEffect(() => {
     void refreshOrchHubWorkspaces()
   }, [])
+
+  // Hydrate persisted review comments from backend (when controller supports /api/review-comments)
+  // without ever clobbering existing browser localStorage comments when the backend returns empty.
+  useEffect(() => {
+    if (!loaded || !hydrationSucceeded || !activeProject) {
+      return
+    }
+    const projectId = activeProject.id
+    if (hydratedCommentsProjectsRef.current.has(projectId)) {
+      return
+    }
+    hydratedCommentsProjectsRef.current.add(projectId)
+    const worktreeId = worktreeIdForOrchProject(activeProject)
+    void window.api?.worktrees
+      ?.listDetected?.({ repoId: projectId })
+      .then((res) => {
+        const detected = res?.worktrees?.find((wt) => wt.id === worktreeId)
+        const comments = detected?.diffComments
+        if (!Array.isArray(comments) || comments.length === 0) return
+        const state = useAppStore.getState()
+        const list = state.worktreesByRepo[projectId] ?? []
+        const idx = list.findIndex((wt) => wt.id === worktreeId)
+        if (idx < 0) return
+        const existing = list[idx]!
+        if ((existing.diffComments?.length ?? 0) >= comments.length) return
+        const nextList = list.slice()
+        nextList[idx] = { ...existing, diffComments: comments }
+        useAppStore.setState({
+          worktreesByRepo: {
+            ...state.worktreesByRepo,
+            [projectId]: nextList
+          }
+        })
+      })
+      .catch(() => {})
+  }, [loaded, hydrationSucceeded, activeProject])
 
   useEffect(() => {
     if (!loaded || !hydrationSucceeded || !activeProject) {

@@ -72,6 +72,110 @@ const ZOOM_STORAGE_KEY = 'orch.orca.zoomLevel'
 const ARTIFACTS_BUTTON_MIGRATED_KEY = 'orch.orca.artifactsButtonMigrated.v2'
 const RESOURCE_USAGE_STATUS_BAR_MIGRATED_KEY = 'orch.orca.resourceUsageStatusBarMigrated.v1'
 const STATUS_BAR_PROVIDERS_MIGRATED_KEY = 'orch.orca.statusBarProvidersMigrated.v2'
+const REVIEW_COMMENTS_STORAGE_PREFIX = 'orch.reviewComments.v1.'
+const reviewCommentsCache = new Map<string, unknown[]>()
+
+function resolveProjectIdFromWorktreeId(worktreeId: string): string {
+  const snap = getOrchHubSnapshot()
+  const raw = (worktreeId || '').trim()
+  const prefix = raw.includes('::') ? raw.split('::')[0] || raw : raw
+  const suffix = raw.includes('::') ? raw.split('::').pop() || raw : raw
+  const found =
+    snap.projects.find(
+      (p) =>
+        p.id === raw ||
+        p.id === prefix ||
+        p.id === suffix ||
+        p.workspace === raw ||
+        p.workspace === suffix
+    ) ?? snap.activeProject
+  return found?.id || prefix || 'default'
+}
+
+function readReviewCommentsFromStorage(storageKey: string): unknown[] {
+  if (typeof window === 'undefined' || !window.localStorage) return []
+  try {
+    const raw = window.localStorage.getItem(storageKey)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+async function loadOrchReviewComments(projectId: string): Promise<unknown[]> {
+  if (reviewCommentsCache.has(projectId)) {
+    return reviewCommentsCache.get(projectId) ?? []
+  }
+  const storageKey = `${REVIEW_COMMENTS_STORAGE_PREFIX}${projectId}`
+  const localList = readReviewCommentsFromStorage(storageKey)
+  try {
+    const res = await orchFetchJson<{ ok?: boolean; diffComments?: unknown[] }>(
+      'review-comments',
+      { project: projectId }
+    )
+    if (Array.isArray(res?.diffComments)) {
+      // If browser localStorage holds unsynced comments from before a controller restart, preserve them.
+      if (res.diffComments.length === 0 && localList.length > 0) {
+        reviewCommentsCache.set(projectId, localList)
+        return localList
+      }
+      reviewCommentsCache.set(projectId, res.diffComments)
+      writeJson(storageKey, res.diffComments)
+      return res.diffComments
+    }
+  } catch {
+    // Older project process before restart: fall back to browser localStorage seamlessly
+  }
+  reviewCommentsCache.set(projectId, localList)
+  return localList
+}
+
+async function persistOrchReviewComments(
+  projectId: string,
+  updates: Record<string, unknown>
+): Promise<unknown[]> {
+  const storageKey = `${REVIEW_COMMENTS_STORAGE_PREFIX}${projectId}`
+  const current = await loadOrchReviewComments(projectId)
+  let nextComments: unknown[] = current
+  if (Array.isArray(updates.diffComments)) {
+    nextComments = updates.diffComments
+  } else if (Array.isArray(updates.deliveredDiffCommentSnapshots)) {
+    const deliveredIds = new Set(
+      updates.deliveredDiffCommentSnapshots
+        .map((item) =>
+          item && typeof item === 'object' && 'id' in item ? String((item as { id?: unknown }).id ?? '') : ''
+        )
+        .filter(Boolean)
+    )
+    nextComments = current.filter((item) => {
+      const id =
+        item && typeof item === 'object' && 'id' in item ? String((item as { id?: unknown }).id ?? '') : ''
+      return !id || !deliveredIds.has(id)
+    })
+  }
+  reviewCommentsCache.set(projectId, nextComments)
+  writeJson(storageKey, nextComments)
+  try {
+    const res = await orchFetchJson<{ ok?: boolean; diffComments?: unknown[] }>(
+      'review-comments',
+      {
+        project: projectId,
+        method: 'POST',
+        body: updates
+      }
+    )
+    if (Array.isArray(res?.diffComments)) {
+      reviewCommentsCache.set(projectId, res.diffComments)
+      writeJson(storageKey, res.diffComments)
+      return res.diffComments
+    }
+  } catch {
+    // Keep localStorage persistence when a proxied project hasn't restarted yet
+  }
+  return nextComments
+}
 const DEFAULT_ORCH_STATUS_BAR_PROVIDERS = [
   'claude',
   'codex',
@@ -405,10 +509,12 @@ export function createOrchPreloadApi(): Partial<PreloadApi> {
           ? getOrchHubSnapshot()
           : await refreshOrchHubWorkspaces()
         const found = snap.projects.find((p) => p.id === repoId)
+        const savedComments = found ? await loadOrchReviewComments(found.id) : []
         const worktrees = found
           ? [
               {
                 ...toOrcaWorktree(found),
+                diffComments: savedComments,
                 ownership: 'orca-managed' as const,
                 selectedCheckout: true,
                 visible: true
@@ -432,6 +538,28 @@ export function createOrchPreloadApi(): Partial<PreloadApi> {
           }
         }
         return result
+      },
+      updateMeta: async (args: {
+        worktreeId: string
+        executionHostId?: string
+        updates?: Record<string, unknown>
+      }) => {
+        const projectId = resolveProjectIdFromWorktreeId(args.worktreeId)
+        const snap = getOrchHubSnapshot()
+        const found = snap.projects.find((p) => p.id === projectId) ?? snap.activeProject
+        const updates = args.updates ?? {}
+        const diffComments =
+          'diffComments' in updates || 'deliveredDiffCommentSnapshots' in updates
+            ? await persistOrchReviewComments(projectId, updates)
+            : await loadOrchReviewComments(projectId)
+        if (!found) {
+          return { id: args.worktreeId, diffComments }
+        }
+        return {
+          ...toOrcaWorktree(found),
+          ...updates,
+          diffComments
+        }
       },
       listRetiredNames: async () => ({ version: 1, byRepoId: {} }),
       listLineage: async () => ({ lineage: {}, workspaceLineage: {} }),
