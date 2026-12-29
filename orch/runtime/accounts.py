@@ -1079,8 +1079,15 @@ def _discover_models_for_backend(
                 add_model(str(mid), provider=mprov or default_provider, label=mlabel, efforts=effs, default_effort=def_eff)
 
     elif backend == "claude" and probe_cli and binary_path:
+        from . import model_picker as rt_model_picker
+
         for cid, clbl, ceffs, cdef in _probe_claude_models(binary_path, run_fn=run_fn, timeout=4.0):
-            add_model(cid, provider=default_provider, label=clbl, efforts=ceffs, default_effort=cdef)
+            cprov = (
+                rt_model_picker.infer_provider_from_label(clbl)
+                or rt_model_picker.infer_provider_from_model_id("claude", cid)
+                or default_provider
+            )
+            add_model(cid, provider=cprov, label=clbl, efforts=ceffs, default_effort=cdef)
 
     elif backend == "agy" and probe_cli and binary_path:
         runner = run_fn or _default_run_cmd

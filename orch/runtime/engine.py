@@ -1494,7 +1494,11 @@ class Engine:
                 raise ValueError("orch.config.add_worker is unavailable")
             try:
                 snap = self.store.snapshot()
-                role = "fixer" if a.agent.role == C.Role.FIXER else ""
+                role = (
+                    "fixer" if a.agent.role == C.Role.FIXER
+                    else "advisor" if a.agent.role == C.Role.ADVISOR
+                    else ""
+                )
                 if a.agent.role == C.Role.CRITIC and a.like in snap.agents and snap.agents[a.like].role == C.Role.WORKER:
                     role = "verifier"  # First Critic, explicitly inheriting from a Worker template.
                 add(Path(snap.run.workspace), a.like, a.agent.id, **({"role": role} if role else {}))
@@ -1507,13 +1511,26 @@ class Engine:
             if a.command_id:
                 if read_reply(self.run_dir, a.command_id) is not None:
                     return True
+                why = "Could not stop the job"
                 try:
-                    stopped = bool(job and (job.state != C.JobState.RUNNING or (
-                        job.agent in self.adapters and self.adapters[job.agent].stop_job(job.id))))
-                except (AdapterError, OSError, ValueError):
+                    if not job or job.state != C.JobState.RUNNING:
+                        stopped = bool(job)
+                    else:
+                        adapter = self.adapters.get(job.agent)
+                        if adapter is None:
+                            stopped = False
+                            why = "Could not stop the job (agent is not running)"
+                        elif not getattr(getattr(adapter, "caps", None), "stops_jobs", True):
+                            stopped = False
+                            backend = str(getattr(adapter, "backend", "") or getattr(job, "backend", "") or "this backend")
+                            why = f"Could not stop the job ({backend} does not support canceling individual background jobs)"
+                        else:
+                            stopped = bool(adapter.stop_job(job.id))
+                except (AdapterError, OSError, ValueError) as exc:
                     stopped = False
+                    why = f"Could not stop the job: {exc}"
                 actions = [C.CommandReply(a.command_id, ok=stopped,
-                                          data={} if stopped else {"why": "Could not stop the job"})]
+                                          data={} if stopped else {"why": why})]
                 if stopped:
                     self.store.confirm_job_stop(a.job_id)
                 self._perform(self.store.act(intent.id + "/reply", actions))

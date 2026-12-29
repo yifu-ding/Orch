@@ -459,6 +459,7 @@ export function OrchDraftModelPicker({
   modelId,
   effort,
   placeholderLabel,
+  placeholderBackend,
   ariaLabel,
   disabled,
   showEffort = true,
@@ -472,6 +473,7 @@ export function OrchDraftModelPicker({
   modelId: string
   effort: string
   placeholderLabel?: string
+  placeholderBackend?: string
   ariaLabel?: string
   disabled?: boolean
   showEffort?: boolean
@@ -500,7 +502,9 @@ export function OrchDraftModelPicker({
         : undefined,
     [filteredModels, modelId, effort]
   )
-  const activeAgent = mapOrchBackendToOrcaAgent(current?.backend || filteredModels[0]?.backend || 'claude')
+  const activeAgent = mapOrchBackendToOrcaAgent(
+    current?.backend || placeholderBackend || filteredModels[0]?.backend || 'claude'
+  )
   const rawCurrent = current ? (current.model || current.label || current.id) : modelId
   const safeEffort = sanitizeOrchEffortForModel(rawCurrent, effort)
   const safeDefaultEffort = current ? sanitizeOrchEffortForModel(rawCurrent, current.default_effort) : ''
@@ -535,7 +539,7 @@ export function OrchDraftModelPicker({
   const effortDescriptor = orchEffortDescriptor(
     current,
     safeEffort,
-    current?.backend || filteredModels[0]?.backend || 'claude',
+    current?.backend || placeholderBackend || filteredModels[0]?.backend || 'claude',
     rawCurrent
   )
   const writesRef = useRef<Record<string, string>>({})

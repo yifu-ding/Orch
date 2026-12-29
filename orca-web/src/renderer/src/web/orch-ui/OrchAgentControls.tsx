@@ -166,8 +166,43 @@ export function isDiscoveredOrchModelId(id: string | undefined): boolean {
   return /^discovered:/i.test((id ?? '').trim())
 }
 
+function inferOrchProviderFromLabel(label: string | undefined): string {
+  const text = (label ?? '').trim()
+  if (!text.endsWith('）')) return ''
+  let depth = 0
+  let start = -1
+  for (let i = text.length - 1; i >= 0; i--) {
+    const ch = text[i]
+    if (ch === '）') depth++
+    else if (ch === '（') {
+      depth--
+      if (depth === 0) {
+        start = i
+        break
+      }
+    }
+  }
+  if (start < 0) return ''
+  const inner = text.slice(start + 1, -1).trim()
+  if (!inner) return ''
+  depth = 0
+  let lastComma = -1
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i]
+    if (ch === '（') depth++
+    else if (ch === '）') depth = Math.max(0, depth - 1)
+    else if (ch === '，' && depth === 0) lastComma = i
+  }
+  return (lastComma >= 0 ? inner.slice(lastComma + 1) : inner).trim()
+}
+
+function inferOrchProviderFromCcsModel(model: string | undefined): string {
+  const match = /^ccs-claude-([\w-]+)--/.exec((model ?? '').trim())
+  return match?.[1] ?? ''
+}
+
 export function normalizeOrchProviderLabel(
-  entry: Pick<OrchModelEntry, 'backend' | 'provider' | 'id' | 'model'> | undefined,
+  entry: Pick<OrchModelEntry, 'backend' | 'provider' | 'id' | 'model' | 'label'> | undefined,
   fallbackBackend?: string
 ): string {
   const raw = (entry?.provider ?? '').trim()
@@ -180,6 +215,16 @@ export function normalizeOrchProviderLabel(
     (entryModel !== '' && raw === entryModel)
   if (!looksInvalid) {
     return NORMALIZED_PROVIDER_NAMES[raw.toLowerCase()] ?? raw
+  }
+  const fromLabel = inferOrchProviderFromLabel(entry?.label)
+  if (fromLabel) {
+    return NORMALIZED_PROVIDER_NAMES[fromLabel.toLowerCase()] ?? fromLabel
+  }
+  const fromCcs =
+    inferOrchProviderFromCcsModel(entryModel) ||
+    inferOrchProviderFromCcsModel(entryId.replace(/^discovered:[^:]+:/i, ''))
+  if (fromCcs) {
+    return NORMALIZED_PROVIDER_NAMES[fromCcs.toLowerCase()] ?? fromCcs
   }
   const source = (entry?.backend || fallbackBackend || '').trim().toLowerCase()
   if (source === 'opencode' && entryId && !isDiscoveredOrchModelId(entryId)) {
@@ -632,9 +677,24 @@ export function OrchSwitchModelDialog({ member, projectId, isWorking, backupsOnl
   return (
     <Panel wide pending={save.pending} title={backupsOnly ? tr('orch.agentControls.backupModels', 'Backup Models') : tr('orch.agentControls.switchModelBackups', "Switch Model & Backups")} description={member.display || member.id} onClose={onClose}>
       {(backupsOnly || model !== member.model || effort !== member.effort) && <MemberModel member={member} models={data?.models} />}
-      <div className="rounded-md bg-muted px-3 py-2">
-        <strong>{orchApplyTiming(busy)}</strong>
-        <PendingModels member={member} models={data?.models} />
+      <div className="flex items-center justify-between gap-3 rounded-md bg-muted px-3 py-2">
+        <div className="min-w-0 flex-1">
+          <strong>{orchApplyTiming(busy)}</strong>
+          <PendingModels member={member} models={data?.models} />
+        </div>
+        {(member.queued_model || member.switching_model) && (
+          <OrchCompactButton
+            variant="secondary"
+            className="shrink-0"
+            data-testid="orch-switch-model-now"
+            disabled={save.pending}
+            onClick={() =>
+              save.run(() => command(projectId, 'ForceSwitch', { agent: member.id, confirmed: true }), false)
+            }
+          >
+            {tr('orch.agentControls.switchNow', getUiLanguageTag().toLowerCase().startsWith('zh') ? '立即切换' : 'Switch now')}
+          </OrchCompactButton>
+        )}
       </div>
       {error && <div role="alert"><OrchRequestFeedback detail={error} /></div>}
       {!backupsOnly && (
@@ -943,17 +1003,25 @@ export function OrchAgentControls({ projectId, member, children, trigger, isWork
                     <Badge
                       variant={statusVariant}
                       data-testid="orch-agent-status-badge"
-                      className={isFail || isWorkingStatus ? 'px-1.5 py-0 text-2xs' : undefined}
+                      className="px-1.5 py-0 text-2xs"
                     >
                       {tr('orch.terms.' + statusLower, status)}
                     </Badge>
                     {member.switching_model && !isSwitchingStatus ? (
-                      <Badge variant="compactWarning" data-testid="orch-agent-switching-badge">
+                      <Badge
+                        variant="compactWarning"
+                        data-testid="orch-agent-switching-badge"
+                        className="px-1.5 py-0 text-2xs"
+                      >
                         {tr('orch.agentControls.switchingLabel', isZh ? '切换中' : 'Switching')}
                       </Badge>
                     ) : null}
                     {member.on_backup ? (
-                      <Badge variant="compactOutline" data-testid="orch-agent-backup-badge">
+                      <Badge
+                        variant="compactOutline"
+                        data-testid="orch-agent-backup-badge"
+                        className="px-1.5 py-0 text-2xs"
+                      >
                         {tr('orch.agentControls.backup', isZh ? '备用' : 'Backup')}
                       </Badge>
                     ) : null}
@@ -1229,6 +1297,7 @@ function AddAgent({ projectId, onClose }: ProjectPanelProps) {
                     modelId={model}
                     effort={effort}
                     placeholderLabel={loading && !models.length ? tr('orch.agentControls.loading', 'Loading…') : workerPlaceholder}
+                    placeholderBackend={template?.backend}
                     ariaLabel={
                       role === 'worker'
                         ? tr('orch.agentControls.workerModel', 'Worker Model')
@@ -1268,6 +1337,7 @@ function AddAgent({ projectId, onClose }: ProjectPanelProps) {
                       modelId={criticModel}
                       effort={criticEffort}
                       placeholderLabel={loading && !models.length ? tr('orch.agentControls.loading', 'Loading…') : criticPlaceholder}
+                      placeholderBackend={criticTemplate?.backend}
                       ariaLabel={tr('orch.agentControls.criticModel', 'Critic Model')}
                       disabled={save.pending}
                       demandModelCatalog={() => setCatalogRequest((n) => n + 1)}
