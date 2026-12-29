@@ -770,6 +770,7 @@ function ProjectBoard({
                 checked={!showDone}
                 aria-label={t('hideDone', 'Hide Done', '隐藏已完成')}
                 onCheckedChange={(checked) => {
+                  const next = checked !== true
                   setMoving(undefined)
                   setShowDone(next)
                   writeOrchBooleanPreference(ORCH_SHOW_DONE_STORAGE_KEY, next)
