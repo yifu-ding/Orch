@@ -72,3 +72,25 @@ export function OrchInfoTooltip({
     </Tooltip>
   )
 }
+
+export const ORCH_SHOW_DONE_STORAGE_KEY = 'orch-board-show-done'
+export const ORCH_RUBRIC_OUTLINE_STORAGE_KEY = 'orch-rubric-outline'
+
+export function readOrchBooleanPreference(key: string, fallback: boolean): boolean {
+  try {
+    const raw = localStorage.getItem(key)
+    if (raw === 'true') return true
+    if (raw === 'false') return false
+    return fallback
+  } catch {
+    return fallback
+  }
+}
+
+export function writeOrchBooleanPreference(key: string, value: boolean): void {
+  try {
+    localStorage.setItem(key, String(value))
+  } catch {
+    // Ignore storage quota/privacy failures.
+  }
+}

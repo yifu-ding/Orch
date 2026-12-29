@@ -799,15 +799,26 @@ class Engine:
         plan = model_picker.compute_coupled_backups(mid, old_primary=primary.model_id, current_backups=old,
                 explicit_backups=cmd.backups, settings=self.settings, old_primary_healthy=not (a.failed_why or a.on_backup))
         available = {**{c.model_id: c for c in a.choices}, **catalog}
-        if any(k not in available for k in plan.backups):
-            raise ValueError("Choose listed backups")
-        backups = [replace(available[k], name=k) for k in plan.backups]
+        backups = []
+        for raw_k in plan.backups:
+            base_k, _, inline_effort = raw_k.partition("@")
+            base_k = base_k.strip()
+            inline_effort = inline_effort.strip().lower()
+            entry = available.get(raw_k) or available.get(base_k)
+            if entry is None:
+                raise ValueError("Choose listed backups")
+            resolved_name = entry.model_id or base_k
+            if inline_effort:
+                backups.append(replace(entry, name=resolved_name, effort=inline_effort))
+            else:
+                backups.append(replace(entry, name=resolved_name))
         changes = {}
         if cmd.skills is not None:
             changes["skills"] = routing.checked_skills(snap, replace(a, choice=target), cmd.skills)
         if unchanged:
             changes["choices"] = [a.choice] + backups
             actions = [C.CommandReply(cmd.id)]
+            self._persist_backups(a.id, a.choice, backups)
         else:
             # A blank ChooseModel ID selects the saved primary, including its effort and route.
             choose = C.ChooseModel(a.id, cmd.at, cmd.id, model_id="" if restore_primary else mid, effort=cmd.effort)
@@ -817,6 +828,22 @@ class Engine:
             changes["pending_backups"] = backups
         self.store.set_agent(a.id, **changes)
         return actions
+
+    def _persist_backups(self, agent_id: str, primary: C.Choice, backups: List[C.Choice]) -> None:
+        try:
+            path = self._agent_yaml(agent_id)
+        except Exception:
+            return
+        if not path or not path.is_file() or not primary.model_id:
+            return
+        if not all(c.model_id for c in backups):
+            return
+        backup_ids = [c.model_id for c in backups]
+        backup_efforts = {c.model_id: c.effort for c in backups if c.effort}
+        try:
+            models.save_choice(path, primary, backups=backup_ids, backup_efforts=backup_efforts)
+        except Exception as exc:
+            LOG.warning("Could not persist backup models for %s: %s", agent_id, exc)
 
     def _event(self, event: C.Event, *, record_live: bool = False) -> bool:
         if isinstance(event, C.TurnEnded):
@@ -1441,10 +1468,25 @@ class Engine:
         elif isinstance(a, C.SaveChoice):
             path = self._agent_yaml(a.agent)
             if a.inherited_backups is None:
-                models.save_choice(path, a.choice)
+                snap_agent = self.store.snapshot().agents.get(a.agent)
+                bk = list(snap_agent.choices[1:]) if snap_agent else None
+                if bk is not None and a.choice.model_id and all(c.model_id for c in bk):
+                    models.save_choice(
+                        path,
+                        a.choice,
+                        backups=[c.model_id for c in bk],
+                        backup_efforts={c.model_id: c.effort for c in bk if c.effort},
+                    )
+                else:
+                    models.save_choice(path, a.choice)
             elif path.is_file() and a.choice.model_id and all(c.model_id for c in a.inherited_backups):
                 # Paired critics without a YAML file and inline choices live in the run state.
-                models.save_choice(path, a.choice, backups=[c.model_id for c in a.inherited_backups])
+                models.save_choice(
+                    path,
+                    a.choice,
+                    backups=[c.model_id for c in a.inherited_backups],
+                    backup_efforts={c.model_id: c.effort for c in a.inherited_backups if c.effort},
+                )
         elif isinstance(a, C.AddWorker):
             from .. import config
             add = getattr(config, "add_worker", None)

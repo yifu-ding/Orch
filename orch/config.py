@@ -324,7 +324,10 @@ def _resolve_models(merged: Dict[str, Any], own: Dict[str, Any], defaults: Dict[
         return merged
     if bids and merged.get("fallback") is not None:
         raise ConfigError(f"{where}: give backups either as `backup` ids or as `fallback`, not both")
-    out = {k: v for k, v in merged.items() if k not in ("model", "backup", "backup2")}
+    efforts = merged.get("backup_efforts") or {}
+    if not isinstance(efforts, dict) or not set(efforts).issubset(bids):
+        raise ConfigError(f"{where}: backup_efforts must name configured backups")
+    out = {k: v for k, v in merged.items() if k not in ("model", "backup", "backup2", "backup_efforts")}
     own_opts = dict(own.get("backend_options") or {})
     own_env = {str(k): str(v) for k, v in (own.get("env") or {}).items()}
     def_opts = {k: v for k, v in (defaults.get("backend_options") or {}).items() if k != "model"}
