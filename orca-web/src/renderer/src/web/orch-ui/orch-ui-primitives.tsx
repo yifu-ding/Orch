@@ -94,3 +94,18 @@ export function writeOrchBooleanPreference(key: string, value: boolean): void {
     // Ignore storage quota/privacy failures.
   }
 }
+
+/** Format a job's elapsed duration using hours and minutes (never seconds). */
+export function formatOrchJobElapsed(seconds: number): string {
+  const safe = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0))
+  const totalMinutes = Math.floor(safe / 60)
+  const hours = Math.floor(totalMinutes / 60)
+  const minutes = totalMinutes % 60
+  if (hours > 0) {
+    return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`
+  }
+  if (totalMinutes > 0) {
+    return `${totalMinutes}m`
+  }
+  return '<1m'
+}

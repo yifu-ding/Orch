@@ -1,5 +1,6 @@
 import {
   ORCH_SHOW_DONE_STORAGE_KEY,
+  formatOrchJobElapsed,
   readOrchBooleanPreference,
   writeOrchBooleanPreference
 } from '../orch-ui-primitives'
@@ -1417,20 +1418,12 @@ function InspectorJobs({
               const agentLifecycle = agentMember
                 ? resolveOrchAgentLifecycleBadge(agentMember)
                 : null
-              const elapsedSeconds =
-                started && (ended || row.active)
-                  ? Math.max(0, Math.floor(((ended || now) - started) / 1000))
-                  : typeof job.elapsed_sec === 'number' && Number.isFinite(job.elapsed_sec)
-                    ? Math.max(0, Math.floor(job.elapsed_sec))
-                    : null
               const duration =
-                elapsedSeconds !== null
-                  ? elapsedSeconds >= 3600
-                    ? `${Math.floor(elapsedSeconds / 3600)}h ${Math.floor((elapsedSeconds % 3600) / 60)}m`
-                    : elapsedSeconds >= 60
-                      ? `${Math.floor(elapsedSeconds / 60)}m ${elapsedSeconds % 60}s`
-                      : `${elapsedSeconds}${tr('orch.terms.seconds', 's')}`
-                  : String(job.elapsed ?? '—')
+                started && (ended || row.active)
+                  ? formatOrchJobElapsed(((ended || now) - started) / 1000)
+                  : job.elapsed_sec != null
+                    ? formatOrchJobElapsed(Number(job.elapsed_sec))
+                    : String(job.elapsed ?? '—')
               return (
                 <div
                   key={id}

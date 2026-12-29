@@ -5,6 +5,7 @@ import {
 } from '../orch-ui-primitives'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
+  ArrowLeft,
   Bell,
   Check,
   Columns2,
@@ -837,9 +838,43 @@ function ProjectBoard({
           >
             <DialogHeader className="gap-1.5 pr-8 text-left">
               <div className="flex items-start justify-between gap-2">
-                <DialogTitle className="min-w-0 flex-1 text-[15px] font-semibold">
-                  {details.title}
-                </DialogTitle>
+                <div className="flex min-w-0 flex-1 items-start gap-1.5">
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost-muted"
+                        data-testid="orch-assignment-detail-back"
+                        aria-label={
+                          details.parent && cards[details.parent]
+                            ? t('backToParent', 'Back to parent task', '返回上一级')
+                            : t('backToBoard', 'Back to board', '返回任务板')
+                        }
+                        disabled={busy}
+                        className="mt-0.5 shrink-0"
+                        onClick={() => {
+                          if (details.parent && cards[details.parent]) {
+                            setDetailsDraft(undefined)
+                            setDetailsId(details.parent)
+                          } else {
+                            closeDetailsDialog()
+                          }
+                        }}
+                      >
+                        <ArrowLeft className="size-3.5" />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      {details.parent && cards[details.parent]
+                        ? t('backToParent', 'Back to parent task', '返回上一级')
+                        : t('backToBoard', 'Back to board', '返回任务板')}
+                    </TooltipContent>
+                  </Tooltip>
+                  <DialogTitle className="min-w-0 flex-1 text-[15px] font-semibold">
+                    {details.title}
+                  </DialogTitle>
+                </div>
                 {!detailsDraft && (
                   <div className="flex shrink-0 items-center gap-1">
                     <Button

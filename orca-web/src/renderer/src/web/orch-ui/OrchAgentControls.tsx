@@ -10,7 +10,8 @@ import {
   ORCH_BTN_INLINE_SIZE,
   ORCH_BTN_SIZE,
   OrchCompactButton,
-  OrchCompactFooter
+  OrchCompactFooter,
+  formatOrchJobElapsed
 } from './orch-ui-primitives'
 import {
   ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger
@@ -767,7 +768,7 @@ function AgentJobs({ member, projectId }: AgentProps) {
           </div>
           {job.command && <code className="block break-all whitespace-pre-wrap">{job.command}</code>}
           <p className="text-muted-foreground">
-            {tr('orch.terms.' + (job.state ?? '').toLowerCase(), (job.state) ?? '')}{job.elapsed_sec != null && ' · ' + job.elapsed_sec + tr('orch.terms.seconds','s')}
+            {tr('orch.terms.' + (job.state ?? '').toLowerCase(), (job.state) ?? '')}{job.elapsed_sec != null && ' · ' + formatOrchJobElapsed(Number(job.elapsed_sec))}
             {job.exit_code != null && tr('orch.agentControls.exitPrefix', " · exit ") + job.exit_code}
           </p>
         </div>
