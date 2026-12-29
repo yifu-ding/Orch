@@ -701,7 +701,7 @@ export function OrchSwitchModelDialog({ member, projectId, isWorking, backupsOnl
                 )
               }
             >
-              {tr('orch.agentControls.cancelQueue', 'Cancel Q')}
+              {tr('orch.agentControls.cancelQueue', 'Cancel Queue')}
             </OrchCompactButton>
             <OrchCompactButton
               variant="secondary"
