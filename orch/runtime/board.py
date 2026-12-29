@@ -3468,7 +3468,7 @@ class Board:
             if summary:
                 row["written_by"] = {k: summary[k] for k in ("model", "input_chars", "output_chars")}
                 row["ended"] = summary.get("ended", 0)
-            if m.reply_turn and roles.get(m.recipient) == "critic":
+            if m.reply_turn and roles.get(m.recipient) in ("critic", "fixer", "advisor"):
                 reply = self._turn_summary(m.reply_turn)
                 if reply.get("silent_only"):
                     row["silent_reply"] = reply

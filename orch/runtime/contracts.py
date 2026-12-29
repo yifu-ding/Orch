@@ -3035,14 +3035,25 @@ def public_state(snap: Snapshot, *, dashboard: bool = False) -> Dict[str, Any]:
                       for aid, t in snap.turns.items()}
         d["messages"], d["inbox_seqs"], d["latest_seq"] = {}, [], 0
         d["inbox_by_agent"] = {}
+        silent_turn_ids = {
+            (aid, t.id)
+            for aid, t in snap.turns.items()
+            if t.reply and re.fullmatch(r"<silent\s*/>", (t.reply.text or "").strip())
+        }
         revision = hashlib.sha256()
         for m in snap.messages.values():
             if m.id in assignments or (m.sender == ORCH and m.recipient == USER and
                                        (m.key == TextKey.NOTE_MIGRATED or m.created >= snap.now - 60)):
                 d["messages"][m.id] = to_dict(m)
             if m.recipient == USER and m.sender != ORCH:
-                d["inbox_seqs"].append(m.seq)
-                d["inbox_by_agent"].setdefault(m.sender, []).append(m.seq)
+                msg_text = m.text if isinstance(m.text, str) else ""
+                is_silent_reply = (
+                    (m.sender, m.turn) in silent_turn_ids
+                    or bool(re.fullmatch(r"<silent\s*/>", msg_text.strip()))
+                )
+                if not is_silent_reply:
+                    d["inbox_seqs"].append(m.seq)
+                    d["inbox_by_agent"].setdefault(m.sender, []).append(m.seq)
             d["latest_seq"] = max(d["latest_seq"], m.seq)
             revision.update(repr((m.id, m.seq, str(m.status), m.drop, m.holds, m.reply_turn, m.attempts,
                                   m.taken_at, m.answered_at, m.error, m.insert_turn)).encode())
