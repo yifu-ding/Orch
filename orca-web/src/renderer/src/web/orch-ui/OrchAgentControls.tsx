@@ -682,17 +682,38 @@ export function OrchSwitchModelDialog({ member, projectId, isWorking, backupsOnl
           <PendingModels member={member} models={data?.models} />
         </div>
         {(member.queued_model || member.switching_model) && (
-          <OrchCompactButton
-            variant="secondary"
-            className="shrink-0"
-            data-testid="orch-switch-model-now"
-            disabled={save.pending}
-            onClick={() =>
-              save.run(() => command(projectId, 'ForceSwitch', { agent: member.id, confirmed: true }), false)
-            }
-          >
-            {tr('orch.agentControls.switchNow', getUiLanguageTag().toLowerCase().startsWith('zh') ? '立即切换' : 'Switch now')}
-          </OrchCompactButton>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <OrchCompactButton
+              variant="outline"
+              data-testid="orch-switch-model-cancel-queue"
+              disabled={save.pending}
+              onClick={() =>
+                save.run(
+                  () =>
+                    member.queued_model
+                      ? command(projectId, 'ChooseModel', { agent: member.id, cancel_queued: true })
+                      : command(projectId, 'ChooseModel', {
+                          agent: member.id,
+                          model_id: member.model,
+                          effort: member.effort || ''
+                        }),
+                  false
+                )
+              }
+            >
+              {tr('orch.agentControls.cancelQueue', 'Cancel Q')}
+            </OrchCompactButton>
+            <OrchCompactButton
+              variant="secondary"
+              data-testid="orch-switch-model-now"
+              disabled={save.pending}
+              onClick={() =>
+                save.run(() => command(projectId, 'ForceSwitch', { agent: member.id, confirmed: true }), false)
+              }
+            >
+              {tr('orch.agentControls.switchNow', getUiLanguageTag().toLowerCase().startsWith('zh') ? '立即切换' : 'Switch now')}
+            </OrchCompactButton>
+          </div>
         )}
       </div>
       {error && <div role="alert"><OrchRequestFeedback detail={error} /></div>}
