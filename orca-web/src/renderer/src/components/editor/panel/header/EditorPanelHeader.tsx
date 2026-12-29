@@ -25,7 +25,12 @@ import { EditorFileLocationMenuItems } from './EditorFileLocationMenuItems'
 import { useTranslate } from '@/i18n/use-translate'
 import { DiffHeaderControls, OpenDiffTargetButton } from './DiffHeaderControls'
 import { EditorHeaderIconButton } from './EditorHeaderIconButton'
+import { MessageSquare } from 'lucide-react'
 import { MarkdownTableOfContentsButton } from './MarkdownTableOfContentsButton'
+import {
+  toggleMarkdownReviewRailOpen,
+  useMarkdownReviewRailState
+} from '../../markdown-preview/review/markdown-review-rail-state'
 import { EditorPanelHeaderPath } from './EditorPanelHeaderPath'
 import { ArtifactPublishButton } from '@/components/artifacts/ArtifactPublishButton'
 import { editorArtifactSourceKey } from '../editor-artifact-upload'
@@ -218,6 +223,7 @@ export function EditorPanelHeader({
         ) : (
           editorViewToggle
         ))}
+      {isMarkdown && <MarkdownReviewNotesHeaderButton filePath={activeFile.filePath} />}
       {canShowMarkdownTableOfContents && (
         <MarkdownTableOfContentsButton
           shown={showMarkdownTableOfContents}
@@ -258,5 +264,32 @@ export function EditorPanelHeader({
         onExportMarkdownToPdf={onExportMarkdownToPdf}
       />
     </div>
+  )
+}
+
+function MarkdownReviewNotesHeaderButton({ filePath }: { filePath: string }): React.JSX.Element | null {
+  const t = useTranslate()
+  const { open, count, available } = useMarkdownReviewRailState(filePath)
+  if (!available) return null
+  const baseLabel = t('auto.components.editor.MarkdownPreview.322afab6ff', 'Review notes')
+  const label = count > 0 ? `${baseLabel} (${count})` : baseLabel
+  return (
+    <TooltipProvider>
+      <div className="relative inline-flex shrink-0">
+        <EditorHeaderIconButton
+          label={label}
+          tooltip={label}
+          icon={MessageSquare}
+          onClick={() => toggleMarkdownReviewRailOpen(filePath)}
+          pressed={open}
+        />
+        {count > 0 && !open ? (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0.5 right-0.5 size-1.5 rounded-full bg-primary"
+          />
+        ) : null}
+      </div>
+    </TooltipProvider>
   )
 }

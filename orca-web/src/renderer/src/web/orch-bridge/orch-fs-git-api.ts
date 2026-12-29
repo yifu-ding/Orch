@@ -138,12 +138,6 @@ function inferMimeType(path: string): { mimeType: string; isImage: boolean; isBi
       return { mimeType: 'image/gif', isImage: true, isBinary: true }
     case 'webp':
       return { mimeType: 'image/webp', isImage: true, isBinary: true }
-    case 'avif':
-      return { mimeType: 'image/avif', isImage: true, isBinary: true }
-    case 'bmp':
-      return { mimeType: 'image/bmp', isImage: true, isBinary: true }
-    case 'ico':
-      return { mimeType: 'image/x-icon', isImage: true, isBinary: true }
     case 'svg':
       return { mimeType: 'image/svg+xml', isImage: true, isBinary: false }
     case 'pdf':
@@ -354,23 +348,60 @@ export function createOrchFileApi(): NonNullable<Partial<PreloadApi>['fs']> {
       const rawUrl = orchApiUrl('file-raw', { path: relPath }, { project: projectId })
       if (mime.isBinary) {
         if (mime.isImage) {
-          try {
-            const resp = await fetch(rawUrl)
-            if (resp.ok) {
-              const buf = await resp.arrayBuffer()
-              const binaryBytes = new Uint8Array(buf)
-              return {
-                content: '',
-                isBinary: true,
-                binaryBytes,
-                mediaUrl: rawUrl,
-                isImage: true,
-                mimeType: mime.mimeType,
-                size: binaryBytes.byteLength
+          const headers = projectId ? { 'X-Orch-Project': projectId } : undefined
+          let resp = await fetch(rawUrl, { headers })
+          let resolvedRawUrl = rawUrl
+          if (!resp.ok && relPath) {
+            const basename = relPath.split('/').pop() ?? relPath
+            const assetsRel = `assets/${basename}`
+            if (relPath !== assetsRel) {
+              const assetsUrl = orchApiUrl('file-raw', { path: assetsRel }, { project: projectId })
+              const assetsResp = await fetch(assetsUrl, { headers })
+              if (assetsResp.ok) {
+                resp = assetsResp
+                resolvedRawUrl = assetsUrl
               }
             }
-          } catch {
-            // Fall through to metadata-only response when fetch fails.
+            if (!resp.ok && basename) {
+              try {
+                const found = await orchFetchJson<{
+                  ok?: boolean
+                  results?: Array<{ path?: string; kind?: string }>
+                }>('hub/fs', {
+                  project: projectId,
+                  query: { action: 'search', mode: 'files', q: basename, limit: 10 }
+                })
+                const lowerBase = basename.toLowerCase()
+                const hit = (found.results ?? []).find(
+                  (r) =>
+                    typeof r.path === 'string' &&
+                    r.path.split('/').pop()?.toLowerCase() === lowerBase
+                )
+                if (hit?.path) {
+                  const foundUrl = orchApiUrl('file-raw', { path: hit.path }, { project: projectId })
+                  const foundResp = await fetch(foundUrl, { headers })
+                  if (foundResp.ok) {
+                    resp = foundResp
+                    resolvedRawUrl = foundUrl
+                  }
+                }
+              } catch {
+                // Fall through to throw the original error below.
+              }
+            }
+          }
+          if (!resp.ok) {
+            throw new Error(`HTTP ${resp.status} loading image ${relPath}`)
+          }
+          const buf = await resp.arrayBuffer()
+          return {
+            content: '',
+            isBinary: true,
+            binaryBytes: new Uint8Array(buf),
+            mediaUrl: resolvedRawUrl,
+            isImage: true,
+            mimeType: resp.headers.get('content-type')?.split(';')[0]?.trim() || mime.mimeType,
+            size: buf.byteLength
           }
         }
         return {
@@ -420,11 +451,30 @@ export function createOrchFileApi(): NonNullable<Partial<PreloadApi>['fs']> {
         sha256Cache.set(cacheKey(projectId, relPath), res.sha256)
       }
       if (res.is_binary || res.kind === 'binary' || res.kind === 'image') {
+        const isImg = mime.isImage || res.kind === 'image'
+        if (isImg) {
+          const resp = await fetch(rawUrl, {
+            headers: projectId ? { 'X-Orch-Project': projectId } : undefined
+          })
+          if (resp.ok) {
+            const buf = await resp.arrayBuffer()
+            return {
+              content: '',
+              isBinary: true,
+              binaryBytes: new Uint8Array(buf),
+              mediaUrl: rawUrl,
+              isImage: true,
+              mimeType: resp.headers.get('content-type')?.split(';')[0]?.trim() || mime.mimeType,
+              size: buf.byteLength,
+              fileIdentity: res.sha256
+            }
+          }
+        }
         return {
           content: '',
           isBinary: true,
           mediaUrl: rawUrl,
-          isImage: mime.isImage || res.kind === 'image',
+          isImage: isImg,
           mimeType: mime.mimeType,
           size: res.size,
           fileIdentity: res.sha256

@@ -1,7 +1,7 @@
 import { diffCommentOwnerKey } from '@/store/slices/diff-comments/diff-comment-owner'
 import { cloneElement, isValidElement, useCallback, useMemo } from 'react'
 import { toast } from 'sonner'
-import { Check, Copy, Plus } from 'lucide-react'
+import { Check, Copy, MessageSquare, Plus } from 'lucide-react'
 import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/class-names'
 import {
@@ -49,6 +49,8 @@ export function useMarkdownPreviewAnnotationRenderers({
     annotationSelection,
     setAnnotationSelection,
     activeReviewCommentId,
+    setActiveReviewCommentId,
+    setReviewRailOpen,
     attentionReviewCommentId,
     addDiffComment,
     clearDeliveredDiffComments,
@@ -124,11 +126,29 @@ export function useMarkdownPreviewAnnotationRenderers({
                 ? getMarkdownAnnotationSelectedText(block, window.getSelection())
                 : undefined
               setAnnotationSelection(selectedText ? { blockKey, selectedText } : null)
+              setReviewRailOpen(true)
               setActiveAnnotationBlockKey((current) => (current === blockKey ? null : blockKey))
             }}
           >
             <Plus className="size-3" />
           </button>
+          {commentsForBlock.length > 0 ? (
+            <button
+              type="button"
+              className="markdown-annotation-simple-marker"
+              aria-label={translate('auto.components.editor.MarkdownPreview.322afab6ff', 'Review notes')}
+              title={`${translate('auto.components.editor.MarkdownPreview.322afab6ff', 'Review notes')} (${commentsForBlock.length})`}
+              onClick={(event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                setReviewRailOpen(true)
+                setActiveReviewCommentId(commentsForBlock[0]!.id)
+              }}
+            >
+              <MessageSquare className="size-3" />
+              {commentsForBlock.length > 1 ? <span>{commentsForBlock.length}</span> : null}
+            </button>
+          ) : null}
           {activeAnnotationBlockKey === blockKey ? (
             <MarkdownPreviewAnnotationComposer
               key={diffCommentOwnerKey(commentOwner)}
@@ -247,6 +267,8 @@ export function useMarkdownPreviewAnnotationRenderers({
       content,
       renderedContent,
       setActiveAnnotationBlockKey,
+      setActiveReviewCommentId,
+      setReviewRailOpen,
       sourceRelativePath,
       commentOwner,
       sourceWorktree,

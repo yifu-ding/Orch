@@ -1,4 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  setMarkdownReviewRailOpen as setGlobalReviewRailOpen,
+  syncMarkdownReviewRailMeta,
+  useMarkdownReviewRailState
+} from '../review/markdown-review-rail-state'
 import { useTranslate } from '@/i18n/use-translate'
 import { useUiLanguageRevision } from '@/i18n/use-ui-language-revision'
 import {
@@ -98,6 +103,11 @@ export function useMarkdownPreviewFoundation({
   const copiedReviewNoteResetTimerRef = useRef<number | null>(null)
   const reviewNotesCopyMountedRef = useRef(false)
   const [activeReviewCommentId, setActiveReviewCommentId] = useState<string | null>(null)
+  const { open: reviewRailOpen } = useMarkdownReviewRailState(filePath)
+  const setReviewRailOpen = useCallback(
+    (next: boolean) => setGlobalReviewRailOpen(filePath, next),
+    [filePath]
+  )
   const [attentionReviewCommentId, setAttentionReviewCommentId] = useState<string | null>(null)
   const attentionReviewCommentTimeoutRef = useRef<number | null>(null)
   const pendingReviewActionFrameIdsRef = useRef<number[]>([])
@@ -126,6 +136,15 @@ export function useMarkdownPreviewFoundation({
   const canShowReviewTools = Boolean(
     markdownAnnotationsEnabled && sourceWorktree && sourceRelativePath !== null
   )
+  useEffect(() => {
+    syncMarkdownReviewRailMeta(filePath, {
+      count: markdownReviewNotes.length,
+      available: canShowReviewTools
+    })
+    return () => {
+      syncMarkdownReviewRailMeta(filePath, { count: 0, available: false })
+    }
+  }, [filePath, markdownReviewNotes.length, canShowReviewTools])
 
   return {
     ...source,
@@ -146,6 +165,8 @@ export function useMarkdownPreviewFoundation({
     reviewNotesCopyMountedRef,
     activeReviewCommentId,
     setActiveReviewCommentId,
+    reviewRailOpen,
+    setReviewRailOpen,
     attentionReviewCommentId,
     setAttentionReviewCommentId,
     attentionReviewCommentTimeoutRef,

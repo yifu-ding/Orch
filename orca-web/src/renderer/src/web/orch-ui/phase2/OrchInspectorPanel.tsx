@@ -1,3 +1,4 @@
+import { ReportButton } from '../ReportButton'
 import { OrchRequestFeedback } from '@/components/settings/orch/OrchRequestFeedback'
 import { useIntlLocale, useTranslate } from '@/i18n/use-translate'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -1177,13 +1178,16 @@ export function OrchInspectorPanel({
                 {tr('orch.inspector.milestones', "Milestones")}
               </span>
             </div>
-            <Badge
-              data-testid="orch-inspector-milestone-mode"
-              variant="compactOutline"
-              className="text-[10px]"
-            >
-              {parsed.milestoneMode === 'multiple' ? tr('orch.inspector.multiple', "Multiple") : tr('orch.inspector.single', "Single")}
-            </Badge>
+            <div className="flex items-center gap-1.5">
+              <ReportButton project={pid} scope="run" item={pid} />
+              <Badge
+                data-testid="orch-inspector-milestone-mode"
+                variant="compactOutline"
+                className="text-[10px]"
+              >
+                {parsed.milestoneMode === 'multiple' ? tr('orch.inspector.multiple', "Multiple") : tr('orch.inspector.single', "Single")}
+              </Badge>
+            </div>
           </div>
 
           {parsed.milestonesError ? (

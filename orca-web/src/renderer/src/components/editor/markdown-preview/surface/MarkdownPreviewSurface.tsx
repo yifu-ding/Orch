@@ -142,8 +142,14 @@ export function MarkdownPreviewSurface({
           fontSize: `${editorFontSize}px`,
           overflowAnchor: largePreview ? 'none' : undefined
         }}
-        // Why: blocks get annotation controls exactly when review tools show and a comment owner exists.
-        className={`markdown-preview h-full min-h-0 overflow-auto scrollbar-editor ${isDark ? 'markdown-dark' : 'markdown-light'}${canShowReviewTools && foundation.commentOwner ? ' has-markdown-review-rail' : ''}`}
+        // Why: keep the review rail collapsed by default (simple markers only) so reports get full reading width.
+        className={`markdown-preview h-full min-h-0 overflow-auto scrollbar-editor ${isDark ? 'markdown-dark' : 'markdown-light'}${
+          canShowReviewTools && foundation.commentOwner
+            ? foundation.reviewRailOpen
+              ? ' has-markdown-review-rail'
+              : ' has-markdown-review-collapsed'
+            : ''
+        }`}
       >
         {isSearchOpen ? (
           <MarkdownPreviewSearchBar
