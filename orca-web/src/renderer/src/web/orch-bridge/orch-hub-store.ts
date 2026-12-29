@@ -677,6 +677,17 @@ export function updateOrchProjectNamingModelLocal(
   recomputeDerived(nextProjects, storeState.activeProjectId)
 }
 
+export async function renameOrchHubProject(projectId: string, name: string): Promise<void> {
+  const trimmed = name.trim()
+  if (!trimmed) return
+  await orchFetchJson('hub/workspaces', {
+    method: 'POST',
+    omitProject: true,
+    body: { action: 'rename', project_id: projectId, name: trimmed }
+  })
+  await refreshOrchHubWorkspaces()
+}
+
 export async function removeOrchHubProject(projectId: string): Promise<void> {
   await orchFetchJson('hub/workspaces', {
     method: 'POST',

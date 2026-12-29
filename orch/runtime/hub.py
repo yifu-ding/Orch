@@ -2408,6 +2408,24 @@ class ProjectHub:
             "project": self._serialize_slot(slot),
         }
 
+    def rename_workspace(self, project_id: str, new_name: str) -> Tuple[int, Dict[str, Any]]:
+        pid = (project_id or "").strip()
+        label = (new_name or "").strip()
+        if not label:
+            return 400, {"ok": False, "error": "Project name cannot be empty"}
+        with self._lock:
+            slot = self._slots.get(pid)
+            if slot is None:
+                return 404, {"ok": False, "error": f"Unknown project_id: {pid!r}"}
+            slot.name = label
+            self._save_registry()
+            active_id = self._active_id
+        return 200, {
+            "ok": True,
+            "project": self._serialize_slot(slot),
+            "active_project_id": active_id,
+        }
+
     def remove_workspace(self, project_id: str) -> Tuple[int, Dict[str, Any]]:
         pid = (project_id or "").strip()
         with self._lock:
@@ -2491,6 +2509,11 @@ class ProjectHub:
             )
         if action == "switch":
             return self.switch_workspace(str(body.get("project_id") or ""))
+        if action == "rename":
+            return self.rename_workspace(
+                str(body.get("project_id") or ""),
+                str(body.get("name") or ""),
+            )
         if action == "remove":
             return self.remove_workspace(str(body.get("project_id") or ""))
         if action == "browse_dir":

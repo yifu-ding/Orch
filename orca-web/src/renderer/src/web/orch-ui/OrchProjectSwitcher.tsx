@@ -1,6 +1,6 @@
 import { useTranslate } from '@/i18n/use-translate'
 import React from 'react'
-import { Check, ChevronDown, FolderGit2, FolderPlus, GitBranch, Trash2 } from 'lucide-react'
+import { Check, ChevronDown, FolderGit2, FolderPlus, GitBranch, Pencil, Trash2 } from 'lucide-react'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -12,6 +12,7 @@ import {
 import { useAppStore } from '@/store'
 import {
   removeOrchHubProject,
+  renameOrchHubProject,
   switchOrchHubProject,
   useOrchHubStore,
   type OrchHubProject
@@ -91,6 +92,25 @@ export function OrchProjectSwitcher(): React.JSX.Element {
               </div>
               <div className="flex shrink-0 items-center gap-1">
                 {isCurrent ? <Check className="size-3.5 text-emerald-600 dark:text-emerald-400" /> : null}
+                <button
+                  type="button"
+                  data-testid={`orch-rename-project-${project.id}`}
+                  aria-label={tr('orch.switcher.renameProject', 'Rename {{value0}}', { value0: project.name })}
+                  onClick={(ev) => {
+                    ev.preventDefault()
+                    ev.stopPropagation()
+                    const next = window.prompt(
+                      tr('orch.switcher.renameProjectPrompt', 'Project name'),
+                      project.name
+                    )
+                    if (next && next.trim() && next.trim() !== project.name) {
+                      void renameOrchHubProject(project.id, next.trim())
+                    }
+                  }}
+                  className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                >
+                  <Pencil className="size-3" />
+                </button>
                 {!isCurrent && idx > 0 ? (
                   <button
                     type="button"
