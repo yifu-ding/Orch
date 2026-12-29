@@ -552,6 +552,33 @@ describe('Task 79 — Pass-4 Slice B (Primary Model Confirm, Context Popover Cle
     expect(
       normalizeOrchProviderLabel({ id: 'x', backend: 'agy', provider: 'google', model: 'gemini' })
     ).toBe('Google')
+    expect(
+      normalizeOrchProviderLabel({
+        id: 'qwen4-max-qianwen',
+        backend: 'claude',
+        provider: '',
+        model: 'qwen4-max',
+        label: 'qwen4-max（CNY 10/30 /1M，千问）'
+      })
+    ).toBe('千问')
+    expect(
+      normalizeOrchProviderLabel({
+        id: 'x',
+        backend: 'claude',
+        provider: '',
+        model: 'ccs-claude-qianwenai--qwen3.8-max[1M]',
+        label: 'qwen3.8-max（千问AI平台（按量付费））'
+      })
+    ).toBe('千问AI平台（按量付费）')
+    expect(
+      normalizeOrchProviderLabel({
+        id: 'x',
+        backend: 'claude',
+        provider: '',
+        model: 'ccs-claude-glm--glm-5.4[1m]',
+        label: 'Ccs Claude Glm Glm 5.4 (1M context)'
+      })
+    ).toBe('glm')
 
     const deduped = filterOrchPickerModels(rawCatalog)
     const claudeRows = deduped.filter((m) => m.backend === 'claude')

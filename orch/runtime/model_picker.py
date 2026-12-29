@@ -197,13 +197,70 @@ def infer_model_tier(model_id: str, model_name: str = "", explicit_tier: str = "
     return "fast" if _FAST_MODEL_HINT_RE.search(haystack) else "deep"
 
 
+def infer_provider_from_label(label: str) -> str:
+    """Extract the serving provider from a trailing fullwidth `（...）` suffix in a model label.
+
+    Matches legacy Orch's `modelParts()` convention (e.g. `qwen4-max（CNY 10/30 /1M，千问）` -> `千问`,
+    `qwen4-max（千问AI平台（按量付费））` -> `千问AI平台（按量付费）`). ASCII parentheses such as
+    `(1M context)` or `(High)` are ignored.
+    """
+    text = (label or "").strip()
+    if not text.endswith("）"):
+        return ""
+    depth = 0
+    start = -1
+    for i in range(len(text) - 1, -1, -1):
+        ch = text[i]
+        if ch == "）":
+            depth += 1
+        elif ch == "（":
+            depth -= 1
+            if depth == 0:
+                start = i
+                break
+    if start < 0:
+        return ""
+    inner = text[start + 1 : -1].strip()
+    if not inner:
+        return ""
+    depth = 0
+    last_comma = -1
+    for i, ch in enumerate(inner):
+        if ch == "（":
+            depth += 1
+        elif ch == "）":
+            depth = max(0, depth - 1)
+        elif ch == "，" and depth == 0:
+            last_comma = i
+    return inner[last_comma + 1 :].strip() if last_comma >= 0 else inner
+
+
+def infer_provider_from_model_id(backend: str, raw_model: str) -> str:
+    """Extract a provider slug from a cc-switch wrapped Claude model name (`ccs-claude-<provider>--<model>`)."""
+    model = (raw_model or "").strip()
+    if backend == "claude" and model.startswith("ccs-claude-") and "--" in model:
+        return model[len("ccs-claude-"):].partition("--")[0].strip()
+    return ""
+
+
 def _infer_provider_and_model(
-    model_id: str, backend: str, raw_opts: Mapping[str, Any]
+    model_id: str, backend: str, raw_opts: Mapping[str, Any], label: str = ""
 ) -> Tuple[str, str, str]:
     raw_model = str(raw_opts.get("model") or "").strip()
     raw_effort = str(raw_opts.get("effort") or "").strip()
     provider = str(raw_opts.get("provider") or "").strip()
+    label_provider = infer_provider_from_label(label)
 
+    if backend == "claude":
+        # Prefer the explicit human-readable provider in the label over the ccs-claude-* slug.
+        provider = provider or label_provider or infer_provider_from_model_id(backend, raw_model)
+    if backend == "codex" and not provider:
+        provider = label_provider
+    if backend == "codex" and not provider:
+        for arg in raw_opts.get("app_server_args") or ():
+            if isinstance(arg, str) and arg.startswith("model_provider="):
+                provider = arg.partition("=")[2].strip().strip('"')
+                break
     if backend == "opencode" and raw_model:
         base_model, _, variant = raw_model.partition("#")
         prov, _, rest = base_model.partition("/")
@@ -213,10 +270,14 @@ def _infer_provider_and_model(
         else:
             raw_model = base_model
         raw_effort = raw_effort or variant
-    elif "/" in raw_model and not provider:
+    elif "/" in raw_model:
         prov, _, rest = raw_model.partition("/")
         if rest:
-            provider, raw_model = prov, rest
+            provider = provider or prov
+            raw_model = rest
+
+    if not provider and label_provider:
+        provider = label_provider
 
     # Many settings.yaml IDs follow `<backend>.<provider>.<model>` (e.g. `codex.llmchat.gpt-6.2-astra-high`).
     if not provider and "." in model_id:
@@ -307,6 +368,7 @@ def build_picker_catalog(
     active_set = {str(x).strip() for x in (active_ids or ()) if str(x or "").strip()}
 
     out: List[PickerModel] = []
+    configured_ids: Set[str] = set()
     configured_keys: Set[Tuple[str, str, str]] = set()
     configured_no_prov: Set[Tuple[str, str]] = set()
 
@@ -331,7 +393,9 @@ def build_picker_catalog(
             availability_cache[exe_key] = _check_backend_available(backend, raw_opts, which_fn)
         available, unavailable_reason = availability_cache[exe_key]
 
-        provider, model_name, cfg_effort = _infer_provider_and_model(mid, backend, raw_opts)
+        raw_label = str(entry.get("label") or "")
+        provider, model_name, cfg_effort = _infer_provider_and_model(mid, backend, raw_opts, label=raw_label)
+        configured_ids.add(mid)
         configured_keys.add((backend, provider.lower(), model_name.lower()))
         if not provider:
             configured_no_prov.add((backend, model_name.lower()))
@@ -442,6 +506,8 @@ def build_picker_catalog(
                 m_name = (info.model or info.id).strip()
                 prov = (info.provider or "").strip()
                 if not m_name:
+                    continue
+                if info.id and info.id in configured_ids:
                     continue
                 if (b_low, prov.lower(), m_name.lower()) in configured_keys:
                     continue
