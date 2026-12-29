@@ -4760,6 +4760,8 @@ def _build_app(
                             pty_sess.resize(cols, rows)
                         except PtyClosedError:
                             pass
+                elif mtype == "ping":
+                    await send_msg({"type": "pong"})
                 elif mtype == "close":
                     code = await asyncio.to_thread(pty_host.close_session, pty_sess.session_id)
                     await send_msg({"type": "exit", "code": 0 if code is None else int(code)})

@@ -233,8 +233,12 @@ class PtySession:
             raise
 
         child_env = dict(os.environ)
-        child_env.setdefault("TERM", "xterm-256color")
-        child_env.setdefault("COLORTERM", "truecolor")
+        # Always present a real 256-color/truecolor xterm to interactive TUIs (vim, claude, etc.)
+        # and strip inherited TMUX vars so tools don't emit tmux-wrapped sequences or degraded colors.
+        child_env.pop("TMUX", None)
+        child_env.pop("TMUX_PANE", None)
+        child_env["TERM"] = "xterm-256color"
+        child_env["COLORTERM"] = "truecolor"
         if env:
             for k, v in env.items():
                 if v is not None:
@@ -547,7 +551,7 @@ class PtyHost:
         self,
         default_cwd: Optional[Union[str, Path]] = None,
         *,
-        max_sessions: int = 16,
+        max_sessions: int = 32,
         scrollback_bytes: int = DEFAULT_SCROLLBACK_BYTES,
     ) -> None:
         self.default_cwd = str(Path(default_cwd).expanduser().resolve()) if default_cwd else os.getcwd()

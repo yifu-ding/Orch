@@ -761,7 +761,7 @@ export function OrchInspectorPanel({
                   return (
                     <div
                       key={qid}
-                      className="rounded-md border border-status-warning-border bg-status-warning-background px-2 py-1 text-[11px] leading-snug text-status-warning-text"
+                      className="min-w-0 overflow-hidden rounded-md border border-status-warning-border bg-status-warning-background px-2 py-1 text-[11px] leading-snug break-words [overflow-wrap:anywhere] text-status-warning-text"
                     >
                       {gate.text}
                     </div>
@@ -1406,16 +1406,20 @@ function InspectorJobs({
               const agentLifecycle = agentMember
                 ? resolveOrchAgentLifecycleBadge(agentMember)
                 : null
-              const duration =
+              const elapsedSeconds =
                 started && (ended || row.active)
-                  ? Math.max(0, Math.floor(((ended || now) - started) / 1000)) +
-                    tr('orch.terms.seconds', 's')
-                  : String(
-                      job.elapsed ??
-                        (job.elapsed_sec != null
-                          ? job.elapsed_sec + tr('orch.terms.seconds', 's')
-                          : '—')
-                    )
+                  ? Math.max(0, Math.floor(((ended || now) - started) / 1000))
+                  : typeof job.elapsed_sec === 'number' && Number.isFinite(job.elapsed_sec)
+                    ? Math.max(0, Math.floor(job.elapsed_sec))
+                    : null
+              const duration =
+                elapsedSeconds !== null
+                  ? elapsedSeconds >= 3600
+                    ? `${Math.floor(elapsedSeconds / 3600)}h ${Math.floor((elapsedSeconds % 3600) / 60)}m`
+                    : elapsedSeconds >= 60
+                      ? `${Math.floor(elapsedSeconds / 60)}m ${elapsedSeconds % 60}s`
+                      : `${elapsedSeconds}${tr('orch.terms.seconds', 's')}`
+                  : String(job.elapsed ?? '—')
               return (
                 <div
                   key={id}

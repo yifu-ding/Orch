@@ -235,10 +235,117 @@ export function toOrcaWorktree(project: OrchHubProject): Worktree {
   }
 }
 
-function syncDocumentTitle(project: OrchHubProject | null): void {
+let baseFaviconHref: string | null = null
+let lastFaviconBadgeState: boolean | null = null
+
+function updateBrowserTabNeedsYouFavicon(hasNeedsYou: boolean): void {
+  if (typeof document === 'undefined') return
+  if (lastFaviconBadgeState === hasNeedsYou) return
+  const link =
+    (document.querySelector('link[rel~="icon"]') as HTMLLinkElement | null) ??
+    (() => {
+      const el = document.createElement('link')
+      el.rel = 'icon'
+      document.head.appendChild(el)
+      return el
+    })()
+  if (baseFaviconHref === null) {
+    baseFaviconHref = link.href || ''
+  }
+  if (!hasNeedsYou) {
+    if (baseFaviconHref) {
+      link.href = baseFaviconHref
+    }
+    lastFaviconBadgeState = false
+    return
+  }
+  try {
+    const canvas = document.createElement('canvas')
+    canvas.width = 32
+    canvas.height = 32
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    const drawDot = () => {
+      ctx.beginPath()
+      ctx.arc(24, 8, 7, 0, Math.PI * 2)
+      ctx.fillStyle = '#ef4444'
+      ctx.fill()
+      ctx.lineWidth = 2
+      ctx.strokeStyle = '#ffffff'
+      ctx.stroke()
+      link.href = canvas.toDataURL('image/png')
+      lastFaviconBadgeState = true
+    }
+    if (baseFaviconHref) {
+      const img = new Image()
+      img.crossOrigin = 'anonymous'
+      img.onload = () => {
+        ctx.drawImage(img, 0, 0, 32, 32)
+        drawDot()
+      }
+      img.onerror = () => {
+        ctx.fillStyle = '#0f7a55'
+        ctx.beginPath()
+        ctx.roundRect(2, 2, 28, 28, 6)
+        ctx.fill()
+        drawDot()
+      }
+      img.src = baseFaviconHref
+    } else {
+      ctx.fillStyle = '#0f7a55'
+      ctx.beginPath()
+      ctx.roundRect(2, 2, 28, 28, 6)
+      ctx.fill()
+      drawDot()
+    }
+  } catch {
+    // ignore canvas/DOM errors in headless environments
+  }
+}
+
+function countNeedsYouAcrossProjects(
+  projects: OrchHubProject[],
+  snapshots: Record<string, Record<string, unknown>>
+): number {
+  let count = 0
+  for (const project of projects) {
+    const snap = snapshots[project.id]
+    const rawGates =
+      snap && typeof snap.gates === 'object' && snap.gates !== null
+        ? (snap.gates as Record<string, Record<string, unknown>>)
+        : null
+    let projectCount = 0
+    if (rawGates) {
+      for (const gate of Object.values(rawGates)) {
+        if (!gate || gate.closed || gate.resolution) continue
+        if (gate.kind === 'question' && gate.answerer !== 'manager') {
+          projectCount += 1
+        }
+      }
+    }
+    if (projectCount === 0) {
+      for (const member of project.roster) {
+        if ((member.status || '').toLowerCase() === 'needs_you') {
+          projectCount += 1
+        }
+      }
+    }
+    count += projectCount
+  }
+  return count
+}
+
+function syncDocumentTitle(
+  project: OrchHubProject | null,
+  projects: OrchHubProject[] = storeState.projects,
+  snapshots: Record<string, Record<string, unknown>> = storeState.stateSnapshotsByProject
+): void {
   if (typeof document === 'undefined') return
   const name = (project?.name || project?.id || '').trim()
-  document.title = name ? `Orch - ${name}` : 'Orch'
+  const baseTitle = name ? `Orch - ${name}` : 'Orch'
+  const needsYouCount = countNeedsYouAcrossProjects(projects, snapshots)
+  document.title = needsYouCount > 0 ? `(${needsYouCount} Needs you) ${baseTitle}` : baseTitle
+  updateBrowserTabNeedsYouFavicon(needsYouCount > 0)
 }
 
 function recomputeDerived(
@@ -259,7 +366,6 @@ function recomputeDerived(
     normalizedProjects.find((p) => p.id === preferredActiveId) ?? normalizedProjects[0] ?? null
   const activeId = chosen?.id ?? preferredActiveId ?? 'default'
   setActiveOrchProjectId(chosen ? chosen.id : getActiveOrchProjectId())
-  syncDocumentTitle(chosen)
   storeState = {
     ...storeState,
     ...extra,
@@ -268,6 +374,7 @@ function recomputeDerived(
     activeProject: chosen,
     groupedRoster: chosen ? groupAndSortOrchRoster(chosen.roster) : EMPTY_GROUPED
   }
+  syncDocumentTitle(chosen, normalizedProjects, storeState.stateSnapshotsByProject)
   emitStore()
 }
 

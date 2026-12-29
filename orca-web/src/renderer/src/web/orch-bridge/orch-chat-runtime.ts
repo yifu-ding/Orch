@@ -1561,10 +1561,32 @@ function convertOrchEventsToRenderItems(
         Array.isArray(ev.reminders) ? ev.reminders : undefined
       )
       if (!bodyText && reminders.length === 0) continue
-      const msgKey =
-        typeof ev.message_id === 'string' && ev.message_id.trim()
-          ? `msg:input:${ev.message_id.trim()}`
-          : `msg:user:${turnKey || 'turn'}:${rawWireSeq || seq}`
+      const mid = typeof ev.message_id === 'string' ? ev.message_id.trim() : ''
+      if (opts?.isPendingInput && session.queuedMessages.length > 0) {
+        const senderLower = (ev.sender ?? ev.sender_role ?? ev.role ?? '').trim().toLowerCase()
+        const normBody = normalizeQueuedPromptText(bodyText)
+        const alreadyQueued = session.queuedMessages.some(
+          (q) =>
+            (mid && q.orchMessageId === mid) ||
+            ((!senderLower || senderLower === 'user' || senderLower === 'human') &&
+              normBody &&
+              normalizeQueuedPromptText(q.rawText) === normBody)
+        )
+        if (alreadyQueued) {
+          // Keep queued drafts exclusively in the queued box until dispatched/consumed.
+          if (mid) {
+            const staleKey = `msg:input:${mid}`
+            if (session.itemsById.has(staleKey)) {
+              session.itemsById.delete(staleKey)
+              session.localEchoItems.delete(staleKey)
+            }
+          }
+          continue
+        }
+      }
+      const msgKey = mid
+        ? `msg:input:${mid}`
+        : `msg:user:${turnKey || 'turn'}:${rawWireSeq || seq}`
       if (reminders.length > 0) {
         setOrchMessageReminders(msgKey, reminders)
       }
@@ -4694,7 +4716,7 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
             )
           }
 
-          await sendOrchCommand(
+          const sendReply = await sendOrchCommand(
             'Chat',
             {
               agent: session.agentId,
@@ -4704,11 +4726,19 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
             },
             session.projectId
           )
+          const steeredOrchMessageId = extractCommandReplyMessageId(sendReply)
+          if (steeredOrchMessageId) {
+            ;(p as Record<string, unknown>).__steeredOrchMessageId = steeredOrchMessageId
+          }
         }
 
         const seq = ++session.latestSeq
         const now = Date.now()
-        const userItemId = `msg:user:local:${clientMessageId}`
+        const steeredId =
+          typeof (p as Record<string, unknown>).__steeredOrchMessageId === 'string'
+            ? ((p as Record<string, unknown>).__steeredOrchMessageId as string)
+            : ''
+        const userItemId = steeredId ? `msg:input:${steeredId}` : `msg:user:local:${clientMessageId}`
         const userItem: AgentJournalRenderItem = {
           itemId: userItemId,
           revision: 1,
@@ -4887,15 +4917,41 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         const env = (p.envelope ?? {}) as { sessionId?: string }
         const session = getOrCreateSessionState(env.sessionId ?? 'manager')
         const targetId = String(p.messageId ?? '')
-        const body = (p.body ?? {}) as { blocks?: Array<{ type?: string; text?: string }> }
-        const nextText = (body.blocks ?? [])
-          .filter((b) => b.type === 'text' && typeof b.text === 'string')
+        const bodyObj =
+          p.body && typeof p.body === 'object'
+            ? (p.body as { blocks?: Array<{ type?: string; text?: string }>; role?: string; kind?: string })
+            : undefined
+        const rawBlocks = Array.isArray(bodyObj?.blocks)
+          ? bodyObj.blocks
+          : Array.isArray(p.blocks)
+            ? (p.blocks as Array<{ type?: string; text?: string }>)
+            : []
+        const textFromBlocks = rawBlocks
+          .filter((b) => b && b.type === 'text' && typeof b.text === 'string')
           .map((b) => b.text!)
           .join('\n')
           .trim()
+        const nextText = (
+          (typeof p.text === 'string' ? p.text : '') ||
+          (typeof p.prompt === 'string' ? p.prompt : '') ||
+          textFromBlocks
+        ).trim()
         const existing = session.queuedMessages.find((q) => q.messageId === targetId)
-        let replacementOrchId = existing?.orchMessageId
-        if (existing?.orchMessageId && nextText) {
+        if (!existing) {
+          emitBatchToSession(session, [])
+          return okRpc(okMutation(session, { updated: false }))
+        }
+        const safeText = nextText || existing.rawText
+        const nextBody: AgentJournalQueuedDraft['body'] = {
+          kind: 'message',
+          role: 'user',
+          blocks:
+            rawBlocks.length > 0
+              ? (rawBlocks as AgentJournalQueuedDraft['body']['blocks'])
+              : [{ type: 'text', text: safeText }]
+        }
+        let replacementOrchId = existing.orchMessageId
+        if (existing.orchMessageId && safeText && safeText !== existing.rawText) {
           await sendOrchCommand(
             'RemoveWaitingMessage',
             { agent: session.agentId, message_id: existing.orchMessageId },
@@ -4905,7 +4961,7 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
             'Chat',
             {
               agent: session.agentId,
-              text: nextText,
+              text: safeText,
               delivery: 'send_next',
               ...(existing.skillNames.length > 0 ? { skills: existing.skillNames } : {})
             },
@@ -4913,19 +4969,24 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           )
           replacementOrchId = extractCommandReplyMessageId(rep)
         }
-        session.queuedMessages = session.queuedMessages.map((q) =>
-          q.messageId === targetId
-            ? {
-                ...q,
-                body: p.body as never,
-                rawText: nextText,
-                ...(replacementOrchId ? { orchMessageId: replacementOrchId } : {}),
-                updatedAt: Date.now()
-              }
-            : q
-        )
+        let updatedDraft: AgentJournalQueuedDraft = existing
+        session.queuedMessages = session.queuedMessages.map((q) => {
+          if (q.messageId !== targetId) return q
+          updatedDraft = {
+            ...q,
+            body: nextBody,
+            rawText: safeText,
+            ...(replacementOrchId ? { orchMessageId: replacementOrchId } : {})
+          }
+          return updatedDraft
+        })
         emitBatchToSession(session, [])
-        return okRpc(okMutation(session, { updated: true }))
+        return okRpc(
+          okMutation(session, {
+            updated: true,
+            message: stripQueuedDraftMeta(updatedDraft)
+          })
+        )
       }
 
       if (method === 'preflight.detectAgents' || method === 'preflight.check') {

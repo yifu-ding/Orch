@@ -488,10 +488,17 @@ TEXTS: Dict[str, Union[str, Callable[[_Text], str]]] = {
     K.PLAN_LIST_MISSING: "I found no list of milestones in your reply. Please send it as a numbered list, one milestone "
                          "per line: “1. Short title — what has to be true when it is done”.",
     K.MILESTONE_START: _milestone_start,
-    K.SILENCE_CHECK: "Nothing is going on: nobody works, no job runs and no message waits. Find out why, from your task "
-                     "board, the last reports, the files and the state of the agents and their jobs, and write the "
-                     "workers or critics what to do so that the work goes on. Ask me only if it really needs me; if "
-                     "work or the team should wait for me, use <pause>what I need to do</pause>.",
+    K.SILENCE_CHECK: lambda t: (
+        "Nothing is going on: nobody works, no job runs and no message waits. Find out why, from your task "
+        "board, the last reports, the files and the state of the agents and their jobs, and write the "
+        "workers or critics what to do so that the work goes on. Ask me only if it really needs me; if "
+        "work or the team should wait for me, call the `ask` tool with what I need to do and end your turn."
+        if t.snap.file_backed else
+        "Nothing is going on: nobody works, no job runs and no message waits. Find out why, from your task "
+        "board, the last reports, the files and the state of the agents and their jobs, and write the "
+        "workers or critics what to do so that the work goes on. Ask me only if it really needs me; if "
+        "work or the team should wait for me, use <pause>what I need to do</pause>."
+    ),
     K.REVIEW_RUBRIC_MISSING: "This milestone has no rubric yet. Set one first, then score against it and decide.",
     K.REVIEW_SCORE_LOW: "Your score of {score} out of 5 is below the pass score of {pass_score}, so the milestone is not "
                         "accepted. Write the workers what to fix.",
@@ -508,7 +515,9 @@ TEXTS: Dict[str, Union[str, Callable[[_Text], str]]] = {
     K.REM_REVIEW_NEXT: "Record verified items. For re-review, send the failing checks, any passed checks affected by the fix, and file locations.",
     K.REM_TEAM_STATUS: lambda t: t.fill("Team changed. See team status: `{path}`." if t.get("changed")
                                         else "Team status: `{path}`.") + (
-        f" {t.get('brevity')} Keep each <message> to a worker or critic short: give the next action and cite the relevant rubric or file."
+        (f" {t.get('brevity')} Keep each message to a worker or critic short: give the next action and cite the relevant rubric or file."
+         if t.snap.file_backed else
+         f" {t.get('brevity')} Keep each <message> to a worker or critic short: give the next action and cite the relevant rubric or file.")
         if t.get("brevity") else ""),
     K.REM_WORKER_LINE: _worker_line,
     K.REM_WORKERS: _workers,
@@ -522,7 +531,11 @@ TEXTS: Dict[str, Union[str, Callable[[_Text], str]]] = {
                                  "preferences and decisions, merge what overlaps, remove what no longer holds.",
     K.REM_GOLDEN_SIZE: lambda t: f"The golden board (`{_board(t)}`) has " + t.fill("{chars} characters; bring it below "
                                                                                     "{limit} by merging and removing."),
-    K.REM_MANAGER_PAUSE: "If work must wait for me, use <pause>what I need to do</pause>.",
+    K.REM_MANAGER_PAUSE: lambda t: (
+        "If work must wait for me, call the `ask` tool with what I need to do and end your turn."
+        if t.snap.file_backed else
+        "If work must wait for me, use <pause>what I need to do</pause>."
+    ),
     K.REM_REVIEW_DECISION: "End the review with one decision: <decision>ACCEPT</decision>, "
                            "<decision>REVISE</decision>, or <decision>PAUSE</decision>.",
     K.REM_MESSAGE_CRITIC: lambda t: "Only " + _example(t) + " reaches a worker or a critic; write it as its lead, about "

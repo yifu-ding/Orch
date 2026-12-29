@@ -286,7 +286,13 @@ function RosterAgentButton({
         className="shrink-0 rounded-full bg-orange-500/15 px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap text-orange-700 tabular-nums dark:text-orange-300"
         title={statusTooltip ?? statusLabel}
       >
-        {statusLabel}
+        {openJobs.length > 0
+          ? isZh
+            ? `${openJobs.length} 任务`
+            : `${openJobs.length} ${openJobs.length === 1 ? 'job' : 'jobs'}`
+          : isZh
+            ? '等待任务'
+            : 'Job'}
       </span>
     </span>
   ) : (
@@ -322,13 +328,13 @@ function RosterAgentButton({
             : 'text-worktree-sidebar-foreground/85 hover:bg-worktree-sidebar-foreground/6'
         )}
       >
-        <div className="flex min-w-0 items-center justify-between gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-1.5 gap-y-1">
           <div className="flex min-w-0 items-center gap-1.5">
             {nested ? (
               <CornerDownRight className="size-3 shrink-0 text-worktree-sidebar-foreground/45" />
             ) : null}
             <StatusPip member={member} />
-            <span className="truncate text-[13px] font-medium tracking-tight">
+            <span className="min-w-0 truncate text-[13px] font-medium tracking-tight">
               {displayName}
             </span>
             {member.role === 'advisor' && cleanDisplay.toLowerCase() !== 'advisor' ? (
