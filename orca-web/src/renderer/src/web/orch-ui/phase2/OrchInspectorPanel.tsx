@@ -1,3 +1,4 @@
+import { formatOrchJobElapsed } from '../orch-ui-primitives'
 import { OrchRequestFeedback } from '@/components/settings/orch/OrchRequestFeedback'
 import { useIntlLocale, useTranslate } from '@/i18n/use-translate'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -1408,14 +1409,10 @@ function InspectorJobs({
                 : null
               const duration =
                 started && (ended || row.active)
-                  ? Math.max(0, Math.floor(((ended || now) - started) / 1000)) +
-                    tr('orch.terms.seconds', 's')
-                  : String(
-                      job.elapsed ??
-                        (job.elapsed_sec != null
-                          ? job.elapsed_sec + tr('orch.terms.seconds', 's')
-                          : '—')
-                    )
+                  ? formatOrchJobElapsed(((ended || now) - started) / 1000)
+                  : job.elapsed_sec != null
+                    ? formatOrchJobElapsed(Number(job.elapsed_sec))
+                    : String(job.elapsed ?? '—')
               return (
                 <div
                   key={id}
