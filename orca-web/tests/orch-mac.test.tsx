@@ -9,6 +9,7 @@ import {
 } from '@/web/orch-ui/OrchInputAttribution'
 import { formatOrchJobElapsed } from '@/web/orch-ui/orch-ui-primitives'
 import { htmlTableToMarkdown } from '@/components/native-chat/markdown/native-chat-table-markdown'
+import { transitiveReduction } from '@/web/orch-ui/phase2/assignment-dag'
 
 it('consumes muted arrivals, starts silently and chooses the newest audible sender', () => {
   const snap = { audible_inbox: { worker: 2, manager: 3 }, agents: {
@@ -81,4 +82,22 @@ it('converts rendered html tables to GFM markdown preserving alignment and inlin
       '| [Beta](https://example.com) | 92% | ok |'
     ].join('\n')
   )
+})
+
+it('removes transitive skip-level edges from the assignment DAG', () => {
+  const reduced = transitiveReduction({
+    ids: ['a', 'b', 'c', 'd'],
+    after: {
+      a: [],
+      b: ['a'],
+      c: ['a', 'b'],
+      d: ['a', 'c']
+    }
+  })
+  expect(reduced.after).toEqual({
+    a: [],
+    b: ['a'],
+    c: ['b'],
+    d: ['c']
+  })
 })

@@ -157,3 +157,38 @@ export function hideDone(graph: { ids: string[]; after: Edges }, cards: Record<s
   }
   return { ids, after }
 }
+
+/**
+ * Remove transitive (skip-level) edges from the displayed DAG so Level 1 -> Level 3
+ * is not drawn when a path Level 1 -> Level 2 -> Level 3 already exists.
+ */
+export function transitiveReduction(graph: { ids: string[]; after: Edges }): { ids: string[]; after: Edges } {
+  const reachableFrom = (start: string): Set<string> => {
+    const visited = new Set<string>()
+    const stack = [...(graph.after[start] ?? [])]
+    while (stack.length > 0) {
+      const cur = stack.pop()!
+      if (visited.has(cur)) continue
+      visited.add(cur)
+      for (const next of graph.after[cur] ?? []) {
+        if (!visited.has(next)) stack.push(next)
+      }
+    }
+    return visited
+  }
+  const cache = new Map<string, Set<string>>()
+  const getReach = (id: string) => {
+    let hit = cache.get(id)
+    if (!hit) {
+      hit = reachableFrom(id)
+      cache.set(id, hit)
+    }
+    return hit
+  }
+  const after: Edges = Object.create(null)
+  for (const id of graph.ids) {
+    const parents = graph.after[id] ?? []
+    after[id] = parents.filter((p) => !parents.some((other) => other !== p && getReach(other).has(p)))
+  }
+  return { ids: graph.ids, after }
+}
