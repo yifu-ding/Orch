@@ -1,3 +1,8 @@
+import {
+  ORCH_SHOW_DONE_STORAGE_KEY,
+  readOrchBooleanPreference,
+  writeOrchBooleanPreference
+} from '../orch-ui-primitives'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   Bell,
@@ -302,7 +307,9 @@ function ProjectBoard({
     if (initialPendingAssignment) return 'assignment'
     return requestedMode === 'kanban' ? 'kanban' : 'assignment'
   })
-  const [showDone, setShowDone] = useState(false)
+  const [showDone, setShowDone] = useState<boolean>(() =>
+    readOrchBooleanPreference(ORCH_SHOW_DONE_STORAGE_KEY, false)
+  )
   const [detailsId, setDetailsId] = useState(initialPendingAssignment)
   const [detailsDraft, setDetailsDraft] = useState<Draft>()
   const [createDraft, setCreateDraft] = useState<Draft>()
@@ -734,7 +741,9 @@ function ProjectBoard({
                 aria-label={t('hideDone', 'Hide Done', '隐藏已完成')}
                 onCheckedChange={(checked) => {
                   setMoving(undefined)
-                  setShowDone(checked !== true)
+                  const next = checked !== true
+                  setShowDone(next)
+                  writeOrchBooleanPreference(ORCH_SHOW_DONE_STORAGE_KEY, next)
                 }}
               />
               <span>{t('hideDone', 'Hide Done', '隐藏已完成')}</span>

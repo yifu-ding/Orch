@@ -1,3 +1,8 @@
+import {
+  ORCH_SHOW_DONE_STORAGE_KEY,
+  readOrchBooleanPreference,
+  writeOrchBooleanPreference
+} from '../orch-ui-primitives'
 import { OrchRequestFeedback } from '@/components/settings/orch/OrchRequestFeedback'
 import { useIntlLocale, useTranslate } from '@/i18n/use-translate'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -165,7 +170,9 @@ export function OrchInspectorPanel({
   const snap = (rawSnap ?? {}) as Record<string, unknown>
   const optimistic = useOrchOptimisticGateState(pid)
 
-  const [showDone, setShowDone] = useState(false)
+  const [showDone, setShowDone] = useState<boolean>(() =>
+    readOrchBooleanPreference(ORCH_SHOW_DONE_STORAGE_KEY, false)
+  )
   const [showAllAssignments, setShowAllAssignments] = useState(false)
   const night = isRecord(snap.settings) && snap.settings.night === true
   const [busyAction, setBusyAction] = useState<string | null>(null)
@@ -1019,7 +1026,11 @@ export function OrchInspectorPanel({
                     <Checkbox
                       checked={!showDone}
                       aria-label={tr('orch.inspector.hideDone', 'Hide Done')}
-                      onCheckedChange={(checked) => setShowDone(checked !== true)}
+                      onCheckedChange={(checked) => {
+                        const next = checked !== true
+                        setShowDone(next)
+                        writeOrchBooleanPreference(ORCH_SHOW_DONE_STORAGE_KEY, next)
+                      }}
                     />
                     <span>{tr('orch.inspector.hideDone', 'Hide Done')}</span>
                   </label>
