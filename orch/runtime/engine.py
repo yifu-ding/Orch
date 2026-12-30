@@ -1601,8 +1601,11 @@ class Engine:
             # reload the prompt once the session is resumable.
             # A detached job survives CLI replacement. A completed job may itself
             # be waiting for this message, so requiring settled() would deadlock.
+            cur_sid = agent.session.session_id if agent.session else ""
             if (agent.status == C.AgentStatus.WRITING or snap.buffered_input(agent.id)
-                    or any(m.recipient == agent.id and m.open and m.sent_at for m in snap.messages.values())
+                    or any(m.recipient == agent.id and m.open and m.sent_at
+                           and not (m.session_id and cur_sid and m.session_id != cur_sid)
+                           for m in snap.messages.values())
                     or any(not (j.receipt and j.receipt.detached) for j in snap.running_jobs(agent.id))
                     or not agent.session or not agent.session.confirmed):
                 return None
@@ -1762,10 +1765,11 @@ class Engine:
         agent = snap.agents[name]
         resolved = self._resolved_choice(name, choice)
         options = dict(resolved.options)
-        if agent.permission_mode:
-            options = apply_permission_mode_options(resolved.backend, options, agent.permission_mode)
-        elif agent.role == C.Role.FIXER:
-            options = apply_permission_mode_options(resolved.backend, options, "bypassPermissions")
+        eff_pm = agent.permission_mode or (
+            "bypassPermissions" if agent.role == C.Role.FIXER else snap.settings.default_permission_mode
+        )
+        if eff_pm:
+            options = apply_permission_mode_options(resolved.backend, options, eff_pm)
         eff_cw = agent.context_window or snap.settings.context_window
         if eff_cw > 0:
             options["context_window"] = eff_cw
