@@ -4852,6 +4852,31 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
             )
           }
 
+          const localSteerId =
+            !isProjectPaused && session.isWorking ? `msg:user:local:${clientMessageId}` : ''
+          if (localSteerId) {
+            const optimisticNow = Date.now()
+            const optimisticSeq = ++session.latestSeq
+            const optimisticItem: AgentJournalRenderItem = {
+              itemId: localSteerId,
+              revision: 1,
+              sequence: optimisticSeq,
+              observedAt: optimisticNow,
+              turnScope: { kind: 'thread' },
+              body: {
+                kind: 'message',
+                role: 'user',
+                blocks: [{ type: 'text', text: text || '(sent)' }],
+                state: 'completed',
+                completedAt: optimisticNow
+              }
+            }
+            session.itemsById.set(localSteerId, optimisticItem)
+            session.localEchoItems.set(localSteerId, optimisticItem)
+            setOrchMessageDeliveryState(localSteerId, 'steering')
+            emitBatchToSession(session, [optimisticItem])
+          }
+
           const sendReply = await sendOrchCommand(
             'Chat',
             {
@@ -4874,12 +4899,22 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           typeof (p as Record<string, unknown>).__steeredOrchMessageId === 'string'
             ? ((p as Record<string, unknown>).__steeredOrchMessageId as string)
             : ''
-        const userItemId = steeredId ? `msg:input:${steeredId}` : `msg:user:local:${clientMessageId}`
+        const localOptimisticKey = `msg:user:local:${clientMessageId}`
+        const userItemId = steeredId ? `msg:input:${steeredId}` : localOptimisticKey
+        const existingLocal = session.itemsById.get(localOptimisticKey)
+        const removedPausedIds: string[] = []
+        if (steeredId && existingLocal) {
+          session.itemsById.delete(localOptimisticKey)
+          session.localEchoItems.delete(localOptimisticKey)
+          setOrchMessageDeliveryState(localOptimisticKey, null)
+          removedPausedIds.push(localOptimisticKey)
+        }
+        const existingTarget = session.itemsById.get(userItemId)
         const userItem: AgentJournalRenderItem = {
           itemId: userItemId,
-          revision: 1,
-          sequence: seq,
-          observedAt: now,
+          revision: (existingTarget?.revision ?? 0) + 1,
+          sequence: existingLocal?.sequence ?? existingTarget?.sequence ?? seq,
+          observedAt: existingLocal?.observedAt ?? existingTarget?.observedAt ?? now,
           turnScope: { kind: 'thread' },
           body: {
             kind: 'message',
@@ -4908,7 +4943,6 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           isProjectPaused ||
           Boolean(sendProject?.paused) ||
           snapAfterSend.stateSnapshotsByProject[session.projectId]?.paused === true
-        const removedPausedIds: string[] = []
         if (isPausedAfterSend) {
           session.lastKnownPaused = true
           // Replace any older paused-status echo so repeated paused sends never stack duplicate bubbles
@@ -4987,9 +5021,68 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           ? session.queuedMessages.filter((q) => q.messageId !== targetId)
           : []
         reindexSessionQueuedMessages(session)
-        const emittedSteeredItems: AgentJournalRenderItem[] = []
-        const removedSteerIds: string[] = []
+
+        // Immediately (0ms, before network round-trip) move steered cards into the transcript
+        // so the user sees instant feedback and concurrent WS frames never bounce them back to Queued.
+        const immediateItems: AgentJournalRenderItem[] = []
+        const immediateRemovedIds: string[] = []
+        const optimisticIdByDraft = new Map<AgentJournalQueuedDraft, string>()
         for (const q of toSend) {
+          const optId = q.orchMessageId
+            ? `msg:input:${q.orchMessageId}`
+            : `msg:user:local:steer:${q.messageId}`
+          optimisticIdByDraft.set(q, optId)
+          const normSteerText = normalizeQueuedPromptText(q.rawText)
+          if (normSteerText) {
+            for (const [existingId, existingItem] of Array.from(session.itemsById.entries())) {
+              if (existingId === optId) continue
+              if (!existingId.startsWith('msg:user:local:')) continue
+              if (existingItem.body.kind !== 'message' || existingItem.body.role !== 'user') continue
+              const existingTxt = existingItem.body.blocks
+                .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+                .map((b) => b.text)
+                .join('\n')
+              if (normalizeQueuedPromptText(existingTxt) === normSteerText) {
+                session.itemsById.delete(existingId)
+                session.localEchoItems.delete(existingId)
+                immediateRemovedIds.push(existingId)
+              }
+            }
+          }
+          const existing = session.itemsById.get(optId)
+          const now = Date.now()
+          const steerSeq = existing?.sequence ?? ++session.latestSeq
+          const steerItem: AgentJournalRenderItem = {
+            itemId: optId,
+            revision: (existing?.revision ?? 0) + 1,
+            sequence: steerSeq,
+            observedAt: existing?.observedAt ?? now,
+            turnScope: existing?.turnScope ?? { kind: 'thread' },
+            body: {
+              kind: 'message',
+              role: 'user',
+              blocks: [{ type: 'text', text: q.rawText }],
+              state: 'completed',
+              completedAt: now
+            }
+          }
+          session.itemsById.set(optId, steerItem)
+          if (optId.startsWith('msg:user:local:')) {
+            session.localEchoItems.set(optId, steerItem)
+          }
+          setOrchMessageDeliveryState(optId, session.isWorking ? 'steering' : 'sent')
+          immediateItems.push(steerItem)
+        }
+        emitBatchToSession(
+          session,
+          immediateItems,
+          immediateRemovedIds.length > 0 ? { removedItemIds: immediateRemovedIds } : undefined
+        )
+
+        const settledItems: AgentJournalRenderItem[] = []
+        const settledRemovedIds: string[] = []
+        for (const q of toSend) {
+          const optId = optimisticIdByDraft.get(q)!
           let resolvedOrchId = q.orchMessageId
           if (q.orchMessageId) {
             if (session.isWorking) {
@@ -5038,47 +5131,22 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
             )
             resolvedOrchId = extractCommandReplyMessageId(steerReply) || resolvedOrchId
           }
-          if (session.isWorking) {
-            // Move the steered card visibly into the transcript with a clear "Steering" status
-            // instead of letting it disappear between queue removal and the next backend frame.
-            const steerItemId = resolvedOrchId
-              ? `msg:input:${resolvedOrchId}`
-              : `msg:user:local:steer:${q.messageId}`
-            // Remove any prior item for the replaced message id or duplicate local echo with the same text.
-            if (q.orchMessageId && resolvedOrchId && q.orchMessageId !== resolvedOrchId) {
-              const oldKey = `msg:input:${q.orchMessageId}`
-              if (session.itemsById.delete(oldKey)) {
-                removedSteerIds.push(oldKey)
-              }
-              session.localEchoItems.delete(oldKey)
-              setOrchMessageDeliveryState(oldKey, null)
+          const finalId = resolvedOrchId ? `msg:input:${resolvedOrchId}` : optId
+          if (finalId !== optId) {
+            const prevOpt = session.itemsById.get(optId)
+            if (session.itemsById.delete(optId)) {
+              settledRemovedIds.push(optId)
             }
-            const normSteerText = normalizeQueuedPromptText(q.rawText)
-            if (normSteerText) {
-              for (const [existingId, existingItem] of Array.from(session.itemsById.entries())) {
-                if (existingId === steerItemId) continue
-                if (!existingId.startsWith('msg:user:local:')) continue
-                if (existingItem.body.kind !== 'message' || existingItem.body.role !== 'user') continue
-                const existingTxt = existingItem.body.blocks
-                  .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
-                  .map((b) => b.text)
-                  .join('\n')
-                if (normalizeQueuedPromptText(existingTxt) === normSteerText) {
-                  session.itemsById.delete(existingId)
-                  session.localEchoItems.delete(existingId)
-                  removedSteerIds.push(existingId)
-                }
-              }
-            }
-            const existing = session.itemsById.get(steerItemId)
+            session.localEchoItems.delete(optId)
+            setOrchMessageDeliveryState(optId, null)
+            const existingFinal = session.itemsById.get(finalId)
             const now = Date.now()
-            const steerSeq = existing?.sequence ?? ++session.latestSeq
-            const steerItem: AgentJournalRenderItem = {
-              itemId: steerItemId,
-              revision: (existing?.revision ?? 0) + 1,
-              sequence: steerSeq,
-              observedAt: existing?.observedAt ?? now,
-              turnScope: existing?.turnScope ?? { kind: 'thread' },
+            const finalItem: AgentJournalRenderItem = {
+              itemId: finalId,
+              revision: (existingFinal?.revision ?? 0) + 1,
+              sequence: prevOpt?.sequence ?? existingFinal?.sequence ?? ++session.latestSeq,
+              observedAt: prevOpt?.observedAt ?? existingFinal?.observedAt ?? now,
+              turnScope: existingFinal?.turnScope ?? { kind: 'thread' },
               body: {
                 kind: 'message',
                 role: 'user',
@@ -5087,19 +5155,18 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
                 completedAt: now
               }
             }
-            session.itemsById.set(steerItemId, steerItem)
-            if (steerItemId.startsWith('msg:user:local:')) {
-              session.localEchoItems.set(steerItemId, steerItem)
-            }
-            setOrchMessageDeliveryState(steerItemId, 'steering')
-            emittedSteeredItems.push(steerItem)
+            session.itemsById.set(finalId, finalItem)
+            setOrchMessageDeliveryState(finalId, session.isWorking ? 'steering' : 'sent')
+            settledItems.push(finalItem)
           }
         }
-        emitBatchToSession(
-          session,
-          emittedSteeredItems,
-          removedSteerIds.length > 0 ? { removedItemIds: removedSteerIds } : undefined
-        )
+        if (settledItems.length > 0 || settledRemovedIds.length > 0) {
+          emitBatchToSession(
+            session,
+            settledItems,
+            settledRemovedIds.length > 0 ? { removedItemIds: settledRemovedIds } : undefined
+          )
+        }
         return okRpc(okMutation(session, { dispatched: true }))
       }
 
