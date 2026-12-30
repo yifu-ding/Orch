@@ -2842,6 +2842,14 @@ class Board:
             if not clean_in.strip():
                 continue
             sender_name, sender_role = self._sender_info_for_message(st, m)
+            status_val = m.status.value if hasattr(m.status, "value") else str(m.status or "")
+            is_steering = bool(m.insert_turn) or (status_val == "waiting" and bool(m.sent_at))
+            if is_steering:
+                delivery_state = "steering"
+            elif status_val == "waiting":
+                delivery_state = "queued"
+            else:
+                delivery_state = "sent"
             out.append({
                 "kind": StreamKind.INPUT.value,
                 "agent": agent,
@@ -2856,6 +2864,11 @@ class Board:
                 "sender": sender_name,
                 "sender_role": sender_role,
                 "pending": True,
+                "message_status": status_val,
+                "insert_turn": m.insert_turn or "",
+                "sent_at": float(m.sent_at or 0.0),
+                "taken_at": float(m.taken_at or 0.0),
+                "delivery_state": delivery_state,
             })
         return out
 

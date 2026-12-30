@@ -8,7 +8,7 @@ import type { QueuedMessageDragPresentation } from '@/components/native-chat/que
 import { useId, useState } from 'react'
 import { AlertCircle, ListEnd } from 'lucide-react'
 import { cn } from '@/lib/class-names'
-import { translate } from '@/i18n/i18n'
+import { getUiLanguageTag, translate } from '@/i18n/i18n'
 import { useTranslate, type Translate } from '@/i18n/use-translate'
 import { agentSessionWriteNoticeText } from '@/components/native-chat/messages/notices/agent-session-write-notice-text'
 import { QUEUED_MESSAGE_PAUSED_SEND_FAILED } from '../../../../../shared/agent-session/requests/agent-session-queued-message-wire'
@@ -78,11 +78,24 @@ export function queuedMessageCardCaption(
           : t('components.native-chat.queuedMessages.couldNotSend', "Couldn't send")
       }
       return t('components.native-chat.queuedMessages.paused', 'Paused')
-    case 'sending':
-    case 'turn':
-    case 'queue-paused':
-      // Plainly queued; a paused queue's header row carries the why.
-      return null
+    case 'sending': {
+      const zh = getUiLanguageTag().toLowerCase().startsWith('zh')
+      return t('components.native-chat.queuedMessages.sendingHold', zh ? '发送中…' : 'Sending…')
+    }
+    case 'turn': {
+      const zh = getUiLanguageTag().toLowerCase().startsWith('zh')
+      return t(
+        'components.native-chat.queuedMessages.queuedHold',
+        zh ? '排队中 · 本轮结束后发送' : 'Queued · sends after this turn'
+      )
+    }
+    case 'queue-paused': {
+      const zh = getUiLanguageTag().toLowerCase().startsWith('zh')
+      return t(
+        'components.native-chat.queuedMessages.pausedHold',
+        zh ? '已暂停 · 恢复后发送' : 'Paused · sends on resume'
+      )
+    }
   }
 }
 

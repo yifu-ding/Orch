@@ -160,6 +160,11 @@ type OrchWireEvent = {
   gate_id?: string
   question?: string
   options?: string[]
+  message_status?: string
+  insert_turn?: string
+  sent_at?: number
+  taken_at?: number
+  delivery_state?: 'queued' | 'steering' | 'sent'
 }
 
 type OrchSendMessageMeta = {
@@ -993,6 +998,54 @@ function setOrchMessageReminders(itemId: string, reminders: readonly string[]): 
   emitMessageRemindersChanged()
 }
 
+export type OrchMessageDeliveryState = 'queued' | 'steering' | 'steered' | 'sent'
+
+const messageDeliveryStateByItemId = new Map<string, OrchMessageDeliveryState>()
+const messageDeliveryListeners = new Set<() => void>()
+
+function emitMessageDeliveryStateChanged(): void {
+  for (const listener of messageDeliveryListeners) {
+    listener()
+  }
+}
+
+export function subscribeOrchMessageDeliveryState(listener: () => void): () => void {
+  messageDeliveryListeners.add(listener)
+  return () => messageDeliveryListeners.delete(listener)
+}
+
+export function getOrchMessageDeliveryState(
+  itemId?: string | null
+): OrchMessageDeliveryState | null {
+  if (!itemId) return null
+  return messageDeliveryStateByItemId.get(itemId) ?? null
+}
+
+export function useOrchMessageDeliveryState(
+  itemId?: string | null
+): OrchMessageDeliveryState | null {
+  return useSyncExternalStore(
+    subscribeOrchMessageDeliveryState,
+    () => getOrchMessageDeliveryState(itemId),
+    () => getOrchMessageDeliveryState(itemId)
+  )
+}
+
+function setOrchMessageDeliveryState(
+  itemId: string,
+  state: OrchMessageDeliveryState | null
+): void {
+  if (!itemId) return
+  const prev = messageDeliveryStateByItemId.get(itemId) ?? null
+  if (prev === state) return
+  if (state === null) {
+    messageDeliveryStateByItemId.delete(itemId)
+  } else {
+    messageDeliveryStateByItemId.set(itemId, state)
+  }
+  emitMessageDeliveryStateChanged()
+}
+
 export function extractOrchSystemReminders(
   rawText: string,
   evReminders?: readonly unknown[]
@@ -1562,17 +1615,42 @@ function convertOrchEventsToRenderItems(
       )
       if (!bodyText && reminders.length === 0) continue
       const mid = typeof ev.message_id === 'string' ? ev.message_id.trim() : ''
-      if (opts?.isPendingInput && session.queuedMessages.length > 0) {
-        const senderLower = (ev.sender ?? ev.sender_role ?? ev.role ?? '').trim().toLowerCase()
+      const senderLower = (ev.sender ?? ev.sender_role ?? ev.role ?? '').trim().toLowerCase()
+      const isUserSender = !senderLower || senderLower === 'user' || senderLower === 'human'
+      const rawDeliveryState = ev.delivery_state
+      const isPendingQueued =
+        Boolean(opts?.isPendingInput) &&
+        isUserSender &&
+        (rawDeliveryState === 'queued' ||
+          (ev.message_status === 'waiting' && !ev.insert_turn && !ev.sent_at))
+      if (opts?.isPendingInput && (isPendingQueued || session.queuedMessages.length > 0)) {
         const normBody = normalizeQueuedPromptText(bodyText)
         const alreadyQueued = session.queuedMessages.some(
           (q) =>
             (mid && q.orchMessageId === mid) ||
-            ((!senderLower || senderLower === 'user' || senderLower === 'human') &&
-              normBody &&
-              normalizeQueuedPromptText(q.rawText) === normBody)
+            (isUserSender && normBody && normalizeQueuedPromptText(q.rawText) === normBody)
         )
-        if (alreadyQueued) {
+        if (isPendingQueued && !alreadyQueued && mid) {
+          // Hydrate backend-queued user message into the Queued box (e.g. after reload or cross-tab send)
+          // so it is never misrepresented as an already-sent transcript bubble.
+          const hydrated: AgentJournalQueuedDraft = {
+            messageId: `q_orch_${mid}`,
+            position: session.queuedMessages.length,
+            state: 'waiting',
+            body: {
+              kind: 'message',
+              role: 'user',
+              blocks: [{ type: 'text', text: bodyText }]
+            },
+            rawText: bodyText,
+            skillNames: [],
+            orchMessageId: mid,
+            createdAt: typeof ev.at === 'number' && ev.at > 0 ? Math.round(ev.at * 1000) : Date.now()
+          }
+          session.queuedMessages.push(hydrated)
+          reindexSessionQueuedMessages(session)
+        }
+        if (isPendingQueued || alreadyQueued) {
           // Keep queued drafts exclusively in the queued box until dispatched/consumed.
           if (mid) {
             const staleKey = `msg:input:${mid}`
@@ -1589,6 +1667,29 @@ function convertOrchEventsToRenderItems(
         : `msg:user:${turnKey || 'turn'}:${rawWireSeq || seq}`
       if (reminders.length > 0) {
         setOrchMessageReminders(msgKey, reminders)
+      }
+      if (isUserSender) {
+        if (opts?.isPendingInput) {
+          if (rawDeliveryState === 'steering' || Boolean(ev.insert_turn)) {
+            setOrchMessageDeliveryState(msgKey, 'steering')
+          } else if (rawDeliveryState === 'sent') {
+            const prevDelivery = getOrchMessageDeliveryState(msgKey)
+            setOrchMessageDeliveryState(msgKey, prevDelivery === 'steering' ? 'steered' : 'sent')
+          } else {
+            // Older backend without delivery_state metadata: show clear waiting-to-deliver state.
+            const prevDelivery = getOrchMessageDeliveryState(msgKey)
+            if (prevDelivery !== 'steering') {
+              setOrchMessageDeliveryState(msgKey, 'queued')
+            }
+          }
+        } else {
+          const prevDelivery = getOrchMessageDeliveryState(msgKey)
+          if (prevDelivery === 'steering') {
+            setOrchMessageDeliveryState(msgKey, 'steered')
+          } else if (prevDelivery === 'queued') {
+            setOrchMessageDeliveryState(msgKey, 'sent')
+          }
+        }
       }
       if (turnKey && !opts?.isPendingInput) {
         if (!session.turnOpenerByTurn.has(turnKey)) {
@@ -4755,6 +4856,11 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         }
         session.itemsById.set(userItemId, userItem)
         session.localEchoItems.set(userItemId, userItem)
+        if (isProjectPaused) {
+          setOrchMessageDeliveryState(userItemId, 'queued')
+        } else if (session.isWorking) {
+          setOrchMessageDeliveryState(userItemId, 'steering')
+        }
         const emittedItems: AgentJournalRenderItem[] = [userItem]
 
         const snapAfterSend = getOrchHubSnapshot()
@@ -4844,7 +4950,9 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           ? session.queuedMessages.filter((q) => q.messageId !== targetId)
           : []
         reindexSessionQueuedMessages(session)
+        const emittedSteeredItems: AgentJournalRenderItem[] = []
         for (const q of toSend) {
+          let resolvedOrchId = q.orchMessageId
           if (q.orchMessageId) {
             if (session.isWorking) {
               try {
@@ -4865,7 +4973,7 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
                   },
                   session.projectId
                 ).catch(() => undefined)
-                await sendOrchCommand(
+                const fallbackReply = await sendOrchCommand(
                   'Chat',
                   {
                     agent: session.agentId,
@@ -4875,11 +4983,12 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
                   },
                   session.projectId
                 )
+                resolvedOrchId = extractCommandReplyMessageId(fallbackReply) || resolvedOrchId
               }
             }
             // When idle (!session.isWorking), the backend's queued `send_next` message is already ready to dispatch; never re-send a duplicate Chat.
           } else if (session.isWorking) {
-            await sendOrchCommand(
+            const steerReply = await sendOrchCommand(
               'Chat',
               {
                 agent: session.agentId,
@@ -4889,9 +4998,37 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
               },
               session.projectId
             )
+            resolvedOrchId = extractCommandReplyMessageId(steerReply) || resolvedOrchId
+          }
+          if (session.isWorking) {
+            // Move the steered card visibly into the transcript with a clear "Steering" status
+            // instead of letting it disappear between queue removal and the next backend frame.
+            const steerItemId = resolvedOrchId
+              ? `msg:input:${resolvedOrchId}`
+              : `msg:user:local:steer:${q.messageId}`
+            const now = Date.now()
+            const steerSeq = ++session.latestSeq
+            const steerItem: AgentJournalRenderItem = {
+              itemId: steerItemId,
+              revision: 1,
+              sequence: steerSeq,
+              observedAt: now,
+              turnScope: { kind: 'thread' },
+              body: {
+                kind: 'message',
+                role: 'user',
+                blocks: [{ type: 'text', text: q.rawText }],
+                state: 'completed',
+                completedAt: now
+              }
+            }
+            session.itemsById.set(steerItemId, steerItem)
+            session.localEchoItems.set(steerItemId, steerItem)
+            setOrchMessageDeliveryState(steerItemId, 'steering')
+            emittedSteeredItems.push(steerItem)
           }
         }
-        emitBatchToSession(session, [])
+        emitBatchToSession(session, emittedSteeredItems)
         return okRpc(okMutation(session, { dispatched: true }))
       }
 
