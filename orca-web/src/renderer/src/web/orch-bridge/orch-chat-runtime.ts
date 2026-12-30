@@ -55,6 +55,7 @@ import type {
   AgentSessionQueuedMessage,
   AgentSessionQueuePause
 } from '../../../../shared/agent-session/requests/agent-session-queued-message-wire'
+import { agentSessionSendBodyFingerprint } from '../../../../shared/agent-session/requests/structured-agent-session-send-mutation'
 import type { AgentSessionModelOption } from '../../../../shared/agent-session/options/model-catalog/agent-session-model-option'
 import type { AgentSessionOptionsResult } from '../../../../shared/agent-session/options/protocol/agent-session-options-result'
 import {
@@ -5188,6 +5189,29 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         return okRpc(okMutation(session, { deleted: true }))
       }
 
+      if (method === 'agentSession.queuedMessageEditHold') {
+        const env = (p.envelope ?? {}) as { sessionId?: string }
+        const sid =
+          (typeof p.sessionId === 'string' && p.sessionId) || env.sessionId || 'manager'
+        const session = getOrCreateSessionState(sid)
+        const action = String(p.action ?? 'acquire')
+        if (action === 'release') {
+          return okRpc({ status: 'released' as const })
+        }
+        const targetId = String(p.messageId ?? '')
+        const existing = session.queuedMessages.find((q) => q.messageId === targetId)
+        if (!existing) {
+          return okRpc({ status: 'gone' as const })
+        }
+        const fingerprint = agentSessionSendBodyFingerprint(session.sessionId, existing.body)
+        return okRpc({
+          status: 'held' as const,
+          fingerprint,
+          leaseDurationMs: 60_000,
+          remainingMs: 60_000
+        })
+      }
+
       if (method === 'agentSession.queuedMessageUpdate') {
         const env = (p.envelope ?? {}) as { sessionId?: string }
         const session = getOrCreateSessionState(env.sessionId ?? 'manager')
@@ -5214,7 +5238,14 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         const existing = session.queuedMessages.find((q) => q.messageId === targetId)
         if (!existing) {
           emitBatchToSession(session, [])
-          return okRpc(okMutation(session, { updated: false }))
+          return okRpc(
+            okMutation(session, {
+              status: 'gone' as const,
+              messageId: targetId,
+              disposition: 'missing' as const,
+              updated: false
+            })
+          )
         }
         const safeText = nextText || existing.rawText
         const nextBody: AgentJournalQueuedDraft['body'] = {
@@ -5256,8 +5287,12 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           return updatedDraft
         })
         emitBatchToSession(session, [])
+        const fingerprint = agentSessionSendBodyFingerprint(session.sessionId, updatedDraft.body)
         return okRpc(
           okMutation(session, {
+            status: 'updated' as const,
+            messageId: targetId,
+            fingerprint,
             updated: true,
             message: stripQueuedDraftMeta(updatedDraft)
           })
