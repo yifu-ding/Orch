@@ -2411,9 +2411,14 @@ function reconcileSessionQueueAndTurnState(
         removable !== null || insertable !== null || waitingCount !== null
       if (hasBackendQueueMetadata) {
         const now = Date.now()
-        const graceMs = opts?.fromStateSnapshot ? 0 : 250
+        // Never let an in-flight/stale `/api/state` poll wipe a freshly queued draft before
+        // the backend state reflects it; real consumption still clears immediately via `consumedEvents`.
+        const graceMs = 5000
         const nextQueue = session.queuedMessages.filter((q) => {
           if (now - q.createdAt < graceMs) return true
+          if (q.orchMessageId && session.pendingInputIds.has(q.orchMessageId)) {
+            return true
+          }
           if (waitingCount === 0 && session.pendingInputIds.size === 0) {
             return false
           }
@@ -5230,11 +5235,13 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           .map((b) => b.text!)
           .join('\n')
           .trim()
-        const nextText = (
-          (typeof p.text === 'string' ? p.text : '') ||
-          (typeof p.prompt === 'string' ? p.prompt : '') ||
-          textFromBlocks
-        ).trim()
+        const rawInputText =
+          typeof p.text === 'string'
+            ? p.text
+            : typeof p.prompt === 'string'
+              ? p.prompt
+              : textFromBlocks
+        const nextText = rawInputText.trim()
         const existing = session.queuedMessages.find((q) => q.messageId === targetId)
         if (!existing) {
           emitBatchToSession(session, [])
@@ -5248,13 +5255,14 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           )
         }
         const safeText = nextText || existing.rawText
+        const bodyText = nextText ? rawInputText : existing.rawText
         const nextBody: AgentJournalQueuedDraft['body'] = {
           kind: 'message',
           role: 'user',
           blocks:
             rawBlocks.length > 0
               ? (rawBlocks as AgentJournalQueuedDraft['body']['blocks'])
-              : [{ type: 'text', text: safeText }]
+              : [{ type: 'text', text: bodyText }]
         }
         let replacementOrchId = existing.orchMessageId
         if (existing.orchMessageId && safeText && safeText !== existing.rawText) {
