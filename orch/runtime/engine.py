@@ -206,6 +206,8 @@ class Engine:
                         turn = self.store.snapshot().turns.get(agent.id)
                         adapter.turn_open = bool(turn and turn.status == C.TurnStatus.RUNNING)
                     else:
+                        session = agent.switch.new if agent.switch and choice.same(agent.switch.target) else agent.session
+                        adapter.spec = self._spec(agent.id, choice, session, self.run_dir, issue_mcp=False)
                         connected = adapter.reconnect(agent.proc)
                     if connected:
                         patch_kw: Dict[str, Any] = {"caps": adapter.caps}

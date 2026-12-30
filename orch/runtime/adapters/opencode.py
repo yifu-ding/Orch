@@ -47,8 +47,8 @@ from ..contracts import (AgentEvent, AgentSpec, Caps, Choice, ErrorClass, Job, J
                          SessionChanged, SessionRef, Text, ToolEnd, ToolStart, TurnEnded, TurnStarted, TurnStatus,
                          USER)
 from ..mcp_server import build_client_config, extract_spec_mcp
-from .base import (AdapterError, BaseAdapter, classify_error, describe_delivery_target,
-                   job_id, normalize_permission_mode, running_process_start)
+from .base import (AdapterError, BaseAdapter, classify_error, default_context_window,
+                   describe_delivery_target, job_id, normalize_permission_mode, running_process_start)
 
 OURS = re.compile(r"^(?:[0-9a-f]{12})?(x[0-9a-f]{12})$")
 # JOB-1: only simple forms are caught (probe 9); a deny rule never widens what the user's own config allows
@@ -1094,11 +1094,16 @@ class OpenCodeAdapter(BaseAdapter):
     def _compute_context_usage_pct(self) -> Optional[float]:
         if self._last_tokens <= 0:
             return None
-        opts = (self.spec.choice.options or {}) if self.spec else {}
-        win = opts.get("context_window") or self._read_info().get("context_window")
-        if not isinstance(win, (int, float)) or win <= 0:
-            return None
         self.context_tokens_used = int(self._last_tokens)
+        opts = (self.spec.choice.options or {}) if self.spec else {}
+        raw_win = opts.get("context_window") or self._read_info().get("context_window")
+        win = default_context_window(
+            "opencode",
+            self._model or (self.spec.choice.model if self.spec else ""),
+            raw_win,
+        )
+        if win <= 0:
+            return None
         self.context_window = int(win)
         return round(max(0.0, min(100.0, (float(self._last_tokens) / float(win)) * 100.0)), 2)
 
@@ -1114,13 +1119,10 @@ class OpenCodeAdapter(BaseAdapter):
         if pct is not None:
             self.context_usage_pct = pct
             meta["context_usage_pct"] = pct
-            if self.context_tokens_used > 0:
-                meta["context_tokens_used"] = self.context_tokens_used
-            if self.context_window > 0:
-                meta["context_window"] = self.context_window
-        elif self._last_tokens > 0:
-            self.context_tokens_used = int(self._last_tokens)
+        if self.context_tokens_used > 0:
             meta["context_tokens_used"] = self.context_tokens_used
+        if self.context_window > 0:
+            meta["context_window"] = self.context_window
         if outcome == "interrupted" or (isinstance(err, dict) and err.get("type") == "MessageAbortedError"):
             meta["interrupted"] = True
             kw.update(status=TurnStatus.ERROR, error=ErrorClass.TRANSIENT, detail="turn interrupted")

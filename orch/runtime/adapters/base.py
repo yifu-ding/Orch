@@ -372,3 +372,31 @@ class BaseAdapter:
 
     def catalog(self) -> List[ModelInfo]:
         return []
+
+
+def default_context_window(backend: str, model_name: str = "", configured: Any = 0) -> int:
+    """Resolve effective context window tokens for a backend/model when not reported by the CLI."""
+    if isinstance(configured, (int, float)) and not isinstance(configured, bool) and configured > 0:
+        return int(configured)
+    m_low = (model_name or "").lower()
+    if "[1m]" in m_low or "-1m" in m_low:
+        return 1_000_000
+    if any(x in m_low for x in ("gemini", "neon", "carbon", "helium", "hydrogen", "argon", "orchestrator")):
+        return 1_000_000
+    if any(x in m_low for x in ("claude", "opus", "sonnet", "haiku")):
+        return 200_000
+    if any(x in m_low for x in ("gpt-5", "gpt-6", "codex", "o3", "o4")):
+        return 258_400
+    if "qwen" in m_low:
+        return 262_144
+    if "glm" in m_low:
+        return 200_000
+    b = (backend or "").strip().lower()
+    return {
+        "agy": 1_000_000,
+        "claude": 200_000,
+        "codex": 258_400,
+        "qwen": 262_144,
+        "qoder": 200_000,
+        "opencode": 200_000,
+    }.get(b, 0)

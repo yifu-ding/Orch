@@ -34,7 +34,8 @@ from ..contracts import (AgentEvent, AgentSpec, Caps, Discarded, ErrorClass, Job
                          SessionChanged, SessionRef, Text, ToolEnd, ToolStart, TurnEnded, TurnStarted, TurnStatus,
                          USER)
 from ..mcp_server import build_client_config, extract_spec_mcp
-from .base import AdapterError, BaseAdapter, ProcessNotRunning, classify_error, describe_delivery_target, job_id
+from .base import (AdapterError, BaseAdapter, ProcessNotRunning, classify_error,
+                   default_context_window, describe_delivery_target, job_id)
 
 BASH_LIMIT_MS = "86400000"  # Claude ends a background job at 30 minutes (2 hours at most) unless both are raised
 NO_BACKGROUND = ("Bash(nohup *)", "Bash(setsid *)", "Bash(*&)", "Bash(* & *)")  # jobs must use the CLI's own option
@@ -1205,27 +1206,16 @@ class ClaudeAdapter(BaseAdapter):
         self._last_msg_tokens = 0
 
     def _default_context_window(self, model_name: str) -> int:
-        if self.spec and isinstance(self.spec.choice.options, dict):
-            cfg_win = self.spec.choice.options.get("context_window")
-            if isinstance(cfg_win, (int, float)) and cfg_win > 0:
-                return int(cfg_win)
-        m_low = (model_name or (self.spec.choice.model if self.spec else "") or "").lower()
-        if "[1m]" in m_low or "-1m" in m_low:
-            return 1_000_000
-        if self.backend == "claude" and any(x in m_low for x in ("claude", "opus", "sonnet", "haiku")):
-            return 200_000
-        return 0
+        cfg_win = (self.spec.choice.options.get("context_window")
+                   if self.spec and isinstance(self.spec.choice.options, dict) else 0)
+        return default_context_window(
+            self.backend,
+            model_name or (self.spec.choice.model if self.spec else ""),
+            cfg_win,
+        )
 
     def _extract_context_usage_pct(self, r: Dict[str, Any]) -> Optional[float]:
         usage = r.get("usage") if isinstance(r.get("usage"), dict) else {}
-        if isinstance(r.get("context_usage_pct"), (int, float)):
-            val = float(r["context_usage_pct"])
-            if 0.0 <= val <= 100.0:
-                return round(val, 2)
-        ratio = usage.get("context_usage_ratio")
-        if isinstance(ratio, (int, float)) and not isinstance(ratio, bool):
-            pct = float(ratio) * 100.0 if float(ratio) <= 1.0 else float(ratio)
-            return round(max(0.0, min(100.0, pct)), 2)
 
         ctx_win = 0
         model_usage = r.get("modelUsage") if isinstance(r.get("modelUsage"), dict) else {}
@@ -1235,8 +1225,6 @@ class ClaudeAdapter(BaseAdapter):
                     ctx_win = int(m_stats["contextWindow"])
         if ctx_win <= 0:
             ctx_win = self._default_context_window(self._model)
-        if ctx_win <= 0:
-            return None
 
         used = self._last_msg_tokens
         if used <= 0 and usage:
@@ -1260,10 +1248,22 @@ class ClaudeAdapter(BaseAdapter):
                         )
                         or int(toks.get("total") or 0),
                     )
-        if used <= 0:
+        if used > 0:
+            self.context_tokens_used = int(used)
+        if ctx_win > 0:
+            self.context_window = int(ctx_win)
+
+        if isinstance(r.get("context_usage_pct"), (int, float)):
+            val = float(r["context_usage_pct"])
+            if 0.0 <= val <= 100.0:
+                return round(val, 2)
+        ratio = usage.get("context_usage_ratio")
+        if isinstance(ratio, (int, float)) and not isinstance(ratio, bool):
+            pct = float(ratio) * 100.0 if float(ratio) <= 1.0 else float(ratio)
+            return round(max(0.0, min(100.0, pct)), 2)
+
+        if used <= 0 or ctx_win <= 0:
             return None
-        self.context_tokens_used = int(used)
-        self.context_window = int(ctx_win)
         return round(max(0.0, min(100.0, (used / ctx_win) * 100.0)), 2)
 
     def _result(self, r: Dict[str, Any]) -> List[AgentEvent]:
@@ -1303,10 +1303,10 @@ class ClaudeAdapter(BaseAdapter):
         if pct is not None:
             self.context_usage_pct = pct
             meta["context_usage_pct"] = pct
-            if self.context_tokens_used > 0:
-                meta["context_tokens_used"] = self.context_tokens_used
-            if self.context_window > 0:
-                meta["context_window"] = self.context_window
+        if self.context_tokens_used > 0:
+            meta["context_tokens_used"] = self.context_tokens_used
+        if self.context_window > 0:
+            meta["context_window"] = self.context_window
         out.append(self._ev(TurnEnded, text=reply, status=status, error=error, detail=detail,
                             session_id=str(r.get("session_id") or self._sid), meta=meta))
         self._open, self._parts, self._synth, self._last_msg_tokens = False, [], None, 0

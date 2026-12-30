@@ -38,7 +38,8 @@ from ..contracts import (USER, AgentEvent, AgentSpec, Caps, Clock, ErrorClass, J
                          redact)
 from ..mcp_server import build_client_config, extract_spec_mcp
 from .base import (AdapterError, ProcessNotRunning, BaseAdapter, apply_permission_mode_options,
-                   classify_error, describe_delivery_target, job_id, running_process_start)
+                   classify_error, default_context_window, describe_delivery_target, job_id,
+                   running_process_start)
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _AGY_VARIANT_STEMS = frozenset({
@@ -766,15 +767,11 @@ class AgyAdapter(BaseAdapter):
 
     def _default_context_window(self, model_name: str = "") -> int:
         opts = (self.spec.choice.options or {}) if self.spec else {}
-        cfg_win = opts.get("context_window")
-        if isinstance(cfg_win, (int, float)) and not isinstance(cfg_win, bool) and cfg_win > 0:
-            return int(cfg_win)
-        m_low = (model_name or (self.spec.choice.model if self.spec else "") or "").lower()
-        if any(x in m_low for x in ("claude", "opus", "sonnet", "haiku")):
-            return 1_000_000 if ("[1m]" in m_low or "-1m" in m_low) else 200_000
-        if any(x in m_low for x in ("gpt", "o3", "o4", "codex")):
-            return 258_400
-        return 1_000_000
+        return default_context_window(
+            "agy",
+            model_name or (self.spec.choice.model if self.spec else ""),
+            opts.get("context_window"),
+        )
 
     def _extract_context_usage_pct(self, r: Dict[str, Any]) -> Optional[float]:
         # agy's result.usage is cumulative over the conversation lifetime, not the active window;

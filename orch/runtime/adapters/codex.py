@@ -37,8 +37,8 @@ from ..contracts import (AgentEvent, AgentSpec, Caps, Choice, Clock, ErrorClass,
 from ..mcp_server import build_client_config, extract_spec_mcp
 from ..models import same_model
 from .base import (AdapterError, BaseAdapter, SteerRejected, apply_permission_mode_options,
-                   classify_error, describe_delivery_target, job_id, running_process_start,
-                   sanitize_error_detail)
+                   classify_error, default_context_window, describe_delivery_target, job_id,
+                   running_process_start, sanitize_error_detail)
 
 UNLOAD_SECS = 31536000  # thread_unload_delay_secs: jobs must outlive a client-less minute
 TURN_STATUS_POLL_SECS = 15  # recover a missing turn/completed notification from the server's history
@@ -802,7 +802,12 @@ class CodexAdapter(BaseAdapter):
                 self._emit(ModelReported, f"model:{model}:{self._stamp()}", model=str(model))
         elif method == "thread/tokenUsage/updated":
             tu = p.get("tokenUsage") if isinstance(p.get("tokenUsage"), dict) else {}
-            win = tu.get("modelContextWindow") or self._options.get("context_window")
+            raw_win = tu.get("modelContextWindow") or self._options.get("context_window")
+            win = default_context_window(
+                "codex",
+                self.spec.choice.model if self.spec else "",
+                raw_win,
+            )
             last = tu.get("last") if isinstance(tu.get("last"), dict) else (
                 tu.get("total") if isinstance(tu.get("total"), dict) else {}
             )
@@ -813,9 +818,11 @@ class CodexAdapter(BaseAdapter):
                     for k in ("inputTokens", "cachedInputTokens", "outputTokens")
                     if isinstance(last.get(k), (int, float))
                 )
-            if isinstance(win, (int, float)) and win > 0 and isinstance(used, (int, float)) and used > 0:
+            if isinstance(used, (int, float)) and used > 0:
                 self.context_tokens_used = int(used)
+            if win > 0:
                 self.context_window = int(win)
+            if win > 0 and isinstance(used, (int, float)) and used > 0:
                 self.context_usage_pct = round(max(0.0, min(100.0, (float(used) / float(win)) * 100.0)), 2)
 
     def _turn_of(self, p: Dict[str, Any]) -> Optional[_Turn]:
