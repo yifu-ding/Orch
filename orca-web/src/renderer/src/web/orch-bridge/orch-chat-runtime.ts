@@ -4666,6 +4666,44 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
       if (method === 'agentSession.cancel') {
         const env = (p.envelope ?? {}) as { sessionId?: string }
         const session = getOrCreateSessionState(env.sessionId ?? 'manager')
+        const cancelItemId =
+          typeof p.itemId === 'string' && p.itemId
+            ? p.itemId
+            : p.prompt &&
+                typeof p.prompt === 'object' &&
+                typeof (p.prompt as { itemId?: unknown }).itemId === 'string'
+              ? ((p.prompt as { itemId: string }).itemId as string)
+              : ''
+        if (cancelItemId.startsWith('question:')) {
+          const gateId = cancelItemId.slice('question:'.length).trim()
+          if (gateId) {
+            // Skip / dismiss an open ask card: close the gate cleanly without sending an unintended answer,
+            // and immediately clear the card + Needs-you indicator so the user gets the composer back.
+            markOrchGatesOptimisticallyClosed(session.projectId, [gateId])
+            markOrchDiscussionOptimisticallyCleared(session.projectId, session.agentId, [gateId])
+            try {
+              await sendOrchCommand(
+                'GateAnswer',
+                { gate_id: gateId, discuss: true },
+                session.projectId
+              )
+              await sendOrchCommand(
+                'DiscussionEnd',
+                { agent: session.agentId },
+                session.projectId
+              ).catch(() => undefined)
+            } catch {
+              // Gate may already be closed; keep local dismissal and refresh state.
+            }
+            void refreshOrchProjectState(session.projectId)
+          }
+          return okRpc(
+            okMutation(session, {
+              ...(typeof p.turnId === 'string' ? { turnId: p.turnId } : {}),
+              cancelled: true
+            })
+          )
+        }
         const turnId =
           typeof p.turnId === 'string' && p.turnId
             ? p.turnId
