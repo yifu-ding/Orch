@@ -246,11 +246,21 @@ export function loadLocalImageAbsolutePath(
             return null
           }
           const hasBinaryBytes = Boolean(result.binaryBytes && result.binaryBytes.byteLength > 0)
-          if (!result.isBinary || (!result.content && !hasBinaryBytes)) {
+          const isSvgText =
+            !result.isBinary &&
+            result.mimeType === 'image/svg+xml' &&
+            Boolean(result.content && result.content.trim())
+          if ((!result.isBinary && !isSvgText) || (!result.content && !hasBinaryBytes)) {
             logLocalImageReadFailure(cacheKey, absolutePath, 'not-an-image')
             return null
           }
-          const blob = await decodeLocalImageForCache(cacheKey, result, superseded)
+          const decodeInput = isSvgText
+            ? {
+                ...result,
+                binaryBytes: new TextEncoder().encode(result.content) as Uint8Array<ArrayBuffer>
+              }
+            : result
+          const blob = await decodeLocalImageForCache(cacheKey, decodeInput, superseded)
           if (!blob) {
             return null
           }

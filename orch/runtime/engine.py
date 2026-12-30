@@ -51,6 +51,8 @@ class Engine:
         self._injected_flash, self._flash = flash, None
         self._ack_pool = None
         self._flash_results = SimpleQueue()
+        self._summarized_jobs: set[str] = set()
+        self._naming_sig: Any = None
         self._idle_compactions = {}
         self._refresh_mcp = set()
         self._live_seq = {}
@@ -111,6 +113,8 @@ class Engine:
             saved = self.store.snapshot()
             if saved.file_backed:
                 self._flash_results = SimpleQueue()
+                self._summarized_jobs.clear()
+                self._naming_sig = self._current_naming_sig()
                 self._flash = self._injected_flash or summarizer.FlashSummarizerService(settings=self.settings)
                 self._ack_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="orch-ack")
                 self._idle_compactions.clear()
@@ -299,6 +303,7 @@ class Engine:
             self._expire_compacts(now)
             if self._flash:
                 happened = self._drain_flash() or happened
+                self._schedule_flash_summaries()
                 self._pending_compacts()
             for name in self.store.snapshot().agents:
                 if (self.store.snapshot().running_jobs(name)
@@ -378,7 +383,10 @@ class Engine:
 
     def state(self, *, dashboard: bool = False) -> Dict[str, Any]:
         with self._lock:
-            return C.public_state(self.store.snapshot(), dashboard=dashboard)
+            out = C.public_state(self.store.snapshot(), dashboard=dashboard)
+            if self._flash and hasattr(self._flash, "status"):
+                out["naming_model_status"] = self._flash.status()
+            return out
 
     def dashboard_state(self) -> Dict[str, Any]:
         return self.state(dashboard=True)
@@ -565,6 +573,85 @@ class Engine:
                 initial = summarizer.deterministic_summary(turn.text)
             self.store.set_summary(ev.agent, turn.id, C.Summary(initial.phrase, initial.sentence))
 
+    def _current_naming_sig(self):
+        nm = self.settings.get("naming_model")
+        if isinstance(nm, dict):
+            raw_backups = nm.get("backups")
+            backups_sig = tuple(
+                (
+                    str(b.get("backend") or "").strip().lower(),
+                    str(b.get("model") or "").strip(),
+                    str(b.get("effort") or "").strip(),
+                )
+                for b in (raw_backups if isinstance(raw_backups, list) else [])
+                if isinstance(b, dict)
+            )
+            return (
+                str(nm.get("backend") or "").strip().lower(),
+                str(nm.get("model") or "").strip(),
+                str(nm.get("effort") or "").strip(),
+                backups_sig,
+            )
+        return None
+
+    def _sync_flash_client(self):
+        if not self._flash or self._injected_flash is not None:
+            return
+        sig = self._current_naming_sig()
+        if sig != self._naming_sig:
+            self._naming_sig = sig
+            try:
+                self._flash.reconfigure(self.settings)
+            except Exception:
+                LOG.warning("Could not refresh naming model client.")
+
+    def _schedule_flash_summaries(self):
+        if not self._flash:
+            return
+        self._sync_flash_client()
+        if not getattr(self._flash, "is_configured", True):
+            return
+        snap = self.store.snapshot()
+        now = self.clock.now()
+        results, flash = self._flash_results, self._flash
+
+        for agent in snap.agents.values():
+            assign = agent.assignment
+            if not assign or assign.summary_requested:
+                continue
+            msg = self.store.message(assign.message_id)
+            source_text = (msg.body if msg and msg.body else assign.line) or ""
+            self.store.set_assignment_line(agent.id, assign.message_id, "", mark_requested=True)
+            if not source_text.strip():
+                continue
+            def on_assign(line, aid=agent.id, mid=assign.message_id):
+                results.put(("assignment", aid, mid, line))
+            try:
+                flash.summarize_assignment_in_background(source_text, key=f"assign:{agent.id}", on_result=on_assign)
+            except Exception:
+                pass
+
+        for job in snap.jobs.values():
+            if job.id in self._summarized_jobs:
+                continue
+            self._summarized_jobs.add(job.id)
+            cmd = (job.command or "").strip()
+            if not cmd:
+                continue
+            if job.state != C.JobState.RUNNING and (now - (job.ended or job.started or 0.0)) > 600:
+                continue
+            def on_job(label, jid=job.id):
+                results.put(("job", jid, "", label))
+            try:
+                flash.summarize_job_in_background(
+                    cmd,
+                    key=f"job:{job.id}",
+                    fallback_label=job.label,
+                    on_result=on_job,
+                )
+            except Exception:
+                pass
+
     def _drain_flash(self):
         happened = False
         now = self.clock.now()
@@ -579,6 +666,10 @@ class Engine:
                 break
             if kind == "ack":
                 self.store.resolve_ack(key, result)
+            elif kind == "assignment":
+                self.store.set_assignment_line(key, turn_id, str(result or ""), mark_requested=True)
+            elif kind == "job":
+                self.store.set_job_label(key, str(result or ""))
             else:
                 self.store.set_summary(key, turn_id, C.Summary(result.phrase, result.sentence))
             happened = True

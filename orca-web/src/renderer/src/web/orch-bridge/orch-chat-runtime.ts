@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { toast } from 'sonner'
+import { getUiLanguageTag } from '@/i18n/i18n'
 import type { PreloadApi } from '../../../../preload/api-types'
 import { AGENT_CLI_UPDATE_RUNTIME_CAPABILITY } from '../../../../shared/agent-launch/installation/agent-cli-update'
 import { MANAGED_RUNTIME_INSTALL_RUNTIME_CAPABILITY } from '../../../../shared/agent-launch/installation/managed-runtime-install'
@@ -55,6 +56,7 @@ import type {
   AgentSessionQueuedMessage,
   AgentSessionQueuePause
 } from '../../../../shared/agent-session/requests/agent-session-queued-message-wire'
+import { agentSessionSendBodyFingerprint } from '../../../../shared/agent-session/requests/structured-agent-session-send-mutation'
 import type { AgentSessionModelOption } from '../../../../shared/agent-session/options/model-catalog/agent-session-model-option'
 import type { AgentSessionOptionsResult } from '../../../../shared/agent-session/options/protocol/agent-session-options-result'
 import {
@@ -78,7 +80,9 @@ import {
   getOrchHubSnapshot,
   isOrchUnreadEligibleRole,
   refreshOrchProjectState,
+  registerOrchOptimisticGateChecker,
   registerOrchUnreadNormalizer,
+  resyncOrchNeedsYouIndicators,
   subscribeOrchHubStore,
   worktreeIdForOrchProject
 } from './orch-hub-store'
@@ -160,6 +164,11 @@ type OrchWireEvent = {
   gate_id?: string
   question?: string
   options?: string[]
+  message_status?: string
+  insert_turn?: string
+  sent_at?: number
+  taken_at?: number
+  delivery_state?: 'queued' | 'steering' | 'sent'
 }
 
 type OrchSendMessageMeta = {
@@ -346,6 +355,7 @@ export function markOrchGatesOptimisticallyClosed(
   })
   resolveSessionQuestionItemsForGates(projectId, cleanIds)
   emitOptimisticGateState()
+  resyncOrchNeedsYouIndicators()
 }
 
 export function markOrchDiscussionOptimisticallyCleared(
@@ -370,6 +380,7 @@ export function markOrchDiscussionOptimisticallyCleared(
     resolveSessionQuestionItemsForGates(projectId, cleanGateIds)
   }
   emitOptimisticGateState()
+  resyncOrchNeedsYouIndicators()
 }
 
 export function clearOrchDiscussionOptimisticOverride(projectId: string, agentId: string): void {
@@ -383,7 +394,13 @@ export function clearOrchDiscussionOptimisticOverride(projectId: string, agentId
     clearedDiscussionRevByAgent: nextCleared
   })
   emitOptimisticGateState()
+  resyncOrchNeedsYouIndicators()
 }
+
+registerOrchOptimisticGateChecker({
+  isGateClosed: isOrchGateOptimisticallyClosed,
+  isDiscussionCleared: isOrchDiscussionOptimisticallyCleared
+})
 
 function reconcileOptimisticGateStateWithStore(): void {
   const snap = getOrchHubSnapshot()
@@ -993,6 +1010,54 @@ function setOrchMessageReminders(itemId: string, reminders: readonly string[]): 
   emitMessageRemindersChanged()
 }
 
+export type OrchMessageDeliveryState = 'queued' | 'steering' | 'steered' | 'sent'
+
+const messageDeliveryStateByItemId = new Map<string, OrchMessageDeliveryState>()
+const messageDeliveryListeners = new Set<() => void>()
+
+function emitMessageDeliveryStateChanged(): void {
+  for (const listener of messageDeliveryListeners) {
+    listener()
+  }
+}
+
+export function subscribeOrchMessageDeliveryState(listener: () => void): () => void {
+  messageDeliveryListeners.add(listener)
+  return () => messageDeliveryListeners.delete(listener)
+}
+
+export function getOrchMessageDeliveryState(
+  itemId?: string | null
+): OrchMessageDeliveryState | null {
+  if (!itemId) return null
+  return messageDeliveryStateByItemId.get(itemId) ?? null
+}
+
+export function useOrchMessageDeliveryState(
+  itemId?: string | null
+): OrchMessageDeliveryState | null {
+  return useSyncExternalStore(
+    subscribeOrchMessageDeliveryState,
+    () => getOrchMessageDeliveryState(itemId),
+    () => getOrchMessageDeliveryState(itemId)
+  )
+}
+
+function setOrchMessageDeliveryState(
+  itemId: string,
+  state: OrchMessageDeliveryState | null
+): void {
+  if (!itemId) return
+  const prev = messageDeliveryStateByItemId.get(itemId) ?? null
+  if (prev === state) return
+  if (state === null) {
+    messageDeliveryStateByItemId.delete(itemId)
+  } else {
+    messageDeliveryStateByItemId.set(itemId, state)
+  }
+  emitMessageDeliveryStateChanged()
+}
+
 export function extractOrchSystemReminders(
   rawText: string,
   evReminders?: readonly unknown[]
@@ -1361,7 +1426,7 @@ function sameQuestionOptions(
 function convertOrchEventsToRenderItems(
   session: SessionState,
   events: OrchWireEvent[],
-  opts?: { isPendingInput?: boolean; cursorlessStartSeq?: number }
+  opts?: { isPendingInput?: boolean; cursorlessStartSeq?: number; removedItemIds?: string[] }
 ): AgentJournalRenderItem[] {
   const produced: AgentJournalRenderItem[] = []
   const snap = getOrchHubSnapshot()
@@ -1561,12 +1626,121 @@ function convertOrchEventsToRenderItems(
         Array.isArray(ev.reminders) ? ev.reminders : undefined
       )
       if (!bodyText && reminders.length === 0) continue
-      const msgKey =
-        typeof ev.message_id === 'string' && ev.message_id.trim()
-          ? `msg:input:${ev.message_id.trim()}`
-          : `msg:user:${turnKey || 'turn'}:${rawWireSeq || seq}`
+      const mid = typeof ev.message_id === 'string' ? ev.message_id.trim() : ''
+      const senderLower = (ev.sender ?? ev.sender_role ?? ev.role ?? '').trim().toLowerCase()
+      const isUserSender = !senderLower || senderLower === 'user' || senderLower === 'human'
+      const rawDeliveryState = ev.delivery_state
+      const evDeliveryTarget =
+        typeof (ev as Record<string, unknown>).delivery_target === 'string'
+          ? String((ev as Record<string, unknown>).delivery_target).trim().toLowerCase()
+          : ''
+      const evReceipt =
+        typeof (ev as Record<string, unknown>).receipt === 'string'
+          ? String((ev as Record<string, unknown>).receipt).trim().toLowerCase()
+          : ''
+      const existingDeliveryState = mid ? getOrchMessageDeliveryState(`msg:input:${mid}`) : null
+      const backendExplicitlyQueued =
+        evReceipt === 'unsupported_next_turn' ||
+        (evDeliveryTarget === 'send_next' && !ev.insert_turn && !ev.sent_at)
+      const isPendingSteering =
+        Boolean(opts?.isPendingInput) &&
+        isUserSender &&
+        !backendExplicitlyQueued &&
+        (rawDeliveryState === 'steering' ||
+          Boolean(ev.insert_turn) ||
+          evDeliveryTarget === 'steer' ||
+          existingDeliveryState === 'steering')
+      const isPendingQueued =
+        Boolean(opts?.isPendingInput) &&
+        isUserSender &&
+        !isPendingSteering &&
+        (backendExplicitlyQueued ||
+          rawDeliveryState === 'queued' ||
+          (ev.message_status === 'waiting' && !ev.insert_turn && !ev.sent_at))
+      if (isPendingSteering && session.queuedMessages.length > 0) {
+        // Once a message is steering, ensure it never remains in the Queued box simultaneously.
+        const normBody = normalizeQueuedPromptText(bodyText)
+        const nextQueue = session.queuedMessages.filter(
+          (q) =>
+            !(
+              (mid && q.orchMessageId === mid) ||
+              (normBody && normalizeQueuedPromptText(q.rawText) === normBody)
+            )
+        )
+        if (nextQueue.length !== session.queuedMessages.length) {
+          session.queuedMessages = nextQueue
+          reindexSessionQueuedMessages(session)
+        }
+      }
+      if (opts?.isPendingInput && !isPendingSteering && (isPendingQueued || session.queuedMessages.length > 0)) {
+        const normBody = normalizeQueuedPromptText(bodyText)
+        const alreadyQueued = session.queuedMessages.some(
+          (q) =>
+            (mid && q.orchMessageId === mid) ||
+            (isUserSender && normBody && normalizeQueuedPromptText(q.rawText) === normBody)
+        )
+        if (isPendingQueued && !alreadyQueued && mid) {
+          // Hydrate backend-queued user message into the Queued box (e.g. after reload or cross-tab send)
+          // so it is never misrepresented as an already-sent transcript bubble.
+          const hydrated: AgentJournalQueuedDraft = {
+            messageId: `q_orch_${mid}`,
+            position: session.queuedMessages.length,
+            state: 'waiting',
+            body: {
+              kind: 'message',
+              role: 'user',
+              blocks: [{ type: 'text', text: bodyText }]
+            },
+            rawText: bodyText,
+            skillNames: [],
+            orchMessageId: mid,
+            createdAt: typeof ev.at === 'number' && ev.at > 0 ? Math.round(ev.at * 1000) : Date.now()
+          }
+          session.queuedMessages.push(hydrated)
+          reindexSessionQueuedMessages(session)
+        }
+        if (isPendingQueued || alreadyQueued) {
+          // Keep queued drafts exclusively in the queued box until dispatched/consumed.
+          if (mid) {
+            const staleKey = `msg:input:${mid}`
+            if (session.itemsById.has(staleKey)) {
+              session.itemsById.delete(staleKey)
+              session.localEchoItems.delete(staleKey)
+              opts.removedItemIds?.push(staleKey)
+            }
+            setOrchMessageDeliveryState(staleKey, null)
+          }
+          continue
+        }
+      }
+      const msgKey = mid
+        ? `msg:input:${mid}`
+        : `msg:user:${turnKey || 'turn'}:${rawWireSeq || seq}`
       if (reminders.length > 0) {
         setOrchMessageReminders(msgKey, reminders)
+      }
+      if (isUserSender) {
+        if (opts?.isPendingInput) {
+          if (isPendingSteering) {
+            setOrchMessageDeliveryState(msgKey, 'steering')
+          } else if (rawDeliveryState === 'sent') {
+            const prevDelivery = getOrchMessageDeliveryState(msgKey)
+            setOrchMessageDeliveryState(msgKey, prevDelivery === 'steering' ? 'steered' : 'sent')
+          } else {
+            // Older backend without delivery_state metadata: show clear waiting-to-deliver state.
+            const prevDelivery = getOrchMessageDeliveryState(msgKey)
+            if (prevDelivery !== 'steering') {
+              setOrchMessageDeliveryState(msgKey, 'queued')
+            }
+          }
+        } else {
+          const prevDelivery = getOrchMessageDeliveryState(msgKey)
+          if (prevDelivery === 'steering') {
+            setOrchMessageDeliveryState(msgKey, 'steered')
+          } else if (prevDelivery === 'queued') {
+            setOrchMessageDeliveryState(msgKey, 'sent')
+          }
+        }
       }
       if (turnKey && !opts?.isPendingInput) {
         if (!session.turnOpenerByTurn.has(turnKey)) {
@@ -1962,6 +2136,7 @@ function syncOpenGatesIntoSessions(projectId: string): void {
   if (!hub) return
   for (const gate of Object.values(gates)) {
     if (!gate || gate.kind !== 'question') continue
+    if (gate.answerer === 'manager') continue
     const agentId = typeof gate.agent === 'string' ? gate.agent : 'manager'
     const session = hub.sessionsByAgent.get(agentId)
     if (!session) continue
@@ -1978,13 +2153,15 @@ function syncOpenGatesIntoSessions(projectId: string): void {
       ? (gate.options as string[]).map((label, idx) => ({ id: String(idx), label }))
       : []
     const nextState = isClosed ? 'resolved' : 'pending'
-    // Do NOT bump revision or emit a batch if the open question gate has not changed (prevents mid-typing input reset!)
+    // Do NOT bump revision or emit a batch if the open question gate has not changed (prevents mid-typing input reset & card flicker!)
     if (
       prev &&
       prev.body.kind === 'question' &&
-      prev.body.question === questionText &&
-      sameQuestionOptions(prev.body.options, options) &&
-      prev.body.resolution.state === nextState
+      prev.body.resolution.state === nextState &&
+      ((prev.body.question === questionText && sameQuestionOptions(prev.body.options, options)) ||
+        (nextState === 'pending' &&
+          prev.body.options.length === options.length &&
+          prev.body.question.trim() === questionText.trim()))
     ) {
       continue
     }
@@ -2063,7 +2240,97 @@ function extractCommandReplyMessageId(reply: unknown): string | undefined {
   if (data && typeof data.message_id === 'string' && data.message_id.trim()) {
     return data.message_id.trim()
   }
+  const confirmed =
+    rec.confirmed && typeof rec.confirmed === 'object'
+      ? (rec.confirmed as Record<string, unknown>)
+      : null
+  const confirmedMsg =
+    confirmed?.message && typeof confirmed.message === 'object'
+      ? (confirmed.message as Record<string, unknown>)
+      : null
+  if (confirmedMsg && typeof confirmedMsg.id === 'string' && confirmedMsg.id.trim()) {
+    return confirmedMsg.id.trim()
+  }
   return undefined
+}
+
+type OrchCommandReplyDelivery = {
+  messageId?: string
+  deliveryTarget?: string
+  receipt?: string
+  downgradeReason?: string
+}
+
+function extractCommandReplyDelivery(reply: unknown): OrchCommandReplyDelivery {
+  const messageId = extractCommandReplyMessageId(reply)
+  if (!reply || typeof reply !== 'object') return { messageId }
+  const rec = reply as Record<string, unknown>
+  const data =
+    rec.data && typeof rec.data === 'object' ? (rec.data as Record<string, unknown>) : null
+  const confirmed =
+    rec.confirmed && typeof rec.confirmed === 'object'
+      ? (rec.confirmed as Record<string, unknown>)
+      : null
+  const confirmedMsg =
+    confirmed?.message && typeof confirmed.message === 'object'
+      ? (confirmed.message as Record<string, unknown>)
+      : null
+  const deliveryTarget =
+    (typeof data?.delivery_target === 'string' && data.delivery_target.trim()) ||
+    (typeof confirmedMsg?.delivery_target === 'string' && confirmedMsg.delivery_target.trim()) ||
+    undefined
+  const receipt =
+    (typeof data?.receipt === 'string' && data.receipt.trim()) ||
+    (typeof confirmedMsg?.receipt === 'string' && confirmedMsg.receipt.trim()) ||
+    undefined
+  const downgradeReason =
+    (typeof data?.downgrade_reason === 'string' && data.downgrade_reason.trim()) || undefined
+  return { messageId, deliveryTarget, receipt, downgradeReason }
+}
+
+function formatSteerDowngradeNotice(
+  session: SessionState,
+  downgradeReason?: string
+): string {
+  const zh = getUiLanguageTag().toLowerCase().startsWith('zh')
+  let reason = downgradeReason || ''
+  if (!reason) {
+    const rawState = getOrchHubSnapshot().stateSnapshotsByProject[session.projectId]
+    const discussions =
+      rawState?.discussions && typeof rawState.discussions === 'object'
+        ? (rawState.discussions as Record<string, unknown>)
+        : null
+    const rawAgents =
+      rawState?.agents && typeof rawState.agents === 'object'
+        ? (rawState.agents as Record<string, Record<string, unknown>>)
+        : null
+    const rawAgent = rawAgents?.[session.agentId]
+    if (discussions && discussions[session.agentId]) {
+      reason = 'open_discussion'
+    } else if (rawAgent?.compact_pending === true) {
+      reason = 'compact_pending'
+    } else if (Array.isArray(rawAgent?.holds) && rawAgent.holds.includes('turn')) {
+      reason = 'turn_hold'
+    }
+  }
+  if (reason === 'open_discussion') {
+    return zh
+      ? '当前存在未关闭的 Discussion，不支持回合中插队，已自动转为排队（本轮结束后发送）。'
+      : 'An open discussion disables mid-turn steer — queued to send after this turn.'
+  }
+  if (reason === 'compact_pending') {
+    return zh
+      ? '当前正在等待上下文压缩，不支持回合中插队，已自动转为排队（压缩完成后发送）。'
+      : 'Context compaction is pending — queued to send after compaction.'
+  }
+  if (reason === 'turn_hold') {
+    return zh
+      ? '当前轮次已锁定，暂不支持插队，已自动转为排队（本轮结束后发送）。'
+      : 'Current turn is held — queued to send after this turn.'
+  }
+  return zh
+    ? '当前智能体暂不支持回合中插队，已自动转为排队（本轮结束后发送）。'
+    : 'Mid-turn steer is unavailable right now — queued to send after this turn.'
 }
 
 function reindexSessionQueuedMessages(session: SessionState): void {
@@ -2257,9 +2524,14 @@ function reconcileSessionQueueAndTurnState(
         removable !== null || insertable !== null || waitingCount !== null
       if (hasBackendQueueMetadata) {
         const now = Date.now()
-        const graceMs = opts?.fromStateSnapshot ? 0 : 250
+        // Never let an in-flight/stale `/api/state` poll wipe a freshly queued draft before
+        // the backend state reflects it; real consumption still clears immediately via `consumedEvents`.
+        const graceMs = 5000
         const nextQueue = session.queuedMessages.filter((q) => {
           if (now - q.createdAt < graceMs) return true
+          if (q.orchMessageId && session.pendingInputIds.has(q.orchMessageId)) {
+            return true
+          }
           if (waitingCount === 0 && session.pendingInputIds.size === 0) {
             return false
           }
@@ -2560,9 +2832,11 @@ function handleAgentStreamFrame(
       Boolean(msg.hasOlder) && events.length > 0 && (minWireSeq === null || minWireSeq > 1)
   }
   reconcileSessionHasOlder(session)
+  const pendingRemovedIds: string[] = []
   if (pendingInputs.length > 0) {
     const pendingChanged = convertOrchEventsToRenderItems(session, pendingInputs, {
-      isPendingInput: true
+      isPendingInput: true,
+      removedItemIds: pendingRemovedIds
     })
     if (pendingChanged.length > 0) {
       changed.push(...pendingChanged)
@@ -2570,8 +2844,13 @@ function handleAgentStreamFrame(
   }
   const reconciled = reconcileSessionQueueAndTurnState(session, {
     consumedEvents: events,
-    ...(Array.isArray(msg.pendingInputs) ? { pendingInputs } : {})
+    ...(Array.isArray(msg.pendingInputs) || kind === 'snapshot' || kind === 'reset'
+      ? { pendingInputs }
+      : {})
   })
+  if (pendingRemovedIds.length > 0) {
+    reconciled.removedItemIds.push(...pendingRemovedIds)
+  }
   if (reconciled.changedItems.length > 0) {
     changed.push(...reconciled.changedItems)
   }
@@ -4389,18 +4668,84 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
       if (method === 'agentSession.cancel') {
         const env = (p.envelope ?? {}) as { sessionId?: string }
         const session = getOrCreateSessionState(env.sessionId ?? 'manager')
+        const cancelItemId =
+          typeof p.itemId === 'string' && p.itemId
+            ? p.itemId
+            : p.prompt &&
+                typeof p.prompt === 'object' &&
+                typeof (p.prompt as { itemId?: unknown }).itemId === 'string'
+              ? ((p.prompt as { itemId: string }).itemId as string)
+              : ''
+        if (cancelItemId.startsWith('question:')) {
+          const gateId = cancelItemId.slice('question:'.length).trim()
+          if (gateId) {
+            // Skip / dismiss an open ask card: close the gate cleanly without sending an unintended answer,
+            // and immediately clear the card + Needs-you indicator so the user gets the composer back.
+            markOrchGatesOptimisticallyClosed(session.projectId, [gateId])
+            markOrchDiscussionOptimisticallyCleared(session.projectId, session.agentId, [gateId])
+            try {
+              await sendOrchCommand(
+                'GateAnswer',
+                { gate_id: gateId, discuss: true },
+                session.projectId
+              )
+              await sendOrchCommand(
+                'DiscussionEnd',
+                { agent: session.agentId },
+                session.projectId
+              ).catch(() => undefined)
+            } catch {
+              // Gate may already be closed; keep local dismissal and refresh state.
+            }
+            void refreshOrchProjectState(session.projectId)
+          }
+          return okRpc(
+            okMutation(session, {
+              ...(typeof p.turnId === 'string' ? { turnId: p.turnId } : {}),
+              cancelled: true
+            })
+          )
+        }
         const turnId =
           typeof p.turnId === 'string' && p.turnId
             ? p.turnId
             : Array.from(session.turnOpenerByTurn.keys()).pop() || undefined
+        let cancelAccepted = true
+        let cancelWhy = ''
         try {
-          await sendOrchCommand(
+          const cancelRes = await sendOrchCommand(
             'CancelTurn',
             { agent: session.agentId, ...(turnId ? { turn_id: turnId } : {}) },
             session.projectId
           )
-        } catch {
-          // Turn may have already settled or backend refused cancel; settle local state cleanly.
+          if (cancelRes && typeof cancelRes === 'object' && (cancelRes as { ok?: unknown }).ok === false) {
+            cancelAccepted = false
+            const data = (cancelRes as { data?: { why?: unknown }; error?: unknown }).data
+            cancelWhy =
+              (typeof data?.why === 'string' && data.why) ||
+              (typeof (cancelRes as { error?: unknown }).error === 'string'
+                ? ((cancelRes as { error: string }).error as string)
+                : '')
+          }
+        } catch (err) {
+          cancelAccepted = false
+          cancelWhy = err instanceof Error ? err.message : String(err)
+        }
+        if (!cancelAccepted) {
+          if (cancelWhy) {
+            try {
+              toast.info(cancelWhy)
+            } catch {
+              // ignore in headless/non-DOM unit tests
+            }
+          }
+          emitBatchToSession(session, [])
+          return okRpc(
+            okMutation(session, {
+              ...(typeof p.turnId === 'string' ? { turnId: p.turnId } : {}),
+              cancelled: false
+            })
+          )
         }
         session.isWorking = false
         const rec = reconcileSessionQueueAndTurnState(session, { turnOutcome: 'interrupted' })
@@ -4516,6 +4861,11 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
               ? Number(pickedOpt)
               : undefined
 
+        // Optimistically mark closed before the round-trip so concurrent `/api/state` polls never flicker the card/dot back open.
+        markOrchGatesOptimisticallyClosed(session.projectId, [gateId])
+        if (discuss) {
+          clearOrchDiscussionOptimisticOverride(session.projectId, session.agentId)
+        }
         await sendOrchCommand(
           'GateAnswer',
           {
@@ -4529,10 +4879,7 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           },
           session.projectId
         )
-        markOrchGatesOptimisticallyClosed(session.projectId, [gateId])
-        if (discuss) {
-          clearOrchDiscussionOptimisticOverride(session.projectId, session.agentId)
-        }
+        void refreshOrchProjectState(session.projectId)
         const existing = session.itemsById.get(itemId)
         const resolution = {
           state: 'resolved' as const,
@@ -4694,7 +5041,32 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
             )
           }
 
-          await sendOrchCommand(
+          const localSteerId =
+            !isProjectPaused && session.isWorking ? `msg:user:local:${clientMessageId}` : ''
+          if (localSteerId) {
+            const optimisticNow = Date.now()
+            const optimisticSeq = ++session.latestSeq
+            const optimisticItem: AgentJournalRenderItem = {
+              itemId: localSteerId,
+              revision: 1,
+              sequence: optimisticSeq,
+              observedAt: optimisticNow,
+              turnScope: { kind: 'thread' },
+              body: {
+                kind: 'message',
+                role: 'user',
+                blocks: [{ type: 'text', text: text || '(sent)' }],
+                state: 'completed',
+                completedAt: optimisticNow
+              }
+            }
+            session.itemsById.set(localSteerId, optimisticItem)
+            session.localEchoItems.set(localSteerId, optimisticItem)
+            setOrchMessageDeliveryState(localSteerId, 'steering')
+            emitBatchToSession(session, [optimisticItem])
+          }
+
+          const sendReply = await sendOrchCommand(
             'Chat',
             {
               agent: session.agentId,
@@ -4704,16 +5076,95 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
             },
             session.projectId
           )
+          const replyDelivery = extractCommandReplyDelivery(sendReply)
+          const steeredOrchMessageId = replyDelivery.messageId
+          const downgradedToQueue =
+            !isProjectPaused &&
+            session.isWorking &&
+            (replyDelivery.receipt === 'unsupported_next_turn' ||
+              replyDelivery.deliveryTarget === 'send_next')
+          if (downgradedToQueue) {
+            const removedIds: string[] = []
+            if (localSteerId && session.itemsById.delete(localSteerId)) {
+              removedIds.push(localSteerId)
+              session.localEchoItems.delete(localSteerId)
+              setOrchMessageDeliveryState(localSteerId, null)
+            }
+            const queuedId = steeredOrchMessageId
+              ? `q_orch_${steeredOrchMessageId}`
+              : `q_${Date.now()}_${session.queuedMessages.length}`
+            const existingIdx = steeredOrchMessageId
+              ? session.queuedMessages.findIndex((q) => q.orchMessageId === steeredOrchMessageId)
+              : -1
+            const draft: AgentJournalQueuedDraft =
+              existingIdx >= 0
+                ? session.queuedMessages[existingIdx]!
+                : {
+                    messageId: queuedId,
+                    position: session.queuedMessages.length,
+                    state: 'waiting',
+                    body: {
+                      kind: 'message',
+                      role: 'user',
+                      blocks: [{ type: 'text', text }]
+                    },
+                    rawText: text,
+                    skillNames,
+                    ...(steeredOrchMessageId ? { orchMessageId: steeredOrchMessageId } : {}),
+                    createdAt: Date.now()
+                  }
+            if (existingIdx < 0) {
+              session.queuedMessages.push(draft)
+              reindexSessionQueuedMessages(session)
+            }
+            emitBatchToSession(
+              session,
+              [],
+              removedIds.length > 0 ? { removedItemIds: removedIds } : undefined
+            )
+            try {
+              toast.info(formatSteerDowngradeNotice(session, replyDelivery.downgradeReason))
+            } catch {
+              // ignore in headless/non-DOM unit tests
+            }
+            return okRpc(
+              okMutation(session, {
+                clientMessageId,
+                queued: {
+                  messageId: draft.messageId,
+                  position: draft.position,
+                  state: 'waiting' as const
+                }
+              })
+            )
+          }
+          if (steeredOrchMessageId) {
+            ;(p as Record<string, unknown>).__steeredOrchMessageId = steeredOrchMessageId
+          }
         }
 
         const seq = ++session.latestSeq
         const now = Date.now()
-        const userItemId = `msg:user:local:${clientMessageId}`
+        const steeredId =
+          typeof (p as Record<string, unknown>).__steeredOrchMessageId === 'string'
+            ? ((p as Record<string, unknown>).__steeredOrchMessageId as string)
+            : ''
+        const localOptimisticKey = `msg:user:local:${clientMessageId}`
+        const userItemId = steeredId ? `msg:input:${steeredId}` : localOptimisticKey
+        const existingLocal = session.itemsById.get(localOptimisticKey)
+        const removedPausedIds: string[] = []
+        if (steeredId && existingLocal) {
+          session.itemsById.delete(localOptimisticKey)
+          session.localEchoItems.delete(localOptimisticKey)
+          setOrchMessageDeliveryState(localOptimisticKey, null)
+          removedPausedIds.push(localOptimisticKey)
+        }
+        const existingTarget = session.itemsById.get(userItemId)
         const userItem: AgentJournalRenderItem = {
           itemId: userItemId,
-          revision: 1,
-          sequence: seq,
-          observedAt: now,
+          revision: (existingTarget?.revision ?? 0) + 1,
+          sequence: existingLocal?.sequence ?? existingTarget?.sequence ?? seq,
+          observedAt: existingLocal?.observedAt ?? existingTarget?.observedAt ?? now,
           turnScope: { kind: 'thread' },
           body: {
             kind: 'message',
@@ -4724,7 +5175,14 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           }
         }
         session.itemsById.set(userItemId, userItem)
-        session.localEchoItems.set(userItemId, userItem)
+        if (userItemId.startsWith('msg:user:local:')) {
+          session.localEchoItems.set(userItemId, userItem)
+        }
+        if (isProjectPaused) {
+          setOrchMessageDeliveryState(userItemId, 'queued')
+        } else if (session.isWorking) {
+          setOrchMessageDeliveryState(userItemId, 'steering')
+        }
         const emittedItems: AgentJournalRenderItem[] = [userItem]
 
         const snapAfterSend = getOrchHubSnapshot()
@@ -4735,7 +5193,6 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           isProjectPaused ||
           Boolean(sendProject?.paused) ||
           snapAfterSend.stateSnapshotsByProject[session.projectId]?.paused === true
-        const removedPausedIds: string[] = []
         if (isPausedAfterSend) {
           session.lastKnownPaused = true
           // Replace any older paused-status echo so repeated paused sends never stack duplicate bubbles
@@ -4810,23 +5267,133 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         const toSend = targetId
           ? session.queuedMessages.filter((q) => q.messageId === targetId)
           : [...session.queuedMessages]
+        if (toSend.length === 0) {
+          return okRpc(okMutation(session, { dispatched: false }))
+        }
+        const zh = getUiLanguageTag().toLowerCase().startsWith('zh')
+        if (isSessionProjectPaused(session)) {
+          try {
+            toast.info(
+              zh
+                ? '项目已暂停，暂无法发送，恢复运行后会自动发送排队消息。'
+                : 'Project is paused — queued messages will send once resumed.'
+            )
+          } catch {
+            // ignore in headless/non-DOM unit tests
+          }
+          emitBatchToSession(session, [])
+          return okRpc(okMutation(session, { dispatched: false }))
+        }
+        const rawAgent = (
+          getOrchHubSnapshot().stateSnapshotsByProject[session.projectId]?.agents as
+            | Record<string, Record<string, unknown>>
+            | undefined
+        )?.[session.agentId]
+        const rawAgentStatus =
+          typeof rawAgent?.status === 'string' ? rawAgent.status.trim().toLowerCase() : ''
+        if (!session.isWorking && rawAgentStatus === 'waiting_job') {
+          try {
+            toast.info(
+              zh
+                ? '智能体正在等待后台任务完成，暂不支持插队，消息保持在队列中。'
+                : 'Agent is waiting on a background job — message stays queued.'
+            )
+          } catch {
+            // ignore in headless/non-DOM unit tests
+          }
+          emitBatchToSession(session, [])
+          return okRpc(okMutation(session, { dispatched: false }))
+        }
+        const effectivelyWorking = session.isWorking || rawAgentStatus === 'writing'
         session.queuedMessages = targetId
           ? session.queuedMessages.filter((q) => q.messageId !== targetId)
           : []
         reindexSessionQueuedMessages(session)
+
+        // Immediately move steered cards into the transcript ONLY when actively steering a writing turn;
+        // never fabricate a fake "Sent" state when idle without backend confirmation.
+        const immediateItems: AgentJournalRenderItem[] = []
+        const immediateRemovedIds: string[] = []
+        const optimisticIdByDraft = new Map<AgentJournalQueuedDraft, string>()
+        if (effectivelyWorking) {
+          for (const q of toSend) {
+            const optId = q.orchMessageId
+              ? `msg:input:${q.orchMessageId}`
+              : `msg:user:local:steer:${q.messageId}`
+            optimisticIdByDraft.set(q, optId)
+            const normSteerText = normalizeQueuedPromptText(q.rawText)
+            if (normSteerText) {
+              for (const [existingId, existingItem] of Array.from(session.itemsById.entries())) {
+                if (existingId === optId) continue
+                if (!existingId.startsWith('msg:user:local:')) continue
+                if (existingItem.body.kind !== 'message' || existingItem.body.role !== 'user') continue
+                const existingTxt = existingItem.body.blocks
+                  .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+                  .map((b) => b.text)
+                  .join('\n')
+                if (normalizeQueuedPromptText(existingTxt) === normSteerText) {
+                  session.itemsById.delete(existingId)
+                  session.localEchoItems.delete(existingId)
+                  immediateRemovedIds.push(existingId)
+                }
+              }
+            }
+            const existing = session.itemsById.get(optId)
+            const now = Date.now()
+            const steerSeq = existing?.sequence ?? ++session.latestSeq
+            const steerItem: AgentJournalRenderItem = {
+              itemId: optId,
+              revision: (existing?.revision ?? 0) + 1,
+              sequence: steerSeq,
+              observedAt: existing?.observedAt ?? now,
+              turnScope: existing?.turnScope ?? { kind: 'thread' },
+              body: {
+                kind: 'message',
+                role: 'user',
+                blocks: [{ type: 'text', text: q.rawText }],
+                state: 'completed',
+                completedAt: now
+              }
+            }
+            session.itemsById.set(optId, steerItem)
+            if (optId.startsWith('msg:user:local:')) {
+              session.localEchoItems.set(optId, steerItem)
+            }
+            setOrchMessageDeliveryState(optId, 'steering')
+            immediateItems.push(steerItem)
+          }
+          emitBatchToSession(
+            session,
+            immediateItems,
+            immediateRemovedIds.length > 0 ? { removedItemIds: immediateRemovedIds } : undefined
+          )
+        }
+
+        const settledItems: AgentJournalRenderItem[] = []
+        const settledRemovedIds: string[] = []
         for (const q of toSend) {
+          const optId =
+            optimisticIdByDraft.get(q) ??
+            (q.orchMessageId ? `msg:input:${q.orchMessageId}` : `msg:user:local:steer:${q.messageId}`)
+          let resolvedOrchId = q.orchMessageId
+          let downgradedBackToQueue = false
+          let downgradeReason: string | undefined
           if (q.orchMessageId) {
-            if (session.isWorking) {
-              try {
-                await sendOrchCommand(
-                  'InsertWaitingMessage',
-                  {
-                    agent: session.agentId,
-                    message_id: q.orchMessageId
-                  },
-                  session.projectId
-                )
-              } catch {
+            // Always verify with backend (`InsertWaitingMessage`) instead of silently skipping when `!isWorking`.
+            try {
+              const insertRes = await sendOrchCommand(
+                'InsertWaitingMessage',
+                {
+                  agent: session.agentId,
+                  message_id: q.orchMessageId
+                },
+                session.projectId
+              )
+              if (insertRes && typeof insertRes === 'object' && (insertRes as { ok?: unknown }).ok === false) {
+                throw new Error('InsertWaitingMessage refused')
+              }
+            } catch {
+              if (effectivelyWorking) {
                 await sendOrchCommand(
                   'RemoveWaitingMessage',
                   {
@@ -4835,7 +5402,7 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
                   },
                   session.projectId
                 ).catch(() => undefined)
-                await sendOrchCommand(
+                const fallbackReply = await sendOrchCommand(
                   'Chat',
                   {
                     agent: session.agentId,
@@ -4845,11 +5412,23 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
                   },
                   session.projectId
                 )
+                const fallbackDelivery = extractCommandReplyDelivery(fallbackReply)
+                resolvedOrchId = fallbackDelivery.messageId || resolvedOrchId
+                if (
+                  fallbackDelivery.receipt === 'unsupported_next_turn' ||
+                  fallbackDelivery.deliveryTarget === 'send_next'
+                ) {
+                  downgradedBackToQueue = true
+                  downgradeReason = fallbackDelivery.downgradeReason
+                }
+              } else {
+                // Agent is not actively writing and InsertWaitingMessage was refused:
+                // keep the real backend state (Queued) rather than faking "Sent".
+                downgradedBackToQueue = true
               }
             }
-            // When idle (!session.isWorking), the backend's queued `send_next` message is already ready to dispatch; never re-send a duplicate Chat.
-          } else if (session.isWorking) {
-            await sendOrchCommand(
+          } else if (effectivelyWorking) {
+            const steerReply = await sendOrchCommand(
               'Chat',
               {
                 agent: session.agentId,
@@ -4859,9 +5438,86 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
               },
               session.projectId
             )
+            const steerDelivery = extractCommandReplyDelivery(steerReply)
+            resolvedOrchId = steerDelivery.messageId || resolvedOrchId
+            if (
+              steerDelivery.receipt === 'unsupported_next_turn' ||
+              steerDelivery.deliveryTarget === 'send_next'
+            ) {
+              downgradedBackToQueue = true
+              downgradeReason = steerDelivery.downgradeReason
+            }
+          } else {
+            downgradedBackToQueue = true
+          }
+          if (downgradedBackToQueue) {
+            // Backend refused mid-turn steer (e.g. open discussion / compact pending / not writing):
+            // remove any optimistic Steering bubble and restore the card cleanly to Queued with a clear reason.
+            if (session.itemsById.delete(optId)) {
+              settledRemovedIds.push(optId)
+            }
+            session.localEchoItems.delete(optId)
+            setOrchMessageDeliveryState(optId, null)
+            const restored: AgentJournalQueuedDraft = {
+              ...q,
+              ...(resolvedOrchId ? { orchMessageId: resolvedOrchId } : {}),
+              createdAt: Date.now()
+            }
+            if (
+              !session.queuedMessages.some(
+                (item) =>
+                  (item.orchMessageId && item.orchMessageId === restored.orchMessageId) ||
+                  item.messageId === restored.messageId
+              )
+            ) {
+              session.queuedMessages.push(restored)
+              reindexSessionQueuedMessages(session)
+            }
+            try {
+              toast.info(formatSteerDowngradeNotice(session, downgradeReason))
+            } catch {
+              // ignore in headless/non-DOM unit tests
+            }
+            continue
+          }
+          const finalId = resolvedOrchId ? `msg:input:${resolvedOrchId}` : optId
+          if (!effectivelyWorking || finalId !== optId) {
+            const prevOpt = session.itemsById.get(optId)
+            if (finalId !== optId && session.itemsById.delete(optId)) {
+              settledRemovedIds.push(optId)
+            }
+            if (finalId !== optId) {
+              session.localEchoItems.delete(optId)
+              setOrchMessageDeliveryState(optId, null)
+            }
+            const existingFinal = session.itemsById.get(finalId)
+            const now = Date.now()
+            const finalItem: AgentJournalRenderItem = {
+              itemId: finalId,
+              revision: (existingFinal?.revision ?? 0) + 1,
+              sequence: prevOpt?.sequence ?? existingFinal?.sequence ?? ++session.latestSeq,
+              observedAt: prevOpt?.observedAt ?? existingFinal?.observedAt ?? now,
+              turnScope: existingFinal?.turnScope ?? { kind: 'thread' },
+              body: {
+                kind: 'message',
+                role: 'user',
+                blocks: [{ type: 'text', text: q.rawText }],
+                state: 'completed',
+                completedAt: now
+              }
+            }
+            session.itemsById.set(finalId, finalItem)
+            setOrchMessageDeliveryState(finalId, 'steering')
+            settledItems.push(finalItem)
           }
         }
-        emitBatchToSession(session, [])
+        if (settledItems.length > 0 || settledRemovedIds.length > 0 || !effectivelyWorking) {
+          emitBatchToSession(
+            session,
+            settledItems,
+            settledRemovedIds.length > 0 ? { removedItemIds: settledRemovedIds } : undefined
+          )
+        }
         return okRpc(okMutation(session, { dispatched: true }))
       }
 
@@ -4872,40 +5528,137 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         const target = session.queuedMessages.find((q) => q.messageId === targetId)
         session.queuedMessages = session.queuedMessages.filter((q) => q.messageId !== targetId)
         reindexSessionQueuedMessages(session)
+        let alreadyDispatched = false
         if (target?.orchMessageId) {
-          await sendOrchCommand(
-            'RemoveWaitingMessage',
-            { agent: session.agentId, message_id: target.orchMessageId },
-            session.projectId
-          ).catch(() => undefined)
+          try {
+            const rmRes = await sendOrchCommand(
+              'RemoveWaitingMessage',
+              { agent: session.agentId, message_id: target.orchMessageId },
+              session.projectId
+            )
+            if (rmRes && typeof rmRes === 'object' && (rmRes as { ok?: unknown }).ok === false) {
+              alreadyDispatched = true
+            }
+          } catch {
+            alreadyDispatched = true
+          }
         }
         emitBatchToSession(session, [])
+        if (alreadyDispatched) {
+          return okRpc(
+            okMutation(session, {
+              deleted: false,
+              disposition: 'dispatched' as const
+            })
+          )
+        }
         return okRpc(okMutation(session, { deleted: true }))
+      }
+
+      if (method === 'agentSession.queuedMessageEditHold') {
+        const env = (p.envelope ?? {}) as { sessionId?: string }
+        const sid =
+          (typeof p.sessionId === 'string' && p.sessionId) || env.sessionId || 'manager'
+        const session = getOrCreateSessionState(sid)
+        const action = String(p.action ?? 'acquire')
+        if (action === 'release') {
+          return okRpc({ status: 'released' as const })
+        }
+        const targetId = String(p.messageId ?? '')
+        const existing = session.queuedMessages.find((q) => q.messageId === targetId)
+        if (!existing) {
+          return okRpc({ status: 'gone' as const })
+        }
+        const fingerprint = agentSessionSendBodyFingerprint(session.sessionId, existing.body)
+        return okRpc({
+          status: 'held' as const,
+          fingerprint,
+          leaseDurationMs: 60_000,
+          remainingMs: 60_000
+        })
       }
 
       if (method === 'agentSession.queuedMessageUpdate') {
         const env = (p.envelope ?? {}) as { sessionId?: string }
         const session = getOrCreateSessionState(env.sessionId ?? 'manager')
         const targetId = String(p.messageId ?? '')
-        const body = (p.body ?? {}) as { blocks?: Array<{ type?: string; text?: string }> }
-        const nextText = (body.blocks ?? [])
-          .filter((b) => b.type === 'text' && typeof b.text === 'string')
+        const bodyObj =
+          p.body && typeof p.body === 'object'
+            ? (p.body as { blocks?: Array<{ type?: string; text?: string }>; role?: string; kind?: string })
+            : undefined
+        const rawBlocks = Array.isArray(bodyObj?.blocks)
+          ? bodyObj.blocks
+          : Array.isArray(p.blocks)
+            ? (p.blocks as Array<{ type?: string; text?: string }>)
+            : []
+        const textFromBlocks = rawBlocks
+          .filter((b) => b && b.type === 'text' && typeof b.text === 'string')
           .map((b) => b.text!)
           .join('\n')
           .trim()
+        const rawInputText =
+          typeof p.text === 'string'
+            ? p.text
+            : typeof p.prompt === 'string'
+              ? p.prompt
+              : textFromBlocks
+        const nextText = rawInputText.trim()
         const existing = session.queuedMessages.find((q) => q.messageId === targetId)
-        let replacementOrchId = existing?.orchMessageId
-        if (existing?.orchMessageId && nextText) {
-          await sendOrchCommand(
-            'RemoveWaitingMessage',
-            { agent: session.agentId, message_id: existing.orchMessageId },
-            session.projectId
-          ).catch(() => undefined)
+        if (!existing) {
+          emitBatchToSession(session, [])
+          return okRpc(
+            okMutation(session, {
+              status: 'gone' as const,
+              messageId: targetId,
+              disposition: 'missing' as const,
+              updated: false
+            })
+          )
+        }
+        const safeText = nextText || existing.rawText
+        const bodyText = nextText ? rawInputText : existing.rawText
+        const nextBody: AgentJournalQueuedDraft['body'] = {
+          kind: 'message',
+          role: 'user',
+          blocks:
+            rawBlocks.length > 0
+              ? (rawBlocks as AgentJournalQueuedDraft['body']['blocks'])
+              : [{ type: 'text', text: bodyText }]
+        }
+        let replacementOrchId = existing.orchMessageId
+        if (existing.orchMessageId && safeText && safeText !== existing.rawText) {
+          let removedOld = true
+          try {
+            const rmRes = await sendOrchCommand(
+              'RemoveWaitingMessage',
+              { agent: session.agentId, message_id: existing.orchMessageId },
+              session.projectId
+            )
+            if (rmRes && typeof rmRes === 'object' && (rmRes as { ok?: unknown }).ok === false) {
+              removedOld = false
+            }
+          } catch {
+            removedOld = false
+          }
+          if (!removedOld) {
+            // The queued message was already dispatched on the backend — do NOT send a duplicate Chat.
+            session.queuedMessages = session.queuedMessages.filter((q) => q.messageId !== targetId)
+            reindexSessionQueuedMessages(session)
+            emitBatchToSession(session, [])
+            return okRpc(
+              okMutation(session, {
+                status: 'gone' as const,
+                messageId: targetId,
+                disposition: 'dispatched' as const,
+                updated: false
+              })
+            )
+          }
           const rep = await sendOrchCommand(
             'Chat',
             {
               agent: session.agentId,
-              text: nextText,
+              text: safeText,
               delivery: 'send_next',
               ...(existing.skillNames.length > 0 ? { skills: existing.skillNames } : {})
             },
@@ -4913,19 +5666,29 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           )
           replacementOrchId = extractCommandReplyMessageId(rep)
         }
-        session.queuedMessages = session.queuedMessages.map((q) =>
-          q.messageId === targetId
-            ? {
-                ...q,
-                body: p.body as never,
-                rawText: nextText,
-                ...(replacementOrchId ? { orchMessageId: replacementOrchId } : {}),
-                updatedAt: Date.now()
-              }
-            : q
-        )
+        let updatedDraft: AgentJournalQueuedDraft = existing
+        session.queuedMessages = session.queuedMessages.map((q) => {
+          if (q.messageId !== targetId) return q
+          updatedDraft = {
+            ...q,
+            body: nextBody,
+            rawText: safeText,
+            createdAt: Date.now(),
+            ...(replacementOrchId ? { orchMessageId: replacementOrchId } : {})
+          }
+          return updatedDraft
+        })
         emitBatchToSession(session, [])
-        return okRpc(okMutation(session, { updated: true }))
+        const fingerprint = agentSessionSendBodyFingerprint(session.sessionId, updatedDraft.body)
+        return okRpc(
+          okMutation(session, {
+            status: 'updated' as const,
+            messageId: targetId,
+            fingerprint,
+            updated: true,
+            message: stripQueuedDraftMeta(updatedDraft)
+          })
+        )
       }
 
       if (method === 'preflight.detectAgents' || method === 'preflight.check') {

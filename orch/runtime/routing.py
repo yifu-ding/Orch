@@ -296,12 +296,29 @@ def _chat(snap: Snapshot, cmd: Chat) -> List[Action]:
             active = a.status == C.AgentStatus.WRITING
             target = describe_delivery_target(a.choice.backend, a.caps, cmd.delivery, turn_running=active)
             steer = active and cmd.delivery == "steer" and target["delivery_target"] == "steer"
-            if steer and (C.HoldReason.TURN in a.holds or a.compact_pending or a.id in snap.discussions):
-                steer = False
+            downgrade_reason = ""
+            if active and cmd.delivery == "steer":
+                if not steer:
+                    downgrade_reason = "backend_unsupported"
+                elif a.id in snap.discussions:
+                    steer = False
+                    downgrade_reason = "open_discussion"
+                elif a.compact_pending:
+                    steer = False
+                    downgrade_reason = "compact_pending"
+                elif C.HoldReason.TURN in a.holds:
+                    steer = False
+                    downgrade_reason = "turn_hold"
             m.delivery_target = "steer" if steer else "send_next"
             m.when_idle = not steer
             m.receipt = "unsupported_next_turn" if active and cmd.delivery == "steer" and not steer else "pending"
-    out.actions.append(CommandReply(cmd.id, data={} if isinstance(cmd, CriticTell) else {"message_id": m.id}))
+    reply_data: Dict[str, Any] = {} if isinstance(cmd, CriticTell) else {"message_id": m.id}
+    if snap.file_backed and not isinstance(cmd, CriticTell):
+        reply_data["delivery_target"] = m.delivery_target
+        reply_data["receipt"] = m.receipt
+        if downgrade_reason:
+            reply_data["downgrade_reason"] = downgrade_reason
+    out.actions.append(CommandReply(cmd.id, data=reply_data))
     return out.actions
 
 

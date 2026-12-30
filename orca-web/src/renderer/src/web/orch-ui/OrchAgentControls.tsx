@@ -4,6 +4,7 @@ import { useTranslate } from '@/i18n/use-translate'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, Plus, Users, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import {
   ORCH_BTN_ICON_XS_SIZE,
   ORCH_BTN_INLINE_SIZE,
@@ -47,7 +48,8 @@ import {
 } from '../orch-bridge/orch-skills-accounts-api'
 
 type AgentProps = { projectId: string; member: OrchRosterMember }
-type Naming = { backend: string; model: string; effort: string }
+type NamingBackup = { backend: string; model: string; effort: string }
+type Naming = { backend: string; model: string; effort: string; backups?: NamingBackup[] }
 export const orchApplyTiming = (busy: boolean) => busy
   ? translate('orch.agentControls.queuedAppliesAfterCurrentTurnFinishes', "Queued — applies after current turn finishes")
   : translate('orch.agentControls.appliesImmediatelyAgentIsIdle', "Applies immediately (agent is idle)")
@@ -1481,6 +1483,20 @@ function isNamingDisabled(naming: Naming | undefined): boolean {
   return Boolean(naming && (naming.backend === 'none' || !naming.model?.trim()))
 }
 
+function matchCatalogEntryForNaming(
+  models: OrchModelEntry[],
+  target: { backend: string; model: string }
+): OrchModelEntry | undefined {
+  return (
+    models.find((m) => m.backend === target.backend && m.model === target.model) ??
+    models.find(
+      (m) =>
+        mapOrchBackendToOrcaAgent(m.backend) === mapOrchBackendToOrcaAgent(target.backend) &&
+        cleanOrchPickerModelName(m.model) === cleanOrchPickerModelName(target.model)
+    )
+  )
+}
+
 function NamingPicker({ projectId, current, initialModels, onSave, onClose }: ProjectPanelProps & {
   current: Naming; initialModels?: OrchModelEntry[]; onSave: (value: Naming) => void
 }) {
@@ -1489,26 +1505,30 @@ function NamingPicker({ projectId, current, initialModels, onSave, onClose }: Pr
   const [isNone, setIsNone] = useState(() => isNamingDisabled(current))
   const [selected, setSelected] = useState<string>()
   const [chosenEffort, setEffort] = useState<string>()
+  const [editedBackups, setEditedBackups] = useState<string[]>()
   const save = useSubmission(onClose)
   const models = filterOrchPickerModels(data?.models ?? initialModels ?? []).filter(m => m.model)
-  const initial =
-    models.find((m) => m.backend === current.backend && m.model === current.model) ??
-    models.find(
-      (m) =>
-        mapOrchBackendToOrcaAgent(m.backend) === mapOrchBackendToOrcaAgent(current.backend) &&
-        cleanOrchPickerModelName(m.model) === cleanOrchPickerModelName(current.model)
-    )
+  const initial = matchCatalogEntryForNaming(models, current)
   const model = isNone ? '' : (selected ?? initial?.id ?? models[0]?.id ?? '')
   const entry = isNone ? undefined : models.find(m => m.id === model)
   const effort = isNone ? '' : (chosenEffort ?? (initial ? current.effort : entry?.default_effort ?? ''))
+  const initialBackupSpecs = (current.backups ?? [])
+    .map((b) => {
+      const matched = matchCatalogEntryForNaming(models, b)
+      return matched ? encodeBackupSpec(matched.id, b.effort || '') : ''
+    })
+    .filter((spec) => spec && splitBackupSpec(spec).baseId !== model)
+  const backupSpecs = isNone
+    ? []
+    : (editedBackups ?? initialBackupSpecs).filter((spec) => splitBackupSpec(spec).baseId !== model)
   return (
-    <Panel pending={save.pending} title={tr('orch.agentControls.auxiliaryNamingModel', "Auxiliary Naming Model")} description={tr('orch.agentControls.usedToNameAssignmentsAndTasks', "Used to name assignments and tasks in this project.")} onClose={onClose}>
+    <Panel wide pending={save.pending} title={tr('orch.agentControls.auxiliaryNamingModel', "Auxiliary Naming Model")} description={tr('orch.agentControls.usedToNameAssignmentsAndTasks', "Used to name assignments and tasks in this project.")} onClose={onClose}>
       {error && <div role="alert"><OrchRequestFeedback detail={error} /></div>}
       <div className="flex items-center justify-between gap-2 rounded-md border px-3 py-2">
         <span className="text-xs text-muted-foreground">
           {isNone
             ? tr('orch.agentControls.namingDisabledHint', 'Automatic naming is disabled for this project.')
-            : tr('orch.agentControls.namingEnabledHint', 'Choose a model below or disable automatic naming.')}
+            : tr('orch.agentControls.namingEnabledHint', 'Choose a primary model and optional backups, or disable automatic naming.')}
         </span>
         <Button
           type="button"
@@ -1523,21 +1543,44 @@ function NamingPicker({ projectId, current, initialModels, onSave, onClose }: Pr
       <ModelFields loading={loading} models={models} model={model} effort={effort}
         testId="orch-naming-model-picker"
         onPick={(id, next) => { setIsNone(false); setSelected(id); setEffort(next) }} onEffort={setEffort} />
+      {!isNone && (
+        <BackupList
+          models={models}
+          model={model}
+          backups={backupSpecs}
+          onChange={setEditedBackups}
+        />
+      )}
       {save.error}
       <OrchCompactFooter>
         <OrchCompactButton variant="outline" disabled={save.pending} onClick={onClose}>
           {tr('orch.agentControls.cancel', 'Cancel')}
         </OrchCompactButton>
         <OrchCompactButton disabled={save.pending || (!isNone && !entry)} onClick={() => save.run(async () => {
-          const naming_model = isNone
-            ? { backend: 'none', model: '', effort: '' }
-            : { backend: entry!.backend, model: entry!.model, effort }
+          const resolvedBackups: NamingBackup[] = isNone
+            ? []
+            : backupSpecs
+                .map((rawSpec) => {
+                  const { baseId, effort: bEffort } = splitBackupSpec(rawSpec)
+                  const bEntry = models.find((m) => m.id === baseId)
+                  if (!bEntry) return null
+                  return { backend: bEntry.backend, model: bEntry.model, effort: bEffort || '' }
+                })
+                .filter((x): x is NamingBackup => x !== null)
+          const naming_model: Naming = isNone
+            ? { backend: 'none', model: '', effort: '', backups: [] }
+            : { backend: entry!.backend, model: entry!.model, effort, backups: resolvedBackups }
           const saved = await orchFetchJson<{ naming_model: Naming }>('hub/accounts', {
             project: projectId, body: { action: 'set_naming_model', naming_model }
           })
           const finalValue = setCachedOrchNamingModel(projectId, saved.naming_model ?? naming_model)
           updateOrchProjectNamingModelLocal(projectId, finalValue)
-          onSave({ backend: finalValue.backend, model: finalValue.model, effort: finalValue.effort })
+          onSave({
+            backend: finalValue.backend,
+            model: finalValue.model,
+            effort: finalValue.effort,
+            backups: finalValue.backups ?? []
+          })
         })}>{tr('orch.agentControls.saveNamingModel', "Save naming model")}</OrchCompactButton>
       </OrchCompactFooter>
     </Panel>
@@ -1550,21 +1593,28 @@ export function OrchNamingCard(props: { projectId: string; settings?: boolean; i
 
 function NamingCard({projectId, settings, initialModels}: {projectId: string; settings?: boolean; initialModels?: OrchModelEntry[]}) {
   const tr = useTranslate()
-  const { projects, activeProject } = useOrchHubStore()
+  const { projects, activeProject, stateSnapshotsByProject } = useOrchHubStore()
   const targetProject =
     projects.find((p) => p.id === projectId) ??
     (activeProject?.id === projectId ? activeProject : undefined)
+  const snap = stateSnapshotsByProject[projectId] as Record<string, unknown> | undefined
+  const namingStatus = (
+    snap && typeof snap.naming_model_status === 'object' && snap.naming_model_status !== null
+      ? (snap.naming_model_status as { active?: boolean; inflight?: number })
+      : undefined
+  )
+  const isNamingRunning = Boolean(namingStatus?.active || Number(namingStatus?.inflight ?? 0) > 0)
   const resolveSeedNaming = (): Naming | undefined => {
     const cached = getCachedOrchNamingModel(projectId)
     if (cached) {
-      return { backend: cached.backend, model: cached.model, effort: cached.effort }
+      return { backend: cached.backend, model: cached.model, effort: cached.effort, backups: cached.backups ?? [] }
     }
     if (targetProject && targetProject.naming_model !== undefined) {
       const normalized = normalizeOrchNamingModel(targetProject.naming_model)
-      return { backend: normalized.backend, model: normalized.model, effort: normalized.effort }
+      return { backend: normalized.backend, model: normalized.model, effort: normalized.effort, backups: normalized.backups ?? [] }
     }
     if (targetProject) {
-      return { backend: 'none', model: '', effort: '' }
+      return { backend: 'none', model: '', effort: '', backups: [] }
     }
     return undefined
   }
@@ -1588,7 +1638,7 @@ function NamingCard({projectId, settings, initialModels}: {projectId: string; se
     void fetchOrchNamingModelFast(projectId, { signal: controller.signal })
       .then((resolved) => {
         if (!controller.signal.aborted) {
-          setCurrent({ backend: resolved.backend, model: resolved.model, effort: resolved.effort })
+          setCurrent({ backend: resolved.backend, model: resolved.model, effort: resolved.effort, backups: resolved.backups ?? [] })
           setError('')
         }
       })
@@ -1603,30 +1653,63 @@ function NamingCard({projectId, settings, initialModels}: {projectId: string; se
       controller.abort()
       const normalized = setCachedOrchNamingModel(projectId, detail.value)
       updateOrchProjectNamingModelLocal(projectId, normalized)
-      setCurrent({ backend: normalized.backend, model: normalized.model, effort: normalized.effort })
+      setCurrent({ backend: normalized.backend, model: normalized.model, effort: normalized.effort, backups: normalized.backups ?? [] })
       setError('')
     }
     window.addEventListener('orch:naming', update)
     return () => { controller.abort(); window.removeEventListener('orch:naming', update) }
   }, [projectId, reload])
   const disabledNaming = isNamingDisabled(current)
+  const backupCount = disabledNaming ? 0 : (current?.backups?.length ?? 0)
   const renderedCurrent = current
     ? disabledNaming
       ? <span className="text-muted-foreground">{tr('orch.agentControls.disabled', 'Disabled')}</span>
-      : <OrchModelRow {...current} id={current.model} />
+      : (
+          <div className="flex min-w-0 items-center gap-1.5">
+            <div className="min-w-0 flex-1">
+              <OrchModelRow {...current} id={current.model} />
+            </div>
+            {backupCount > 0 ? (
+              <span
+                className="shrink-0 text-[10px] text-muted-foreground/75 tabular-nums"
+                title={tr('orch.agentControls.backupModels', 'Backup Models')}
+              >
+                +{backupCount}
+              </span>
+            ) : null}
+          </div>
+        )
     : (error || tr('orch.agentControls.loading', "Loading…"))
   return (
     <>
-      {settings ? <div className="flex flex-wrap items-center gap-3 rounded-lg border p-4">
+      {settings ? <div className="relative flex flex-wrap items-center gap-3 rounded-lg border p-4">
         <div className="flex-1 text-sm">{tr('orch.agentControls.auxiliaryNamingModel', "Auxiliary Naming Model")} <small>{projectId}</small>
           <div>{renderedCurrent}</div>
         </div>
+        {isNamingRunning ? (
+          <LoadingSpinner
+            data-testid="orch-naming-running-spinner"
+            className="size-3.5 text-emerald-500 drop-shadow-[0_0_4px_rgba(16,185,129,0.55)] dark:text-emerald-400"
+          />
+        ) : null}
         <OrchCompactButton variant="outline" disabled={!current} onClick={() => { retry(x => x + 1); setOpen(true) }}>{tr('orch.agentControls.change', "Change")}</OrchCompactButton>
       </div> : <button type="button" disabled={!current} onClick={() => { retry(x => x + 1); setOpen(true) }}
         aria-label={tr('orch.agentControls.auxiliaryNamingModel', "Auxiliary Naming Model") + (current ? ' ' + (disabledNaming ? tr('orch.agentControls.disabled', 'Disabled') : cleanOrchModelName(current.model, current.effort)) : '')}
-        className="flex min-w-0 flex-col rounded-md border px-2 py-1.5 text-left text-xs hover:bg-accent">
+        className="relative flex min-w-0 flex-col rounded-md border px-2 py-1.5 text-left text-xs hover:bg-accent">
         <span className="font-medium">{tr('orch.agentControls.auxiliaryNamingModel', "Auxiliary Naming Model")}</span>
-        {renderedCurrent}
+        <div className={isNamingRunning ? 'pr-4' : undefined}>
+          {renderedCurrent}
+        </div>
+        {isNamingRunning ? (
+          <span
+            data-testid="orch-naming-running-spinner"
+            aria-label={tr('orch.terms.working', 'Working')}
+            title={tr('orch.terms.working', 'Working')}
+            className="pointer-events-none absolute right-2 bottom-1.5 inline-flex items-center"
+          >
+            <LoadingSpinner className="size-3 text-emerald-500 drop-shadow-[0_0_4px_rgba(16,185,129,0.55)] dark:text-emerald-400" />
+          </span>
+        ) : null}
       </button>}
       {error && <OrchCompactButton variant="outline" onClick={() => { setError(''); retry(x => x+1) }}>{tr('orch.agentControls.retry', "Retry")}</OrchCompactButton>}
       {open && current && <NamingPicker current={current} initialModels={initialModels} projectId={projectId} onSave={value =>

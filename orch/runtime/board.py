@@ -45,8 +45,7 @@ from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
 from .. import boards as B
 from ..boards import digest as text_digest
 from ..recorder import read_json
-from . import accounts as rt_accounts, hub as rt_hub, model_picker, skills as rt_skills, system_status as rt_sys
-from . import reports, translate
+from . import accounts as rt_accounts, hub as rt_hub, model_picker, reports, skills as rt_skills, system_status as rt_sys, translate
 from .contracts import (
     CONTRACT_VERSION,
     ORCH,
@@ -85,7 +84,7 @@ PAGE_DIR = Path(__file__).with_name("page")
 PAGE_DIST_DIR = PAGE_DIR / "dist"
 MAX_BODY = 1 << 20  # 1 MiB for /api/command
 MAX_FILE = 4 << 20  # 4 MiB for text/edit file reads and saves
-MAX_RAW_FILE = 16 << 20  # 16 MiB for binary/image/blob raw reads
+MAX_RAW_FILE = 64 << 20  # 64 MiB for binary/image/HTML/blob raw reads
 MAX_SSE = 16  # open legacy SSE event streams
 SSE_MAX_AGE = 120.0  # seconds before SSE sends `bye`
 STATE_TTL = 0.25  # seconds a state snapshot is reused between requests
@@ -2871,6 +2870,17 @@ class Board:
             if not clean_in.strip():
                 continue
             sender_name, sender_role = self._sender_info_for_message(st, m)
+            status_val = m.status.value if hasattr(m.status, "value") else str(m.status or "")
+            is_steering = (
+                bool(m.insert_turn)
+                or (status_val == "waiting" and (m.delivery_target == "steer" or bool(m.sent_at)))
+            )
+            if is_steering:
+                delivery_state = "steering"
+            elif status_val == "waiting":
+                delivery_state = "queued"
+            else:
+                delivery_state = "sent"
             out.append({
                 "kind": StreamKind.INPUT.value,
                 "agent": agent,
@@ -2885,6 +2895,11 @@ class Board:
                 "sender": sender_name,
                 "sender_role": sender_role,
                 "pending": True,
+                "message_status": status_val,
+                "insert_turn": m.insert_turn or "",
+                "sent_at": float(m.sent_at or 0.0),
+                "taken_at": float(m.taken_at or 0.0),
+                "delivery_state": delivery_state,
             })
         return out
 
@@ -4911,6 +4926,8 @@ def _build_app(
                             pty_sess.resize(cols, rows)
                         except PtyClosedError:
                             pass
+                elif mtype == "ping":
+                    await send_msg({"type": "pong"})
                 elif mtype == "close":
                     code = await asyncio.to_thread(pty_host.close_session, pty_sess.session_id)
                     await send_msg({"type": "exit", "code": 0 if code is None else int(code)})

@@ -37,7 +37,9 @@ INCLUDE_IN_TEAM_STATUS = False  # D10: standalone internal service, never listed
 
 MAX_PHRASE_CHARS = 32
 MAX_SENTENCE_CHARS = 160
-DEFAULT_SUMMARY_TIMEOUT_S = 8.0
+MAX_ASSIGNMENT_CHARS = 120
+MAX_JOB_LABEL_CHARS = 90
+DEFAULT_SUMMARY_TIMEOUT_S = 15.0
 MAX_LAUNCH_ACK_TIMEOUT_S = 3.0  # OQ-7 / checklist-1.md: strict <= 3s fail-safe forward bound
 
 _REMINDER_RE = re.compile(r"\s*<system-reminder>.*?</system-reminder>\s*", re.DOTALL)
@@ -64,6 +66,23 @@ SUMMARY_SYSTEM_PROMPT = (
     "Summarize the task or message in the same language as the input and reply with ONLY a JSON object:\n"
     '{"phrase": "<short verb+object card label, at most 32 characters>", '
     '"sentence": "<one concise full-sentence summary, at most 160 characters>"}'
+)
+
+ASSIGNMENT_SYSTEM_PROMPT = (
+    "You are a stateless background summarizer. Do not call tools. "
+    "Summarize the assigned task instruction into ONE concise, scannable task summary line "
+    "(at most 90 characters) in the same language as the input. Focus on the concrete goal/action, "
+    "omitting greetings, boilerplate, and markdown formatting. Reply with ONLY a JSON object:\n"
+    '{"line": "<concise one-line task summary, at most 90 characters>"}'
+)
+
+JOB_SYSTEM_PROMPT = (
+    "You are a stateless background summarizer. Do not call tools. "
+    "Summarize the shell command of a background job into ONE concise, human-readable label "
+    "(at most 72 characters) describing what the job actually runs (e.g., 'Run pytest on runtime suite', "
+    "'Train LoRA stage-2 on GPU 0-3'), omitting boilerplate env vars, cd, nohup, and redirections. "
+    "Reply with ONLY a JSON object:\n"
+    '{"label": "<concise job label, at most 72 characters>"}'
 )
 
 LAUNCH_ACK_SYSTEM_PROMPT = (
@@ -257,6 +276,50 @@ def parse_summary_response(
     )
 
 
+def deterministic_assignment_line(text: str) -> str:
+    lines = _clean_input_lines(text)
+    if not lines:
+        return ""
+    return clamp_chars(lines[0], MAX_ASSIGNMENT_CHARS)
+
+
+def parse_assignment_response(raw_response: str, *, original_text: str = "") -> str:
+    """Validate and clamp a one-line assignment summary; falls back deterministically on malformed output."""
+    fallback = deterministic_assignment_line(original_text)
+    parsed = _extract_json_dict(raw_response)
+    if not parsed:
+        return fallback
+    raw_line = str(parsed.get("line") or parsed.get("summary") or parsed.get("sentence") or "").strip()
+    if not _meaningful_text(raw_line):
+        return fallback
+    return clamp_chars(raw_line, MAX_ASSIGNMENT_CHARS)
+
+
+def deterministic_job_label(command: str, *, fallback_label: str = "") -> str:
+    base = " ".join((fallback_label or "").split()).strip()
+    if base and not base.startswith("job-"):
+        return clamp_chars(base, MAX_JOB_LABEL_CHARS)
+    cmd = " ".join((command or "").split()).strip()
+    return clamp_chars(cmd or base or "Background job", MAX_JOB_LABEL_CHARS)
+
+
+def parse_job_label_response(
+    raw_response: str,
+    *,
+    command: str = "",
+    fallback_label: str = "",
+) -> str:
+    """Validate and clamp a concise background job label; falls back deterministically on malformed output."""
+    fallback = deterministic_job_label(command, fallback_label=fallback_label)
+    parsed = _extract_json_dict(raw_response)
+    if not parsed:
+        return fallback
+    raw_label = str(parsed.get("label") or parsed.get("phrase") or parsed.get("summary") or "").strip()
+    if not _meaningful_text(raw_label):
+        return fallback
+    return clamp_chars(raw_label, MAX_JOB_LABEL_CHARS)
+
+
 # --------------------------------------------------------------------------- Stateless HTTP Flash transport
 
 
@@ -341,12 +404,144 @@ def build_http_flash_client(
     return _call
 
 
+def _lookup_env_secret(
+    key_name: str,
+    local_env: Optional[Mapping[str, Any]] = None,
+    settings: Optional[Mapping[str, Any]] = None,
+) -> str:
+    if not key_name:
+        return ""
+    if isinstance(local_env, Mapping):
+        val = local_env.get(key_name)
+        if isinstance(val, str) and val.strip():
+            return os.path.expandvars(val).strip()
+    env_val = os.environ.get(key_name, "").strip()
+    if env_val:
+        return env_val
+    models_cfg = (settings or {}).get("models")
+    if isinstance(models_cfg, Mapping):
+        for entry in models_cfg.values():
+            if isinstance(entry, Mapping) and isinstance(entry.get("env"), Mapping):
+                val = entry["env"].get(key_name)
+                if isinstance(val, str) and val.strip():
+                    expanded = os.path.expandvars(val).strip()
+                    if expanded and not expanded.startswith("$"):
+                        return expanded
+    return ""
+
+
+def _resolve_naming_model_endpoint(
+    backend: str,
+    model: str,
+    settings: Optional[Mapping[str, Any]] = None,
+) -> Optional[Tuple[str, str, str, str]]:
+    """Resolve `(base_url, api_key, protocol, model_id)` from local harness CLI settings."""
+    b = (backend or "").strip().lower()
+    m = (model or "").strip()
+    if not b or not m:
+        return None
+    home = Path.home()
+
+    if b == "qwen":
+        qwen_path = home / ".qwen" / "settings.json"
+        if not qwen_path.is_file():
+            return None
+        try:
+            data = json.loads(qwen_path.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, Mapping):
+            return None
+        qwen_env = data.get("env") if isinstance(data.get("env"), Mapping) else {}
+        providers = data.get("modelProviders") if isinstance(data.get("modelProviders"), Mapping) else {}
+        # Prefer exact match across protocols, then case-insensitive / suffix match.
+        candidates: list[Tuple[int, str, Mapping[str, Any]]] = []
+        m_low = m.lower()
+        for proto_name in ("anthropic", "openai"):
+            items = providers.get(proto_name)
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if not isinstance(item, Mapping):
+                    continue
+                item_id = str(item.get("id") or "").strip()
+                if not item_id:
+                    continue
+                if item_id == m:
+                    candidates.append((0, proto_name, item))
+                elif item_id.lower() == m_low:
+                    candidates.append((1, proto_name, item))
+                elif item_id.lower().endswith("/" + m_low) or m_low.endswith("/" + item_id.lower()):
+                    candidates.append((2, proto_name, item))
+        candidates.sort(key=lambda x: x[0])
+        for _, proto_name, item in candidates:
+            base_url = str(item.get("baseUrl") or item.get("base_url") or "").strip()
+            api_key = os.path.expandvars(str(item.get("apiKey") or item.get("api_key") or "")).strip()
+            if not api_key or api_key.startswith("$"):
+                env_key = str(item.get("envKey") or item.get("env_key") or "").strip()
+                api_key = _lookup_env_secret(env_key, qwen_env, settings)
+            if base_url and api_key and not api_key.startswith("$"):
+                return base_url, api_key, proto_name, str(item.get("id") or m).strip()
+        return None
+
+    if b == "claude":
+        claude_path = home / ".claude" / "settings.json"
+        claude_env: Mapping[str, Any] = {}
+        if claude_path.is_file():
+            try:
+                data = json.loads(claude_path.read_text(encoding="utf-8", errors="replace"))
+                if isinstance(data, Mapping) and isinstance(data.get("env"), Mapping):
+                    claude_env = data["env"]
+            except (OSError, ValueError):
+                claude_env = {}
+        base_url = (
+            _lookup_env_secret("ANTHROPIC_BASE_URL", claude_env, settings)
+            or "https://api.anthropic.com"
+        )
+        api_key = (
+            _lookup_env_secret("ANTHROPIC_AUTH_TOKEN", claude_env, settings)
+            or _lookup_env_secret("ANTHROPIC_API_KEY", claude_env, settings)
+        )
+        if base_url and api_key and not api_key.startswith("$"):
+            return base_url, api_key, "anthropic", m
+        return None
+
+    if b == "codex":
+        base_url = "https://api.openai.com/v1"
+        env_key = "OPENAI_API_KEY"
+        codex_cfg = home / ".codex" / "config.toml"
+        if codex_cfg.is_file():
+            try:
+                import tomllib
+                parsed = tomllib.loads(codex_cfg.read_text(encoding="utf-8", errors="replace"))
+                if isinstance(parsed, Mapping):
+                    prov_name = str(parsed.get("model_provider") or "").strip()
+                    provs = parsed.get("model_providers")
+                    if prov_name and isinstance(provs, Mapping) and isinstance(provs.get(prov_name), Mapping):
+                        p = provs[prov_name]
+                        if p.get("base_url"):
+                            base_url = str(p["base_url"]).strip()
+                        if p.get("env_key"):
+                            env_key = str(p["env_key"]).strip()
+            except Exception:
+                pass
+        api_key = _lookup_env_secret(env_key, None, settings)
+        if base_url and api_key and not api_key.startswith("$"):
+            return base_url, api_key, "openai", m
+        return None
+
+    return None
+
+
 def resolve_flash_client_from_settings(
     settings: Optional[Mapping[str, Any]] = None,
 ) -> Optional[FlashCompletionFn]:
-    """Resolve a stateless HTTP Flash endpoint from `settings['summarizer']` or `ORCH_FLASH_*` env vars.
+    """Resolve a stateless HTTP Flash endpoint from `settings['summarizer']`, `ORCH_FLASH_*` env vars,
+    or `settings['naming_model']` (via local CLI provider configs).
     Returns `None` when the auxiliary naming/summarizer model is explicitly disabled (`none`, `disabled`, or empty)."""
     naming = (settings or {}).get("naming_model")
+    n_backend = ""
+    n_model = ""
     if isinstance(naming, Mapping):
         n_backend = str(naming.get("backend") or "").strip().lower()
         n_model = str(naming.get("model") or "").strip()
@@ -364,7 +559,7 @@ def resolve_flash_client_from_settings(
 
     base_url = str(cfg_map.get("base_url") or os.environ.get("ORCH_FLASH_BASE_URL") or "").strip()
     api_key = os.path.expandvars(str(cfg_map.get("api_key") or os.environ.get("ORCH_FLASH_API_KEY") or "")).strip()
-    model = str(cfg_map.get("model") or os.environ.get("ORCH_FLASH_MODEL") or "qwen3.8-flash").strip()
+    model = str(cfg_map.get("model") or os.environ.get("ORCH_FLASH_MODEL") or n_model or "qwen3.8-flash").strip()
     protocol = str(cfg_map.get("protocol") or os.environ.get("ORCH_FLASH_PROTOCOL") or "openai").strip()
 
     if base_url and api_key and not api_key.startswith("$"):
@@ -374,6 +569,51 @@ def resolve_flash_client_from_settings(
             model=model,
             protocol=protocol,
         )
+
+    if n_backend and n_model:
+        chain_specs: list[Tuple[str, str, bool]] = [(n_backend, n_model, False)]
+        raw_backups = naming.get("backups") if isinstance(naming, Mapping) else None
+        if isinstance(raw_backups, list):
+            for item in raw_backups:
+                if not isinstance(item, Mapping):
+                    continue
+                bb = str(item.get("backend") or "").strip().lower()
+                bm = str(item.get("model") or "").strip()
+                if bb and bb not in ("none", "disabled") and bm:
+                    chain_specs.append((bb, bm, True))
+
+        resolved_clients: list[Tuple[str, FlashCompletionFn, bool]] = []
+        for cand_backend, cand_model, is_backup in chain_specs:
+            resolved = _resolve_naming_model_endpoint(cand_backend, cand_model, settings)
+            if resolved is not None:
+                r_base, r_key, r_proto, r_model = resolved
+                resolved_clients.append((
+                    r_model,
+                    build_http_flash_client(
+                        base_url=r_base,
+                        api_key=r_key,
+                        model=r_model,
+                        protocol=r_proto,
+                    ),
+                    is_backup,
+                ))
+
+        if len(resolved_clients) == 1 and not resolved_clients[0][2]:
+            return resolved_clients[0][1]
+        if resolved_clients:
+            def _failover_call(system_prompt: str, user_prompt: str, timeout_s: float) -> str:
+                last_exc: Optional[Exception] = None
+                for _, client_fn, _ in resolved_clients:
+                    try:
+                        out = client_fn(system_prompt, user_prompt, timeout_s)
+                        if isinstance(out, str) and out.strip():
+                            return out
+                    except Exception as exc:  # noqa: BLE001
+                        last_exc = exc
+                if last_exc is not None:
+                    raise last_exc
+                return ""
+            return _failover_call
     return None
 
 
@@ -550,7 +790,38 @@ class FlashSummarizerService:
         self._gen_lock = threading.Lock()
         self._generations: Dict[str, int] = {}
         self._latest_summaries: Dict[str, SummaryResult] = {}
+        self._inflight: int = 0
+        self._last_active_at: float = 0.0
         self._closed = False
+
+    @property
+    def is_configured(self) -> bool:
+        return self._completion_fn is not None and not self._closed
+
+    def status(self) -> Dict[str, Any]:
+        with self._gen_lock:
+            inflight = self._inflight
+            last_at = self._last_active_at
+        return {
+            "active": inflight > 0,
+            "inflight": inflight,
+            "configured": self.is_configured,
+            "last_active_at": last_at,
+        }
+
+    def _begin_call(self) -> None:
+        with self._gen_lock:
+            self._inflight += 1
+            self._last_active_at = time.time()
+
+    def _end_call(self) -> None:
+        with self._gen_lock:
+            self._inflight = max(0, self._inflight - 1)
+            self._last_active_at = time.time()
+
+    def reconfigure(self, settings: Optional[Mapping[str, Any]]) -> None:
+        """Hot-reload the Flash client when `settings['naming_model']` changes at runtime."""
+        self._completion_fn = resolve_flash_client_from_settings(settings)
 
     def next_generation(self, key: str) -> int:
         if not key:
@@ -575,17 +846,20 @@ class FlashSummarizerService:
             raise RuntimeError("Flash completion provider is not configured or service is closed.")
         fn = self._completion_fn
         loop = asyncio.get_running_loop()
+        self._begin_call()
+        try:
+            if inspect.iscoroutinefunction(fn):
+                return await asyncio.wait_for(fn(system_prompt, user_prompt, timeout_s), timeout=timeout_s)
 
-        if inspect.iscoroutinefunction(fn):
-            return await asyncio.wait_for(fn(system_prompt, user_prompt, timeout_s), timeout=timeout_s)
+            def _run_sync() -> Any:
+                return fn(system_prompt, user_prompt, timeout_s)
 
-        def _run_sync() -> Any:
-            return fn(system_prompt, user_prompt, timeout_s)
-
-        result = await asyncio.wait_for(loop.run_in_executor(self._executor, _run_sync), timeout=timeout_s)
-        if inspect.isawaitable(result):
-            return await asyncio.wait_for(result, timeout=timeout_s)
-        return str(result or "")
+            result = await asyncio.wait_for(loop.run_in_executor(self._executor, _run_sync), timeout=timeout_s)
+            if inspect.isawaitable(result):
+                return await asyncio.wait_for(result, timeout=timeout_s)
+            return str(result or "")
+        finally:
+            self._end_call()
 
     async def summarize(
         self,
@@ -658,6 +932,7 @@ class FlashSummarizerService:
             if not cleaned_prompt or self._completion_fn is None or self._closed:
                 res = immediate
             else:
+                self._begin_call()
                 try:
                     out = self._completion_fn(SUMMARY_SYSTEM_PROMPT, cleaned_prompt, eff_timeout)
                     if inspect.isawaitable(out):
@@ -669,6 +944,8 @@ class FlashSummarizerService:
                     )
                 except Exception:  # noqa: BLE001
                     res = deterministic_summary(text, fallback_title=fallback_title)
+                finally:
+                    self._end_call()
 
             if self.is_current_generation(key, gen):
                 if key:
@@ -680,6 +957,91 @@ class FlashSummarizerService:
                     except Exception:  # noqa: BLE001
                         pass
             return res
+
+        fut = self._executor.submit(_worker)
+        return immediate, fut
+
+    def summarize_assignment_in_background(
+        self,
+        text: str,
+        *,
+        key: str = "",
+        timeout_s: Optional[float] = None,
+        on_result: Optional[Callable[[str], None]] = None,
+    ) -> Tuple[str, concurrent.futures.Future[str]]:
+        """Non-blocking background summarization of an agent's assignment instruction into one concise line."""
+        gen = self.next_generation(key)
+        immediate = deterministic_assignment_line(text)
+        eff_timeout = max(0.05, float(self.summary_timeout_s if timeout_s is None else timeout_s))
+        cleaned_prompt = _REMINDER_RE.sub("\n", text or "").strip()[:4000]
+
+        def _worker() -> str:
+            fn = self._completion_fn
+            if not cleaned_prompt or fn is None or self._closed:
+                line = immediate
+            else:
+                self._begin_call()
+                try:
+                    out = fn(ASSIGNMENT_SYSTEM_PROMPT, cleaned_prompt, eff_timeout)
+                    if inspect.isawaitable(out):
+                        out = asyncio.run(asyncio.wait_for(out, timeout=eff_timeout))  # type: ignore[arg-type]
+                    line = parse_assignment_response(str(out or ""), original_text=text)
+                except Exception:  # noqa: BLE001
+                    line = immediate
+                finally:
+                    self._end_call()
+
+            if line and self.is_current_generation(key, gen) and on_result is not None:
+                try:
+                    on_result(line)
+                except Exception:  # noqa: BLE001
+                    pass
+            return line
+
+        fut = self._executor.submit(_worker)
+        return immediate, fut
+
+    def summarize_job_in_background(
+        self,
+        command: str,
+        *,
+        key: str = "",
+        fallback_label: str = "",
+        timeout_s: Optional[float] = None,
+        on_result: Optional[Callable[[str], None]] = None,
+    ) -> Tuple[str, concurrent.futures.Future[str]]:
+        """Non-blocking background summarization of a background job's shell command into a concise label."""
+        gen = self.next_generation(key)
+        immediate = deterministic_job_label(command, fallback_label=fallback_label)
+        eff_timeout = max(0.05, float(self.summary_timeout_s if timeout_s is None else timeout_s))
+        cleaned_cmd = (command or "").strip()[:2000]
+
+        def _worker() -> str:
+            fn = self._completion_fn
+            if not cleaned_cmd or fn is None or self._closed:
+                label = immediate
+            else:
+                self._begin_call()
+                try:
+                    out = fn(JOB_SYSTEM_PROMPT, cleaned_cmd, eff_timeout)
+                    if inspect.isawaitable(out):
+                        out = asyncio.run(asyncio.wait_for(out, timeout=eff_timeout))  # type: ignore[arg-type]
+                    label = parse_job_label_response(
+                        str(out or ""),
+                        command=command,
+                        fallback_label=fallback_label,
+                    )
+                except Exception:  # noqa: BLE001
+                    label = immediate
+                finally:
+                    self._end_call()
+
+            if label and self.is_current_generation(key, gen) and on_result is not None:
+                try:
+                    on_result(label)
+                except Exception:  # noqa: BLE001
+                    pass
+            return label
 
         fut = self._executor.submit(_worker)
         return immediate, fut

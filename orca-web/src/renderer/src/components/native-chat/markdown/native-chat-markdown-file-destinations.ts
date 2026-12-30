@@ -12,6 +12,7 @@ import {
 type MarkdownNode = {
   type: string
   url?: string
+  value?: string
   alt?: string
   identifier?: string
   title?: string | null
@@ -21,6 +22,7 @@ type MarkdownNode = {
 
 const SCHEME_PREFIX_PATTERN = /^[A-Za-z][A-Za-z0-9+.-]*:/
 const NETWORK_PATH_PATTERN = /^[\\/]{2}/
+const BACKTICK_WRAPPED_LINK_PATTERN = /^\[([^\]\n]+)\]\(((?:file:\/\/|https?:\/\/)[^)\s]+)\)$/
 
 type FileRewrite = { link: string; image: string }
 
@@ -135,6 +137,18 @@ function rewriteFileDestinations(
   node: MarkdownNode,
   definitions: Map<string, ResolvedDefinition>
 ): void {
+  // LLMs occasionally wrap a markdown file/web link in inline code backticks (`[foo.json](file:///...)`).
+  // Unwrap it into a real clickable link node so sanitize/fileRewrite turns it into a working file link.
+  if (node.type === 'inlineCode' && typeof node.value === 'string') {
+    const match = BACKTICK_WRAPPED_LINK_PATTERN.exec(node.value.trim())
+    if (match) {
+      const [, label, href] = match
+      node.type = 'link'
+      node.url = href
+      delete node.value
+      node.children = [{ type: 'inlineCode', value: label }]
+    }
+  }
   const definition =
     (node.type === 'linkReference' || node.type === 'imageReference') && node.identifier
       ? definitions.get(node.identifier.toUpperCase())

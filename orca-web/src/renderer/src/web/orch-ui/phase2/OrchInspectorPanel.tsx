@@ -81,6 +81,8 @@ type InspectorGate = {
   kind?: string
   agent?: string
   text?: string
+  options?: string[]
+  recommended?: number | null
   answerer?: string
   closed?: number | boolean
   resolution?: string
@@ -246,7 +248,7 @@ export function OrchInspectorPanel({
         discussion = {
           phase: typeof rawDisc.phase === 'string' ? rawDisc.phase : undefined,
           question_ids: Array.isArray(rawDisc.question_ids)
-            ? rawDisc.question_ids.filter((q): q is string => typeof q === 'string' && !closedGateSet.has(q))
+            ? rawDisc.question_ids.filter((q): q is string => typeof q === 'string')
             : undefined
         }
       }
@@ -264,6 +266,10 @@ export function OrchInspectorPanel({
           kind: typeof raw.kind === 'string' ? raw.kind : undefined,
           agent: typeof raw.agent === 'string' ? raw.agent : undefined,
           text: typeof raw.text === 'string' ? raw.text : undefined,
+          options: Array.isArray(raw.options)
+            ? raw.options.filter((opt): opt is string => typeof opt === 'string')
+            : undefined,
+          recommended: typeof raw.recommended === 'number' ? raw.recommended : null,
           answerer: typeof raw.answerer === 'string' ? raw.answerer : undefined,
           closed: isOptimisticallyClosed
             ? true
@@ -825,16 +831,54 @@ export function OrchInspectorPanel({
             {isDiscussionOpen &&
             parsed.discussion?.question_ids &&
             parsed.discussion.question_ids.length > 0 ? (
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 {parsed.discussion.question_ids.map((qid) => {
                   const gate = parsed.gatesMap[qid]
-                  if (!gate?.text) return null
+                  if (!gate?.text && !(gate?.options && gate.options.length > 0)) return null
                   return (
                     <div
                       key={qid}
-                      className="rounded-md border border-status-warning-border bg-status-warning-background px-2 py-1 text-[11px] leading-snug text-status-warning-text"
+                      className="min-w-0 space-y-1.5 overflow-hidden rounded-md border border-status-warning-border bg-status-warning-background px-2 py-1.5 text-[11px] leading-snug break-words [overflow-wrap:anywhere] text-status-warning-text"
                     >
-                      {gate.text}
+                      {gate.text ? <div className="font-medium">{gate.text}</div> : null}
+                      {gate.options && gate.options.length > 0 ? (
+                        <div className="space-y-1">
+                          {gate.options.map((rawOpt, idx) => {
+                            const cleaned = rawOpt.replace(/\s*\((?:recommended)\)\s*$/i, '')
+                            const isRec = cleaned !== rawOpt || gate.recommended === idx
+                            const selected = applyDiscussionText.trim() === cleaned.trim()
+                            return (
+                              <button
+                                key={`${qid}-opt-${idx}`}
+                                type="button"
+                                disabled={busyAction !== null}
+                                onClick={() => setApplyDiscussionText(cleaned)}
+                                className={cn(
+                                  'flex w-full items-start gap-1.5 rounded border px-1.5 py-1 text-left text-[11px] leading-snug transition-colors',
+                                  selected
+                                    ? 'border-primary/70 bg-primary/15 text-foreground'
+                                    : 'border-status-warning-border/60 bg-background/70 text-foreground/90 hover:bg-accent/60'
+                                )}
+                              >
+                                <span className="mt-px shrink-0 font-mono text-[10px] text-muted-foreground">
+                                  {idx + 1}.
+                                </span>
+                                <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
+                                  {cleaned}
+                                  {isRec ? (
+                                    <Badge
+                                      variant="compactOutline"
+                                      className="ml-1 px-1 py-0 text-[9px] font-normal"
+                                    >
+                                      {tr('orch.needsYou.recommended', 'Recommended')}
+                                    </Badge>
+                                  ) : null}
+                                </span>
+                              </button>
+                            )
+                          })}
+                        </div>
+                      ) : null}
                     </div>
                   )
                 })}
@@ -1443,6 +1487,7 @@ function InspectorJobs({
   const intlLocale = useIntlLocale()
   const isZh = intlLocale.toLowerCase().startsWith('zh')
   const [open, setOpen] = useState(true)
+  const [expandedJobCmds, setExpandedJobCmds] = useState<Record<string, boolean>>({})
   const [, setTick] = useState(0)
 
   const serverNow = jobTime(snap.now)
@@ -1569,8 +1614,13 @@ function InspectorJobs({
                       'cursor-pointer px-1.5 pb-1.5 transition-colors hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none'
                   )}
                 >
-                  <div className="flex items-center justify-between gap-1.5">
-                    <strong className="truncate">{String(job.label || id)}</strong>
+                  <div className="flex items-start justify-between gap-1.5">
+                    <strong
+                      className="line-clamp-2 text-[12px] leading-snug font-medium"
+                      title={String(job.label || id)}
+                    >
+                      {String(job.label || id)}
+                    </strong>
                     {jobAgent ? (
                       <Badge
                         variant={
@@ -1589,19 +1639,33 @@ function InspectorJobs({
                       </Badge>
                     ) : null}
                   </div>
-                  <code
-                    className="line-clamp-2 block break-all text-[11px] text-muted-foreground"
-                    title={String(job.command ?? '')}
-                  >
-                    {String(job.command ?? '')}
-                  </code>
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <Badge variant={row.active ? 'warning' : 'compactMuted'}>
                       {tr('orch.terms.' + (state ?? '').toLowerCase(), state ?? '')}
                     </Badge>
-                    <span className="tabular-nums" title={tr('orch.inspector.elapsed', "Elapsed")}>
+                    <span className="tabular-nums text-[11px] text-muted-foreground" title={tr('orch.inspector.elapsed', "Elapsed")}>
                       {duration}
                     </span>
+                    {String(job.command ?? '').trim() ? (
+                      <button
+                        type="button"
+                        data-testid={`orch-inspector-job-cmd-toggle-${id}`}
+                        aria-expanded={Boolean(expandedJobCmds[id])}
+                        title={tr('orch.inspector.toggleCommand', 'Show raw command')}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setExpandedJobCmds((prev) => ({ ...prev, [id]: !prev[id] }))
+                        }}
+                        className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 font-mono text-[10px] text-muted-foreground/75 transition-colors hover:bg-muted/70 hover:text-foreground"
+                      >
+                        {expandedJobCmds[id] ? (
+                          <ChevronDown className="size-2.5" />
+                        ) : (
+                          <ChevronRight className="size-2.5" />
+                        )}
+                        <span>cmd</span>
+                      </button>
+                    ) : null}
                     {row.active ? (
                       <Button
                         size="xs"
@@ -1616,6 +1680,15 @@ function InspectorJobs({
                       </Button>
                     ) : null}
                   </div>
+                  {expandedJobCmds[id] && String(job.command ?? '').trim() ? (
+                    <code
+                      data-testid={`orch-inspector-job-cmd-${id}`}
+                      onClick={(e) => e.stopPropagation()}
+                      className="block max-h-28 overflow-y-auto rounded bg-muted/50 px-1.5 py-1 font-mono text-[10.5px] break-all text-muted-foreground select-text"
+                    >
+                      {String(job.command ?? '')}
+                    </code>
+                  ) : null}
                 </div>
               )
             })}

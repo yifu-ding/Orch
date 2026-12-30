@@ -1483,14 +1483,34 @@ def delete_channel(
     return 200, {"ok": True, "deleted": cid, "channels": list_channels(ws, cfg)}
 
 
-_DEFAULT_NAMING = {"backend": "qwen", "model": "qwen3.8-flash", "effort": ""}
+_DEFAULT_NAMING = {"backend": "qwen", "model": "qwen3.8-flash", "effort": "", "backups": []}
 
 
-def _naming_choice(value: Any) -> Optional[Dict[str, str]]:
+def _naming_entry(value: Any) -> Optional[Dict[str, str]]:
     if not isinstance(value, Mapping):
         return None
-    fields = {}
-    for key in _DEFAULT_NAMING:
+    fields: Dict[str, str] = {}
+    for key in ("backend", "model", "effort"):
+        raw = value.get(key, "")
+        if raw is None:
+            raw = ""
+        if not isinstance(raw, str) or not re.fullmatch(r"[a-zA-Z0-9._:/@+-]{0,200}", raw.strip()):
+            return None
+        fields[key] = raw.strip()
+    backend_low = fields["backend"].lower()
+    if backend_low in ("none", "disabled", "") or not fields["model"]:
+        return None
+    if backend_low not in SUPPORTED_BACKENDS:
+        return None
+    fields["backend"] = backend_low
+    return fields
+
+
+def _naming_choice(value: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(value, Mapping):
+        return None
+    fields: Dict[str, Any] = {}
+    for key in ("backend", "model", "effort"):
         raw = value.get(key, "")
         if raw is None:
             raw = ""
@@ -1503,14 +1523,30 @@ def _naming_choice(value: Any) -> Optional[Dict[str, str]]:
     if backend_low not in SUPPORTED_BACKENDS:
         return None
     fields["backend"] = backend_low
+    raw_backups = value.get("backups")
+    backups: List[Dict[str, str]] = []
+    if isinstance(raw_backups, list):
+        seen = {(backend_low, fields["model"])}
+        for item in raw_backups[:8]:
+            parsed = _naming_entry(item)
+            if not parsed:
+                continue
+            key_pair = (parsed["backend"], parsed["model"])
+            if key_pair in seen:
+                continue
+            seen.add(key_pair)
+            backups.append(parsed)
+    if backups:
+        fields["backups"] = backups
     return fields
 
 
-def get_naming_model(workspace: Optional[Path], settings: Optional[Mapping[str, Any]] = None) -> Dict[str, str]:
+def get_naming_model(workspace: Optional[Path], settings: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     # A just-saved workspace preference takes precedence over the running controller's settings.
     local = _load_settings_yaml(workspace)
     return (_naming_choice(local.get("naming_model")) or
-            _naming_choice((settings or {}).get("naming_model")) or _DEFAULT_NAMING.copy())
+            _naming_choice((settings or {}).get("naming_model")) or
+            {"backend": _DEFAULT_NAMING["backend"], "model": _DEFAULT_NAMING["model"], "effort": _DEFAULT_NAMING["effort"]})
 
 
 def set_naming_model(workspace: Optional[Path], body: Mapping[str, Any]) -> Tuple[int, Dict[str, Any]]:

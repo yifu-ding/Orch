@@ -61,6 +61,7 @@ import {
   shouldShowViewFileAction
 } from './file-explorer-row-action-visibility'
 import { copyFileToOsClipboard, downloadRemoteFile } from './file-explorer-row-file-transfer'
+import { orchApiUrl } from '@/web/orch-bridge/orch-url'
 import { fileExplorerNodeTabRelativePath } from '../tree/file-explorer-directory-listing'
 import { appStoreActions } from '@/store/actions'
 
@@ -205,24 +206,37 @@ function FileExplorerRowActions({
       toast.error(result.message)
     }
   }, [activeWorktreeId, node.path])
+  const artifactRelPath =
+    !node.isDirectory && selectionSize <= 1 ? fileExplorerNodeTabRelativePath(node) : ''
+  const webDownloadProject =
+    !node.isDirectory && selectionSize <= 1
+      ? projectForWorktreePathOrId(activeWorktreeId ?? node.path)
+      : null
+  const canWebDownloadFile = Boolean(webDownloadProject && artifactRelPath)
+  const artifactProject =
+    artifactRelPath && isArtifactPath(artifactRelPath) ? webDownloadProject : null
+
   const handleDownload = useCallback(() => {
     // The runtime serves the bytes; a bare SSH connection id no longer has a route.
     const downloadTarget = runtimeDownloadContext ?? connectionId
-    if (!downloadTarget) {
+    if (downloadTarget) {
+      void downloadRemoteFile(node, downloadTarget)
       return
     }
-    void downloadRemoteFile(node, downloadTarget)
-  }, [connectionId, node, runtimeDownloadContext])
+    if (webDownloadProject && artifactRelPath && typeof document !== 'undefined') {
+      const url = orchApiUrl('file-raw', { path: artifactRelPath }, { project: webDownloadProject.id })
+      const a = document.createElement('a')
+      a.href = url
+      a.download = node.name || artifactRelPath.split('/').pop() || 'download'
+      a.rel = 'noopener noreferrer'
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+    }
+  }, [artifactRelPath, connectionId, node, runtimeDownloadContext, webDownloadProject])
   const handleCopyFile = useCallback(() => {
     void copyFileToOsClipboard(node, connectionId)
   }, [connectionId, node])
-
-  const artifactRelPath =
-    !node.isDirectory && selectionSize <= 1 ? fileExplorerNodeTabRelativePath(node) : ''
-  const artifactProject =
-    artifactRelPath && isArtifactPath(artifactRelPath)
-      ? projectForWorktreePathOrId(activeWorktreeId ?? node.path)
-      : null
 
   return (
     <>
@@ -316,7 +330,7 @@ function FileExplorerRowActions({
           {t('auto.components.right.sidebar.FileExplorerRow.d87a4c42e1', 'Open Markdown Preview')}
         </ContextMenuItem>
       )}
-      {showRemoteDownloadAction && (
+      {(showRemoteDownloadAction || canWebDownloadFile) && (
         <ContextMenuItem onSelect={handleDownload}>
           <Download />
           {node.isDirectory

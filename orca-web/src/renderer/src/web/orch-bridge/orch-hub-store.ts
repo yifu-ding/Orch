@@ -14,11 +14,18 @@ import {
   setActiveOrchProjectId
 } from './orch-url'
 
+export type OrchProjectNamingBackup = {
+  backend: string
+  model: string
+  effort?: string
+}
+
 export type OrchProjectNamingModel = {
   backend?: string
   model?: string
   provider?: string
   effort?: string
+  backups?: OrchProjectNamingBackup[]
 }
 
 export type OrchHubProject = {
@@ -86,6 +93,27 @@ export type OrchUnreadNormalizer = (
 ) => number
 
 let unreadNormalizer: OrchUnreadNormalizer | null = null
+
+type OrchOptimisticGateChecker = {
+  isGateClosed: (projectId: string, gateId: string) => boolean
+  isDiscussionCleared: (projectId: string, agentId: string, snapRev?: number) => boolean
+}
+
+let optimisticGateChecker: OrchOptimisticGateChecker | null = null
+
+export function registerOrchOptimisticGateChecker(
+  checker: OrchOptimisticGateChecker | null
+): void {
+  optimisticGateChecker = checker
+}
+
+export function resyncOrchNeedsYouIndicators(): void {
+  syncDocumentTitle(
+    storeState.activeProject,
+    storeState.projects,
+    storeState.stateSnapshotsByProject
+  )
+}
 
 export function isOrchUnreadEligibleRole(role: string | undefined, agentId?: string): boolean {
   const r = (role ?? '').trim().toLowerCase()
@@ -228,10 +256,129 @@ export function toOrcaWorktree(project: OrchHubProject): Worktree {
   }
 }
 
-function syncDocumentTitle(project: OrchHubProject | null): void {
+let baseFaviconHref: string | null = null
+let lastFaviconBadgeState: boolean | null = null
+
+function updateBrowserTabNeedsYouFavicon(hasNeedsYou: boolean): void {
+  if (typeof document === 'undefined') return
+  if (lastFaviconBadgeState === hasNeedsYou) return
+  const link =
+    (document.querySelector('link[rel~="icon"]') as HTMLLinkElement | null) ??
+    (() => {
+      const el = document.createElement('link')
+      el.rel = 'icon'
+      document.head.appendChild(el)
+      return el
+    })()
+  if (baseFaviconHref === null) {
+    baseFaviconHref = link.href || ''
+  }
+  if (!hasNeedsYou) {
+    if (baseFaviconHref) {
+      link.href = baseFaviconHref
+    }
+    lastFaviconBadgeState = false
+    return
+  }
+  try {
+    const size = 64
+    const canvas = document.createElement('canvas')
+    canvas.width = size
+    canvas.height = size
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    const drawDot = () => {
+      // Bright light-pink dot in the top-right corner of the logo for clear visibility on dark tabs.
+      ctx.beginPath()
+      ctx.arc(52, 12, 10.5, 0, Math.PI * 2)
+      ctx.fillStyle = '#ff79b0'
+      ctx.fill()
+      ctx.lineWidth = 3
+      ctx.strokeStyle = '#ffffff'
+      ctx.stroke()
+      link.href = canvas.toDataURL('image/png')
+      lastFaviconBadgeState = true
+    }
+    if (baseFaviconHref) {
+      const img = new Image()
+      img.crossOrigin = 'anonymous'
+      img.onload = () => {
+        ctx.drawImage(img, 0, 0, size, size)
+        drawDot()
+      }
+      img.onerror = () => {
+        ctx.fillStyle = '#0f7a55'
+        ctx.beginPath()
+        ctx.roundRect(4, 4, 56, 56, 12)
+        ctx.fill()
+        drawDot()
+      }
+      img.src = baseFaviconHref
+    } else {
+      ctx.fillStyle = '#0f7a55'
+      ctx.beginPath()
+      ctx.roundRect(4, 4, 56, 56, 12)
+      ctx.fill()
+      drawDot()
+    }
+  } catch {
+    // ignore canvas/DOM errors in headless environments
+  }
+}
+
+function countNeedsYouForProject(
+  project: OrchHubProject | null,
+  snapshots: Record<string, Record<string, unknown>>
+): number {
+  if (!project) return 0
+  const snap = snapshots[project.id]
+  const rawGates =
+    snap && typeof snap.gates === 'object' && snap.gates !== null
+      ? (snap.gates as Record<string, Record<string, unknown>>)
+      : null
+  let projectCount = 0
+  if (rawGates) {
+    for (const [id, gate] of Object.entries(rawGates)) {
+      if (!gate || gate.closed || gate.resolution) continue
+      const gateId = typeof gate.id === 'string' && gate.id ? gate.id : id
+      if (optimisticGateChecker?.isGateClosed(project.id, gateId)) continue
+      if ((gate.kind === 'question' && gate.answerer !== 'manager') || gate.kind === 'pause') {
+        projectCount += 1
+      }
+    }
+  }
+  const rawDiscussions =
+    snap && typeof snap.discussions === 'object' && snap.discussions !== null
+      ? (snap.discussions as Record<string, Record<string, unknown>>)
+      : null
+  const snapRev = typeof snap?.rev === 'number' ? snap.rev : undefined
+  if (rawDiscussions) {
+    for (const [agentId, disc] of Object.entries(rawDiscussions)) {
+      if (!disc || disc.phase !== 'open') continue
+      if (optimisticGateChecker?.isDiscussionCleared(project.id, agentId, snapRev)) continue
+      projectCount += 1
+    }
+  }
+  if (projectCount === 0 && !rawGates) {
+    for (const member of project.roster) {
+      if (member.pending_question === true || (member.status || '').toLowerCase() === 'needs_you') {
+        projectCount += 1
+      }
+    }
+  }
+  return projectCount
+}
+
+function syncDocumentTitle(
+  project: OrchHubProject | null,
+  _projects: OrchHubProject[] = storeState.projects,
+  snapshots: Record<string, Record<string, unknown>> = storeState.stateSnapshotsByProject
+): void {
   if (typeof document === 'undefined') return
   const name = (project?.name || project?.id || '').trim()
   document.title = name ? `Orch - ${name}` : 'Orch'
+  const needsYouCount = countNeedsYouForProject(project, snapshots)
+  updateBrowserTabNeedsYouFavicon(needsYouCount > 0)
 }
 
 function recomputeDerived(
@@ -252,7 +399,6 @@ function recomputeDerived(
     normalizedProjects.find((p) => p.id === preferredActiveId) ?? normalizedProjects[0] ?? null
   const activeId = chosen?.id ?? preferredActiveId ?? 'default'
   setActiveOrchProjectId(chosen ? chosen.id : getActiveOrchProjectId())
-  syncDocumentTitle(chosen)
   storeState = {
     ...storeState,
     ...extra,
@@ -261,6 +407,7 @@ function recomputeDerived(
     activeProject: chosen,
     groupedRoster: chosen ? groupAndSortOrchRoster(chosen.roster) : EMPTY_GROUPED
   }
+  syncDocumentTitle(chosen, normalizedProjects, storeState.stateSnapshotsByProject)
   emitStore()
 }
 
@@ -360,6 +507,17 @@ export async function refreshOrchHubWorkspaces(): Promise<OrchHubStoreSnapshot> 
   return inflightRefresh
 }
 
+const serverClockOffsetByProject = new Map<string, number>()
+
+/** Current time in server epoch seconds for `projectId`, calibrated from `/api/state`'s `now`. */
+export function getOrchServerNowSec(projectId?: string | null): number {
+  const localSec = Date.now() / 1000
+  const pid = projectId ?? storeState.activeProjectId
+  if (!pid) return localSec
+  const offset = serverClockOffsetByProject.get(pid)
+  return typeof offset === 'number' && Number.isFinite(offset) ? localSec + offset : localSec
+}
+
 export async function refreshOrchProjectState(
   projectId?: string
 ): Promise<Record<string, unknown> | null> {
@@ -367,6 +525,9 @@ export async function refreshOrchProjectState(
   if (!target) return null
   try {
     const state = await orchFetchJson<Record<string, unknown>>('state', { project: target })
+    if (typeof state.now === 'number' && Number.isFinite(state.now) && state.now > 1_000_000_000) {
+      serverClockOffsetByProject.set(target, state.now - Date.now() / 1000)
+    }
     const rawAgents = (state.agents ?? {}) as Record<string, Record<string, unknown>>
     const inboxByAgent = (state.inbox_by_agent ?? {}) as Record<string, unknown>
     const hasInboxMap = Boolean(state.inbox_by_agent && typeof state.inbox_by_agent === 'object')

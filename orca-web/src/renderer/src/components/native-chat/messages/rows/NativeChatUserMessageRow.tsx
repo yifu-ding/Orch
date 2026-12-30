@@ -2,13 +2,13 @@ import { useContext } from 'react'
 import { NativeChatSetupButton } from '../../host-access/NativeChatSetupButton'
 import { NativeChatTranscriptSignInNotice } from '../../host-access/NativeChatSignInRow'
 import { NativeChatUserBubble } from './NativeChatUserBubble'
-import { Clock, Goal, RotateCw } from 'lucide-react'
+import { Check, Clock, CornerDownRight, Goal, RotateCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/class-names'
 import type { RuntimeFileOperationArgs } from '@/runtime/files/runtime-file-client-types'
 import type { NativeChatMessage } from '../../../../../../shared/native-chat/native-chat-types'
 import { isNativeChatTemporaryUserMessage } from '../../../../../../shared/native-chat/transcript/pending-sends/native-chat-pending-sends'
-import { useTranslate } from '@/i18n/use-translate'
+import { useIntlLocale, useTranslate } from '@/i18n/use-translate'
 import type { NativeChatDeliveryNotice } from './NativeChatMessageRow'
 import { NativeChatRewindAction } from '../actions/NativeChatRewindAction'
 import type { NativeChatRewindSurface } from '../actions/use-native-chat-rewind-host'
@@ -27,7 +27,10 @@ import {
   OrchSystemReminderDisclosure,
   extractOrchIncomingAttributionFromSource
 } from '@/web/orch-ui/OrchInputAttribution'
-import { useOrchMessageReminders } from '@/web/orch-bridge/orch-chat-runtime'
+import {
+  useOrchMessageDeliveryState,
+  useOrchMessageReminders
+} from '@/web/orch-bridge/orch-chat-runtime'
 import { NativeChatAgentMessageSenders } from '../agent-senders/NativeChatAgentMessageSenders'
 import { NativeChatConnectorAskerTag } from '../../NativeChatConnectorAskerTag'
 import { NativeChatTypedByTag, useOtherPersonTypist } from '../../NativeChatTypedByTag'
@@ -152,10 +155,12 @@ export function NativeChatUserMessageRow({
   deliveryNotice?: NativeChatDeliveryNotice
 }): React.JSX.Element {
   const t = useTranslate()
+  const isZh = useIntlLocale().toLowerCase().startsWith('zh')
   // Agent-authored input belongs to the turn but uses a left-aligned sender row instead of the person’s bubble.
   const from = message.from
   const orchIncomingAttribution = from ? extractOrchIncomingAttributionFromSource(from) : null
   const orchReminders = useOrchMessageReminders(message.id)
+  const orchDeliveryState = useOrchMessageDeliveryState(message.id)
   const sending = deliveryNotice?.sending === true
   const temporary = isNativeChatTemporaryUserMessage(message)
   // Only the transcript's own message keeps its id: a pending send or launch prompt loses it on
@@ -298,6 +303,50 @@ export function NativeChatUserMessageRow({
           }}
           rowId={message.id}
         />
+      ) : !from && orchDeliveryState ? (
+        <div
+          data-testid={`orch-message-delivery-${orchDeliveryState}`}
+          className={cn(
+            'flex max-w-[85%] items-center gap-1 text-2xs',
+            orchDeliveryState === 'steering'
+              ? 'text-amber-600 dark:text-amber-400'
+              : orchDeliveryState === 'steered'
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : 'text-chat-foreground-faint'
+          )}
+        >
+          {orchDeliveryState === 'steering' ? (
+            <>
+              <CornerDownRight className="size-3 shrink-0" aria-hidden />
+              <span>
+                {t(
+                  'orch.chat.delivery.steering',
+                  isZh ? '插队中 · 等待智能体读取' : 'Steering · waiting to be read'
+                )}
+              </span>
+            </>
+          ) : orchDeliveryState === 'queued' ? (
+            <>
+              <Clock className="size-3 shrink-0" aria-hidden />
+              <span>
+                {t(
+                  'orch.chat.delivery.queued',
+                  isZh ? '排队中 · 等待本轮结束' : 'Queued · waiting for turn'
+                )}
+              </span>
+            </>
+          ) : orchDeliveryState === 'steered' ? (
+            <>
+              <Check className="size-3 shrink-0" aria-hidden />
+              <span>{t('orch.chat.delivery.steered', isZh ? '已插队发送' : 'Steered')}</span>
+            </>
+          ) : (
+            <>
+              <Check className="size-3 shrink-0" aria-hidden />
+              <span>{t('orch.chat.delivery.sent', isZh ? '已发送' : 'Sent')}</span>
+            </>
+          )}
+        </div>
       ) : null}
       {!from && message.notAnswered ? (
         <p className="text-2xs text-chat-foreground-faint">

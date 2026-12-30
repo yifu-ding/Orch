@@ -138,6 +138,12 @@ function inferMimeType(path: string): { mimeType: string; isImage: boolean; isBi
       return { mimeType: 'image/gif', isImage: true, isBinary: true }
     case 'webp':
       return { mimeType: 'image/webp', isImage: true, isBinary: true }
+    case 'avif':
+      return { mimeType: 'image/avif', isImage: true, isBinary: true }
+    case 'bmp':
+      return { mimeType: 'image/bmp', isImage: true, isBinary: true }
+    case 'ico':
+      return { mimeType: 'image/x-icon', isImage: true, isBinary: true }
     case 'svg':
       return { mimeType: 'image/svg+xml', isImage: true, isBinary: false }
     case 'pdf':

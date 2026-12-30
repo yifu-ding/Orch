@@ -14,7 +14,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { cn } from '@/lib/class-names'
 import { useIntlLocale, useTranslate } from '@/i18n/use-translate'
 import { useAppStore } from '@/store'
-import { useOrchHubStore } from '../orch-bridge/orch-hub-store'
+import { getOrchServerNowSec, useOrchHubStore } from '../orch-bridge/orch-hub-store'
 import { OrchAgentControls, OrchNamingCard, OrchTeamActions } from './OrchAgentControls'
 import {
   cleanOrchModelName,
@@ -181,20 +181,21 @@ function RosterAgentButton({
   const modelText = cleanOrchModelName(member.model_name || member.model, effectiveEffort)
   const orcaAgent = mapOrchBackendToOrcaAgent(member.backend)
   const openJobs = openJobIds(member)
-  const [batchNow, setBatchNow] = useState(() => Date.now() / 1000)
+  const [batchNow, setBatchNow] = useState(() => getOrchServerNowSec(projectId))
   const rawBatchUntil = typeof member.batch_until === 'number' ? member.batch_until : 0
   useEffect(() => {
-    if (!(rawBatchUntil > Date.now() / 1000)) return
-    setBatchNow(Date.now() / 1000)
+    const initialNow = getOrchServerNowSec(projectId)
+    setBatchNow(initialNow)
+    if (!(rawBatchUntil > initialNow)) return
     const id = window.setInterval(() => {
-      const now = Date.now() / 1000
+      const now = getOrchServerNowSec(projectId)
       setBatchNow(now)
       if (now >= rawBatchUntil) {
         window.clearInterval(id)
       }
     }, 1000)
     return () => window.clearInterval(id)
-  }, [rawBatchUntil])
+  }, [projectId, rawBatchUntil])
 
   const lifecycle = resolveOrchAgentLifecycleBadge(member, batchNow)
   const statusKind = lifecycle.kind
@@ -285,7 +286,13 @@ function RosterAgentButton({
         className="shrink-0 rounded-full bg-orange-500/15 px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap text-orange-700 tabular-nums dark:text-orange-300"
         title={statusTooltip ?? statusLabel}
       >
-        {statusLabel}
+        {openJobs.length > 0
+          ? isZh
+            ? `${openJobs.length} 任务`
+            : `${openJobs.length} ${openJobs.length === 1 ? 'job' : 'jobs'}`
+          : isZh
+            ? '等待任务'
+            : 'Job'}
       </span>
     </span>
   ) : (
@@ -321,13 +328,13 @@ function RosterAgentButton({
             : 'text-worktree-sidebar-foreground/85 hover:bg-worktree-sidebar-foreground/6'
         )}
       >
-        <div className="flex min-w-0 items-center justify-between gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-1.5 gap-y-1">
           <div className="flex min-w-0 items-center gap-1.5">
             {nested ? (
               <CornerDownRight className="size-3 shrink-0 text-worktree-sidebar-foreground/45" />
             ) : null}
             <StatusPip member={member} />
-            <span className="truncate text-[13px] font-medium tracking-tight">
+            <span className="min-w-0 truncate text-[13px] font-medium tracking-tight">
               {displayName}
             </span>
             {member.role === 'advisor' && cleanDisplay.toLowerCase() !== 'advisor' ? (

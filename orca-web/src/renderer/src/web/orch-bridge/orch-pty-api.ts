@@ -29,6 +29,7 @@ type ActivePtySocket = {
   ws: WebSocket | null
   closed: boolean
   reconnectTimer: ReturnType<typeof setTimeout> | null
+  keepaliveTimer: ReturnType<typeof setInterval> | null
   pendingWrites: string[]
   initialCommand?: string
   initialCommandSent: boolean
@@ -249,6 +250,10 @@ export function createOrchPtyApi(): NonNullable<Partial<PreloadApi>['pty']> {
       clearTimeout(entry.reconnectTimer)
       entry.reconnectTimer = null
     }
+    if (entry.keepaliveTimer) {
+      clearInterval(entry.keepaliveTimer)
+      entry.keepaliveTimer = null
+    }
     entry.ws?.close()
     return new Promise<void>((resolve) => {
       let settled = false
@@ -284,6 +289,18 @@ export function createOrchPtyApi(): NonNullable<Partial<PreloadApi>['pty']> {
           const chunk = entry.pendingWrites.shift()!
           ws.send(JSON.stringify({ type: 'input', data: chunk }))
         }
+        if (entry.keepaliveTimer) {
+          clearInterval(entry.keepaliveTimer)
+        }
+        entry.keepaliveTimer = setInterval(() => {
+          if (entry.ws === ws && !entry.closed && ws.readyState === WebSocket.OPEN) {
+            try {
+              ws.send(JSON.stringify({ type: 'ping' }))
+            } catch {
+              // ignore transient send errors
+            }
+          }
+        }, 20_000)
       }
 
       ws.onmessage = (ev) => {
@@ -327,6 +344,10 @@ export function createOrchPtyApi(): NonNullable<Partial<PreloadApi>['pty']> {
 
       ws.onclose = () => {
         clearTimeout(readyTimeout)
+        if (entry.keepaliveTimer) {
+          clearInterval(entry.keepaliveTimer)
+          entry.keepaliveTimer = null
+        }
         settle()
         if (entry.ws !== ws || entry.closed) return
         entry.reconnectTimer = setTimeout(() => {
@@ -427,6 +448,7 @@ export function createOrchPtyApi(): NonNullable<Partial<PreloadApi>['pty']> {
       ws: null,
       closed: false,
       reconnectTimer: null,
+      keepaliveTimer: null,
       pendingWrites: [],
       ...(initialCommand ? { initialCommand } : {}),
       initialCommandSent: false,

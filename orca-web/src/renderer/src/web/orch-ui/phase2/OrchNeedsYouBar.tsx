@@ -385,6 +385,30 @@ export function OrchNeedsYouBar({
     [snap, pid, optimistic.clearedDiscussionRevByAgent]
   )
 
+  const discussionGates = useMemo<OpenQuestionGate[]>(() => {
+    if (!openDiscussion || openDiscussion.questionIds.length === 0) return []
+    const rawGates = isRecord((snap as Record<string, unknown>).gates)
+      ? ((snap as Record<string, unknown>).gates as Record<string, unknown>)
+      : null
+    if (!rawGates) return []
+    const out: OpenQuestionGate[] = []
+    for (const qid of openDiscussion.questionIds) {
+      const raw = rawGates[qid]
+      if (!isRecord(raw)) continue
+      const options = Array.isArray(raw.options)
+        ? raw.options.filter((opt): opt is string => typeof opt === 'string')
+        : []
+      out.push({
+        id: qid,
+        agent: typeof raw.agent === 'string' && raw.agent ? raw.agent : openDiscussion.agent,
+        text: typeof raw.text === 'string' ? raw.text : '',
+        options,
+        recommended: typeof raw.recommended === 'number' ? raw.recommended : null
+      })
+    }
+    return out
+  }, [openDiscussion, snap])
+
   const submitApplyDiscussion = useCallback(async () => {
     if (!openDiscussion || !pid || applyBusy) return
     const trimmed = applyText.trim()
@@ -494,7 +518,7 @@ export function OrchNeedsYouBar({
               align="end"
               sideOffset={8}
               collisionPadding={12}
-              className="w-[min(380px,92vw)] space-y-2.5 p-3"
+              className="scrollbar-sleek max-h-[75vh] w-[min(420px,92vw)] space-y-2.5 overflow-y-auto p-3"
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
@@ -510,6 +534,63 @@ export function OrchNeedsYouBar({
                   <X className="size-3.5" />
                 </Button>
               </div>
+
+              {discussionGates.length > 0 ? (
+                <div className="space-y-2 rounded-lg border border-border/70 bg-muted/30 p-2">
+                  {discussionGates.map((dg) => (
+                    <div key={dg.id} className="space-y-1.5">
+                      {dg.text ? (
+                        <p className="text-xs leading-snug font-medium text-foreground">{dg.text}</p>
+                      ) : null}
+                      {dg.options.length > 0 ? (
+                        <RadioGroup
+                          aria-label={tr('orch.needsYou.choicesFor', "Choices for {{value0}}", { value0: dg.id })}
+                          value={applyText}
+                          onValueChange={(value) => setApplyText(value)}
+                          className="gap-1.5"
+                        >
+                          {dg.options.map((rawLabel, idx) => {
+                            const parsed = parseQuestionOptionLabel(rawLabel)
+                            const isRecommended = parsed.recommended || dg.recommended === idx
+                            const selected = applyText === parsed.shown
+                            const radioId = `orch-disc-opt-${dg.id}-${idx}`
+                            return (
+                              <label
+                                key={radioId}
+                                htmlFor={radioId}
+                                className={cn(
+                                  'flex cursor-pointer items-start gap-2 rounded-md border px-2 py-1.5 text-xs transition-colors',
+                                  selected
+                                    ? 'border-primary/60 bg-primary/10 text-foreground'
+                                    : 'border-border/60 bg-background/80 text-foreground/90 hover:bg-accent/50'
+                                )}
+                              >
+                                <RadioGroupItem
+                                  id={radioId}
+                                  value={parsed.shown}
+                                  disabled={applyBusy}
+                                  className="mt-0.5 shrink-0"
+                                />
+                                <span className="min-w-0 flex-1 leading-snug">
+                                  <span>{parsed.shown}</span>
+                                  {isRecommended ? (
+                                    <Badge
+                                      variant="compactOutline"
+                                      className="ml-1.5 px-1 py-0 text-[10px] font-normal"
+                                    >
+                                      {tr('orch.needsYou.recommended', 'Recommended')}
+                                    </Badge>
+                                  ) : null}
+                                </span>
+                              </label>
+                            )
+                          })}
+                        </RadioGroup>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              ) : null}
 
               <p className="text-xs leading-snug text-muted-foreground">
                 {tr('orch.needsYou.optionallyIncludeClosingInstructionsOrLeave', "Optionally include closing instructions, or leave blank to apply the discussion as-is.")}

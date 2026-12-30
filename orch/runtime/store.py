@@ -419,6 +419,19 @@ class _Change:
         self.st.turn_no += 1
         t = Turn(f"r{self.st.round:03d}-t{self.st.turn_no:02d}-{a.id}", a.id, started=at)
         mine = [m for m in self.s.messages.values() if m.recipient == a.id and m.status == MessageStatus.DELIVERED]
+        if not ids and not mine:
+            # Adapters whose TurnStarted arrives before Received can leave the triggering
+            # sent_at>0 message in WAITING; claim it so single_pending queues never deadlock.
+            sent_waiting = sorted(
+                (m for m in self.s.messages.values()
+                 if m.recipient == a.id and m.status == MessageStatus.WAITING and m.sent_at and not m.drop and not m.taken_at),
+                key=lambda m: (m.sent_at, m.seq),
+            )
+            if sent_waiting:
+                first_sent = self.message(sent_waiting[0].id)
+                first_sent.status = MessageStatus.DELIVERED
+                first_sent.delivered_at = first_sent.delivered_at or at
+                mine = [first_sent]
         first = list(ids) or [m.id for m in mine if not m.taken_at]
         for i in first + [m.id for m in mine if m.taken_at and not m.reply_turn]:
             if i not in t.started_by:
@@ -1924,6 +1937,37 @@ class Store:
                 reply = replace(t.reply, split_summary=C.Summary(summary.phrase[:32], summary.sentence[:160],
                                                                summary.at or c.now))
                 c.s.turns[agent] = replace(t, reply=reply)
+            return True
+
+    def set_assignment_line(self, agent: str, message_id: str, line: str, *, mark_requested: bool = True) -> bool:
+        """Update an agent's current assignment summary line only if it still points to `message_id`."""
+        with self._mutex:
+            a = self.state.snap.agents.get(agent)
+            if not a or not a.assignment or a.assignment.message_id != message_id:
+                return False
+            clean = redact(line.strip())[:160] if line and line.strip() else a.assignment.line
+            requested = bool(mark_requested or a.assignment.summary_requested)
+            if clean == a.assignment.line and requested == a.assignment.summary_requested:
+                return False
+            with self._change() as c:
+                ca = c.agent(agent)
+                if ca and ca.assignment and ca.assignment.message_id == message_id:
+                    ca.assignment = replace(ca.assignment, summary_requested=requested, line=clean)
+            return True
+
+    def set_job_label(self, job_id: str, label: str) -> bool:
+        """Replace a job's display label with a concise summary while preserving its raw command."""
+        clean = redact((label or "").strip())[:120]
+        if not clean:
+            return False
+        with self._mutex:
+            j = self.state.snap.jobs.get(job_id)
+            if not j or j.label == clean:
+                return False
+            with self._change() as c:
+                cj = c.job(job_id)
+                if cj:
+                    cj.label = clean
             return True
 
     def configure(self, **kw: Any) -> None:
