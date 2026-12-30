@@ -605,8 +605,14 @@ export function OrchInputAttributionCard({
         className="mt-1.5 min-w-0 select-text break-words text-sm leading-relaxed"
       >
         {isCollapsed ? (
-          <div className="whitespace-pre-wrap text-[13px] leading-relaxed text-chat-foreground/85">
-            {shownText}
+          <div className="max-h-[7.5rem] overflow-hidden text-[13px] leading-relaxed text-chat-foreground/90">
+            <NativeChatMarkdown
+              rowKey={messageId ? `${messageId}:preview` : undefined}
+              content={shownText}
+              variant="document"
+              className="text-[13px]"
+              renderCodeBlock={NativeChatCodeBlock}
+            />
           </div>
         ) : (
           <NativeChatMarkdown
