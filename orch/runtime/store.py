@@ -172,19 +172,10 @@ class State:
 
 
 def _assign_initial_slots(snap: Snapshot) -> None:
-    """One-time migration for legacy runs whose display names were raw internal IDs.
-    Assigns contiguous worker-1..K, critic-1..K, fixer-1..M to non-deleted numbered/legacy agents."""
-    workers = [w for w in snap.by_role(Role.WORKER)
-               if w.lifecycle != Lifecycle.DELETED and re.fullmatch(r"worker(?:-\d+)?", w.id)]
-    for n, w in enumerate(workers, 1):
-        w.display = f"worker-{n}"
-        c = snap.critic_of(w.id)
-        if c is not None and c.lifecycle != Lifecycle.DELETED:
-            c.display = f"critic-{n}"
-    fixers = [f for f in snap.by_role(Role.FIXER)
-              if f.lifecycle != Lifecycle.DELETED and re.fullmatch(r"fixer(?:-\d+)?", f.id)]
-    for n, f in enumerate(fixers, 1):
-        f.display = f"fixer-{n}"
+    """Keep canonical numbered/legacy agents strictly mapped 1:1 (display == id); never renumber."""
+    for a in snap.agents.values():
+        if a.lifecycle != Lifecycle.DELETED and C.is_numbered_agent_id(a.id):
+            a.display = a.id
 
 
 def _clean(x: Any) -> Any:
@@ -1985,12 +1976,7 @@ class Store:
         """An agent of the config; a known id stays as it is."""
         with self._mutex, self._change() as c:
             taken = _take(agent)
-            if taken.role == Role.WORKER and (taken.display or taken.id).lower() == "worker":
-                used = {c.s.public_name(a.id).lower() for a in c.s.by_role(Role.WORKER) if a.lifecycle != Lifecycle.DELETED}
-                if "worker-1" not in used:
-                    taken.display = "worker-1"
-            else:
-                taken.display = C.clean_display_name(taken.display, taken.role, taken.id)
+            taken.display = C.clean_display_name(taken.display, taken.role, taken.id)
             c._do_AddWorker(AddWorker(agent=taken))
             c.st.slots_assigned = True
 
@@ -2016,7 +2002,7 @@ class Store:
             for k, v in kw.items():
                 if k == "tier":
                     v = C.WorkerTier(v)
-                if k not in ("caps", "choices", "display", "cwd", "fresh_session", "route_digest",
+                if k not in ("caps", "choices", "display", "alias", "cwd", "fresh_session", "route_digest",
                              "tier", "compact_pending", "context_usage_pct", "context_tokens_used",
                              "context_window", "permission_mode", "denied_tools", "compact_request",
                              "skills", "unresolved_skills", "skills_dirty", "pending_backups",
@@ -2026,6 +2012,8 @@ class Store:
                     a.denied_tools = []
                 if k == "display":
                     v = C.clean_display_name(str(v or ""), a.role, a.id)
+                if k == "alias":
+                    v = C.validate_agent_alias(str(v or ""))
                 if k == "skills" and list(v) != a.skills:
                     a.skills_dirty = True
                 if k in ("choices", "pending_backups") and v is not None:

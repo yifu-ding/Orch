@@ -397,8 +397,17 @@ class _Decide:
             if r.turn and not any(m.continues == r.turn for m in waiting):
                 self.send(a.id, TextKey.RETRY_CONTINUE, continues=r.turn)
             return
-        if not r.turn and not waiting:
+        cur_sid = a.session.session_id if a.session else ""
+        active_waiting = [m for m in waiting if not (m.session_id and cur_sid and m.session_id != cur_sid)]
+        if not r.turn and not active_waiting:
             self.release(a, HoldReason.SEND_FAILED)
+            return self.retry(a, None)
+        if (not r.turn and not frozen and not self.s.running_jobs(a.id)
+                and not any(m.sent_at and not m.taken_at for m in active_waiting)):
+            # Only unsent messages (or stale-session already-taken leftovers) remain: let flush_sends deliver them.
+            self.release(a, HoldReason.SEND_FAILED)
+            if a.proc is None:
+                self.add(RestartSession(a.id))
             return self.retry(a, None)
         asked = next((m for m in waiting if m.continues and m.continues == r.turn), None)
         held = HoldReason.SEND_FAILED in a.holds
@@ -645,7 +654,7 @@ class _Decide:
             self.retry(a, RetryState(0, 0.0, why=why, turn=turn) if turn else None)
         elif opened:
             self.retry(a, None)
-            if turn:
+            if turn and not any(m.trigger == Trigger.USER_CHAT for m in self.waiting(a)):
                 self.send(a.id, TextKey.RESTART_CONTINUE, continues=turn)
         elif turn and not a.retry and not _running(self.s.turns.get(a.id)):  # it failed meanwhile
             self.retry(a, RetryState(1, self.now + self.wait(1, 0.0, True), turn=turn))
@@ -695,6 +704,8 @@ class _Decide:
         """The program is open again (SIL-4, StartAgents, after a terminal, ...): an unfinished turn goes on, unless
         the user asked to resume the session idle (ResumeAgents): then nothing is sent."""
         if a.resume_idle:
+            return
+        if any(m.trigger == Trigger.USER_CHAT for m in self.waiting(a)):
             return
         t = self.unfinished(a)
         if t is None or a.retry or a.failed_why or any(m.continues for m in self.waiting(a)):
@@ -795,6 +806,11 @@ class _Decide:
         if other and again:
             self.send(a.id, TextKey.MESSAGE_AGAIN, body="\n\n".join(_again(m) for m in again), continues=sw.turn,
                       bypass=(HoldReason.SWITCH,))  # before the ones that waited: the hold is lifted once it is out
+            new_sid = sw.new.session_id if sw.new else ""
+            for m in again:
+                if (m.open and m.status == MessageStatus.DELIVERED and m.id != sw.first_message
+                        and m.session_id and new_sid and m.session_id != new_sid):
+                    self.add(Drop(m.id, DropReason.REPLACED))
         else:
             self.release(a, HoldReason.SWITCH)
         self.release(a, HoldReason.SEND_FAILED)

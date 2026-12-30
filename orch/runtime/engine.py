@@ -819,6 +819,21 @@ class Engine:
         if not a or not a.is_open:
             raise ValueError("Choose an open agent")
         if isinstance(ev, C.ResetSession):
+            if ev.force:
+                for m in snap.waiting_for(a.id):
+                    self._perform(self.store.act(f"cmd/{ev.id}/drop/{m.id}", [C.Drop(m.id, C.DropReason.USER_REMOVED)]))
+                adapter = self.adapters.pop(a.id, None)
+                if adapter is not None:
+                    try:
+                        adapter.stop()
+                    except Exception:
+                        pass
+                self.store.set_agent(a.id, compact_pending=False, compact_request="", resume_idle=True)
+                self._perform(self.store.act(
+                    f"cmd/{ev.id}/clear",
+                    [C.ReleaseAgent(a.id, C.HoldReason.SEND_FAILED), C.Retry(a.id, None)],
+                ))
+                return [C.CommandReply(ev.id, data={"reset": a.id, "epoch": a.stream_epoch, "forced": True})]
             if (not snap.settled(a.id) or a.holds or a.compact_pending or snap.waiting_for(a.id)
                     or any(g.agent == a.id for g in snap.open_gates())):
                 raise ValueError("Finish pending input, questions, jobs and turns before resetting")
@@ -829,6 +844,11 @@ class Engine:
             self.store.set_agent(a.id, tier=ev.tier)
             self._sync_team_status()
             return [ok]
+        if isinstance(ev, C.SetAgentAlias):
+            clean = C.validate_agent_alias(ev.alias)
+            self.store.set_agent(a.id, alias=clean)
+            self._sync_team_status()
+            return [C.CommandReply(ev.id, data={"agent": a.id, "alias": clean})]
         if isinstance(ev, C.SwitchModel):
             return self._switch_model(snap, a, ev)
         raise ValueError("Unknown command")
@@ -1382,7 +1402,7 @@ class Engine:
     def _engine_command(self, ev: C.UserCommand, snap: C.Snapshot):
         if isinstance(ev, C.AssignmentAction):
             return self._assignment_command(ev)
-        if isinstance(ev, (C.RegisterRemoteJob, C.WatchJobReceipt, C.StopJobCommand, C.ResetSession, C.SwitchModel, C.SetWorkerTier,
+        if isinstance(ev, (C.RegisterRemoteJob, C.WatchJobReceipt, C.StopJobCommand, C.ResetSession, C.SwitchModel, C.SetWorkerTier, C.SetAgentAlias,
                            C.ConfigureRun, C.PauseRun, C.ResumeRun, C.MirrorActivate, C.MirrorCancel,
                            C.MirrorDeleteCandidate)):
             try:
@@ -1410,9 +1430,22 @@ class Engine:
             return [C.PrepareInsertion(m.id, ev.turn_id, r.text, r.given), C.CommandReply(ev.id)]
         if isinstance(ev, C.RemoveWaitingMessage):
             m = snap.messages.get(ev.message_id)
-            if ev.agent not in snap.agents or not m or m.recipient != ev.agent or not m.removable:
+            a = snap.agents.get(ev.agent)
+            stuck_retry = bool(
+                a and m and m.status == C.MessageStatus.WAITING and m.drop is None
+                and (C.HoldReason.SEND_FAILED in a.holds or a.retry is not None or bool(m.error))
+            )
+            if not a or not m or m.recipient != ev.agent or (not m.removable and not stuck_retry):
                 return [C.CommandReply(ev.id, ok=False, data={"why": "This message can no longer be removed."})]
-            return [C.Drop(m.id, C.DropReason.USER_REMOVED), C.CommandReply(ev.id)]
+            acts: List[C.Action] = [C.Drop(m.id, C.DropReason.USER_REMOVED)]
+            if stuck_retry:
+                other_waiting = [w for w in snap.waiting_for(ev.agent) if w.id != m.id]
+                if not other_waiting and C.HoldReason.SEND_FAILED in a.holds:
+                    acts.append(C.ReleaseAgent(ev.agent, C.HoldReason.SEND_FAILED))
+                    if a.retry is not None:
+                        acts.append(C.Retry(ev.agent, None))
+            acts.append(C.CommandReply(ev.id))
+            return acts
         if isinstance(ev, C.CompactWorker):
             a = snap.agents.get(ev.agent)
             if snap.file_backed and a:

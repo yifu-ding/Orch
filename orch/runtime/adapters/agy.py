@@ -249,7 +249,24 @@ class AgyAdapter(BaseAdapter):
         hooks = hook_root / ".agents" / "hooks.json"
         hooks.parent.mkdir(parents=True)
         command = shlex.join([os.path.abspath(sys.executable), str(Path(__file__).with_name("agy_insert.py").resolve()), str(hook_root)])
-        hooks.write_text(json.dumps({"orch-insert": {"PreInvocation": [{"type": "command", "command": command}]}}))
+        hooks_cfg: Dict[str, Any] = {
+            "orch-insert": {"PreInvocation": [{"type": "command", "command": command}]}
+        }
+        is_manager = str(getattr(spec, "role", "") or "").lower() == "manager" or spec.agent == "manager"
+        if is_manager:
+            deny_cmd = shlex.join([
+                os.path.abspath(sys.executable),
+                str(Path(__file__).with_name("agy_deny_schedule.py").resolve()),
+            ])
+            hooks_cfg["orch-block-manager-schedule"] = {
+                "PreToolUse": [
+                    {
+                        "matcher": "schedule",
+                        "hooks": [{"type": "command", "command": deny_cmd, "timeout": 5}],
+                    }
+                ]
+            }
+        hooks.write_text(json.dumps(hooks_cfg))
         self._mount_orch_plugin(hook_root, spec)
         self.hook_root = hook_root
         self._receipt_off = 0
@@ -896,9 +913,19 @@ class AgyAdapter(BaseAdapter):
     def stop_job(self, job_id_: str) -> bool:
         """End the job's shell (`<shell> -c <command>` or exec'd `<command>`, a child of agy leading its own group); agy tells the turn."""
         job = self.job_map.get(job_id_)
-        if job is None or job.state != JobState.RUNNING or not job.command or not self._alive_now():
-            return False
-        cmd = job.command.strip()
+        if job is None:
+            raise AdapterError("job is no longer tracked by the current agy process (it may belong to an earlier session)")
+        if job.state != JobState.RUNNING:
+            return True
+        if not self._alive_now():
+            raise AdapterError("agy process is not running")
+        cmd = (job.command or "").strip()
+        if not cmd:
+            raise AdapterError("job has no shell command to terminate")
+        if cmd.startswith(("Cron:", "Timer:", "Schedule:")):
+            raise AdapterError(
+                "in-process agy scheduled task cannot be killed by OS signal; ask the agent to cancel it with manage_task"
+            )
         prefix = cmd[:-1] if cmd.endswith("…") and len(cmd) > 16 else ""
 
         def matches(proc: str) -> bool:
@@ -916,12 +943,14 @@ class AgyAdapter(BaseAdapter):
             r for r in _ps()
             if r[1] == self.pid and r[0] == r[2] and matches(r[3])
         ]
-        if len(shells) != 1:  # none, or two alike: which one is not known
-            return False
+        if len(shells) == 0:
+            raise AdapterError("no matching shell process found for this job")
+        if len(shells) > 1:
+            raise AdapterError("multiple matching shell processes found; refusing to kill ambiguously")
         try:
             os.killpg(shells[0][0], signal.SIGTERM)
-        except OSError:
-            return False
+        except OSError as exc:
+            raise AdapterError(f"failed to signal job process: {exc}") from exc
         return True
 
     # ------------------------------------------------------------------ terminal, history, models

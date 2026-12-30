@@ -190,7 +190,7 @@ def _team_state(agent: Agent) -> str:
 def team_roster(snap: Snapshot) -> str:
     """Fingerprint of active workers and critics (internal id, public name, lifecycle) to detect any change."""
     return ",".join(sorted(
-        f"{a.id}:{snap.public_name(a.id)}:{a.lifecycle.value}" +
+        f"{a.id}:{snap.public_name(a.id)}:{a.alias}:{a.lifecycle.value}" +
         (f":{a.tier}:{a.detached}:{bool(a.failed_why)}" if snap.file_backed else "")
         for a in snap.agents.values()
         if a.role in (Role.WORKER, Role.CRITIC) and a.lifecycle != Lifecycle.DELETED
@@ -204,7 +204,10 @@ def team_status(snap: Snapshot) -> str:
             continue
         pair = snap.critic_of(a.id) if a.role == Role.WORKER else snap.worker_of(a.id)
         tier = f" ({a.tier.title()})" if snap.file_backed and a.role == Role.WORKER else ""
-        lines.extend(["", f"## {snap.public_name(a.id)}{tier}", "", f"- Status: {_team_state(a)}"])
+        alias_suffix = f" [alias: {a.alias}]" if a.alias else ""
+        lines.extend(["", f"## {snap.public_name(a.id)}{alias_suffix}{tier}", "", f"- Status: {_team_state(a)}"])
+        if a.alias:
+            lines.append(f"- Alias: {a.alias}")
         if pair:
             lines.append(f"- Paired with: {snap.public_name(pair.id)}")
         if a.assignment:

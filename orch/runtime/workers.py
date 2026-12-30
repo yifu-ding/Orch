@@ -42,7 +42,7 @@ def _critic_display(worker_display: str) -> str:
     m = re.fullmatch(r"worker-(\d+)", worker_display)
     if m:
         return f"critic-{m.group(1)}"
-    return "critic-1" if worker_display == "worker" else f"critic-{worker_display}"
+    return "critic" if worker_display == "worker" else f"critic-{worker_display}"
 
 
 def _next_display(snap: Snapshot, role: Role = Role.WORKER, exclude: str = "") -> str:
@@ -112,11 +112,15 @@ def _default_choice(snap: Snapshot, models: Dict[str, Any]) -> Choice:
 
 def _add(snap: Snapshot, cmd: WorkerAdd, models: Optional[Dict[str, Any]] = None) -> List[Action]:
     """WRK-2. Set up like worker `like`, or like the first one (or workspace/catalog defaults when empty)."""
-    if cmd.role not in (Role.WORKER, Role.CRITIC, Role.FIXER, Role.ADVISOR, Role.MANAGER):
+    if cmd.role not in (Role.WORKER, Role.CRITIC, Role.FIXER, Role.ADVISOR, Role.MANAGER, Role.MONITOR):
         return _refuse(cmd, Refusal.WRONG_ROLE)
     if cmd.role == Role.MANAGER:
         active_mgrs = [a for a in snap.by_role(Role.MANAGER) if a.lifecycle != Lifecycle.DELETED]
         if active_mgrs:
+            return _refuse(cmd, Refusal.ALREADY)
+    if cmd.role == Role.MONITOR:
+        active_monitors = [a for a in snap.by_role(Role.MONITOR) if a.lifecycle != Lifecycle.DELETED]
+        if active_monitors:
             return _refuse(cmd, Refusal.ALREADY)
     like: Optional[Agent] = None
     if cmd.like:
@@ -131,9 +135,12 @@ def _add(snap: Snapshot, cmd: WorkerAdd, models: Optional[Dict[str, Any]] = None
     if cmd.role == Role.MANAGER:
         wid = cmd.agent or ("manager" if "manager" not in snap.agents else _next_id(snap, Role.MANAGER))
         display = clean_display_name(cmd.agent or "Manager", Role.MANAGER, wid)
+    elif cmd.role == Role.MONITOR:
+        wid = cmd.agent or ("monitor" if "monitor" not in snap.agents else _next_id(snap, Role.MONITOR))
+        display = clean_display_name(cmd.agent or "Monitor", Role.MONITOR, wid)
     else:
         wid = cmd.agent or _next_id(snap, cmd.role)
-        display = clean_display_name(cmd.agent or _next_display(snap, cmd.role), cmd.role, wid)
+        display = clean_display_name(wid, cmd.role, wid)
     if cmd.worker_only and (cmd.role != Role.WORKER or f"critic-{wid}" in snap.agents):
         return _refuse(cmd, Refusal.NOT_POSSIBLE)
     reserved = {USER, ORCH} | {a.id for a in snap.agents.values() if a.role != Role.WORKER}
@@ -313,13 +320,9 @@ def _reopen(snap: Snapshot, cmd: WorkerReopen) -> List[Action]:
         return _refuse(cmd, Refusal.ALREADY)
     display = ""
     if restoring and a.role in (Role.WORKER, Role.FIXER, Role.ADVISOR):
-        want = snap.public_name(a.id)
-        taken = {snap.public_name(w.id).lower() for w in snap.by_role(a.role)
-                 if w.lifecycle != Lifecycle.DELETED and w.id != a.id}
-        if want.lower() in taken:
-            display = _next_display(snap, a.role, exclude=a.id)
+        display = a.id
     critic = snap.critic_of(a.id) if a.role == Role.WORKER else None
-    cdisplay = _critic_display(display or snap.public_name(a.id)) if restoring and critic is not None else ""
+    cdisplay = (critic.id if critic is not None else "") if restoring else ""
     again = ([SetLifecycle(critic.id, Lifecycle.OPEN, restore=restoring, display=cdisplay)]
              if critic is not None and critic.lifecycle == a.lifecycle else [])
     return [SetLifecycle(a.id, Lifecycle.OPEN, restore=restoring, display=display)] + again + [CommandReply(cmd.id)]

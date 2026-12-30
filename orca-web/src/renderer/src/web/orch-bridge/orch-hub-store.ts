@@ -681,11 +681,6 @@ export async function addOrchHubProject(
     throw new Error('Failed to register project workspace')
   }
   if (goal.trim()) {
-    await orchFetchJson('file-save', {
-      method: 'POST',
-      project: added.id,
-      body: { path: '.orch/goal.md', content: goal }
-    })
     updateOrchProjectGoalLocal(added.id, goal)
   }
   return storeState.projects.find((p) => p.id === added.id) ?? added

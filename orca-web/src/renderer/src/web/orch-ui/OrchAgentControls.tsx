@@ -863,6 +863,106 @@ function AgentJobs({ member, projectId }: AgentProps) {
   )
 }
 
+const RESERVED_ALIAS_RE = /^(?:worker|critic|fixer|advisor|auditor|monitor|manager|critic-worker)(?:-\d+)?$/i
+
+function AgentAliasField({ projectId, member }: AgentProps) {
+  const tr = useTranslate()
+  const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
+  const [draft, setDraft] = useState(member.alias ?? '')
+  const [localError, setLocalError] = useState<string | null>(null)
+  const [savedNotice, setSavedNotice] = useState(false)
+  const save = useSubmission()
+
+  useEffect(() => {
+    setDraft(member.alias ?? '')
+  }, [member.id, member.alias])
+
+  const trimmed = draft.replace(/\s+/g, ' ').trim()
+  const currentAlias = (member.alias ?? '').trim()
+  const dirty = trimmed !== currentAlias
+
+  const handleSave = () => {
+    setLocalError(null)
+    setSavedNotice(false)
+    if (trimmed.length > 64) {
+      setLocalError(
+        tr('orch.agentControls.aliasTooLong', isZh ? '备注不能超过 64 个字符' : 'Alias must be 64 characters or fewer')
+      )
+      return
+    }
+    if (trimmed && RESERVED_ALIAS_RE.test(trimmed)) {
+      setLocalError(
+        tr(
+          'orch.agentControls.aliasReserved',
+          isZh
+            ? '不能使用角色名或编号（如 worker-1、critic-2）作为备注'
+            : 'Alias cannot be a reserved role or numbered slot name (e.g. worker-1, critic-2)'
+        )
+      )
+      return
+    }
+    void save.run(async () => {
+      await command(projectId, 'SetAgentAlias', { agent: member.id, alias: trimmed })
+      setSavedNotice(true)
+      window.setTimeout(() => setSavedNotice(false), 1800)
+    }, false)
+  }
+
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center gap-1.5">
+        <Input
+          value={draft}
+          disabled={save.pending}
+          onChange={(e) => {
+            setDraft(e.target.value)
+            setLocalError(null)
+            setSavedNotice(false)
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && dirty && !save.pending) {
+              e.preventDefault()
+              handleSave()
+            }
+          }}
+          placeholder={
+            tr(
+              'orch.agentControls.aliasPlaceholder',
+              isZh ? `可选备注（不会改动 ${member.id}）` : `Optional note (keeps ${member.id})`
+            )
+          }
+          aria-label={tr('orch.agentControls.alias', isZh ? '备注 / 别名' : 'Alias / Note')}
+          className="h-7 text-xs"
+          maxLength={64}
+          data-testid={`orch-agent-alias-input-${member.id}`}
+        />
+        <Button
+          type="button"
+          size="xs"
+          variant={dirty ? 'default' : 'outline'}
+          disabled={save.pending || !dirty}
+          onClick={handleSave}
+          data-testid={`orch-agent-alias-save-${member.id}`}
+        >
+          {save.pending
+            ? tr('orch.agentControls.saving', isZh ? '保存中…' : 'Saving…')
+            : tr('orch.agentControls.save', isZh ? '保存' : 'Save')}
+        </Button>
+      </div>
+      <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+        <span className="font-mono">ID: {member.id}</span>
+        {savedNotice ? (
+          <span className="text-emerald-600 dark:text-emerald-400">
+            {tr('orch.agentControls.saved', isZh ? '已保存' : 'Saved')}
+          </span>
+        ) : null}
+      </div>
+      {localError ? <p className="text-[11px] text-destructive">{localError}</p> : null}
+      {save.error}
+    </div>
+  )
+}
+
 function AgentWakeupTimerSection({ projectId, member }: AgentProps) {
   const tr = useTranslate()
   const { stateSnapshotsByProject } = useOrchHubStore()
@@ -1072,6 +1172,9 @@ export function OrchAgentControls({ projectId, member, children, trigger, isWork
           <dl className="divide-y rounded-lg border px-3">
             {([
               [tr('orch.agentControls.role', "Role"), <Badge variant="compactMuted">{tr('orch.terms.' + (member.role ?? '').toLowerCase(), (member.role) ?? '')}</Badge>],
+              [tr('orch.agentControls.alias', getUiLanguageTag().toLowerCase().startsWith('zh') ? '备注 / 别名' : 'Alias / Note'), (
+                <AgentAliasField key={member.id} projectId={projectId} member={member} />
+              )],
               [tr('orch.agentControls.status', 'Status'), (() => {
                 const statusLower = status.toLowerCase()
                 const isFail = statusLower === 'fail' || statusLower === 'failed' || statusLower === 'error'
@@ -1192,6 +1295,19 @@ export function OrchAgentControls({ projectId, member, children, trigger, isWork
           {save.error}
           <OrchCompactFooter>
             <OrchCompactButton variant="outline" disabled={save.pending} onClick={close}>{tr('orch.agentControls.cancel', "Cancel")}</OrchCompactButton>
+            {dialog === 'reset' ? (
+              <OrchCompactButton
+                variant="outline"
+                disabled={save.pending}
+                data-testid={`orch-force-reset-${agent}`}
+                onClick={() => send('ResetSession', { agent, force: true })}
+              >
+                {tr(
+                  'orch.agentControls.forceReset',
+                  getUiLanguageTag().toLowerCase().startsWith('zh') ? '强制重置' : 'Force reset'
+                )}
+              </OrchCompactButton>
+            ) : null}
             <OrchCompactButton variant="destructive" disabled={save.pending} onClick={() =>
               dialog === 'delete'
                 ? save.run(async () => {
@@ -1223,11 +1339,15 @@ function AddAgent({ projectId, onClose }: ProjectPanelProps) {
   const hasManager = project
     ? project.roster.some((m) => m.role === 'manager')
     : groupedRoster.manager.length > 0 || groupedRoster.ordered.some((m) => m.role === 'manager')
+  const hasMonitor = project
+    ? project.roster.some((m) => m.role === 'monitor')
+    : groupedRoster.ordered.some((m) => m.role === 'monitor')
   const roleOptions = [
     ...(hasManager ? [] : ['manager']),
     'worker',
     'critic',
     'fixer',
+    ...(hasMonitor ? [] : ['monitor']),
     'advisor'
   ] as const
   const unpaired = groupedRoster.workerPairs.flatMap(({ worker, critic }) => worker && !critic ? [worker.id] : [])

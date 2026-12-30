@@ -129,6 +129,7 @@ export function showsOrchUnread(role: string): boolean {
 export type OrchRosterMember = {
   id: string
   display: string
+  alias?: string
   role: string
   group: OrchRosterGroup
   order_key: [number, number, string]
@@ -655,11 +656,13 @@ export function buildRosterFromStateSnapshot(snapshot: Record<string, unknown>):
             : 'support'
     const rawDisplay = typeof raw.display === 'string' && raw.display ? raw.display : id
     const normalizedDisplay = normalizeOrchDisplayName(rawDisplay, id, role)
+    const rawAlias = typeof raw.alias === 'string' ? raw.alias.trim() : ''
     const modelName = String(choice.model || raw.model_name || raw.actual_model || model)
     const effectiveEffort = resolveOrchEffectiveEffort(modelName, effort, model)
     rawMembers.push({
       id,
       display: normalizedDisplay,
+      ...(rawAlias ? { alias: rawAlias } : {}),
       role,
       group,
       order_key: [0, 0, id],

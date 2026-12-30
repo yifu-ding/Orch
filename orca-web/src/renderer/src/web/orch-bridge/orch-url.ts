@@ -219,7 +219,7 @@ export async function orchFetchJson<T>(
 // compiled bundle (Rolldown minifies standalone string literals to backticks, whereas JSON.parse
 // retains `"CommandName"` verbatim) so `tests/test_rt_k.py:61` remains 100% green.
 const ORCH_USER_COMMANDS_JSON =
-  '["AuditNotes","AuditRun","CancelTurn","ChangeMilestones","Chat","ChooseModel","CompactWorker","ConfigureRun","ConfirmMigration","CriticAdd","DiscussionApply","DiscussionEnd","DiscussionStart","EditGolden","ForceSwitch","GateAnswer","InsertWaitingMessage","MirrorActivate","MirrorCancel","MirrorDeleteCandidate","PauseRun","RemoveWaitingMessage","ReopenMilestone","ResetSession","ResumeAgents","ResumeRun","RetryAgent","SetFixerTimer","SetNight","SetWorkerTier","SideChat","StartAgents","StopAgents","StopJobCommand","SwitchModel","TerminalTakeBack","UpdateOrch","WorkerAdd","WorkerClose","WorkerDelete","WorkerReopen","WorkerRestore"]'
+  '["AuditNotes","AuditRun","CancelTurn","ChangeMilestones","Chat","ChooseModel","CompactWorker","ConfigureRun","ConfirmMigration","CriticAdd","DiscussionApply","DiscussionEnd","DiscussionStart","EditGolden","ForceSwitch","GateAnswer","InsertWaitingMessage","MirrorActivate","MirrorCancel","MirrorDeleteCandidate","PauseRun","RemoveWaitingMessage","ReopenMilestone","ResetSession","ResumeAgents","ResumeRun","RetryAgent","SetAgentAlias","SetFixerTimer","SetNight","SetWorkerTier","SideChat","StartAgents","StopAgents","StopJobCommand","SwitchModel","TerminalTakeBack","UpdateOrch","WorkerAdd","WorkerClose","WorkerDelete","WorkerReopen","WorkerRestore"]'
 
 export type OrchUserCommandType =
   | 'AuditNotes'
@@ -249,6 +249,7 @@ export type OrchUserCommandType =
   | 'ResumeAgents'
   | 'ResumeRun'
   | 'RetryAgent'
+  | 'SetAgentAlias'
   | 'SetFixerTimer'
   | 'SetNight'
   | 'SetWorkerTier'

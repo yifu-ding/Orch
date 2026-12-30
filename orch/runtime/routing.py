@@ -63,11 +63,13 @@ def resolve(snap: Snapshot, sender: str, to: str) -> Tuple[Optional[str], Option
     if want in _USER_WORDS:
         return (USER, None) if role == Role.MANAGER else (None, Problem.NO_RECIPIENT)
     active = [a for a in snap.agents.values() if a.lifecycle != Lifecycle.DELETED]
-    found = next((a for a in active if _norm(snap.public_name(a.id)) == want), None)
+    found = next((a for a in active if _norm(a.id) == want), None)
     if found is None:
-        internal_numbered = re.fullmatch(r"(?:worker|critic|critic-worker)-\d+", want)
-        found = next((a for a in active if want in (_norm(a.id), _norm(a.display))
-                      and (a.mirror_group or not internal_numbered or a.role not in (Role.WORKER, Role.CRITIC))), None)
+        found = next((a for a in active if a.alias and _norm(a.alias) == want), None)
+    if found is None:
+        found = next((a for a in active if _norm(snap.public_name(a.id)) == want), None)
+    if found is None:
+        found = next((a for a in active if want == _norm(a.display)), None)
     critics = [c for c in snap.by_role(Role.CRITIC) if c.is_open]
     if found is None and want == "manager":
         found = snap.manager

@@ -36,9 +36,9 @@ from urllib.parse import quote, urlparse
 from ..recorder import read_json
 from .contracts import (
     CONTRACT_VERSION, Choice, CloseGate, CommandReply, Gate, GateKind, Lifecycle, Message, OpenGate,
-    PauseRun, ResumeRun, Role, RunInfo, SetFixerTimer, SwitchModel, WorkerAdd, WorkerClose,
+    PauseRun, ResumeRun, Role, RunInfo, SetAgentAlias, SetFixerTimer, SwitchModel, WorkerAdd, WorkerClose,
     WorkerDelete, WorkerReopen, WorkerRestore, CriticAdd, clean_display_name, public_state,
-    reply_json, to_dict,
+    reply_json, to_dict, validate_agent_alias,
 )
 
 PROTECTED_WORKSPACES: Tuple[Path, ...] = (
@@ -1587,6 +1587,16 @@ class PausedProjectRuntime:
             self.store.act(f"cmd/{command.id}", actions)
             reply = next((a for a in actions if isinstance(a, CommandReply)), CommandReply(command.id))
             return reply_json(reply)
+        if isinstance(command, SetAgentAlias):
+            a = snap.agents.get(command.agent)
+            if a is None:
+                return {"ok": False, "error": f"Unknown agent: {command.agent}"}
+            try:
+                clean = validate_agent_alias(command.alias)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            self.store.set_agent(a.id, alias=clean)
+            return {"ok": True, "agent": a.id, "alias": clean}
         if isinstance(command, SwitchModel):
             a = snap.agents.get(command.agent)
             if a is None:

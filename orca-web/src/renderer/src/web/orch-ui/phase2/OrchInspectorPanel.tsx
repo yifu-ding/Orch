@@ -1,4 +1,5 @@
 import { ReportButton } from '../ReportButton'
+import { hasOpenOrchManager } from '../OrchProjectSetupCard'
 import { SoundSettings } from '../TalkSounds'
 import {
   ORCH_SHOW_DONE_STORAGE_KEY,
@@ -427,6 +428,15 @@ export function OrchInspectorPanel({
       fields: Record<string, unknown> = {}
     ) => {
       if (busyAction) return
+      if (command === 'ResumeRun' && !hasOpenOrchManager(project?.roster) && !parsed.managerId) {
+        setError(
+          tr(
+            'orch.projectSetup.needManagerToStart',
+            'Please add a Manager agent before starting the project.'
+          )
+        )
+        return
+      }
       setBusyAction(actionKey)
       setError(null)
       setNotice(null)
@@ -464,7 +474,7 @@ export function OrchInspectorPanel({
         setBusyAction(null)
       }
     },
-    [busyAction, pid, parsed.managerId, parsed.discussion?.question_ids, parsed.openUserGates]
+    [busyAction, pid, project?.roster, parsed.managerId, parsed.discussion?.question_ids, parsed.openUserGates, tr]
   )
 
   const handleRefresh = useCallback(async () => {

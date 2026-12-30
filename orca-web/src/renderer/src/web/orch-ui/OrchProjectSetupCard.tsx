@@ -53,6 +53,15 @@ export function requestOpenOrchProjectSetup(projectId?: string): void {
   }
 }
 
+export function hasOpenOrchManager(roster: readonly OrchRosterMember[] | undefined): boolean {
+  if (!roster || roster.length === 0) return false
+  return roster.some(
+    (m) =>
+      (!m.lifecycle || m.lifecycle === 'open') &&
+      (m.role || '').trim().toLowerCase() === 'manager'
+  )
+}
+
 export function hasRunnableOrchAgent(roster: readonly OrchRosterMember[] | undefined): boolean {
   if (!roster || roster.length === 0) return false
   return roster.some(
@@ -283,6 +292,17 @@ export function OrchProjectSetupCard({
 
   const handleResumeRun = useCallback(async () => {
     if (!project || !runnableReady || busy) return
+    if (!hasOpenOrchManager(project.roster)) {
+      setError(
+        t(
+          'orch.projectSetup.needManagerToStart',
+          isZh
+            ? '请先添加一个 Manager 智能体后再启动项目。'
+            : 'Please add a Manager agent before starting the project.'
+        )
+      )
+      return
+    }
     setResuming(true)
     setError(null)
     setNotice(null)
@@ -299,7 +319,7 @@ export function OrchProjectSetupCard({
     } finally {
       setResuming(false)
     }
-  }, [project, runnableReady, busy, goalDraft, setOpen])
+  }, [project, runnableReady, busy, goalDraft, isZh, setOpen, t])
 
   if (!project) {
     return <></>
@@ -505,13 +525,13 @@ export function OrchProjectSetupCard({
         </div>
 
         <OrchCompactFooter className="flex-wrap items-center justify-between sm:justify-between">
-          {!runnableReady ? (
+          {!runnableReady || !hasOpenOrchManager(project.roster) ? (
             <span className="text-[11px] text-muted-foreground">
               {t(
-                'orch.projectSetup.needOneAgentToStart',
+                'orch.projectSetup.needManagerToStart',
                 isZh
-                  ? '至少添加 1 个可运行智能体后即可开始。'
-                  : 'Add at least 1 runnable agent to start.'
+                  ? '请先添加一个 Manager 智能体后再启动项目。'
+                  : 'Please add a Manager agent before starting the project.'
               )}
             </span>
           ) : (

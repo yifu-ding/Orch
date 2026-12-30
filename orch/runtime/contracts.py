@@ -132,13 +132,39 @@ _CANONICAL_ROLE_DISPLAYS: Dict[str, str] = {
 }
 
 
+RESERVED_NUMBERED_ID_RE = re.compile(
+    r"^(?:worker|critic|fixer|advisor|auditor|monitor|manager|critic-worker)(?:-\d+)?$",
+    re.IGNORECASE,
+)
+
+
+def is_numbered_agent_id(agent_id: str) -> bool:
+    """True for canonical slot IDs like worker, worker-1, critic-5, fixer-2."""
+    return bool(re.fullmatch(r"(?:worker|critic|fixer|advisor|critic-worker)(?:-\d+)?", (agent_id or "").strip(), re.IGNORECASE))
+
+
+def validate_agent_alias(raw: str) -> str:
+    """Normalize an optional human-friendly alias/note; reject numbered slot names to prevent ID collision."""
+    alias = re.sub(r"\s+", " ", (raw or "").strip())
+    if not alias:
+        return ""
+    if len(alias) > 64:
+        raise ValueError("Alias must be 64 characters or fewer")
+    if RESERVED_NUMBERED_ID_RE.fullmatch(alias):
+        raise ValueError("Alias cannot be a reserved role or numbered slot name (e.g. worker-1, critic-2)")
+    return alias
+
+
 def clean_display_name(raw: str, role: Optional[Role] = None, agent_id: str = "") -> str:
-    """Normalize agent display names: strip leading 'the ' case-insensitively and canonicalize role names."""
+    """Normalize agent display names: numbered slot IDs always equal agent_id; strip leading 'the ' and canonicalize bare roles."""
+    aid = (agent_id or "").strip()
+    if aid and is_numbered_agent_id(aid):
+        return aid
     s = (raw or "").strip()
     if s.lower().startswith("the "):
         s = s[4:].strip()
     if not s:
-        s = (agent_id or (role.value if role else "")).strip()
+        s = (aid or (role.value if role else "")).strip()
         if s.lower().startswith("the "):
             s = s[4:].strip()
     low = s.lower()
@@ -1182,6 +1208,7 @@ class Agent:
     compact_request: str = ""
     pending_backups: Optional[List[Choice]] = None
     team_order: int = 0  # Preserve the v1 display order across upgrades.
+    alias: str = ""  # Optional human-friendly nickname/note; never replaces id or numbered display.
 
     @property
     def session(self) -> Optional[SessionRef]:
@@ -1554,29 +1581,13 @@ class Snapshot:
         return next(iter(self.by_role(Role.CRITIC)), None)
 
     def public_name(self, agent_id: str) -> str:
-        """Stable public name of an agent; internal IDs stay private to Orch."""
+        """Stable public name of an agent. Numbered slot IDs always match their internal id."""
         a = self.agents.get(agent_id)
         if a is None:
             return agent_id
+        if is_numbered_agent_id(a.id):
+            return a.id
         d = (a.display or "").strip()
-        if a.role == Role.CRITIC:
-            if re.fullmatch(r"critic-\d+", d):
-                return d
-            owner = next((w for w in self.by_role(Role.WORKER) if self.critic_slot(w.id) is a), None)
-            if owner is not None:
-                wname = self.public_name(owner.id)
-                m = re.fullmatch(r"worker-(\d+)", wname)
-                if m:
-                    return f"critic-{m.group(1)}"
-                if wname == "worker":
-                    return "critic" if "worker-1" in self.agents else "critic-1"
-            return d or a.id
-        if a.role == Role.WORKER:
-            if not d or d.lower() == "worker":
-                if a.id == "worker" and "worker-1" not in self.agents:
-                    return "worker-1"
-                return clean_display_name(d or a.id, a.role, a.id)
-            return clean_display_name(d, a.role, a.id)
         return clean_display_name(d or a.id, a.role, a.id)
 
     def critic_of(self, worker: str) -> Optional[Agent]:
@@ -2026,7 +2037,7 @@ class StopJobCommand(UserCommand):
 
 @dataclass(frozen=True)
 class ResetSession(UserCommand):
-    pass
+    force: bool = False
 
 
 @dataclass(frozen=True)
@@ -2040,6 +2051,12 @@ class SwitchModel(UserCommand):
 @dataclass(frozen=True)
 class SetWorkerTier(UserCommand):
     tier: WorkerTier = WorkerTier.DEEP
+
+
+@dataclass(frozen=True)
+class SetAgentAlias(UserCommand):
+    """Set or clear an optional human-friendly alias/note for an agent without changing its id."""
+    alias: str = ""
 
 
 @dataclass(frozen=True)

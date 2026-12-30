@@ -1283,7 +1283,8 @@ function convertLiveApiItemsToRenderItems(
   const v2Items =
     v2Events.length > 0
       ? convertOrchEventsToRenderItems(session, v2Events, {
-          cursorlessStartSeq: seqCursor
+          cursorlessStartSeq: seqCursor,
+          ...(idPrefix === 'live:before' ? { prependOlder: true } : {})
         })
       : []
   return { legacyItems: legacyOut, v2Items, minLineIndex }
@@ -1426,9 +1427,17 @@ function sameQuestionOptions(
 function convertOrchEventsToRenderItems(
   session: SessionState,
   events: OrchWireEvent[],
-  opts?: { isPendingInput?: boolean; cursorlessStartSeq?: number; removedItemIds?: string[] }
+  opts?: {
+    isPendingInput?: boolean
+    cursorlessStartSeq?: number
+    removedItemIds?: string[]
+    prependOlder?: boolean
+  }
 ): AgentJournalRenderItem[] {
   const produced: AgentJournalRenderItem[] = []
+  const isPrependOlder = opts?.prependOlder === true
+  const baseTextByItemId = new Map<string, string>()
+  const olderChunkBufferByItemId = new Map<string, string>()
   const snap = getOrchHubSnapshot()
   const project = snap.projects.find((p) => p.id === session.projectId) ?? snap.activeProject
   const roster = project?.roster ?? []
@@ -1835,7 +1844,17 @@ function convertOrchEventsToRenderItems(
           ? (prev.body.blocks[0].text ?? '')
           : ''
       const isDelta = kind === 'thinking' || kind === 'thinking_delta'
-      const merged = isDelta ? prevText + text : text
+      let merged: string
+      if (isDelta && isPrependOlder) {
+        if (!baseTextByItemId.has(id)) {
+          baseTextByItemId.set(id, prevText)
+        }
+        const chunkBuf = (olderChunkBufferByItemId.get(id) ?? '') + text
+        olderChunkBufferByItemId.set(id, chunkBuf)
+        merged = chunkBuf + (baseTextByItemId.get(id) ?? '')
+      } else {
+        merged = isDelta ? prevText + text : text
+      }
       const itemSeq = ensureAfterTurnSeq(prev?.sequence ?? seq)
       const item: AgentJournalRenderItem = {
         itemId: id,
@@ -2106,7 +2125,17 @@ function convertOrchEventsToRenderItems(
         ? prev.body.blocks[0].text
         : ''
     const isProseDelta = kind === 'text' || kind === 'writing_delta'
-    const nextText = isProseDelta ? prevProse + prose : prose
+    let nextText: string
+    if (isProseDelta && isPrependOlder) {
+      if (!baseTextByItemId.has(id)) {
+        baseTextByItemId.set(id, prevProse)
+      }
+      const chunkBuf = (olderChunkBufferByItemId.get(id) ?? '') + prose
+      olderChunkBufferByItemId.set(id, chunkBuf)
+      nextText = chunkBuf + (baseTextByItemId.get(id) ?? '')
+    } else {
+      nextText = isProseDelta ? prevProse + prose : prose
+    }
     const itemSeq = ensureAfterTurnSeq(prev?.sequence ?? seq)
     const item: AgentJournalRenderItem = {
       itemId: id,
@@ -2825,7 +2854,9 @@ function handleAgentStreamFrame(
       }
     }
   }
-  const changed = convertOrchEventsToRenderItems(session, events)
+  const changed = convertOrchEventsToRenderItems(session, events, {
+    prependOlder: kind === 'before'
+  })
   if (kind === 'before') {
     const minWireSeq = getMinLoadedWireSeq(session)
     session.hasOlderWs =
