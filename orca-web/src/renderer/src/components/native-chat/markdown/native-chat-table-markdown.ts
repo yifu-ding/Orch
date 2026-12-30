@@ -86,11 +86,11 @@ export function tableRowsToMarkdown(
 }
 
 export function htmlTableToMarkdown(table: HTMLTableElement): string {
-  const theadRows = Array.from(table.querySelectorAll('thead > tr'))
-  const tbodyRows = Array.from(table.querySelectorAll('tbody > tr'))
-  const tfootRows = Array.from(table.querySelectorAll('tfoot > tr'))
+  const theadRows = Array.from(table.querySelectorAll<HTMLTableRowElement>('thead > tr'))
+  const tbodyRows = Array.from(table.querySelectorAll<HTMLTableRowElement>('tbody > tr'))
+  const tfootRows = Array.from(table.querySelectorAll<HTMLTableRowElement>('tfoot > tr'))
   if (theadRows.length === 0 && tbodyRows.length === 0) {
-    const directRows = Array.from(table.querySelectorAll('tr'))
+    const directRows = Array.from(table.querySelectorAll<HTMLTableRowElement>('tr'))
     return tableRowsToMarkdown(directRows.slice(0, 1), directRows.slice(1))
   }
   return tableRowsToMarkdown(theadRows, [...tbodyRows, ...tfootRows])
@@ -108,7 +108,7 @@ export function selectedTableToMarkdown(
   const range = selection.getRangeAt(0)
   if (!range.intersectsNode(table)) return null
 
-  const allRows = Array.from(table.querySelectorAll('tr'))
+  const allRows = Array.from(table.querySelectorAll<HTMLTableRowElement>('tr'))
   const touchedCells = Array.from(table.querySelectorAll('th, td')).filter((cell) =>
     range.intersectsNode(cell)
   )
@@ -119,7 +119,7 @@ export function selectedTableToMarkdown(
   if (selectedRows.length === allRows.length) {
     return htmlTableToMarkdown(table)
   }
-  const theadSet = new Set(Array.from(table.querySelectorAll('thead > tr')))
+  const theadSet = new Set(Array.from(table.querySelectorAll<HTMLTableRowElement>('thead > tr')))
   const headerRows = selectedRows.filter((row) => theadSet.has(row))
   const bodyRows = selectedRows.filter((row) => !theadSet.has(row))
   return tableRowsToMarkdown(headerRows, bodyRows)
