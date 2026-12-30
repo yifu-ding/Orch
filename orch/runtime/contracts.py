@@ -2044,6 +2044,12 @@ class ResumeRun(UserCommand):
 
 
 @dataclass(frozen=True)
+class SkipBatch(UserCommand):
+    """Flush pending batch-window messages immediately so the agent starts its turn now."""
+    pass
+
+
+@dataclass(frozen=True)
 class CriticTell(Chat):
     """CLI dispatch from the run's critic to an open worker."""
 
@@ -2612,6 +2618,7 @@ class ReviewProgress(Action):
 @dataclass(frozen=True)
 class FlushBatch(Action):
     emitters: ClassVar[Tuple[str, ...]] = ("engine", "routing")
+    agent: str = ""
 
 
 @dataclass(frozen=True)

@@ -403,7 +403,7 @@ class Engine:
     def submit_dashboard(self, command: C.UserCommand) -> Dict[str, Any]:
         self._input_generation += 1
         # Queue under a separate guard so the engine can see a click between adapter polls.
-        if type(command) in (C.DiscussionStart, C.DiscussionApply, C.DiscussionEnd, C.SetNight, C.Chat, C.GateAnswer):
+        if type(command) in (C.DiscussionStart, C.DiscussionApply, C.DiscussionEnd, C.SetNight, C.Chat, C.GateAnswer, C.SkipBatch):
             with self._board_guard:
                 if self._board_active:
                     future = Future()
@@ -786,6 +786,8 @@ class Engine:
                 why = f"Resolve operational issue first: {detail or blocker.cause or blocker.id}"
                 return close + [C.CommandReply(ev.id, False, data={"why": C.redact(why)})]
             return close + [ok]
+        if isinstance(ev, C.SkipBatch):
+            return [C.FlushBatch(agent=ev.agent), ok]
         if isinstance(ev, C.StopJobCommand):
             job = snap.jobs.get(ev.job_id)
             if not job or job.state != C.JobState.RUNNING or job.agent not in self.adapters:
@@ -1361,7 +1363,7 @@ class Engine:
         if isinstance(ev, C.AssignmentAction):
             return self._assignment_command(ev)
         if isinstance(ev, (C.StopJobCommand, C.ResetSession, C.SwitchModel, C.SetWorkerTier,
-                           C.ConfigureRun, C.PauseRun, C.ResumeRun, C.MirrorActivate, C.MirrorCancel,
+                           C.ConfigureRun, C.PauseRun, C.ResumeRun, C.SkipBatch, C.MirrorActivate, C.MirrorCancel,
                            C.MirrorDeleteCandidate)):
             try:
                 return self._native_command(ev, snap)

@@ -15,6 +15,7 @@ import { cn } from '@/lib/class-names'
 import { useIntlLocale, useTranslate } from '@/i18n/use-translate'
 import { useAppStore } from '@/store'
 import { getOrchServerNowSec, useOrchHubStore } from '../orch-bridge/orch-hub-store'
+import { sendOrchCommand } from '../orch-bridge/orch-url'
 import { OrchAgentControls, OrchNamingCard, OrchTeamActions } from './OrchAgentControls'
 import {
   cleanOrchModelName,
@@ -182,11 +183,15 @@ function RosterAgentButton({
   const orcaAgent = mapOrchBackendToOrcaAgent(member.backend)
   const openJobs = openJobIds(member)
   const [batchNow, setBatchNow] = useState(() => getOrchServerNowSec(projectId))
+  const [skippingBatch, setSkippingBatch] = useState(false)
   const rawBatchUntil = typeof member.batch_until === 'number' ? member.batch_until : 0
   useEffect(() => {
     const initialNow = getOrchServerNowSec(projectId)
     setBatchNow(initialNow)
-    if (!(rawBatchUntil > initialNow)) return
+    if (!(rawBatchUntil > initialNow)) {
+      setSkippingBatch(false)
+      return
+    }
     const id = window.setInterval(() => {
       const now = getOrchServerNowSec(projectId)
       setBatchNow(now)
@@ -196,6 +201,16 @@ function RosterAgentButton({
     }, 1000)
     return () => window.clearInterval(id)
   }, [projectId, rawBatchUntil])
+
+  const handleSkipBatch = (e: React.MouseEvent | React.KeyboardEvent): void => {
+    e.stopPropagation()
+    e.preventDefault()
+    if (skippingBatch) return
+    setSkippingBatch(true)
+    void sendOrchCommand('SkipBatch', { agent: member.id }, projectId).catch(() => {
+      setSkippingBatch(false)
+    })
+  }
 
   const lifecycle = resolveOrchAgentLifecycleBadge(member, batchNow)
   const statusKind = lifecycle.kind
@@ -234,7 +249,7 @@ function RosterAgentButton({
         : statusKind === 'waiting_job'
           ? 'bg-orange-500/15 text-orange-700 tabular-nums dark:text-orange-300'
           : statusKind === 'batching'
-            ? 'bg-sky-500/15 font-medium text-sky-700 tabular-nums dark:text-sky-300'
+            ? 'cursor-pointer bg-sky-500/15 font-medium text-sky-700 tabular-nums transition-colors hover:bg-sky-500/25 active:scale-[0.97] dark:text-sky-300 dark:hover:bg-sky-500/30'
             : statusKind === 'working'
             ? 'bg-green-500/20 font-semibold text-green-600 dark:bg-green-500/20 dark:text-green-400'
             : statusKind === 'needs_you' || statusKind === 'paused'
@@ -245,8 +260,8 @@ function RosterAgentButton({
   const statusTooltip =
     statusKind === 'batching'
       ? isZh
-        ? '正在等待消息汇总窗口，倒计时结束后自动开始下一轮。'
-        : 'Waiting for the message batch window before starting the next turn.'
+        ? '点击立即跳过汇总窗口并开始下一轮'
+        : 'Click to skip batching and start the next turn now'
       : isWaitingForJob
     ? isZh
       ? `运行中的任务：${openJobs.join(', ') || '等待中'}。任务结束后该智能体会自动唤醒。`
@@ -294,6 +309,24 @@ function RosterAgentButton({
             ? '等待任务'
             : 'Job'}
       </span>
+    </span>
+  ) : statusKind === 'batching' ? (
+    <span
+      role="button"
+      tabIndex={0}
+      onClick={handleSkipBatch}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') handleSkipBatch(e)
+      }}
+      data-testid={`orch-agent-status-${member.id}`}
+      data-orch-status="batching"
+      className={cn(
+        'shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap',
+        statusBadgeClass
+      )}
+      title={statusTooltip ?? statusLabel}
+    >
+      {skippingBatch ? (isZh ? '跳过中…' : 'Skipping…') : statusLabel}
     </span>
   ) : (
     <span

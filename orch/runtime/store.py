@@ -787,8 +787,9 @@ class _Change:
             self.s.reviews[review.dispatch_id] = review
 
     def _do_FlushBatch(self, action: C.FlushBatch) -> None:
+        target = (action.agent or "").strip()
         for msg in self.s.messages.values():
-            if msg.batch_until and msg.open:
+            if msg.batch_until and msg.open and (not target or msg.to == target):
                 self.message(msg.id).batch_until = 0.0
 
     def _store_new(self, m: Message) -> None:

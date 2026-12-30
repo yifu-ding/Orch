@@ -57,6 +57,7 @@ import { useRecheckNativeChatFileLinksWhenTurnEnds } from './links/actions/use-n
 import { useNativeChatLocalCommandAnswer } from './session/options/terminal/use-native-chat-local-command-answer'
 import { appStoreActions } from '@/store/actions'
 import { getOrchServerNowSec } from '@/web/orch-bridge/orch-hub-store'
+import { sendOrchCommand } from '@/web/orch-bridge/orch-url'
 
 function OrchBatchWindowStrip(): React.JSX.Element | null {
   const isZh = useIntlLocale().toLowerCase().startsWith('zh')
@@ -66,11 +67,15 @@ function OrchBatchWindowStrip(): React.JSX.Element | null {
   const batchUntil = typeof member?.batch_until === 'number' ? member.batch_until : 0
   const status = (member?.status || 'idle').trim().toLowerCase()
   const [nowSec, setNowSec] = useState(() => getOrchServerNowSec(projectId))
+  const [skipping, setSkipping] = useState(false)
 
   useEffect(() => {
     const initialNow = getOrchServerNowSec(projectId)
     setNowSec(initialNow)
-    if (!(batchUntil > initialNow) || status !== 'idle') return
+    if (!(batchUntil > initialNow) || status !== 'idle') {
+      setSkipping(false)
+      return
+    }
     const id = window.setInterval(() => {
       const now = getOrchServerNowSec(projectId)
       setNowSec(now)
@@ -82,17 +87,35 @@ function OrchBatchWindowStrip(): React.JSX.Element | null {
   if (!member || status !== 'idle' || !(batchUntil > nowSec)) return null
   const remaining = Math.max(1, Math.ceil(batchUntil - nowSec))
   const waitingCount = typeof member?.waiting === 'number' ? member.waiting : 0
+  const handleSkip = (): void => {
+    if (skipping) return
+    setSkipping(true)
+    void sendOrchCommand('SkipBatch', { agent: member.id }, projectId).catch(() => {
+      setSkipping(false)
+    })
+  }
   return (
     <div
       data-testid="orch-batch-window-strip"
-      className="mx-3 mb-1.5 flex items-center gap-2 rounded-md border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 text-xs text-sky-700 dark:text-sky-300"
+      className="mx-3 mb-1.5 flex items-center justify-between gap-2 rounded-md border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 text-xs text-sky-700 dark:text-sky-300"
     >
-      <span aria-hidden className="size-2 shrink-0 animate-pulse rounded-full bg-sky-500" />
-      <span className="tabular-nums">
-        {isZh
-          ? `正在等待消息汇总窗口${waitingCount > 0 ? `（已排队 ${waitingCount} 条）` : ''}，${remaining}s 后自动开始下一轮…`
-          : `Batching incoming messages${waitingCount > 0 ? ` (${waitingCount} queued)` : ''} — starting next turn in ${remaining}s…`}
-      </span>
+      <div className="flex min-w-0 items-center gap-2">
+        <span aria-hidden className="size-2 shrink-0 animate-pulse rounded-full bg-sky-500" />
+        <span className="truncate tabular-nums">
+          {isZh
+            ? `正在等待消息汇总窗口${waitingCount > 0 ? `（已排队 ${waitingCount} 条）` : ''}，${remaining}s 后自动开始下一轮…`
+            : `Batching incoming messages${waitingCount > 0 ? ` (${waitingCount} queued)` : ''} — starting next turn in ${remaining}s…`}
+        </span>
+      </div>
+      <button
+        type="button"
+        disabled={skipping}
+        onClick={handleSkip}
+        data-testid="orch-skip-batch-btn"
+        className="shrink-0 cursor-pointer rounded bg-sky-500/20 px-2 py-0.5 text-[11px] font-medium text-sky-800 transition-colors hover:bg-sky-500/30 disabled:opacity-50 dark:text-sky-200 dark:hover:bg-sky-500/35"
+      >
+        {skipping ? (isZh ? '跳过中…' : 'Skipping…') : isZh ? '跳过等待' : 'Skip'}
+      </button>
     </div>
   )
 }
