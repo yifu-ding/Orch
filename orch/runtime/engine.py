@@ -637,9 +637,20 @@ class Engine:
                 patch["default_permission_mode"] = norm_default_pm
             if norm_cw is not None and not ev.agent:
                 patch["context_window"] = norm_cw
+            if ev.round_limit is not None:
+                if type(ev.round_limit) is not int or ev.round_limit < 1:
+                    raise ValueError("Invalid round_limit")
+                patch["round_limit"] = ev.round_limit
             options = {k: getattr(ev, k) for k in ("night", "milestone_mode") if getattr(ev, k) is not None}
             if patch or options:
                 self.store.configure(settings=replace(snap.settings, **patch), **options)
+            close_round_gates: List[C.Action] = []
+            if ev.round_limit is not None and ev.round_limit > snap.rounds:
+                close_round_gates = [
+                    C.CloseGate(g.id, withdrawn=True)
+                    for g in snap.open_gates()
+                    if g.kind == C.GateKind.OPERATIONAL and g.cause == C.StopReason.ROUND_LIMIT
+                ]
             if norm_default_pm is not None and ev.apply_to_existing:
                 for ag in snap.agents.values():
                     if ag.is_open:
@@ -662,7 +673,7 @@ class Engine:
                     self.store.set_agent(target_agent_id, **agent_patch)
                     if norm_pm is not None and norm_pm != prev_pm and target_agent.proc:
                         self._refresh_mcp.add(target_agent_id)
-            return [ok]
+            return close_round_gates + [ok]
         if isinstance(ev, C.PauseRun):
             if snap.paused:
                 return [ok]

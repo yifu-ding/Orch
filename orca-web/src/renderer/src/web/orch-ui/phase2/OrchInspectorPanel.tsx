@@ -760,6 +760,47 @@ export function OrchInspectorPanel({
               {project && <SoundSettings members={project.roster} night={night} />}
             </div>
 
+            {(() => {
+              const roundsUsed = typeof snap.rounds === 'number' ? snap.rounds : 0
+              const roundLimitVal =
+                isRecord(snap.settings) && typeof snap.settings.round_limit === 'number'
+                  ? snap.settings.round_limit
+                  : 0
+              const remaining = roundLimitVal - roundsUsed
+              if (roundLimitVal <= 0 || remaining >= 50) return null
+              const message =
+                remaining <= 0
+                  ? isZh
+                    ? `轮次已达上限（${roundsUsed}/${roundLimitVal}），是否增加 50 轮？`
+                    : `Round limit reached (${roundsUsed}/${roundLimitVal}) — add 50 rounds?`
+                  : isZh
+                    ? `当前剩余 ${remaining} 轮（不足 50），是否增加 50 轮？`
+                    : `Only ${remaining} rounds left — add 50 rounds?`
+              return (
+                <div
+                  data-testid="orch-inspector-round-limit-warning"
+                  className="flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-2 py-1 text-[11px] text-destructive"
+                >
+                  <span className="min-w-0 leading-snug">{message}</span>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    data-testid="orch-inspector-add-50-rounds"
+                    disabled={busyAction !== null}
+                    className="h-5 shrink-0 border-destructive/40 px-1.5 text-[10px] text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    onClick={() =>
+                      void runCommand('add-rounds', 'ConfigureRun', {
+                        round_limit: roundLimitVal + 50
+                      })
+                    }
+                  >
+                    {isZh ? '+50 轮' : '+50 rounds'}
+                  </Button>
+                </div>
+              )
+            })()}
+
             {isDiscussionOpen ? (
               <Input
                 density="compact"
