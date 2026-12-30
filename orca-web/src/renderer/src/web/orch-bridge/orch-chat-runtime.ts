@@ -1414,7 +1414,7 @@ function sameQuestionOptions(
 function convertOrchEventsToRenderItems(
   session: SessionState,
   events: OrchWireEvent[],
-  opts?: { isPendingInput?: boolean; cursorlessStartSeq?: number }
+  opts?: { isPendingInput?: boolean; cursorlessStartSeq?: number; removedItemIds?: string[] }
 ): AgentJournalRenderItem[] {
   const produced: AgentJournalRenderItem[] = []
   const snap = getOrchHubSnapshot()
@@ -1618,12 +1618,40 @@ function convertOrchEventsToRenderItems(
       const senderLower = (ev.sender ?? ev.sender_role ?? ev.role ?? '').trim().toLowerCase()
       const isUserSender = !senderLower || senderLower === 'user' || senderLower === 'human'
       const rawDeliveryState = ev.delivery_state
+      const evDeliveryTarget =
+        typeof (ev as Record<string, unknown>).delivery_target === 'string'
+          ? String((ev as Record<string, unknown>).delivery_target).trim().toLowerCase()
+          : ''
+      const existingDeliveryState = mid ? getOrchMessageDeliveryState(`msg:input:${mid}`) : null
+      const isPendingSteering =
+        Boolean(opts?.isPendingInput) &&
+        isUserSender &&
+        (rawDeliveryState === 'steering' ||
+          Boolean(ev.insert_turn) ||
+          evDeliveryTarget === 'steer' ||
+          existingDeliveryState === 'steering')
       const isPendingQueued =
         Boolean(opts?.isPendingInput) &&
         isUserSender &&
+        !isPendingSteering &&
         (rawDeliveryState === 'queued' ||
           (ev.message_status === 'waiting' && !ev.insert_turn && !ev.sent_at))
-      if (opts?.isPendingInput && (isPendingQueued || session.queuedMessages.length > 0)) {
+      if (isPendingSteering && session.queuedMessages.length > 0) {
+        // Once a message is steering, ensure it never remains in the Queued box simultaneously.
+        const normBody = normalizeQueuedPromptText(bodyText)
+        const nextQueue = session.queuedMessages.filter(
+          (q) =>
+            !(
+              (mid && q.orchMessageId === mid) ||
+              (normBody && normalizeQueuedPromptText(q.rawText) === normBody)
+            )
+        )
+        if (nextQueue.length !== session.queuedMessages.length) {
+          session.queuedMessages = nextQueue
+          reindexSessionQueuedMessages(session)
+        }
+      }
+      if (opts?.isPendingInput && !isPendingSteering && (isPendingQueued || session.queuedMessages.length > 0)) {
         const normBody = normalizeQueuedPromptText(bodyText)
         const alreadyQueued = session.queuedMessages.some(
           (q) =>
@@ -1657,7 +1685,9 @@ function convertOrchEventsToRenderItems(
             if (session.itemsById.has(staleKey)) {
               session.itemsById.delete(staleKey)
               session.localEchoItems.delete(staleKey)
+              opts.removedItemIds?.push(staleKey)
             }
+            setOrchMessageDeliveryState(staleKey, null)
           }
           continue
         }
@@ -1670,7 +1700,7 @@ function convertOrchEventsToRenderItems(
       }
       if (isUserSender) {
         if (opts?.isPendingInput) {
-          if (rawDeliveryState === 'steering' || Boolean(ev.insert_turn)) {
+          if (isPendingSteering) {
             setOrchMessageDeliveryState(msgKey, 'steering')
           } else if (rawDeliveryState === 'sent') {
             const prevDelivery = getOrchMessageDeliveryState(msgKey)
@@ -2683,9 +2713,11 @@ function handleAgentStreamFrame(
       Boolean(msg.hasOlder) && events.length > 0 && (minWireSeq === null || minWireSeq > 1)
   }
   reconcileSessionHasOlder(session)
+  const pendingRemovedIds: string[] = []
   if (pendingInputs.length > 0) {
     const pendingChanged = convertOrchEventsToRenderItems(session, pendingInputs, {
-      isPendingInput: true
+      isPendingInput: true,
+      removedItemIds: pendingRemovedIds
     })
     if (pendingChanged.length > 0) {
       changed.push(...pendingChanged)
@@ -2695,6 +2727,9 @@ function handleAgentStreamFrame(
     consumedEvents: events,
     ...(Array.isArray(msg.pendingInputs) ? { pendingInputs } : {})
   })
+  if (pendingRemovedIds.length > 0) {
+    reconciled.removedItemIds.push(...pendingRemovedIds)
+  }
   if (reconciled.changedItems.length > 0) {
     changed.push(...reconciled.changedItems)
   }

@@ -2843,7 +2843,10 @@ class Board:
                 continue
             sender_name, sender_role = self._sender_info_for_message(st, m)
             status_val = m.status.value if hasattr(m.status, "value") else str(m.status or "")
-            is_steering = bool(m.insert_turn) or (status_val == "waiting" and bool(m.sent_at))
+            is_steering = (
+                bool(m.insert_turn)
+                or (status_val == "waiting" and (m.delivery_target == "steer" or bool(m.sent_at)))
+            )
             if is_steering:
                 delivery_state = "steering"
             elif status_val == "waiting":
