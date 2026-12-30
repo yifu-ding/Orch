@@ -665,16 +665,40 @@ export function OrchSwitchModelDialog({ member, projectId, isWorking, backupsOnl
   isWorking?: boolean; backupsOnly?: boolean; onClose: () => void
 }) {
   const tr = useTranslate()
+  const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
+  const { stateSnapshotsByProject } = useOrchHubStore()
+  const rawSnap = (stateSnapshotsByProject?.[projectId] ?? {}) as Record<string, unknown>
+  const rawAgents = (rawSnap.agents ?? {}) as Record<string, Record<string, unknown>>
+  const rawSettings = (rawSnap.settings ?? {}) as Record<string, unknown>
+  const rawAgent = rawAgents[member.id]
+  const currentContextWindow =
+    (typeof rawAgent?.context_window === 'number' && rawAgent.context_window > 0
+      ? rawAgent.context_window
+      : undefined) ??
+    (typeof rawSettings.context_window === 'number' && rawSettings.context_window > 0
+      ? rawSettings.context_window
+      : undefined)
   const [catalogRequest, setCatalogRequest] = useState(1)
   const { data, error, loading } = useOrchCatalog(projectId, { agent: member.id, request: catalogRequest })
   const [model, setModel] = useState(member.model)
   const [effort, setEffort] = useState(() => sanitizeOrchEffortForModel(member.model, member.effort))
   const [edited, setEdited] = useState<string[]>()
+  const [contextWindowInput, setContextWindowInput] = useState(
+    currentContextWindow ? String(currentContextWindow) : ''
+  )
   const save = useSubmission(onClose)
   const preview = data?.backup_preview?.[model]
   const defaults = model === member.model ? member.backups ?? preview : preview ?? member.backups
   const backups = edited ?? [...new Set(defaults ?? [])].filter((id) => id !== model)
   const busy = isWorking || agentIsBusy(member)
+  const hasUnsavedBackups = edited !== undefined
+  const parsedWindow = Number(contextWindowInput.trim())
+  const windowChanged =
+    !backupsOnly &&
+    contextWindowInput.trim() !== '' &&
+    Number.isFinite(parsedWindow) &&
+    parsedWindow >= 1000 &&
+    Math.round(parsedWindow) !== currentContextWindow
   return (
     <Panel wide pending={save.pending} title={backupsOnly ? tr('orch.agentControls.backupModels', 'Backup Models') : tr('orch.agentControls.switchModelBackups', "Switch Model & Backups")} description={member.display || member.id} onClose={onClose}>
       {(backupsOnly || model !== member.model || effort !== member.effort) && <MemberModel member={member} models={data?.models} />}
@@ -684,17 +708,38 @@ export function OrchSwitchModelDialog({ member, projectId, isWorking, backupsOnl
           <PendingModels member={member} models={data?.models} />
         </div>
         {(member.queued_model || member.switching_model) && (
-          <OrchCompactButton
-            variant="secondary"
-            className="shrink-0"
-            data-testid="orch-switch-model-now"
-            disabled={save.pending}
-            onClick={() =>
-              save.run(() => command(projectId, 'ForceSwitch', { agent: member.id, confirmed: true }), false)
-            }
-          >
-            {tr('orch.agentControls.switchNow', getUiLanguageTag().toLowerCase().startsWith('zh') ? '立即切换' : 'Switch now')}
-          </OrchCompactButton>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <OrchCompactButton
+              variant="outline"
+              data-testid="orch-switch-model-cancel-queue"
+              disabled={save.pending}
+              onClick={() =>
+                save.run(
+                  () =>
+                    member.queued_model
+                      ? command(projectId, 'ChooseModel', { agent: member.id, cancel_queued: true })
+                      : command(projectId, 'ChooseModel', {
+                          agent: member.id,
+                          model_id: member.model,
+                          effort: member.effort || ''
+                        }),
+                  false
+                )
+              }
+            >
+              {tr('orch.agentControls.cancelQueue', 'Cancel Queue')}
+            </OrchCompactButton>
+            <OrchCompactButton
+              variant="secondary"
+              data-testid="orch-switch-model-now"
+              disabled={save.pending}
+              onClick={() =>
+                save.run(() => command(projectId, 'ForceSwitch', { agent: member.id, confirmed: true }), false)
+              }
+            >
+              {tr('orch.agentControls.switchNow', isZh ? '立即切换' : 'Switch now')}
+            </OrchCompactButton>
+          </div>
         )}
       </div>
       {error && <div role="alert"><OrchRequestFeedback detail={error} /></div>}
@@ -714,6 +759,37 @@ export function OrchSwitchModelDialog({ member, projectId, isWorking, backupsOnl
           onEffort={setEffort}
         />
       )}
+      {!backupsOnly && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs">
+          <span className="font-medium text-muted-foreground">
+            {tr('orch.agentControls.contextWindow', isZh ? '上下文长度 (tokens)' : 'Context window (tokens)')}
+          </span>
+          <div className="flex items-center gap-1.5">
+            {[200000, 500000, 1000000].map((preset) => (
+              <Button
+                key={preset}
+                type="button"
+                size="xs"
+                variant={Number(contextWindowInput) === preset ? 'secondary' : 'outline'}
+                className="h-6 px-2 text-[11px]"
+                onClick={() => setContextWindowInput(String(preset))}
+              >
+                {preset >= 1000000 ? `${preset / 1000000}M` : `${preset / 1000}K`}
+              </Button>
+            ))}
+            <Input
+              type="number"
+              min={1000}
+              step={1000}
+              data-testid="orch-switch-context-window"
+              value={contextWindowInput}
+              placeholder={currentContextWindow ? String(currentContextWindow) : '200000'}
+              onChange={(e) => setContextWindowInput(e.target.value)}
+              className="h-6 w-24 text-xs tabular-nums"
+            />
+          </div>
+        </div>
+      )}
       <BackupList
         model={model}
         models={data?.models ?? []}
@@ -721,12 +797,22 @@ export function OrchSwitchModelDialog({ member, projectId, isWorking, backupsOnl
         onChange={setEdited}
         demandModelCatalog={() => setCatalogRequest((n) => n + 1)}
       />
+      {hasUnsavedBackups && (
+        <p className="text-xs text-amber-600 dark:text-amber-400">
+          {isZh
+            ? '备用模型列表已修改，请点击右下角保存按钮后生效。'
+            : 'Backup list modified — click the save button below to persist.'}
+        </p>
+      )}
       {save.error}
       <OrchCompactFooter>
         <OrchCompactButton variant="outline" disabled={save.pending} onClick={onClose}>{tr('orch.agentControls.cancel', "Cancel")}</OrchCompactButton>
-        <OrchCompactButton disabled={!model || !data || save.pending} onClick={() => save.run(() =>
-          command(projectId, 'SwitchModel', { agent: member.id, model, effort, backups })
-        )}>{backupsOnly ? tr('orch.agentControls.saveBackups', 'Save backups') : tr('orch.agentControls.confirmSwitch', "Confirm switch")}</OrchCompactButton>
+        <OrchCompactButton disabled={!model || !data || save.pending} onClick={() => save.run(async () => {
+          await command(projectId, 'SwitchModel', { agent: member.id, model, effort, backups })
+          if (windowChanged) {
+            await command(projectId, 'ConfigureRun', { agent: member.id, context_window: Math.round(parsedWindow) })
+          }
+        })}>{backupsOnly ? tr('orch.agentControls.saveBackups', isZh ? '保存备用模型' : 'Save backups') : tr('orch.agentControls.confirmSwitch', "Confirm switch")}</OrchCompactButton>
       </OrchCompactFooter>
     </Panel>
   )
