@@ -326,66 +326,58 @@ function updateBrowserTabNeedsYouFavicon(hasNeedsYou: boolean): void {
   }
 }
 
-function countNeedsYouAcrossProjects(
-  projects: OrchHubProject[],
+function countNeedsYouForProject(
+  project: OrchHubProject | null,
   snapshots: Record<string, Record<string, unknown>>
 ): number {
-  let count = 0
-  for (const project of projects) {
-    const snap = snapshots[project.id]
-    const rawGates =
-      snap && typeof snap.gates === 'object' && snap.gates !== null
-        ? (snap.gates as Record<string, Record<string, unknown>>)
-        : null
-    let projectCount = 0
-    if (rawGates) {
-      for (const [id, gate] of Object.entries(rawGates)) {
-        if (!gate || gate.closed || gate.resolution) continue
-        const gateId = typeof gate.id === 'string' && gate.id ? gate.id : id
-        if (optimisticGateChecker?.isGateClosed(project.id, gateId)) continue
-        if (
-          (gate.kind === 'question' && gate.answerer !== 'manager') ||
-          gate.kind === 'pause' ||
-          gate.kind === 'milestone' ||
-          gate.kind === 'operational'
-        ) {
-          projectCount += 1
-        }
-      }
-    }
-    const rawDiscussions =
-      snap && typeof snap.discussions === 'object' && snap.discussions !== null
-        ? (snap.discussions as Record<string, Record<string, unknown>>)
-        : null
-    const snapRev = typeof snap?.rev === 'number' ? snap.rev : undefined
-    if (rawDiscussions) {
-      for (const [agentId, disc] of Object.entries(rawDiscussions)) {
-        if (!disc || disc.phase !== 'open') continue
-        if (optimisticGateChecker?.isDiscussionCleared(project.id, agentId, snapRev)) continue
+  if (!project) return 0
+  const snap = snapshots[project.id]
+  const rawGates =
+    snap && typeof snap.gates === 'object' && snap.gates !== null
+      ? (snap.gates as Record<string, Record<string, unknown>>)
+      : null
+  let projectCount = 0
+  if (rawGates) {
+    for (const [id, gate] of Object.entries(rawGates)) {
+      if (!gate || gate.closed || gate.resolution) continue
+      const gateId = typeof gate.id === 'string' && gate.id ? gate.id : id
+      if (optimisticGateChecker?.isGateClosed(project.id, gateId)) continue
+      if ((gate.kind === 'question' && gate.answerer !== 'manager') || gate.kind === 'pause') {
         projectCount += 1
       }
     }
-    if (projectCount === 0 && !rawGates) {
-      for (const member of project.roster) {
-        if (member.pending_question === true || (member.status || '').toLowerCase() === 'needs_you') {
-          projectCount += 1
-        }
+  }
+  const rawDiscussions =
+    snap && typeof snap.discussions === 'object' && snap.discussions !== null
+      ? (snap.discussions as Record<string, Record<string, unknown>>)
+      : null
+  const snapRev = typeof snap?.rev === 'number' ? snap.rev : undefined
+  if (rawDiscussions) {
+    for (const [agentId, disc] of Object.entries(rawDiscussions)) {
+      if (!disc || disc.phase !== 'open') continue
+      if (optimisticGateChecker?.isDiscussionCleared(project.id, agentId, snapRev)) continue
+      projectCount += 1
+    }
+  }
+  if (projectCount === 0 && !rawGates) {
+    for (const member of project.roster) {
+      if (member.pending_question === true || (member.status || '').toLowerCase() === 'needs_you') {
+        projectCount += 1
       }
     }
-    count += projectCount
   }
-  return count
+  return projectCount
 }
 
 function syncDocumentTitle(
   project: OrchHubProject | null,
-  projects: OrchHubProject[] = storeState.projects,
+  _projects: OrchHubProject[] = storeState.projects,
   snapshots: Record<string, Record<string, unknown>> = storeState.stateSnapshotsByProject
 ): void {
   if (typeof document === 'undefined') return
   const name = (project?.name || project?.id || '').trim()
   document.title = name ? `Orch - ${name}` : 'Orch'
-  const needsYouCount = countNeedsYouAcrossProjects(projects, snapshots)
+  const needsYouCount = countNeedsYouForProject(project, snapshots)
   updateBrowserTabNeedsYouFavicon(needsYouCount > 0)
 }
 
