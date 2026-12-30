@@ -59,6 +59,7 @@ import {
   hideDone,
   moveStage,
   stages,
+  transitiveReduction,
   type Assignment,
   type MoveMode
 } from './assignment-dag'
@@ -87,6 +88,7 @@ type DropTarget = { targetId: string; mode: MoveMode; edge: DropEdge }
 type BoardAction =
   | (Draft & { action: 'upsert' })
   | { action: 'upsert'; id: string; status: ReturnType<typeof assignmentLane>; flow_revision?: string }
+  | { action: 'upsert'; id: string; flow_after: string[]; flow_revision?: string }
   | (Move & { action: 'move'; target_id: string; mode: MoveMode })
 
 // The shared catalog is outside this module. Supply localized defaults for new Orch keys.
@@ -163,9 +165,11 @@ function wire(from: Position, to: Position) {
 
 function FlowCanvas({
   graph,
+  onSelectEdge,
   renderCard
 }: {
   graph: Graph
+  onSelectEdge?: (parent: string, child: string) => void
   renderCard: (id: string, position: Position) => React.JSX.Element
 }) {
   const t = useBoardTranslation()
@@ -241,18 +245,49 @@ function FlowCanvas({
         strokeWidth={1.75}
         strokeLinejoin="round"
       >
-        {graph.ids.flatMap((id) =>
-          graph.after[id].map((parent) => {
-            const to = coords.get(id)!
-            const edge = parent + '→' + id
-            return (
-              <g key={edge}>
-                <path data-edge={edge} d={wire(coords.get(parent)!, to)} />
-                <circle cx={to.x} cy={to.y} r={3} fill="currentColor" />
-              </g>
-            )
-          })
-        )}
+        {(() => {
+          const reduced = transitiveReduction(graph)
+          return reduced.ids.flatMap((id) =>
+            (reduced.after[id] ?? []).map((parent) => {
+              const from = coords.get(parent)
+              const to = coords.get(id)
+              if (!from || !to) return null
+              const edge = parent + '→' + id
+              const d = wire(from, to)
+              return (
+                <g key={edge} className="group/edge">
+                  <path
+                    data-edge={edge}
+                    d={d}
+                    className="transition-colors group-hover/edge:stroke-destructive"
+                  />
+                  <circle
+                    cx={to.x}
+                    cy={to.y}
+                    r={3}
+                    fill="currentColor"
+                    className="transition-colors group-hover/edge:fill-destructive"
+                  />
+                  {onSelectEdge && (
+                    <path
+                      d={d}
+                      stroke="transparent"
+                      strokeWidth={14}
+                      data-testid={`board-edge-hit-${parent}-${id}`}
+                      className="pointer-events-auto cursor-pointer"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onSelectEdge(parent, id)
+                      }}
+                    >
+                      <title>{t('removeEdgeHint', `Click to remove link: ${parent} → ${id}`, `点击删除连接：${parent} → ${id}`)}</title>
+                    </path>
+                  )}
+                </g>
+              )
+            })
+          )
+        })()}
       </svg>
       {columns.flat().map((id) => renderCard(id, coords.get(id)!))}
     </div>
@@ -316,6 +351,7 @@ function ProjectBoard({
   const [detailsDraft, setDetailsDraft] = useState<Draft>()
   const [createDraft, setCreateDraft] = useState<Draft>()
   const [moving, setMoving] = useState<Move>()
+  const [edgeToDelete, setEdgeToDelete] = useState<{ parent: string; child: string } | null>(null)
   const [draggingId, setDraggingId] = useState('')
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null)
   const [preview, setPreview] = useState<{ revision: string; graph: Graph }>()
@@ -823,6 +859,64 @@ function ProjectBoard({
 
       {!activeEditDraft && alert}
 
+      {edgeToDelete && (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !busy) setEdgeToDelete(null)
+          }}
+        >
+          <DialogContent data-testid="orch-board-delete-edge-dialog" className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>
+                {t('deleteEdgeTitle', 'Remove dependency link?', '删除任务依赖连接？')}
+              </DialogTitle>
+              <DialogDescription className="wrap-anywhere">
+                <span className="font-mono text-xs">{edgeToDelete.parent}</span>
+                {' → '}
+                <span className="font-mono text-xs">{edgeToDelete.child}</span>
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter className="gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => setEdgeToDelete(null)}
+              >
+                {t('cancel', 'Cancel', '取消')}
+              </Button>
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                data-testid="orch-board-confirm-delete-edge"
+                disabled={busy}
+                onClick={() => {
+                  const target = cards[edgeToDelete.child]
+                  const baseDeps = target?.flow_after ?? after[edgeToDelete.child] ?? []
+                  const nextDeps = baseDeps.filter((p) => p !== edgeToDelete.parent)
+                  const childId = edgeToDelete.child
+                  setEdgeToDelete(null)
+                  void submit(
+                    {
+                      action: 'upsert',
+                      id: childId,
+                      flow_after: nextDeps,
+                      flow_revision: revision
+                    },
+                    'board'
+                  )
+                }}
+              >
+                {t('deleteEdgeConfirm', 'Remove link', '删除连接')}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+
       {details && (
         <Dialog
           open
@@ -1276,6 +1370,10 @@ function ProjectBoard({
           ) : (
             <FlowCanvas
               graph={graph}
+              onSelectEdge={(parent, child) => {
+                if (busy) return
+                setEdgeToDelete({ parent, child })
+              }}
               renderCard={(id, pos) => {
                 const card = cards[id] as CardWithOptionalBody
                 const descPreview = formatBoardCardDescriptionPreview(card)
