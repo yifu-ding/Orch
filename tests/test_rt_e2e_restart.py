@@ -318,3 +318,28 @@ class TestRestart(RuntimeCase):
         self.assertEqual(len(worker.starts), 1)
         self.assertEqual(self.state.agents[W1].session.session_id, session)
         self.assertEqual(self.state.jobs[f"{W1}/train"].state, C.JobState.RUNNING)
+
+    def test_refresh_mcp_unwoke_lost_job_unblocks_pending_switch(self):
+        self.add_agent(W1, backups=(BACKUP,))
+        self.cli(W1).script(Reply("Started.", jobs=["lost-job"]), Reply("Noted lost job."), Reply("Handover."))
+        self.cli(LEAD).script(tell(W1, "Start the job.") + QUIET)
+        self.start()
+        self.assign()
+        self.advance(2)
+        job_id = f"{W1}/lost-job"
+        self.assertEqual(self.state.jobs[job_id].state, C.JobState.RUNNING)
+        # Job disappears while the controller is down, then controller restarts
+        # and marks the surviving worker for MCP refresh while session is unconfirmed.
+        self.cli(W1).job_end("lost-job", lost=True, report=False, forget=True)
+        self.restart()
+        self.engine._refresh_mcp.add(W1)
+        self.engine.store.state.snap.agents[W1].sessions.clear()
+        self.command(C.ChooseModel, W1, backup=BACKUP.name)
+        self.assertEqual(self.state.agents[W1].switch.step, C.SwitchStep.PENDING)
+        # Wakeup message must transmit despite _refresh_mcp + unwoke lost job + no session,
+        # allowing the job to become woke and the pending switch to finish.
+        self.advance(12)
+        self.wait_for(lambda: self.state.agents[W1].switch is None
+                      and self.state.agents[W1].choice == BACKUP,
+                      "pending switch to complete after lost-job wakeup", limit=130, real_io=True)
+        self.assertTrue(self.state.jobs[job_id].woke)

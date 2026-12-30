@@ -26,6 +26,7 @@ import re
 import secrets
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -67,56 +68,88 @@ if __name__ == "__main__":
     _ap = argparse.ArgumentParser(prog="python3 -m orch.runtime.mcp_server")
     _ap.add_argument("--url", default=os.environ.get("ORCH_MCP_URL", ""), help="Loopback Orch MCP HTTP URL")
     _ap.add_argument("--token", default=os.environ.get("ORCH_MCP_TOKEN", ""), help="Agent-scoped bearer token")
+    _ap.add_argument("--endpoint-file", default=os.environ.get("ORCH_MCP_ENDPOINT_FILE", ""), help="Optional JSON file with live {url, token} for hot-reconnect across Orch restarts")
     _ap.add_argument("--timeout", type=float, default=30.0, help="Per-call HTTP timeout in seconds")
     _ns = _ap.parse_args()
     if not _ns.url or not _ns.token:
         sys.stderr.write("orch.runtime.mcp_server: both --url and --token are required\n")
         raise SystemExit(2)
+    _cur_url, _cur_token = _ns.url, _ns.token
+    _endpoint_file = (_ns.endpoint_file or "").strip()
+
+    def _reload_endpoint() -> bool:
+        global _cur_url, _cur_token
+        if not _endpoint_file:
+            return False
+        try:
+            _ep = json.loads(Path(_endpoint_file).read_text(encoding="utf-8"))
+            if isinstance(_ep, Mapping):
+                _u = str(_ep.get("url") or "").strip()
+                _t = str(_ep.get("token") or "").strip()
+                if _u and _t and (_u != _cur_url or _t != _cur_token):
+                    _cur_url, _cur_token = _u, _t
+                    return True
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
     _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     _in_s, _out_s = sys.stdin.buffer, sys.stdout.buffer
+    _retry_delays = (0.3, 0.5, 0.8, 1.0, 1.2, 1.5)
     while True:
         _raw, _framing = _fast_stdio_read_message(_in_s)
         if _raw is None:
             raise SystemExit(0)
-        _req = urllib.request.Request(
-            _ns.url,
-            data=_raw,
-            headers={
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-                "Authorization": f"Bearer {_ns.token}",
-            },
-            method="POST",
-        )
         _reply: Optional[bytes] = None
-        try:
-            with _opener.open(_req, timeout=_ns.timeout) as _resp:
-                _st = getattr(_resp, "status", 200)
-                _data = _resp.read()
-                if _st != 202 and _data.strip():
-                    _reply = _data
-        except urllib.error.HTTPError as _exc:
-            _eb = _exc.read()
-            if _eb.strip():
-                _reply = _eb
-            else:
+        for _attempt in range(len(_retry_delays) + 1):
+            _req = urllib.request.Request(
+                _cur_url,
+                data=_raw,
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                    "Authorization": f"Bearer {_cur_token}",
+                },
+                method="POST",
+            )
+            try:
+                with _opener.open(_req, timeout=_ns.timeout) as _resp:
+                    _st = getattr(_resp, "status", 200)
+                    _data = _resp.read()
+                    if _st != 202 and _data.strip():
+                        _reply = _data
+                break
+            except urllib.error.HTTPError as _exc:
+                if _exc.code in (401, 403) and _attempt < len(_retry_delays) and _reload_endpoint():
+                    continue
+                _eb = _exc.read()
+                if _eb.strip():
+                    _reply = _eb
+                else:
+                    try:
+                        _p = json.loads(_raw.decode("utf-8"))
+                        if isinstance(_p, Mapping) and "id" in _p:
+                            _reply = json.dumps(
+                                {"jsonrpc": "2.0", "id": _p.get("id"), "error": {"code": -32000, "message": f"Orch MCP HTTP {_exc.code}: {_exc.reason}"}}
+                            ).encode("utf-8")
+                    except Exception:  # noqa: BLE001
+                        pass
+                break
+            except Exception as _exc:  # noqa: BLE001
+                if _attempt < len(_retry_delays):
+                    _reload_endpoint()
+                    time.sleep(_retry_delays[_attempt])
+                    _reload_endpoint()
+                    continue
                 try:
                     _p = json.loads(_raw.decode("utf-8"))
                     if isinstance(_p, Mapping) and "id" in _p:
                         _reply = json.dumps(
-                            {"jsonrpc": "2.0", "id": _p.get("id"), "error": {"code": -32000, "message": f"Orch MCP HTTP {_exc.code}: {_exc.reason}"}}
+                            {"jsonrpc": "2.0", "id": _p.get("id"), "error": {"code": -32000, "message": f"Orch MCP transport error: {_exc}"}}
                         ).encode("utf-8")
                 except Exception:  # noqa: BLE001
                     pass
-        except Exception as _exc:  # noqa: BLE001
-            try:
-                _p = json.loads(_raw.decode("utf-8"))
-                if isinstance(_p, Mapping) and "id" in _p:
-                    _reply = json.dumps(
-                        {"jsonrpc": "2.0", "id": _p.get("id"), "error": {"code": -32000, "message": f"Orch MCP transport error: {_exc}"}}
-                    ).encode("utf-8")
-            except Exception:  # noqa: BLE001
-                pass
+                break
         if _reply is not None:
             _c = _reply.strip()
             if _c:
@@ -684,17 +717,70 @@ class OrchMcpHost:
         *,
         host: str = "127.0.0.1",
         port: int = 0,
+        state_file: Optional[Path] = None,
+        run_dir: Optional[Path] = None,
     ):
         self._handler = handler
         self.mirror_selection_enabled = False
         self._host = host
         self._requested_port = port
+        self._state_file = Path(state_file) if state_file else None
+        self._run_dir = Path(run_dir) if run_dir else None
+        self.reused_port = False
+        self._persisted_tokens: Dict[str, str] = {}
         self._lock = threading.RLock()
         self._tokens: Dict[str, McpCallContext] = {}
         self._agent_tokens: Dict[str, Set[str]] = {}
         self._server: Optional[_QuietThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
         self._url = ""
+
+    @staticmethod
+    def _write_private_json(path: Path, payload: Mapping[str, Any]) -> None:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(path.suffix + ".tmp")
+            fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                os.write(fd, json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+            finally:
+                os.close(fd)
+            os.replace(tmp, path)
+        except OSError:
+            pass
+
+    def _load_persisted_state(self) -> Tuple[int, Dict[str, str]]:
+        if not self._state_file or not self._state_file.is_file():
+            return 0, {}
+        try:
+            data = json.loads(self._state_file.read_text(encoding="utf-8"))
+            if not isinstance(data, Mapping):
+                return 0, {}
+            port = int(data.get("port") or 0)
+            raw_tokens = data.get("tokens")
+            tokens: Dict[str, str] = {}
+            if isinstance(raw_tokens, Mapping):
+                for k, v in raw_tokens.items():
+                    if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip():
+                        tokens[k.strip()] = v.strip()
+            return (port if 1024 <= port <= 65535 else 0), tokens
+        except Exception:  # noqa: BLE001
+            return 0, {}
+
+    def _save_persisted_state(self) -> None:
+        if not self._state_file or not self._server:
+            return
+        bound_port = int(self._server.server_address[1])
+        self._write_private_json(
+            self._state_file,
+            {"port": bound_port, "url": self._url, "tokens": dict(self._persisted_tokens)},
+        )
+
+    def _write_agent_endpoint(self, agent_id: str, token: str) -> None:
+        if not self._run_dir or not self._url or not agent_id or not token:
+            return
+        ep_path = self._run_dir / "cli" / agent_id / "mcp-endpoint.json"
+        self._write_private_json(ep_path, {"url": self._url, "token": token})
 
     @property
     def url(self) -> str:
@@ -786,11 +872,23 @@ class OrchMcpHost:
                     self.end_headers()
                     self.wfile.write(body)
 
-            srv = _QuietThreadingHTTPServer((self._host, self._requested_port), _McpHttpHandler)
+            persisted_port, persisted_tokens = self._load_persisted_state()
+            self._persisted_tokens = dict(persisted_tokens)
+            srv: Optional[_QuietThreadingHTTPServer] = None
+            self.reused_port = False
+            if self._requested_port == 0 and persisted_port > 0:
+                try:
+                    srv = _QuietThreadingHTTPServer((self._host, persisted_port), _McpHttpHandler)
+                    self.reused_port = True
+                except OSError:
+                    srv = None
+            if srv is None:
+                srv = _QuietThreadingHTTPServer((self._host, self._requested_port), _McpHttpHandler)
             bound_host, bound_port = srv.server_address[:2]
             connect_host = "127.0.0.1" if bound_host in ("0.0.0.0", "") else str(bound_host)
             self._server = srv
             self._url = f"http://{connect_host}:{bound_port}/mcp"
+            self._save_persisted_state()
             self._thread = threading.Thread(target=srv.serve_forever, name="orch-mcp-http", daemon=True)
             self._thread.start()
             return self._url
@@ -816,12 +914,35 @@ class OrchMcpHost:
         if not agent_id:
             raise ValueError("agent must be non-empty")
         norm_role = role if isinstance(role, Role) else Role(str(role))
-        token = secrets.token_urlsafe(32)
+        token = secrets.token_hex(32)
         ctx = McpCallContext(agent=agent_id, role=norm_role, session_id=session_id or "", turn_id=turn_id or "")
         with self._lock:
             self._tokens[token] = ctx
             self._agent_tokens.setdefault(agent_id, set()).add(token)
+            self._persisted_tokens[agent_id] = token
+            self._save_persisted_state()
+            self._write_agent_endpoint(agent_id, token)
         return token
+
+    def restore_agent_token(self, agent: str, role: Role, session_id: str = "", turn_id: str = "") -> bool:
+        """Restore a persisted token for a surviving CLI after an Orch hot-restart.
+
+        Returns True when the persisted port AND token were both restored so the surviving
+        CLI's stdio MCP proxy can keep calling `/mcp` with zero CLI restart.
+        """
+        agent_id = (agent or "").strip()
+        if not agent_id:
+            return False
+        norm_role = role if isinstance(role, Role) else Role(str(role))
+        with self._lock:
+            tok = self._persisted_tokens.get(agent_id)
+            if not tok:
+                return False
+            ctx = McpCallContext(agent=agent_id, role=norm_role, session_id=session_id or "", turn_id=turn_id or "")
+            self._tokens[tok] = ctx
+            self._agent_tokens.setdefault(agent_id, set()).add(tok)
+            self._write_agent_endpoint(agent_id, tok)
+            return bool(self.reused_port or (self._run_dir and (self._run_dir / "cli" / agent_id / "mcp-endpoint.json").is_file()))
 
     def update_agent_context(
         self,
@@ -1011,10 +1132,18 @@ def orch_python_root() -> str:
     return str(Path(__file__).resolve().parents[2])
 
 
-def stdio_proxy_invocation(url: str, token: str, *, python_executable: str = "") -> Tuple[str, List[str], Dict[str, str]]:
+def stdio_proxy_invocation(
+    url: str,
+    token: str,
+    *,
+    python_executable: str = "",
+    endpoint_file: str = "",
+) -> Tuple[str, List[str], Dict[str, str]]:
     """Return `(abs_python_exe, args, env)` for launching `python3 -m orch.runtime.mcp_server`."""
     exe = os.path.abspath(python_executable or sys.executable)
-    args = ["-m", "orch.runtime.mcp_server", "--url", url, "--token", token]
+    args = ["-m", "orch.runtime.mcp_server", f"--url={url}", f"--token={token}"]
+    if endpoint_file:
+        args.append(f"--endpoint-file={endpoint_file}")
     root = orch_python_root()
     existing_pp = os.environ.get("PYTHONPATH", "")
     parts = [root] + [p for p in existing_pp.split(os.pathsep) if p and p != root]
@@ -1067,8 +1196,9 @@ def build_client_config(
 ) -> Dict[str, Any]:
     """Construct the per-process MCP mount specification for `backend` (never mutating `$HOME` or `<workspace>`)."""
     b = (backend or "").strip().lower()
-    exe, args, env = stdio_proxy_invocation(url, token)
     agent_dir = os.path.join(run_dir, "cli", agent) if (run_dir and agent) else ""
+    endpoint_file = os.path.join(agent_dir, "mcp-endpoint.json") if agent_dir else ""
+    exe, args, env = stdio_proxy_invocation(url, token, endpoint_file=endpoint_file)
     base: Dict[str, Any] = {
         "backend": b,
         "server_name": "orch",

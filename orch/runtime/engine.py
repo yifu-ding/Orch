@@ -207,11 +207,19 @@ class Engine:
                         connected = adapter.reconnect(agent.proc)
                     if connected:
                         self.store.set_agent(agent.id, caps=adapter.caps)
-                        # A surviving process still points at the previous controller's MCP host.
-                        # Let its jobs and current turn finish before resuming with a fresh token.
+                        # Restore persisted MCP port + token so surviving CLIs (including those
+                        # with long-running background jobs) keep calling /mcp without a CLI restart.
                         if (self.store.state.snap.file_backed and agent.role in
                                 (C.Role.MANAGER, C.Role.WORKER, C.Role.CRITIC)):
-                            self._refresh_mcp.add(agent.id)
+                            host = self._ensure_mcp_host()
+                            sess = agent.switch.new if agent.switch and agent.switch.new else agent.session
+                            restore_fn = getattr(host, "restore_agent_token", None)
+                            restored = bool(
+                                callable(restore_fn)
+                                and restore_fn(agent.id, agent.role, sess.session_id if sess else "")
+                            )
+                            if not restored:
+                                self._refresh_mcp.add(agent.id)
                     attached[agent.id] = (adapter, agent.proc, connected)
                     self.store.system_prompts[agent.id] = prompt
                 except Exception as exc:
@@ -427,12 +435,23 @@ class Engine:
             if snap.manager and snap.manager.proc and snap.manager.session:
                 self._refresh_mcp.add(snap.manager.id)
 
-    def _connection(self, agent, backend, session):
+    def _ensure_mcp_host(self):
         if self._host is None:
-            host = (self._host_factory or OrchMcpHost)(self._mcp_call)
+            if self._host_factory is not None:
+                host = self._host_factory(self._mcp_call)
+            else:
+                host = OrchMcpHost(
+                    self._mcp_call,
+                    state_file=self.run_dir / "engine" / "mcp-host.json",
+                    run_dir=self.run_dir,
+                )
             host.start()
             self._host = host
             self._sync_mirror_selection()
+        return self._host
+
+    def _connection(self, agent, backend, session):
+        self._ensure_mcp_host()
         self._host.revoke_agent(agent.id)
         token = self._host.issue_token(agent.id, agent.role, session.session_id if session else "")
         return self._host.client_config_for(backend, token, str(self.run_dir), agent.id)
@@ -1636,15 +1655,22 @@ class Engine:
         snap = self.store.snapshot()
         agent = snap.agents[msg.recipient]
         if (agent.skills_dirty or agent.id in self._refresh_mcp) and agent.proc:
-            # Leave a busy CLI and its jobs intact. Its next activation can
-            # reload the prompt once the session is resumable.
-            if not snap.settled(agent.id) or not agent.session or not agent.session.confirmed:
-                return None
-            self._stop(agent.id)
-            snap = self.store.snapshot()
-            agent = snap.agents[msg.recipient]
-            if agent.proc:
-                return None
+            # Leave a busy CLI and its running jobs intact. Once idle (even if
+            # only unacknowledged ended/lost jobs remain) and either fresh or
+            # resumable, restart before transmitting so MCP/skills reload.
+            t = snap.turns.get(agent.id)
+            writing = agent.status == C.AgentStatus.WRITING or (t and t.status == C.TurnStatus.RUNNING)
+            busy = (writing or snap.running_jobs(agent.id)
+                    or ((agent.caps.queues_next_turn or agent.caps.single_pending)
+                        and snap.buffered_input(agent.id))
+                    or any(m.recipient == agent.id and m.open and m.sent_at for m in snap.messages.values()))
+            resumable = agent.session is None or agent.session.confirmed
+            if not busy and resumable:
+                self._stop(agent.id)
+                snap = self.store.snapshot()
+                agent = snap.agents[msg.recipient]
+                if agent.proc:
+                    return None
         if snap.can_insert(msg):
             r = texts.render(snap, msg)
             tid = snap.turns[agent.id].id
