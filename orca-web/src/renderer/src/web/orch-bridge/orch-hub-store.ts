@@ -260,17 +260,19 @@ function updateBrowserTabNeedsYouFavicon(hasNeedsYou: boolean): void {
     return
   }
   try {
+    const size = 64
     const canvas = document.createElement('canvas')
-    canvas.width = 32
-    canvas.height = 32
+    canvas.width = size
+    canvas.height = size
     const ctx = canvas.getContext('2d')
     if (!ctx) return
     const drawDot = () => {
+      // Subtle, crisp Retina-sharp notification dot in the top-right corner of the logo.
       ctx.beginPath()
-      ctx.arc(24, 8, 7, 0, Math.PI * 2)
+      ctx.arc(52, 12, 9.5, 0, Math.PI * 2)
       ctx.fillStyle = '#ef4444'
       ctx.fill()
-      ctx.lineWidth = 2
+      ctx.lineWidth = 3
       ctx.strokeStyle = '#ffffff'
       ctx.stroke()
       link.href = canvas.toDataURL('image/png')
@@ -280,13 +282,13 @@ function updateBrowserTabNeedsYouFavicon(hasNeedsYou: boolean): void {
       const img = new Image()
       img.crossOrigin = 'anonymous'
       img.onload = () => {
-        ctx.drawImage(img, 0, 0, 32, 32)
+        ctx.drawImage(img, 0, 0, size, size)
         drawDot()
       }
       img.onerror = () => {
         ctx.fillStyle = '#0f7a55'
         ctx.beginPath()
-        ctx.roundRect(2, 2, 28, 28, 6)
+        ctx.roundRect(4, 4, 56, 56, 12)
         ctx.fill()
         drawDot()
       }
@@ -294,7 +296,7 @@ function updateBrowserTabNeedsYouFavicon(hasNeedsYou: boolean): void {
     } else {
       ctx.fillStyle = '#0f7a55'
       ctx.beginPath()
-      ctx.roundRect(2, 2, 28, 28, 6)
+      ctx.roundRect(4, 4, 56, 56, 12)
       ctx.fill()
       drawDot()
     }
@@ -318,14 +320,30 @@ function countNeedsYouAcrossProjects(
     if (rawGates) {
       for (const gate of Object.values(rawGates)) {
         if (!gate || gate.closed || gate.resolution) continue
-        if (gate.kind === 'question' && gate.answerer !== 'manager') {
+        if (
+          (gate.kind === 'question' && gate.answerer !== 'manager') ||
+          gate.kind === 'pause' ||
+          gate.kind === 'milestone' ||
+          gate.kind === 'operational'
+        ) {
+          projectCount += 1
+        }
+      }
+    }
+    const rawDiscussions =
+      snap && typeof snap.discussions === 'object' && snap.discussions !== null
+        ? (snap.discussions as Record<string, Record<string, unknown>>)
+        : null
+    if (rawDiscussions) {
+      for (const disc of Object.values(rawDiscussions)) {
+        if (disc && disc.phase === 'open') {
           projectCount += 1
         }
       }
     }
     if (projectCount === 0) {
       for (const member of project.roster) {
-        if ((member.status || '').toLowerCase() === 'needs_you') {
+        if (member.pending_question === true || (member.status || '').toLowerCase() === 'needs_you') {
           projectCount += 1
         }
       }
@@ -342,9 +360,8 @@ function syncDocumentTitle(
 ): void {
   if (typeof document === 'undefined') return
   const name = (project?.name || project?.id || '').trim()
-  const baseTitle = name ? `Orch - ${name}` : 'Orch'
+  document.title = name ? `Orch - ${name}` : 'Orch'
   const needsYouCount = countNeedsYouAcrossProjects(projects, snapshots)
-  document.title = needsYouCount > 0 ? `● ${baseTitle}` : baseTitle
   updateBrowserTabNeedsYouFavicon(needsYouCount > 0)
 }
 
