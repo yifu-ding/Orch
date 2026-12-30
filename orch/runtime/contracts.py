@@ -1154,6 +1154,7 @@ class Agent:
     context_tokens_used: int = 0
     context_window: int = 0
     permission_mode: str = ""
+    denied_tools: List[str] = field(default_factory=list)
     skills: List[str] = field(default_factory=list)
     unresolved_skills: List[str] = field(default_factory=list)
     skills_dirty: bool = False

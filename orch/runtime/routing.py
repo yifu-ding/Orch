@@ -133,11 +133,24 @@ def _reply(snap: Snapshot, ev: TurnEnded) -> List[Action]:
             or agent.role not in (Role.MANAGER, Role.CRITIC, Role.WORKER, Role.FIXER, Role.ADVISOR)):
         return []
     out = _Out(ev)
-    if agent.role == Role.MANAGER and not turn.text.strip() and ev.meta.get("denied_tools"):
-        tools = ", ".join(ev.meta["denied_tools"])
-        out.add(ToUser, out.message(ORCH_ID, USER, f"Permission denied for {tools}. The manager returned no reply.",
-                                    turn=turn.id))
-        return out.actions
+    denied_tools = ev.meta.get("denied_tools")
+    if isinstance(denied_tools, list) and denied_tools:
+        tools = ", ".join(str(t) for t in denied_tools)
+        who = agent.display or agent.id
+        empty = not turn.text.strip()
+        notice = (f"Permission denied on {who} ({tools}). No reply was returned."
+                  if empty else f"Permission denied on {who} ({tools}) during this turn.")
+        out.add(ToUser, out.message(ORCH_ID, USER, notice, turn=turn.id))
+        if empty:
+            if agent.role in (Role.WORKER, Role.CRITIC) and snap.manager is not None and not _user_chat_only(turn):
+                key = TextKey.CRITIC_REPORT if agent.role == Role.CRITIC else TextKey.WORKER_FINAL
+                val_key = "critic" if agent.role == Role.CRITIC else "worker"
+                out.add(Send, out.message(
+                    agent.id, snap.manager.id,
+                    f"Permission denied for {tools}; {agent.id} returned no reply.",
+                    key, {val_key: agent.id}, Trigger(agent.role.value), turn=turn.id,
+                ))
+            return out.actions
     if TextKey.HANDOVER_WRITE in turn.keys:
         return []
     if agent.role in (Role.FIXER, Role.ADVISOR):
