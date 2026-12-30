@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { toast } from 'sonner'
+import { getUiLanguageTag } from '@/i18n/i18n'
 import type { PreloadApi } from '../../../../preload/api-types'
 import { AGENT_CLI_UPDATE_RUNTIME_CAPABILITY } from '../../../../shared/agent-launch/installation/agent-cli-update'
 import { MANAGED_RUNTIME_INSTALL_RUNTIME_CAPABILITY } from '../../../../shared/agent-launch/installation/managed-runtime-install'
@@ -1623,10 +1624,18 @@ function convertOrchEventsToRenderItems(
         typeof (ev as Record<string, unknown>).delivery_target === 'string'
           ? String((ev as Record<string, unknown>).delivery_target).trim().toLowerCase()
           : ''
+      const evReceipt =
+        typeof (ev as Record<string, unknown>).receipt === 'string'
+          ? String((ev as Record<string, unknown>).receipt).trim().toLowerCase()
+          : ''
       const existingDeliveryState = mid ? getOrchMessageDeliveryState(`msg:input:${mid}`) : null
+      const backendExplicitlyQueued =
+        evReceipt === 'unsupported_next_turn' ||
+        (evDeliveryTarget === 'send_next' && !ev.insert_turn && !ev.sent_at)
       const isPendingSteering =
         Boolean(opts?.isPendingInput) &&
         isUserSender &&
+        !backendExplicitlyQueued &&
         (rawDeliveryState === 'steering' ||
           Boolean(ev.insert_turn) ||
           evDeliveryTarget === 'steer' ||
@@ -1635,7 +1644,8 @@ function convertOrchEventsToRenderItems(
         Boolean(opts?.isPendingInput) &&
         isUserSender &&
         !isPendingSteering &&
-        (rawDeliveryState === 'queued' ||
+        (backendExplicitlyQueued ||
+          rawDeliveryState === 'queued' ||
           (ev.message_status === 'waiting' && !ev.insert_turn && !ev.sent_at))
       if (isPendingSteering && session.queuedMessages.length > 0) {
         // Once a message is steering, ensure it never remains in the Queued box simultaneously.
@@ -2217,7 +2227,97 @@ function extractCommandReplyMessageId(reply: unknown): string | undefined {
   if (data && typeof data.message_id === 'string' && data.message_id.trim()) {
     return data.message_id.trim()
   }
+  const confirmed =
+    rec.confirmed && typeof rec.confirmed === 'object'
+      ? (rec.confirmed as Record<string, unknown>)
+      : null
+  const confirmedMsg =
+    confirmed?.message && typeof confirmed.message === 'object'
+      ? (confirmed.message as Record<string, unknown>)
+      : null
+  if (confirmedMsg && typeof confirmedMsg.id === 'string' && confirmedMsg.id.trim()) {
+    return confirmedMsg.id.trim()
+  }
   return undefined
+}
+
+type OrchCommandReplyDelivery = {
+  messageId?: string
+  deliveryTarget?: string
+  receipt?: string
+  downgradeReason?: string
+}
+
+function extractCommandReplyDelivery(reply: unknown): OrchCommandReplyDelivery {
+  const messageId = extractCommandReplyMessageId(reply)
+  if (!reply || typeof reply !== 'object') return { messageId }
+  const rec = reply as Record<string, unknown>
+  const data =
+    rec.data && typeof rec.data === 'object' ? (rec.data as Record<string, unknown>) : null
+  const confirmed =
+    rec.confirmed && typeof rec.confirmed === 'object'
+      ? (rec.confirmed as Record<string, unknown>)
+      : null
+  const confirmedMsg =
+    confirmed?.message && typeof confirmed.message === 'object'
+      ? (confirmed.message as Record<string, unknown>)
+      : null
+  const deliveryTarget =
+    (typeof data?.delivery_target === 'string' && data.delivery_target.trim()) ||
+    (typeof confirmedMsg?.delivery_target === 'string' && confirmedMsg.delivery_target.trim()) ||
+    undefined
+  const receipt =
+    (typeof data?.receipt === 'string' && data.receipt.trim()) ||
+    (typeof confirmedMsg?.receipt === 'string' && confirmedMsg.receipt.trim()) ||
+    undefined
+  const downgradeReason =
+    (typeof data?.downgrade_reason === 'string' && data.downgrade_reason.trim()) || undefined
+  return { messageId, deliveryTarget, receipt, downgradeReason }
+}
+
+function formatSteerDowngradeNotice(
+  session: SessionState,
+  downgradeReason?: string
+): string {
+  const zh = getUiLanguageTag().toLowerCase().startsWith('zh')
+  let reason = downgradeReason || ''
+  if (!reason) {
+    const rawState = getOrchHubSnapshot().stateSnapshotsByProject[session.projectId]
+    const discussions =
+      rawState?.discussions && typeof rawState.discussions === 'object'
+        ? (rawState.discussions as Record<string, unknown>)
+        : null
+    const rawAgents =
+      rawState?.agents && typeof rawState.agents === 'object'
+        ? (rawState.agents as Record<string, Record<string, unknown>>)
+        : null
+    const rawAgent = rawAgents?.[session.agentId]
+    if (discussions && discussions[session.agentId]) {
+      reason = 'open_discussion'
+    } else if (rawAgent?.compact_pending === true) {
+      reason = 'compact_pending'
+    } else if (Array.isArray(rawAgent?.holds) && rawAgent.holds.includes('turn')) {
+      reason = 'turn_hold'
+    }
+  }
+  if (reason === 'open_discussion') {
+    return zh
+      ? '当前存在未关闭的 Discussion，不支持回合中插队，已自动转为排队（本轮结束后发送）。'
+      : 'An open discussion disables mid-turn steer — queued to send after this turn.'
+  }
+  if (reason === 'compact_pending') {
+    return zh
+      ? '当前正在等待上下文压缩，不支持回合中插队，已自动转为排队（压缩完成后发送）。'
+      : 'Context compaction is pending — queued to send after compaction.'
+  }
+  if (reason === 'turn_hold') {
+    return zh
+      ? '当前轮次已锁定，暂不支持插队，已自动转为排队（本轮结束后发送）。'
+      : 'Current turn is held — queued to send after this turn.'
+  }
+  return zh
+    ? '当前智能体暂不支持回合中插队，已自动转为排队（本轮结束后发送）。'
+    : 'Mid-turn steer is unavailable right now — queued to send after this turn.'
 }
 
 function reindexSessionQueuedMessages(session: SessionState): void {
@@ -4893,7 +4993,68 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
             },
             session.projectId
           )
-          const steeredOrchMessageId = extractCommandReplyMessageId(sendReply)
+          const replyDelivery = extractCommandReplyDelivery(sendReply)
+          const steeredOrchMessageId = replyDelivery.messageId
+          const downgradedToQueue =
+            !isProjectPaused &&
+            session.isWorking &&
+            (replyDelivery.receipt === 'unsupported_next_turn' ||
+              replyDelivery.deliveryTarget === 'send_next')
+          if (downgradedToQueue) {
+            const removedIds: string[] = []
+            if (localSteerId && session.itemsById.delete(localSteerId)) {
+              removedIds.push(localSteerId)
+              session.localEchoItems.delete(localSteerId)
+              setOrchMessageDeliveryState(localSteerId, null)
+            }
+            const queuedId = steeredOrchMessageId
+              ? `q_orch_${steeredOrchMessageId}`
+              : `q_${Date.now()}_${session.queuedMessages.length}`
+            const existingIdx = steeredOrchMessageId
+              ? session.queuedMessages.findIndex((q) => q.orchMessageId === steeredOrchMessageId)
+              : -1
+            const draft: AgentJournalQueuedDraft =
+              existingIdx >= 0
+                ? session.queuedMessages[existingIdx]!
+                : {
+                    messageId: queuedId,
+                    position: session.queuedMessages.length,
+                    state: 'waiting',
+                    body: {
+                      kind: 'message',
+                      role: 'user',
+                      blocks: [{ type: 'text', text }]
+                    },
+                    rawText: text,
+                    skillNames,
+                    ...(steeredOrchMessageId ? { orchMessageId: steeredOrchMessageId } : {}),
+                    createdAt: Date.now()
+                  }
+            if (existingIdx < 0) {
+              session.queuedMessages.push(draft)
+              reindexSessionQueuedMessages(session)
+            }
+            emitBatchToSession(
+              session,
+              [],
+              removedIds.length > 0 ? { removedItemIds: removedIds } : undefined
+            )
+            try {
+              toast.info(formatSteerDowngradeNotice(session, replyDelivery.downgradeReason))
+            } catch {
+              // ignore in headless/non-DOM unit tests
+            }
+            return okRpc(
+              okMutation(session, {
+                clientMessageId,
+                queued: {
+                  messageId: draft.messageId,
+                  position: draft.position,
+                  state: 'waiting' as const
+                }
+              })
+            )
+          }
           if (steeredOrchMessageId) {
             ;(p as Record<string, unknown>).__steeredOrchMessageId = steeredOrchMessageId
           }
@@ -5090,10 +5251,12 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         for (const q of toSend) {
           const optId = optimisticIdByDraft.get(q)!
           let resolvedOrchId = q.orchMessageId
+          let downgradedBackToQueue = false
+          let downgradeReason: string | undefined
           if (q.orchMessageId) {
             if (session.isWorking) {
               try {
-                await sendOrchCommand(
+                const insertRes = await sendOrchCommand(
                   'InsertWaitingMessage',
                   {
                     agent: session.agentId,
@@ -5101,6 +5264,9 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
                   },
                   session.projectId
                 )
+                if (insertRes && typeof insertRes === 'object' && (insertRes as { ok?: unknown }).ok === false) {
+                  throw new Error('InsertWaitingMessage refused')
+                }
               } catch {
                 await sendOrchCommand(
                   'RemoveWaitingMessage',
@@ -5120,7 +5286,15 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
                   },
                   session.projectId
                 )
-                resolvedOrchId = extractCommandReplyMessageId(fallbackReply) || resolvedOrchId
+                const fallbackDelivery = extractCommandReplyDelivery(fallbackReply)
+                resolvedOrchId = fallbackDelivery.messageId || resolvedOrchId
+                if (
+                  fallbackDelivery.receipt === 'unsupported_next_turn' ||
+                  fallbackDelivery.deliveryTarget === 'send_next'
+                ) {
+                  downgradedBackToQueue = true
+                  downgradeReason = fallbackDelivery.downgradeReason
+                }
               }
             }
             // When idle (!session.isWorking), the backend's queued `send_next` message is already ready to dispatch; never re-send a duplicate Chat.
@@ -5135,7 +5309,39 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
               },
               session.projectId
             )
-            resolvedOrchId = extractCommandReplyMessageId(steerReply) || resolvedOrchId
+            const steerDelivery = extractCommandReplyDelivery(steerReply)
+            resolvedOrchId = steerDelivery.messageId || resolvedOrchId
+            if (
+              steerDelivery.receipt === 'unsupported_next_turn' ||
+              steerDelivery.deliveryTarget === 'send_next'
+            ) {
+              downgradedBackToQueue = true
+              downgradeReason = steerDelivery.downgradeReason
+            }
+          }
+          if (downgradedBackToQueue) {
+            // Backend refused mid-turn steer (e.g. open discussion / compact pending):
+            // remove the optimistic Steering bubble and restore the card cleanly to Queued with a clear reason.
+            if (session.itemsById.delete(optId)) {
+              settledRemovedIds.push(optId)
+            }
+            session.localEchoItems.delete(optId)
+            setOrchMessageDeliveryState(optId, null)
+            const restored: AgentJournalQueuedDraft = {
+              ...q,
+              ...(resolvedOrchId ? { orchMessageId: resolvedOrchId } : {}),
+              createdAt: Date.now()
+            }
+            if (!session.queuedMessages.some((item) => item.orchMessageId && item.orchMessageId === restored.orchMessageId)) {
+              session.queuedMessages.push(restored)
+              reindexSessionQueuedMessages(session)
+            }
+            try {
+              toast.info(formatSteerDowngradeNotice(session, downgradeReason))
+            } catch {
+              // ignore in headless/non-DOM unit tests
+            }
+            continue
           }
           const finalId = resolvedOrchId ? `msg:input:${resolvedOrchId}` : optId
           if (finalId !== optId) {
