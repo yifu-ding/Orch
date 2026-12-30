@@ -76,6 +76,14 @@ export function nextSound(snap: Snapshot, previous: number | undefined, choices:
   }
 }
 
+function isSoundMuted(): boolean {
+  try {
+    return localStorage.getItem('orch-sound-muted') !== 'false'
+  } catch {
+    return true
+  }
+}
+
 export function useTalkSounds(states: Record<string, Snapshot>) {
   const cursors = useRef(new Map<string, { seq: number; night: boolean }>())
   useEffect(() => {
@@ -96,7 +104,7 @@ export function useTalkSounds(states: Record<string, Snapshot>) {
       const seq = Math.max(prev?.seq ?? 0, snap.latest_seq ?? 0, ...Object.values(snap.audible_inbox))
       cursors.current.set(key, { seq, night })
       if (night && !prev?.night) stop()
-      if (prev && seq > prev.seq && localStorage.getItem('orch-sound-muted') !== 'true') {
+      if (prev && seq > prev.seq && !isSoundMuted()) {
         const sound = nextSound(snap, prev.seq, readChoices())
         if (sound) void play(sound)
       }
@@ -108,13 +116,13 @@ export function SoundSettings({ members, night }: { members: OrchRosterMember[];
   const zh = useIntlLocale().startsWith('zh')
   const [open, setOpen] = useState(false)
   const [choices, setChoices] = useState(readChoices)
-  const [mute, setMute] = useState(() => localStorage.getItem('orch-sound-muted') === 'true')
+  const [mute, setMute] = useState(isSoundMuted)
   const label = zh ? '提示音' : 'Notification sounds'
   const Icon = night || mute || members.every(m => soundFor(m.id, m.role, choices) === 'mute') ? VolumeX : Volume2
   function close() {
     stop()
     setChoices(readChoices())
-    setMute(localStorage.getItem('orch-sound-muted') === 'true')
+    setMute(isSoundMuted())
     setOpen(false)
   }
   return <>
