@@ -921,6 +921,10 @@ class CodexAdapter(BaseAdapter):
         meta: Dict[str, Any] = {}
         if self.context_usage_pct is not None:
             meta["context_usage_pct"] = self.context_usage_pct
+        if self.context_tokens_used > 0:
+            meta["context_tokens_used"] = self.context_tokens_used
+        if self.context_window > 0:
+            meta["context_window"] = self.context_window
         self._emit(TurnEnded, f"turn:{t.id}:end", pos, text="" if ts != TurnStatus.OK else (t.final or t.last_text),
                    status=ts, error=error, detail=detail, session_id=self.thread_id, meta=meta)
         self.cursor = pos

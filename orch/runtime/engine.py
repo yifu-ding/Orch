@@ -197,16 +197,25 @@ class Engine:
                                                and self.store.handled(key + ":start")
                                                and not self.store.handled(key + ":end"))
                         session = agent.switch.new if agent.switch and choice.same(agent.switch.target) else agent.session
-                        adapter.spec = self._spec(agent.id, choice, session, self.run_dir)
+                        adapter.spec = self._spec(agent.id, choice, session, self.run_dir, issue_mcp=False)
                         connected = adapter.reconnect(agent.proc, replay_boundary=replay_boundary)
                     elif isinstance(adapter, AgyAdapter):
+                        session = agent.switch.new if agent.switch and choice.same(agent.switch.target) else agent.session
+                        adapter.spec = self._spec(agent.id, choice, session, self.run_dir, issue_mcp=False)
                         connected = adapter.reconnect(agent.proc, system_prompt=prompt)
                         turn = self.store.snapshot().turns.get(agent.id)
                         adapter.turn_open = bool(turn and turn.status == C.TurnStatus.RUNNING)
                     else:
                         connected = adapter.reconnect(agent.proc)
                     if connected:
-                        self.store.set_agent(agent.id, caps=adapter.caps)
+                        patch_kw: Dict[str, Any] = {"caps": adapter.caps}
+                        if getattr(adapter, "context_tokens_used", 0) > 0:
+                            patch_kw["context_tokens_used"] = int(adapter.context_tokens_used)
+                        if getattr(adapter, "context_window", 0) > 0:
+                            patch_kw["context_window"] = int(adapter.context_window)
+                        if getattr(adapter, "context_usage_pct", None) is not None:
+                            patch_kw["context_usage_pct"] = adapter.context_usage_pct
+                        self.store.set_agent(agent.id, **patch_kw)
                         # Restore persisted MCP port + token so surviving CLIs (including those
                         # with long-running background jobs) keep calling /mcp without a CLI restart.
                         if (self.store.state.snap.file_backed and agent.role in
@@ -1817,7 +1826,15 @@ class Engine:
             raise ConfigError("Expected an agent configuration mapping")
         return models.resolve(choice, self.settings, data or {})
 
-    def _spec(self, name: str, choice: C.Choice, session: Optional[C.SessionRef], run_dir: Path) -> C.AgentSpec:
+    def _spec(
+        self,
+        name: str,
+        choice: C.Choice,
+        session: Optional[C.SessionRef],
+        run_dir: Path,
+        *,
+        issue_mcp: bool = True,
+    ) -> C.AgentSpec:
         snap = self.store.snapshot()
         agent = snap.agents[name]
         resolved = self._resolved_choice(name, choice)
@@ -1832,7 +1849,7 @@ class Engine:
         if options != resolved.options:
             resolved = replace(resolved, options=options)
         connection = {}
-        if (snap.file_backed and run_dir == self.run_dir and
+        if (issue_mcp and snap.file_backed and run_dir == self.run_dir and
                 agent.role in (C.Role.MANAGER, C.Role.WORKER, C.Role.CRITIC)):
             connection = self._connection(agent, resolved.backend, session)
             resolved = replace(resolved, options={**resolved.options, "orch_mcp": connection})

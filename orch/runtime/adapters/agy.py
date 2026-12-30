@@ -306,9 +306,49 @@ class AgyAdapter(BaseAdapter):
         self.need_system = bool(system_prompt) and not self._system_was_sent()
         self._forget()
         self.conv = self._init_conv()  # the jobs of this process are read again from the transcript
+        self._hydrate_last_usage()
         alive = pid == proc.pid and _alive(pid, lstart)
         self.fifo_in = os.open(proc.endpoint, os.O_RDWR) if alive else None
         return alive
+
+    def _hydrate_last_usage(self) -> None:
+        """Recover the latest active-window step usage from `out_path` after a hot-reload."""
+        if not self.out_path:
+            return
+        try:
+            with open(self.out_path, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                size = f.tell()
+                f.seek(max(0, size - 262144))
+                tail = f.read()
+        except OSError:
+            return
+        for raw in reversed(tail.splitlines()):
+            try:
+                rec = json.loads(raw.decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            if not isinstance(rec, dict) or rec.get("event") != "step_update":
+                continue
+            su = rec.get("step_update")
+            if not isinstance(su, dict):
+                continue
+            u = su.get("usage")
+            if not isinstance(u, dict):
+                continue
+            used = sum(
+                int(u.get(k) or 0)
+                for k in ("input_tokens", "cache_read_tokens", "output_tokens")
+                if isinstance(u.get(k), (int, float)) and not isinstance(u.get(k), bool)
+            )
+            if used > 0:
+                self._last_step_usage = u
+                self.context_tokens_used = int(used)
+                win = self._default_context_window()
+                if win > 0:
+                    self.context_window = int(win)
+                    self.context_usage_pct = round(max(0.0, min(100.0, (float(used) / float(win)) * 100.0)), 2)
+                return
 
     def _forget(self) -> None:
         self.queue.clear()
@@ -699,10 +739,10 @@ class AgyAdapter(BaseAdapter):
             if pct is not None:
                 self.context_usage_pct = pct
                 meta["context_usage_pct"] = pct
-                if self.context_tokens_used > 0:
-                    meta["context_tokens_used"] = self.context_tokens_used
-                if self.context_window > 0:
-                    meta["context_window"] = self.context_window
+            if self.context_tokens_used > 0:
+                meta["context_tokens_used"] = self.context_tokens_used
+            if self.context_window > 0:
+                meta["context_window"] = self.context_window
             text = str(r.get("response") or "")
             if r.get("status") == "SUCCESS":
                 if not text.strip() and r.get("denied_actions"):
@@ -724,7 +764,34 @@ class AgyAdapter(BaseAdapter):
                                  "detail": redact(err), "session_id": conv, "meta": meta})]
         return []
 
+    def _default_context_window(self, model_name: str = "") -> int:
+        opts = (self.spec.choice.options or {}) if self.spec else {}
+        cfg_win = opts.get("context_window")
+        if isinstance(cfg_win, (int, float)) and not isinstance(cfg_win, bool) and cfg_win > 0:
+            return int(cfg_win)
+        m_low = (model_name or (self.spec.choice.model if self.spec else "") or "").lower()
+        if any(x in m_low for x in ("claude", "opus", "sonnet", "haiku")):
+            return 1_000_000 if ("[1m]" in m_low or "-1m" in m_low) else 200_000
+        if any(x in m_low for x in ("gpt", "o3", "o4", "codex")):
+            return 258_400
+        return 1_000_000
+
     def _extract_context_usage_pct(self, r: Dict[str, Any]) -> Optional[float]:
+        # agy's result.usage is cumulative over the conversation lifetime, not the active window;
+        # use the latest step_update usage instead to track active context tokens.
+        step_usage = self._last_step_usage
+        used = 0
+        if isinstance(step_usage, dict):
+            used = sum(
+                int(step_usage.get(k) or 0)
+                for k in ("input_tokens", "cache_read_tokens", "output_tokens")
+                if isinstance(step_usage.get(k), (int, float)) and not isinstance(step_usage.get(k), bool)
+            )
+        if used > 0:
+            self.context_tokens_used = int(used)
+        win = self._default_context_window()
+        if win > 0:
+            self.context_window = int(win)
         if isinstance(r.get("context_usage_pct"), (int, float)):
             val = float(r["context_usage_pct"])
             if 0.0 <= val <= 100.0:
@@ -734,26 +801,16 @@ class AgyAdapter(BaseAdapter):
         if isinstance(ratio, (int, float)) and not isinstance(ratio, bool):
             pct = float(ratio) * 100.0 if float(ratio) <= 1.0 else float(ratio)
             return round(max(0.0, min(100.0, pct)), 2)
-        opts = (self.spec.choice.options or {}) if self.spec else {}
-        win = opts.get("context_window")
-        # agy's result.usage is cumulative over the conversation lifetime, not the active window;
-        # use the latest agent_response step_update usage instead.
-        step_usage = self._last_step_usage
-        if not isinstance(win, (int, float)) or win <= 0 or not step_usage:
+        if used <= 0 or win <= 0:
             return None
-        used = sum(
-            int(step_usage.get(k) or 0)
-            for k in ("input_tokens", "cache_read_tokens", "output_tokens")
-            if isinstance(step_usage.get(k), (int, float)) and not isinstance(step_usage.get(k), bool)
-        )
-        if used <= 0:
-            return None
-        self.context_tokens_used = int(used)
-        self.context_window = int(win)
         return round(max(0.0, min(100.0, (float(used) / float(win)) * 100.0)), 2)
 
     def _parse_step(self, s: Dict[str, Any], now: float) -> List[Tuple[type, Dict[str, Any]]]:
         kind, state, idx = s.get("step_type"), s.get("state"), str(s.get("step_index", ""))
+        if isinstance(s.get("usage"), dict) and s["usage"]:
+            u = s["usage"]
+            if any(isinstance(u.get(k), (int, float)) and u.get(k, 0) > 0 for k in ("input_tokens", "cache_read_tokens")):
+                self._last_step_usage = u
         if kind == "user_input" and state == "DONE":  # the message is taken in: a turn starts
             mid = self.queue.popleft() if self.queue else ""
             if mid == COMPACT:

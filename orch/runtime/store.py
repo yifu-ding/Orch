@@ -550,7 +550,7 @@ class _Change:
         if type(toks_used) is int and toks_used > 0:
             a.context_tokens_used = toks_used
         ctx_win = ev.meta.get("context_window")
-        if type(ctx_win) is int and ctx_win > 0 and a.context_window <= 0:
+        if type(ctx_win) is int and ctx_win > 0:
             a.context_window = ctx_win
         ok = ev.status == TurnStatus.OK
         t.status, t.ended, t.text, t.error, t.detail = ev.status, at, ev.text, ev.error, ev.detail
