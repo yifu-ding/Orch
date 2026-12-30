@@ -94,6 +94,27 @@ export type OrchUnreadNormalizer = (
 
 let unreadNormalizer: OrchUnreadNormalizer | null = null
 
+type OrchOptimisticGateChecker = {
+  isGateClosed: (projectId: string, gateId: string) => boolean
+  isDiscussionCleared: (projectId: string, agentId: string, snapRev?: number) => boolean
+}
+
+let optimisticGateChecker: OrchOptimisticGateChecker | null = null
+
+export function registerOrchOptimisticGateChecker(
+  checker: OrchOptimisticGateChecker | null
+): void {
+  optimisticGateChecker = checker
+}
+
+export function resyncOrchNeedsYouIndicators(): void {
+  syncDocumentTitle(
+    storeState.activeProject,
+    storeState.projects,
+    storeState.stateSnapshotsByProject
+  )
+}
+
 export function isOrchUnreadEligibleRole(role: string | undefined, agentId?: string): boolean {
   const r = (role ?? '').trim().toLowerCase()
   if (r) {
@@ -318,8 +339,10 @@ function countNeedsYouAcrossProjects(
         : null
     let projectCount = 0
     if (rawGates) {
-      for (const gate of Object.values(rawGates)) {
+      for (const [id, gate] of Object.entries(rawGates)) {
         if (!gate || gate.closed || gate.resolution) continue
+        const gateId = typeof gate.id === 'string' && gate.id ? gate.id : id
+        if (optimisticGateChecker?.isGateClosed(project.id, gateId)) continue
         if (
           (gate.kind === 'question' && gate.answerer !== 'manager') ||
           gate.kind === 'pause' ||
@@ -334,14 +357,15 @@ function countNeedsYouAcrossProjects(
       snap && typeof snap.discussions === 'object' && snap.discussions !== null
         ? (snap.discussions as Record<string, Record<string, unknown>>)
         : null
+    const snapRev = typeof snap?.rev === 'number' ? snap.rev : undefined
     if (rawDiscussions) {
-      for (const disc of Object.values(rawDiscussions)) {
-        if (disc && disc.phase === 'open') {
-          projectCount += 1
-        }
+      for (const [agentId, disc] of Object.entries(rawDiscussions)) {
+        if (!disc || disc.phase !== 'open') continue
+        if (optimisticGateChecker?.isDiscussionCleared(project.id, agentId, snapRev)) continue
+        projectCount += 1
       }
     }
-    if (projectCount === 0) {
+    if (projectCount === 0 && !rawGates) {
       for (const member of project.roster) {
         if (member.pending_question === true || (member.status || '').toLowerCase() === 'needs_you') {
           projectCount += 1

@@ -80,7 +80,9 @@ import {
   getOrchHubSnapshot,
   isOrchUnreadEligibleRole,
   refreshOrchProjectState,
+  registerOrchOptimisticGateChecker,
   registerOrchUnreadNormalizer,
+  resyncOrchNeedsYouIndicators,
   subscribeOrchHubStore,
   worktreeIdForOrchProject
 } from './orch-hub-store'
@@ -353,6 +355,7 @@ export function markOrchGatesOptimisticallyClosed(
   })
   resolveSessionQuestionItemsForGates(projectId, cleanIds)
   emitOptimisticGateState()
+  resyncOrchNeedsYouIndicators()
 }
 
 export function markOrchDiscussionOptimisticallyCleared(
@@ -377,6 +380,7 @@ export function markOrchDiscussionOptimisticallyCleared(
     resolveSessionQuestionItemsForGates(projectId, cleanGateIds)
   }
   emitOptimisticGateState()
+  resyncOrchNeedsYouIndicators()
 }
 
 export function clearOrchDiscussionOptimisticOverride(projectId: string, agentId: string): void {
@@ -390,7 +394,13 @@ export function clearOrchDiscussionOptimisticOverride(projectId: string, agentId
     clearedDiscussionRevByAgent: nextCleared
   })
   emitOptimisticGateState()
+  resyncOrchNeedsYouIndicators()
 }
+
+registerOrchOptimisticGateChecker({
+  isGateClosed: isOrchGateOptimisticallyClosed,
+  isDiscussionCleared: isOrchDiscussionOptimisticallyCleared
+})
 
 function reconcileOptimisticGateStateWithStore(): void {
   const snap = getOrchHubSnapshot()
@@ -2126,6 +2136,7 @@ function syncOpenGatesIntoSessions(projectId: string): void {
   if (!hub) return
   for (const gate of Object.values(gates)) {
     if (!gate || gate.kind !== 'question') continue
+    if (gate.answerer === 'manager') continue
     const agentId = typeof gate.agent === 'string' ? gate.agent : 'manager'
     const session = hub.sessionsByAgent.get(agentId)
     if (!session) continue
@@ -2142,13 +2153,15 @@ function syncOpenGatesIntoSessions(projectId: string): void {
       ? (gate.options as string[]).map((label, idx) => ({ id: String(idx), label }))
       : []
     const nextState = isClosed ? 'resolved' : 'pending'
-    // Do NOT bump revision or emit a batch if the open question gate has not changed (prevents mid-typing input reset!)
+    // Do NOT bump revision or emit a batch if the open question gate has not changed (prevents mid-typing input reset & card flicker!)
     if (
       prev &&
       prev.body.kind === 'question' &&
-      prev.body.question === questionText &&
-      sameQuestionOptions(prev.body.options, options) &&
-      prev.body.resolution.state === nextState
+      prev.body.resolution.state === nextState &&
+      ((prev.body.question === questionText && sameQuestionOptions(prev.body.options, options)) ||
+        (nextState === 'pending' &&
+          prev.body.options.length === options.length &&
+          prev.body.question.trim() === questionText.trim()))
     ) {
       continue
     }
@@ -4780,6 +4793,11 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
               ? Number(pickedOpt)
               : undefined
 
+        // Optimistically mark closed before the round-trip so concurrent `/api/state` polls never flicker the card/dot back open.
+        markOrchGatesOptimisticallyClosed(session.projectId, [gateId])
+        if (discuss) {
+          clearOrchDiscussionOptimisticOverride(session.projectId, session.agentId)
+        }
         await sendOrchCommand(
           'GateAnswer',
           {
@@ -4793,10 +4811,7 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           },
           session.projectId
         )
-        markOrchGatesOptimisticallyClosed(session.projectId, [gateId])
-        if (discuss) {
-          clearOrchDiscussionOptimisticOverride(session.projectId, session.agentId)
-        }
+        void refreshOrchProjectState(session.projectId)
         const existing = session.itemsById.get(itemId)
         const resolution = {
           state: 'resolved' as const,
