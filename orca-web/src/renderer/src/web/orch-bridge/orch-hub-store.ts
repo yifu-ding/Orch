@@ -267,10 +267,10 @@ function updateBrowserTabNeedsYouFavicon(hasNeedsYou: boolean): void {
     const ctx = canvas.getContext('2d')
     if (!ctx) return
     const drawDot = () => {
-      // Subtle, crisp Retina-sharp notification dot in the top-right corner of the logo.
+      // Bright light-pink dot in the top-right corner of the logo for clear visibility on dark tabs.
       ctx.beginPath()
-      ctx.arc(52, 12, 9.5, 0, Math.PI * 2)
-      ctx.fillStyle = '#ef4444'
+      ctx.arc(52, 12, 10.5, 0, Math.PI * 2)
+      ctx.fillStyle = '#ff79b0'
       ctx.fill()
       ctx.lineWidth = 3
       ctx.strokeStyle = '#ffffff'
