@@ -81,6 +81,8 @@ type InspectorGate = {
   kind?: string
   agent?: string
   text?: string
+  options?: string[]
+  recommended?: number | null
   answerer?: string
   closed?: number | boolean
   resolution?: string
@@ -245,7 +247,7 @@ export function OrchInspectorPanel({
         discussion = {
           phase: typeof rawDisc.phase === 'string' ? rawDisc.phase : undefined,
           question_ids: Array.isArray(rawDisc.question_ids)
-            ? rawDisc.question_ids.filter((q): q is string => typeof q === 'string' && !closedGateSet.has(q))
+            ? rawDisc.question_ids.filter((q): q is string => typeof q === 'string')
             : undefined
         }
       }
@@ -263,6 +265,10 @@ export function OrchInspectorPanel({
           kind: typeof raw.kind === 'string' ? raw.kind : undefined,
           agent: typeof raw.agent === 'string' ? raw.agent : undefined,
           text: typeof raw.text === 'string' ? raw.text : undefined,
+          options: Array.isArray(raw.options)
+            ? raw.options.filter((opt): opt is string => typeof opt === 'string')
+            : undefined,
+          recommended: typeof raw.recommended === 'number' ? raw.recommended : null,
           answerer: typeof raw.answerer === 'string' ? raw.answerer : undefined,
           closed: isOptimisticallyClosed
             ? true
@@ -765,16 +771,54 @@ export function OrchInspectorPanel({
             {isDiscussionOpen &&
             parsed.discussion?.question_ids &&
             parsed.discussion.question_ids.length > 0 ? (
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 {parsed.discussion.question_ids.map((qid) => {
                   const gate = parsed.gatesMap[qid]
-                  if (!gate?.text) return null
+                  if (!gate?.text && !(gate?.options && gate.options.length > 0)) return null
                   return (
                     <div
                       key={qid}
-                      className="min-w-0 overflow-hidden rounded-md border border-status-warning-border bg-status-warning-background px-2 py-1 text-[11px] leading-snug break-words [overflow-wrap:anywhere] text-status-warning-text"
+                      className="min-w-0 space-y-1.5 overflow-hidden rounded-md border border-status-warning-border bg-status-warning-background px-2 py-1.5 text-[11px] leading-snug break-words [overflow-wrap:anywhere] text-status-warning-text"
                     >
-                      {gate.text}
+                      {gate.text ? <div className="font-medium">{gate.text}</div> : null}
+                      {gate.options && gate.options.length > 0 ? (
+                        <div className="space-y-1">
+                          {gate.options.map((rawOpt, idx) => {
+                            const cleaned = rawOpt.replace(/\s*\((?:recommended)\)\s*$/i, '')
+                            const isRec = cleaned !== rawOpt || gate.recommended === idx
+                            const selected = applyDiscussionText.trim() === cleaned.trim()
+                            return (
+                              <button
+                                key={`${qid}-opt-${idx}`}
+                                type="button"
+                                disabled={busyAction !== null}
+                                onClick={() => setApplyDiscussionText(cleaned)}
+                                className={cn(
+                                  'flex w-full items-start gap-1.5 rounded border px-1.5 py-1 text-left text-[11px] leading-snug transition-colors',
+                                  selected
+                                    ? 'border-primary/70 bg-primary/15 text-foreground'
+                                    : 'border-status-warning-border/60 bg-background/70 text-foreground/90 hover:bg-accent/60'
+                                )}
+                              >
+                                <span className="mt-px shrink-0 font-mono text-[10px] text-muted-foreground">
+                                  {idx + 1}.
+                                </span>
+                                <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
+                                  {cleaned}
+                                  {isRec ? (
+                                    <Badge
+                                      variant="compactOutline"
+                                      className="ml-1 px-1 py-0 text-[9px] font-normal"
+                                    >
+                                      {tr('orch.needsYou.recommended', 'Recommended')}
+                                    </Badge>
+                                  ) : null}
+                                </span>
+                              </button>
+                            )
+                          })}
+                        </div>
+                      ) : null}
                     </div>
                   )
                 })}
