@@ -181,6 +181,7 @@ class AgyAdapter(BaseAdapter):
         self._claimed_emitted: Set[str] = set()
         self._send_next_queue: List[Tuple[str, str]] = []
         self._last_step_usage: Optional[Dict[str, Any]] = None
+        self._step_denied_tools: Set[str] = set()
 
     @staticmethod
     def _write_private_json(path: Path, payload: Dict[str, Any]) -> None:
@@ -315,6 +316,7 @@ class AgyAdapter(BaseAdapter):
         self.queue.clear()
         self.taken, self.job_map, self.step_job, self.tool_cmd, self.tool_done = set(), {}, {}, {}, {}
         self._last_step_usage = None
+        self._step_denied_tools = set()
         self.tr_off, self.tr_since = 0, (_epoch_lstart(self.lstart) - 2 if self.lstart else 0.0)
 
     def _init_conv(self) -> str:
@@ -706,10 +708,18 @@ class AgyAdapter(BaseAdapter):
                     meta["context_window"] = self.context_window
             text = str(r.get("response") or "")
             if r.get("status") == "SUCCESS":
-                if not text.strip() and r.get("denied_actions"):
-                    names = [d.get("action") for d in r["denied_actions"] if isinstance(d, dict)]
-                    meta["denied_tools"] = sorted({n for n in names if isinstance(n, str)
-                                                   and re.fullmatch(r"[\w.-]{1,80}", n)}) or ["tool action"]
+                denied_names: Set[str] = set(self._step_denied_tools)
+                self._step_denied_tools.clear()
+                if r.get("denied_actions"):
+                    for d in r["denied_actions"]:
+                        if isinstance(d, dict):
+                            n = d.get("action")
+                            if isinstance(n, str) and re.fullmatch(r"[\w.-]{1,80}", n):
+                                denied_names.add(n)
+                    if not denied_names:
+                        denied_names.add("tool action")
+                if denied_names:
+                    meta["denied_tools"] = sorted(denied_names)
                 return [(TurnEnded, {"text": text, "status": TurnStatus.OK, "session_id": conv, "meta": meta})]
             err = str(r.get("error") or "")
             if self.stopping or r.get("finished_reason") == "interrupted" or "context canceled" in err:
@@ -761,6 +771,7 @@ class AgyAdapter(BaseAdapter):
                 self.compacting = True
                 return []
             self.turn_open = True
+            self._step_denied_tools.clear()
             if mid:
                 self.taken.add(mid)
             return [(TurnStarted, {"message_ids": (mid,) if mid else ()})]
@@ -795,6 +806,12 @@ class AgyAdapter(BaseAdapter):
                                     str((info.get("parameters") or {}).get("CommandLine") or ""))
                     out.insert(0, (JobStarted, {"job": job}))
                 return out
+            if state == "ERROR":
+                err_msg = str(s.get("error") or info.get("error") or info.get("output") or "")
+                if "permission check failed" in err_msg.lower() or "denied permission" in err_msg.lower():
+                    label = name if re.fullmatch(r"[\w./-]{1,80}", name) else "tool action"
+                    self._step_denied_tools.add(label)
+                return [(ToolEnd, {"tool_id": idx})]
             return []
         if kind == "system_message" and state == "DONE" and not self._transcript_path():
             # agy 1.5.8 without a transcript: a job's end, told to the running turn; the oldest running one
@@ -882,10 +899,22 @@ class AgyAdapter(BaseAdapter):
         if job is None or job.state != JobState.RUNNING or not job.command or not self._alive_now():
             return False
         cmd = job.command.strip()
+        prefix = cmd[:-1] if cmd.endswith("…") and len(cmd) > 16 else ""
+
+        def matches(proc: str) -> bool:
+            for candidate in (proc, proc.replace("\\012", "\n").replace("\\015", "\r").replace("\\011", "\t")):
+                if candidate.endswith(" -c " + job.command) or candidate.strip() == cmd:
+                    return True
+                if prefix:
+                    if " -c " in candidate and candidate.split(" -c ", 1)[1].startswith(prefix):
+                        return True
+                    if candidate.lstrip().startswith(prefix):
+                        return True
+            return False
+
         shells = [
             r for r in _ps()
-            if r[1] == self.pid and r[0] == r[2]
-            and (r[3].endswith(" -c " + job.command) or r[3].strip() == cmd)
+            if r[1] == self.pid and r[0] == r[2] and matches(r[3])
         ]
         if len(shells) != 1:  # none, or two alike: which one is not known
             return False

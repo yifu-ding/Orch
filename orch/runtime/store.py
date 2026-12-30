@@ -543,6 +543,11 @@ class _Change:
         ctx_win = ev.meta.get("context_window")
         if type(ctx_win) is int and ctx_win > 0 and a.context_window <= 0:
             a.context_window = ctx_win
+        denied = ev.meta.get("denied_tools")
+        if isinstance(denied, list) and denied:
+            a.denied_tools = [str(x) for x in denied if isinstance(x, str) and x]
+        elif ev.status == TurnStatus.OK:
+            a.denied_tools = []
         ok = ev.status == TurnStatus.OK
         t.status, t.ended, t.text, t.error, t.detail = ev.status, at, ev.text, ev.error, ev.detail
         t.ending = Ending.INTERMEDIATE if self.s.open_jobs(a.id) else Ending.FINAL
@@ -1450,8 +1455,11 @@ class Store:
         t = s.turns.get(a.id)
         if m.insert_turn or (t and t.cancel_requested):
             return False
+        cur_sid = a.session.session_id if a.session else ""
         return not (m.when_idle and ((t and t.status == TurnStatus.RUNNING) or any(
-            x.recipient == a.id and x.open and x.sent_at for x in s.messages.values())))
+            x.recipient == a.id and x.open and x.sent_at
+            and not (x.session_id and cur_sid and x.session_id != cur_sid)
+            for x in s.messages.values())))
 
     def to_send(self) -> List[Message]:
         """What may go now, in order."""
@@ -1966,10 +1974,12 @@ class Store:
                     v = C.WorkerTier(v)
                 if k not in ("caps", "choices", "display", "cwd", "fresh_session", "route_digest",
                              "tier", "compact_pending", "context_usage_pct", "context_tokens_used",
-                             "context_window", "permission_mode", "compact_request",
+                             "context_window", "permission_mode", "denied_tools", "compact_request",
                              "skills", "unresolved_skills", "skills_dirty", "pending_backups",
                              "resume_idle"):
                     raise StoreError(f"not the engine's: {k}")
+                if k == "permission_mode":
+                    a.denied_tools = []
                 if k == "display":
                     v = C.clean_display_name(str(v or ""), a.role, a.id)
                 if k == "skills" and list(v) != a.skills:

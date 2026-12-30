@@ -157,6 +157,7 @@ export type OrchRosterMember = {
   model_error?: string
   availability_state?: 'ok' | 'switching' | 'fail' | string
   stopped_by_user?: boolean
+  denied_tools?: string[]
   summary_phrase?: string
   context_usage_pct?: number
   pending_question?: boolean
@@ -169,6 +170,7 @@ export type OrchRosterMember = {
 export type OrchAgentLifecycleBadgeKind =
   | 'switching'
   | 'fail'
+  | 'permission_denied'
   | 'needs_you'
   | 'waiting_job'
   | 'working'
@@ -201,6 +203,7 @@ export function resolveOrchAgentLifecycleBadge(
     | 'model_failed'
     | 'model_error'
     | 'stopped_by_user'
+    | 'denied_tools'
     | 'pending_question'
     | 'waiting_for_job'
     | 'open_job_ids'
@@ -248,6 +251,17 @@ export function resolveOrchAgentLifecycleBadge(
       labelZh: '失败',
       tone: 'fail',
       ...(tooltip ? { tooltip } : {})
+    }
+  }
+
+  if (Array.isArray(member.denied_tools) && member.denied_tools.length > 0) {
+    const tools = member.denied_tools.join(', ')
+    return {
+      kind: 'permission_denied',
+      labelEn: 'Perm denied',
+      labelZh: '权限被拒',
+      tone: 'fail',
+      tooltip: `Permission denied: ${tools}`
     }
   }
 
@@ -658,6 +672,9 @@ export function buildRosterFromStateSnapshot(snapshot: Record<string, unknown>):
       last_report: cleanLastReport,
       model_name: modelName,
       stopped_by_user: raw.stopped_by_user === true,
+      denied_tools: Array.isArray(raw.denied_tools)
+        ? raw.denied_tools.filter((x): x is string => typeof x === 'string' && x.length > 0)
+        : undefined,
       backups: backups?.map(choiceId).filter(Boolean),
       queued_model: choiceId(raw.queued_model),
       on_backup: onBackup,
