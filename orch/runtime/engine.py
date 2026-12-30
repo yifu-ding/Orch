@@ -1796,10 +1796,11 @@ class Engine:
         agent = snap.agents[name]
         resolved = self._resolved_choice(name, choice)
         options = dict(resolved.options)
-        if agent.permission_mode:
-            options = apply_permission_mode_options(resolved.backend, options, agent.permission_mode)
-        elif agent.role == C.Role.FIXER:
-            options = apply_permission_mode_options(resolved.backend, options, "bypassPermissions")
+        eff_pm = agent.permission_mode or (
+            "bypassPermissions" if agent.role == C.Role.FIXER else snap.settings.default_permission_mode
+        )
+        if eff_pm:
+            options = apply_permission_mode_options(resolved.backend, options, eff_pm)
         eff_cw = agent.context_window or snap.settings.context_window
         if eff_cw > 0:
             options["context_window"] = eff_cw
