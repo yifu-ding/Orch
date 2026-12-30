@@ -4890,7 +4890,9 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           }
         }
         session.itemsById.set(userItemId, userItem)
-        session.localEchoItems.set(userItemId, userItem)
+        if (userItemId.startsWith('msg:user:local:')) {
+          session.localEchoItems.set(userItemId, userItem)
+        }
         if (isProjectPaused) {
           setOrchMessageDeliveryState(userItemId, 'queued')
         } else if (session.isWorking) {
@@ -4986,6 +4988,7 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           : []
         reindexSessionQueuedMessages(session)
         const emittedSteeredItems: AgentJournalRenderItem[] = []
+        const removedSteerIds: string[] = []
         for (const q of toSend) {
           let resolvedOrchId = q.orchMessageId
           if (q.orchMessageId) {
@@ -5041,14 +5044,41 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
             const steerItemId = resolvedOrchId
               ? `msg:input:${resolvedOrchId}`
               : `msg:user:local:steer:${q.messageId}`
+            // Remove any prior item for the replaced message id or duplicate local echo with the same text.
+            if (q.orchMessageId && resolvedOrchId && q.orchMessageId !== resolvedOrchId) {
+              const oldKey = `msg:input:${q.orchMessageId}`
+              if (session.itemsById.delete(oldKey)) {
+                removedSteerIds.push(oldKey)
+              }
+              session.localEchoItems.delete(oldKey)
+              setOrchMessageDeliveryState(oldKey, null)
+            }
+            const normSteerText = normalizeQueuedPromptText(q.rawText)
+            if (normSteerText) {
+              for (const [existingId, existingItem] of Array.from(session.itemsById.entries())) {
+                if (existingId === steerItemId) continue
+                if (!existingId.startsWith('msg:user:local:')) continue
+                if (existingItem.body.kind !== 'message' || existingItem.body.role !== 'user') continue
+                const existingTxt = existingItem.body.blocks
+                  .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+                  .map((b) => b.text)
+                  .join('\n')
+                if (normalizeQueuedPromptText(existingTxt) === normSteerText) {
+                  session.itemsById.delete(existingId)
+                  session.localEchoItems.delete(existingId)
+                  removedSteerIds.push(existingId)
+                }
+              }
+            }
+            const existing = session.itemsById.get(steerItemId)
             const now = Date.now()
-            const steerSeq = ++session.latestSeq
+            const steerSeq = existing?.sequence ?? ++session.latestSeq
             const steerItem: AgentJournalRenderItem = {
               itemId: steerItemId,
-              revision: 1,
+              revision: (existing?.revision ?? 0) + 1,
               sequence: steerSeq,
-              observedAt: now,
-              turnScope: { kind: 'thread' },
+              observedAt: existing?.observedAt ?? now,
+              turnScope: existing?.turnScope ?? { kind: 'thread' },
               body: {
                 kind: 'message',
                 role: 'user',
@@ -5058,12 +5088,18 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
               }
             }
             session.itemsById.set(steerItemId, steerItem)
-            session.localEchoItems.set(steerItemId, steerItem)
+            if (steerItemId.startsWith('msg:user:local:')) {
+              session.localEchoItems.set(steerItemId, steerItem)
+            }
             setOrchMessageDeliveryState(steerItemId, 'steering')
             emittedSteeredItems.push(steerItem)
           }
         }
-        emitBatchToSession(session, emittedSteeredItems)
+        emitBatchToSession(
+          session,
+          emittedSteeredItems,
+          removedSteerIds.length > 0 ? { removedItemIds: removedSteerIds } : undefined
+        )
         return okRpc(okMutation(session, { dispatched: true }))
       }
 
