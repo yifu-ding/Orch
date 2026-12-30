@@ -2031,6 +2031,7 @@ class ConfigureRun(UserCommand):
     milestone_mode: Optional[MilestoneMode] = None
     permission_mode: Optional[str] = None
     context_window: Optional[int] = None
+    round_limit: Optional[int] = None
 
 
 @dataclass(frozen=True)
