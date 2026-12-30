@@ -2844,7 +2844,9 @@ function handleAgentStreamFrame(
   }
   const reconciled = reconcileSessionQueueAndTurnState(session, {
     consumedEvents: events,
-    ...(Array.isArray(msg.pendingInputs) ? { pendingInputs } : {})
+    ...(Array.isArray(msg.pendingInputs) || kind === 'snapshot' || kind === 'reset'
+      ? { pendingInputs }
+      : {})
   })
   if (pendingRemovedIds.length > 0) {
     reconciled.removedItemIds.push(...pendingRemovedIds)
@@ -4708,14 +4710,42 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
           typeof p.turnId === 'string' && p.turnId
             ? p.turnId
             : Array.from(session.turnOpenerByTurn.keys()).pop() || undefined
+        let cancelAccepted = true
+        let cancelWhy = ''
         try {
-          await sendOrchCommand(
+          const cancelRes = await sendOrchCommand(
             'CancelTurn',
             { agent: session.agentId, ...(turnId ? { turn_id: turnId } : {}) },
             session.projectId
           )
-        } catch {
-          // Turn may have already settled or backend refused cancel; settle local state cleanly.
+          if (cancelRes && typeof cancelRes === 'object' && (cancelRes as { ok?: unknown }).ok === false) {
+            cancelAccepted = false
+            const data = (cancelRes as { data?: { why?: unknown }; error?: unknown }).data
+            cancelWhy =
+              (typeof data?.why === 'string' && data.why) ||
+              (typeof (cancelRes as { error?: unknown }).error === 'string'
+                ? ((cancelRes as { error: string }).error as string)
+                : '')
+          }
+        } catch (err) {
+          cancelAccepted = false
+          cancelWhy = err instanceof Error ? err.message : String(err)
+        }
+        if (!cancelAccepted) {
+          if (cancelWhy) {
+            try {
+              toast.info(cancelWhy)
+            } catch {
+              // ignore in headless/non-DOM unit tests
+            }
+          }
+          emitBatchToSession(session, [])
+          return okRpc(
+            okMutation(session, {
+              ...(typeof p.turnId === 'string' ? { turnId: p.turnId } : {}),
+              cancelled: false
+            })
+          )
         }
         session.isWorking = false
         const rec = reconcileSessionQueueAndTurnState(session, { turnOutcome: 'interrupted' })
@@ -5498,14 +5528,30 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         const target = session.queuedMessages.find((q) => q.messageId === targetId)
         session.queuedMessages = session.queuedMessages.filter((q) => q.messageId !== targetId)
         reindexSessionQueuedMessages(session)
+        let alreadyDispatched = false
         if (target?.orchMessageId) {
-          await sendOrchCommand(
-            'RemoveWaitingMessage',
-            { agent: session.agentId, message_id: target.orchMessageId },
-            session.projectId
-          ).catch(() => undefined)
+          try {
+            const rmRes = await sendOrchCommand(
+              'RemoveWaitingMessage',
+              { agent: session.agentId, message_id: target.orchMessageId },
+              session.projectId
+            )
+            if (rmRes && typeof rmRes === 'object' && (rmRes as { ok?: unknown }).ok === false) {
+              alreadyDispatched = true
+            }
+          } catch {
+            alreadyDispatched = true
+          }
         }
         emitBatchToSession(session, [])
+        if (alreadyDispatched) {
+          return okRpc(
+            okMutation(session, {
+              deleted: false,
+              disposition: 'dispatched' as const
+            })
+          )
+        }
         return okRpc(okMutation(session, { deleted: true }))
       }
 
@@ -5581,11 +5627,33 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
         }
         let replacementOrchId = existing.orchMessageId
         if (existing.orchMessageId && safeText && safeText !== existing.rawText) {
-          await sendOrchCommand(
-            'RemoveWaitingMessage',
-            { agent: session.agentId, message_id: existing.orchMessageId },
-            session.projectId
-          ).catch(() => undefined)
+          let removedOld = true
+          try {
+            const rmRes = await sendOrchCommand(
+              'RemoveWaitingMessage',
+              { agent: session.agentId, message_id: existing.orchMessageId },
+              session.projectId
+            )
+            if (rmRes && typeof rmRes === 'object' && (rmRes as { ok?: unknown }).ok === false) {
+              removedOld = false
+            }
+          } catch {
+            removedOld = false
+          }
+          if (!removedOld) {
+            // The queued message was already dispatched on the backend — do NOT send a duplicate Chat.
+            session.queuedMessages = session.queuedMessages.filter((q) => q.messageId !== targetId)
+            reindexSessionQueuedMessages(session)
+            emitBatchToSession(session, [])
+            return okRpc(
+              okMutation(session, {
+                status: 'gone' as const,
+                messageId: targetId,
+                disposition: 'dispatched' as const,
+                updated: false
+              })
+            )
+          }
           const rep = await sendOrchCommand(
             'Chat',
             {
@@ -5605,6 +5673,7 @@ export function createOrchRuntimeApi(): NonNullable<Partial<PreloadApi>['runtime
             ...q,
             body: nextBody,
             rawText: safeText,
+            createdAt: Date.now(),
             ...(replacementOrchId ? { orchMessageId: replacementOrchId } : {})
           }
           return updatedDraft
