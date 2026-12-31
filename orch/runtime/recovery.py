@@ -51,7 +51,11 @@ _AUTH_ERROR = re.compile(r"\b(?:401|403|unauthorized|unauthenticated|authenticat
 
 
 _USAGE_LIMIT_ERROR = re.compile(
-    r"rate[\s_-]*limit|usage[\s_-]*limit|quota|too many requests|\b429\b|overloaded|capacity",
+    r"rate[\s_-]*limit|usage[\s_-]*limit|retry[\s_-]*limit|exceeded retry limit|"
+    r"resource[\s_-]*exhausted|5[\s-]*hour.{0,30}(?:limit|quota|cap)|"
+    r"hit your .{0,40}limit|limit reached|quota|too many requests|\b429\b|overloaded|capacity|"
+    r"5\s*小时.{0,20}(?:额度|限制|上限)|(?:额度|配额)(?:已满|用尽|已用完|不足|超限|达到上限)|"
+    r"请求过于频繁|频率超限|限流",
     re.IGNORECASE,
 )
 
@@ -329,10 +333,15 @@ class _Decide:
             return self.new_session(a, state)
         if error in (ErrorClass.AUTH, ErrorClass.BILLING, ErrorClass.MISSING_CLI):
             return self.choice_failed(a, state)
-        if not getattr(self.s.settings, "resume_on_usage_reset", True) and _is_usage_limit_error(error, why, after):
-            # When auto-resume on usage reset is disabled, still fail over to any untried backup,
-            # but do NOT schedule automatic timed retries; open an operational gate for manual resume.
-            return self.choice_failed(a, state)
+        if _is_usage_limit_error(error, why, after):
+            if self.candidate(a, error, state.tried, a.choice) is not None:
+                # Immediately smoke-test and fail over to configured backups instead of
+                # burning multiple timed retries on a rate-limited or quota-exhausted model.
+                return self.choice_failed(a, state)
+            if not getattr(self.s.settings, "resume_on_usage_reset", True):
+                # When auto-resume on usage reset is disabled and no backups remain,
+                # do NOT schedule automatic timed retries; open an operational gate for manual resume.
+                return self.choice_failed(a, state)
         if why == FailCause.FROZEN.value:  # SIL-4: frozen again after its one restart: no retry here, a backup or failed
             return self.choice_failed(a, state)
         if attempt >= tries and not self.s.running_jobs(a.id):  # REC-4: with a job, go on in the open program
@@ -828,6 +837,10 @@ class _Decide:
             return self.open(a, replace(sw, first_message="", step=T), new=None, tried_new=True, error=why,
                              new_session=self.history(a))
         state = replace(r, attempt=r.attempt + 1, error=error, why=why, until=0.0, awaiting_reply=False)
+        if sw.reason == SwitchReason.BACKUP and _is_usage_limit_error(error, why, after):
+            next_tried = state.tried + [sw.target.label] * (sw.target.label not in state.tried)
+            if self.candidate(a, error, next_tried, sw.target) is not None:
+                return self.choice_failed(a, state, sw)
         if error in (ErrorClass.TRANSIENT, ErrorClass.OTHER) and state.attempt < self.s.settings.retries:
             if hold:
                 self.hold(a, HoldReason.SEND_FAILED)

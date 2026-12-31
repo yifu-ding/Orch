@@ -432,7 +432,7 @@ _FAILURE = re.compile(r"\b(?:blocked|failures?|failed|fail|fatal|errors?|cannot 
 
 def native_reply(snap: Snapshot, ev: TurnEnded) -> List[Action]:
     a, turn = snap.agents.get(ev.agent), snap.turns.get(ev.agent)
-    if not a or not turn or turn.cancelled or turn.status == TurnStatus.STOPPED or TextKey.HANDOVER_WRITE in turn.keys:
+    if not a or not turn or turn.cancelled or turn.status != TurnStatus.OK or TextKey.HANDOVER_WRITE in turn.keys:
         return []
     user_direct = _user_chat_only(turn) or snap.run.side_chat
     if a.role in (Role.MONITOR, Role.AUDITOR):
@@ -440,10 +440,7 @@ def native_reply(snap: Snapshot, ev: TurnEnded) -> List[Action]:
             return []
     elif a.role not in (Role.WORKER, Role.CRITIC, Role.MANAGER, Role.FIXER, Role.ADVISOR):
         return []
-    body = turn.text or turn.detail
-    failed = turn.status != TurnStatus.OK
-    if failed and not body:
-        body = str(turn.error or "Turn failed")
+    body = turn.text
     if not body.strip():
         return []
     out = _Out(ev)
@@ -458,12 +455,12 @@ def native_reply(snap: Snapshot, ev: TurnEnded) -> List[Action]:
     review = _review_for(snap, a, turn)
     # A negative verdict is review evidence, not a failed execution.
     cues = _NEGATED_FAILURE.sub("", body)
-    issue = failed or (a.role == Role.WORKER and bool(_FAILURE.search(cues)))
+    issue = a.role == Role.WORKER and bool(_FAILURE.search(cues))
     candidate, decision = summarizer.is_step1_launch_ack_candidate(
         cues, turn_started_job=bool(turn.started_jobs), called_ask=asked, turn_failed=issue)
     if not a.is_open:
         return [Send(msg), Drop(msg.id, DropReason.WORKER_CLOSED)]
-    verdict = (a.role == Role.CRITIC and not failed and not asked
+    verdict = (a.role == Role.CRITIC and not asked
                and re.search(r"\b(?:PASS|FAIL|UNVERIFIED)\b", body))
     if open_question or (decision.urgent and not verdict):
         msg.urgent = True

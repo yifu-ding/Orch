@@ -85,8 +85,15 @@ _BILLING = re.compile(r"credit balance is too low|insufficient[_ ]quota|exceeded
                       r"payment required|purchase (more )?credits|account (has been |is )?(suspended|disabled|"
                       r"deactivated)", re.I)
 _MISSING = re.compile(r"executable not found|command not found|no such file or directory: '[^']*'$", re.I | re.M)
-_TRANSIENT = re.compile(r"API Error|can't receive replies|portal\.anthropic\.com/verify|overloaded|rate[ _]limit|"
-                        r"usage limit|too many requests|\b(429|5\d\d)\b|timed? ?out|connection|network", re.I)
+_TRANSIENT = re.compile(
+    r"API Error|can't receive replies|portal\.anthropic\.com/verify|overloaded|"
+    r"rate[\s_-]*limit|usage[\s_-]*limit|retry[\s_-]*limit|exceeded retry limit|"
+    r"resource[\s_-]*exhausted|5[\s-]*hour.{0,30}(?:limit|quota|cap)|"
+    r"hit your .{0,40}limit|limit reached|too many requests|\b(429|5\d\d)\b|"
+    r"5\s*小时.{0,20}(?:额度|限制|上限)|(?:额度|配额)(?:已满|用尽|已用完|不足|超限|达到上限)|"
+    r"请求过于频繁|频率超限|限流|timed? ?out|connection|network",
+    re.I,
+)
 
 
 def sanitize_error_detail(text: str, max_len: int = 400) -> str:

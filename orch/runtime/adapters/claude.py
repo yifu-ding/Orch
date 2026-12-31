@@ -43,7 +43,14 @@ COMPACT_ID = "xc0aac0aac0aa"  # the id of our own /compact line: never reported 
 _ID = re.compile(r"x[0-9a-f]{12}")
 _MARK = "6f726368"  # "orch"
 _UUID = re.compile(_MARK + r"-([0-9a-f]{4})-4([0-9a-f]{3})-8([0-9a-f]{3})-([0-9a-f]{2})0{10}")
-_LIMIT = re.compile(r"hit your .{0,20}limit|usage limit|limit reached", re.I)
+_LIMIT = re.compile(
+    r"hit your .{0,40}limit|usage[\s_-]*limit|rate[\s_-]*limit|limit reached|"
+    r"5[\s-]*hour.{0,30}(?:limit|quota|cap)|retry[\s_-]*limit|exceeded retry limit|"
+    r"too many requests|resource[\s_-]*exhausted|"
+    r"5\s*小时.{0,20}(?:额度|限制|上限)|(?:额度|配额)(?:已满|用尽|已用完|不足|超限|达到上限)|"
+    r"请求过于频繁|频率超限|限流",
+    re.I,
+)
 _LOST = re.compile(r"No conversation found|Invalid session identifier|No saved session found", re.I)
 _NETWORK = re.compile(r"ECONN\w*|ETIMEDOUT|ENOTFOUND|unable to connect", re.I)
 _EXIT_CODE = re.compile(r"exit(?:ed with)? code (-?\d+)")
