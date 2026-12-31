@@ -699,6 +699,12 @@ export function OrchSwitchModelDialog({ member, projectId, isWorking, backupsOnl
     Number.isFinite(parsedWindow) &&
     parsedWindow >= 1000 &&
     Math.round(parsedWindow) !== currentContextWindow
+  const primaryChanged = !backupsOnly && (model !== member.model || (effort || '') !== (member.effort || ''))
+  const submitLabel = backupsOnly
+    ? tr('orch.agentControls.saveBackups', isZh ? '保存备用模型' : 'Save backups')
+    : !primaryChanged && (hasUnsavedBackups || windowChanged)
+      ? tr('orch.agentControls.save', isZh ? '保存' : 'Save')
+      : tr('orch.agentControls.confirmSwitch', isZh ? '确认切换' : 'Confirm switch')
   return (
     <Panel wide pending={save.pending} title={backupsOnly ? tr('orch.agentControls.backupModels', 'Backup Models') : tr('orch.agentControls.switchModelBackups', "Switch Model & Backups")} description={member.display || member.id} onClose={onClose}>
       {(backupsOnly || model !== member.model || effort !== member.effort) && <MemberModel member={member} models={data?.models} />}
@@ -800,8 +806,8 @@ export function OrchSwitchModelDialog({ member, projectId, isWorking, backupsOnl
       {hasUnsavedBackups && (
         <p className="text-xs text-amber-600 dark:text-amber-400">
           {isZh
-            ? '备用模型列表已修改，请点击右下角保存按钮后生效。'
-            : 'Backup list modified — click the save button below to persist.'}
+            ? `备用模型列表已修改，请点击右下角「${submitLabel}」后生效。`
+            : `Backup list modified — click "${submitLabel}" below to persist.`}
         </p>
       )}
       {save.error}
@@ -812,7 +818,7 @@ export function OrchSwitchModelDialog({ member, projectId, isWorking, backupsOnl
           if (windowChanged) {
             await command(projectId, 'ConfigureRun', { agent: member.id, context_window: Math.round(parsedWindow) })
           }
-        })}>{backupsOnly ? tr('orch.agentControls.saveBackups', isZh ? '保存备用模型' : 'Save backups') : tr('orch.agentControls.confirmSwitch', "Confirm switch")}</OrchCompactButton>
+        })}>{submitLabel}</OrchCompactButton>
       </OrchCompactFooter>
     </Panel>
   )
