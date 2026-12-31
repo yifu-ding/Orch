@@ -11,7 +11,10 @@ import {
   getActiveOrchProjectId,
   orchFetchJson,
   OrchHttpError,
-  setActiveOrchProjectId
+  readExplicitOrchProjectFromUrl,
+  resolveOrchProjectByHint,
+  setActiveOrchProjectId,
+  syncOrchProjectUrl
 } from './orch-url'
 
 export type OrchProjectNamingBackup = {
@@ -466,13 +469,14 @@ export async function refreshOrchHubWorkspaces(): Promise<OrchHubStoreSnapshot> 
         active_project_id: string
         projects: OrchHubProject[]
       }>('hub/workspaces', { omitProject: true })
-      const savedActive = getActiveOrchProjectId()
-      const targetId =
-        savedActive && reply.projects.some((p) => p.id === savedActive)
-          ? savedActive
-          : reply.active_project_id
-      recomputeDerived(reply.projects ?? [], targetId, { loaded: true, loading: false, error: null })
+      const projects = reply.projects ?? []
+      const urlHint = readExplicitOrchProjectFromUrl()
+      const fromUrl = resolveOrchProjectByHint(projects, urlHint)
+      const fromSaved = resolveOrchProjectByHint(projects, getActiveOrchProjectId())
+      const targetId = fromUrl?.id ?? fromSaved?.id ?? reply.active_project_id
+      recomputeDerived(projects, targetId, { loaded: true, loading: false, error: null })
       if (storeState.activeProject) {
+        syncOrchProjectUrl(storeState.activeProject, storeState.projects, 'replace')
         const activeId = storeState.activeProject.id
         void refreshOrchProjectState(activeId).catch(() => {})
         void import('./orch-skills-accounts-api')
@@ -633,7 +637,10 @@ export function applyLiveAgentStatusDiff(
   recomputeDerived(nextProjects, storeState.activeProjectId)
 }
 
-export async function switchOrchHubProject(projectId: string): Promise<OrchHubProject | null> {
+export async function switchOrchHubProject(
+  projectId: string,
+  options?: { historyMode?: 'push' | 'replace' | 'none' }
+): Promise<OrchHubProject | null> {
   try {
     await orchFetchJson('hub/workspaces', {
       method: 'POST',
@@ -647,9 +654,23 @@ export async function switchOrchHubProject(projectId: string): Promise<OrchHubPr
   }
   setActiveOrchProjectId(projectId)
   recomputeDerived(storeState.projects, projectId)
+  const historyMode = options?.historyMode ?? 'push'
+  if (historyMode !== 'none' && storeState.activeProject) {
+    syncOrchProjectUrl(storeState.activeProject, storeState.projects, historyMode)
+  }
   void refreshOrchProjectState(projectId).catch(() => {})
   notifyCatalogListeners()
   return storeState.activeProject
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('popstate', () => {
+    const hint = readExplicitOrchProjectFromUrl()
+    const matched = resolveOrchProjectByHint(storeState.projects, hint)
+    if (matched && matched.id !== storeState.activeProjectId) {
+      void switchOrchHubProject(matched.id, { historyMode: 'none' }).catch(() => {})
+    }
+  })
 }
 
 export async function addOrchHubProject(

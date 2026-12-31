@@ -1794,6 +1794,16 @@ def find_latest_run_dir(workspace: Path) -> Optional[Path]:
     return candidates[-1][2]
 
 
+_RESERVED_URL_SLUGS = frozenset({"api", "assets", "sounds", "katex", "index.html", "favicon.ico", "log"})
+
+
+def project_url_slug(name_or_id: str) -> str:
+    """Normalize a project name/id into a single URL path segment (preserving Unicode)."""
+    cleaned = re.sub(r"[/\\?#]+", "", (name_or_id or "").strip())
+    cleaned = re.sub(r"\s+", "-", cleaned).strip("-")
+    return cleaned
+
+
 def _slugify_project_id(raw: str) -> str:
     cleaned = _SAFE_ID_SUB_RE.sub("-", (raw or "").strip().lower()).strip("-.")
     if not cleaned:
@@ -1992,12 +2002,39 @@ class ProjectHub:
                 if pid in self._slots and self._slots[pid].board is not None
             ]
 
+    def resolve_slot_by_slug(self, raw_slug: str) -> Optional[ProjectSlot]:
+        """Resolve a project slot from a URL path segment or alias (id, name, slugified name, or workspace basename)."""
+        seg = (raw_slug or "").strip()
+        if not seg or seg.lower() in _RESERVED_URL_SLUGS:
+            return None
+        key = seg.lower()
+        slug_key = project_url_slug(seg).lower()
+        with self._lock:
+            slots = [self._slots[pid] for pid in self._order if pid in self._slots]
+        for slot in slots:
+            if slot.id.lower() == key:
+                return slot
+        for slot in slots:
+            if (slot.name or "").strip().lower() == key:
+                return slot
+        if slug_key:
+            for slot in slots:
+                if project_url_slug(slot.name or "").lower() == slug_key:
+                    return slot
+        for slot in slots:
+            if slot.workspace.name and slot.workspace.name.lower() == key:
+                return slot
+        return None
+
     def resolve_slot(self, project_id: str = "") -> Optional[ProjectSlot]:
         with self._lock:
             pid = (project_id or "").strip()
             if not pid:
                 return self._slots.get(self._active_id)
-            return self._slots.get(pid)
+            exact = self._slots.get(pid)
+            if exact is not None:
+                return exact
+        return self.resolve_slot_by_slug(pid)
 
     def _unique_id(self, base_name: str) -> str:
         base = _slugify_project_id(base_name)
