@@ -216,7 +216,7 @@ class Engine:
                         # A surviving process still points at the previous controller's MCP host.
                         # Let its jobs and current turn finish before resuming with a fresh token.
                         if (self.store.state.snap.file_backed and agent.role in
-                                (C.Role.MANAGER, C.Role.WORKER, C.Role.CRITIC)):
+                                (C.Role.MANAGER, C.Role.WORKER, C.Role.CRITIC, C.Role.FIXER, C.Role.ADVISOR)):
                             self._refresh_mcp.add(agent.id)
                     attached[agent.id] = (adapter, agent.proc, connected)
                     self.store.system_prompts[agent.id] = prompt
@@ -479,10 +479,20 @@ class Engine:
             uid = C.new_id(name, C.EngineEvent(agent, uid=call_id or uuid.uuid4().hex))
             args = dict(arguments)
             if name == "ask":
+                if a.role not in (C.Role.MANAGER, C.Role.WORKER, C.Role.CRITIC):
+                    raise ValueError("Tool unavailable")
                 if set(args) - {"question", "options"}:
                     raise ValueError("Provide question and optional options")
                 self.store.ask(agent, args.get("question"), args.get("options"), gate_id=uid)
                 return {"ok": True, "status": "queued", "message": "Question saved. End this turn without waiting."}
+            if name == "send_message" and a.role in (C.Role.FIXER, C.Role.ADVISOR):
+                if set(args) - {"to", "body"}:
+                    raise ValueError("Fixer and advisor send_message accepts only to and body")
+                raw_to = args.get("to")
+                to = "manager" if raw_to is None else raw_to
+                msg = routing.dispatch(snap, agent, uid, to, args.get("body"))
+                self.store.send_message(msg)
+                return {"ok": True, "status": "queued", "message_id": msg.id}
             if a.role != C.Role.MANAGER:
                 raise ValueError("Tool unavailable")
             if name == "select_mirror_winner":
@@ -771,7 +781,17 @@ class Engine:
             return [C.OpenGate(C.Gate(C.new_id("pause", ev), C.GateKind.PAUSE, "Paused by user")), ok]
         if isinstance(ev, C.ResumeRun):
             close = [C.CloseGate(g.id, withdrawn=True) for g in snap.open_gates() if g.kind == C.GateKind.PAUSE]
-            blocker = next((g for g in snap.open_gates() if g.kind == C.GateKind.OPERATIONAL), None)
+            blockers = []
+            for g in snap.open_gates():
+                if g.kind != C.GateKind.OPERATIONAL:
+                    continue
+                if g.agent and g.cause in recovery.GATES:
+                    ag = snap.agents.get(g.agent)
+                    if ag is None or not ag.is_open or not ag.failed_why:
+                        close.append(C.CloseGate(g.id, withdrawn=True))
+                        continue
+                blockers.append(g)
+            blocker = blockers[0] if blockers else None
             if blocker:
                 detail = blocker.text or (blocker.words.values.get("why") if blocker.words else "")
                 why = f"Resolve operational issue first: {detail or blocker.cause or blocker.id}"
@@ -1720,24 +1740,32 @@ class Engine:
             return None
         snap = self.store.snapshot()
         agent = snap.agents[msg.recipient]
+        sw = agent.switch
+        in_switch_handshake = bool(
+            sw and sw.step in (C.SwitchStep.OPENING, C.SwitchStep.CONFIRMING) and C.HoldReason.SWITCH in msg.bypass
+        )
         if (agent.skills_dirty or agent.id in self._refresh_mcp) and agent.proc:
             # Leave a busy CLI and its jobs intact. Its next activation can
             # reload the prompt once the session is resumable.
             # A detached job survives CLI replacement. A completed job may itself
             # be waiting for this message, so requiring settled() would deadlock.
-            cur_sid = agent.session.session_id if agent.session else ""
-            if (agent.status == C.AgentStatus.WRITING or snap.buffered_input(agent.id)
+            active_session = sw.new if in_switch_handshake else agent.session
+            cur_sid = active_session.session_id if active_session else ""
+            if in_switch_handshake and (not active_session or not active_session.confirmed):
+                pass  # Confirm the switch first; MCP refresh runs once the new session is confirmed.
+            elif (agent.status == C.AgentStatus.WRITING or snap.buffered_input(agent.id)
                     or any(m.recipient == agent.id and m.open and m.sent_at
                            and not (m.session_id and cur_sid and m.session_id != cur_sid)
                            for m in snap.messages.values())
                     or any(not (j.receipt and j.receipt.detached) for j in snap.running_jobs(agent.id))
-                    or not agent.session or not agent.session.confirmed):
+                    or not active_session or not active_session.confirmed):
                 return None
-            self._stop(agent.id)
-            snap = self.store.snapshot()
-            agent = snap.agents[msg.recipient]
-            if agent.proc:
-                return None
+            else:
+                self._stop(agent.id)
+                snap = self.store.snapshot()
+                agent = snap.agents[msg.recipient]
+                if agent.proc:
+                    return None
         if snap.can_insert(msg):
             r = texts.render(snap, msg)
             tid = snap.turns[agent.id].id
@@ -1748,7 +1776,9 @@ class Engine:
                                                        or agent.id in self._awaiting_turn)):
             return None
         if agent.proc is None:
-            if not self._open(agent.id, self._session_choice(agent), agent.session, f"send/{msg.id}/{msg.attempts}"):
+            open_choice = sw.target if in_switch_handshake else self._session_choice(agent)
+            open_session = sw.new if in_switch_handshake else agent.session
+            if not self._open(agent.id, open_choice, open_session, f"send/{msg.id}/{msg.attempts}"):
                 self._attempted.add(msg.id)
                 return f"could not open {agent.id}'s session"
             msg = self.store.message(message_id)
@@ -1901,7 +1931,7 @@ class Engine:
             resolved = replace(resolved, options=options)
         connection = {}
         if (snap.file_backed and run_dir == self.run_dir and
-                agent.role in (C.Role.MANAGER, C.Role.WORKER, C.Role.CRITIC)):
+                agent.role in (C.Role.MANAGER, C.Role.WORKER, C.Role.CRITIC, C.Role.FIXER, C.Role.ADVISOR)):
             connection = self._connection(agent, resolved.backend, session)
             resolved = replace(resolved, options={**resolved.options, "orch_mcp": connection})
         parent = (snap.run.fork_from if not session and not agent.sessions and not agent.archived_sessions

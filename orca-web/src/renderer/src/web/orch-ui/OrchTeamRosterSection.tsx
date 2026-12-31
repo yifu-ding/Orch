@@ -334,18 +334,12 @@ function RosterAgentButton({
               <CornerDownRight className="size-3 shrink-0 text-worktree-sidebar-foreground/45" />
             ) : null}
             <StatusPip member={member} />
-            <span className="min-w-0 truncate text-[13px] font-medium tracking-tight">
+            <span
+              className="min-w-0 truncate text-[13px] font-medium tracking-tight"
+              title={member.alias || displayName}
+            >
               {member.alias || displayName}
             </span>
-            {member.alias ? (
-              <span
-                data-testid={`orch-agent-canonical-id-${member.id}`}
-                className="shrink-0 rounded bg-worktree-sidebar-foreground/8 px-1 py-px font-mono text-[10px] text-worktree-sidebar-foreground/65"
-                title={member.id}
-              >
-                {member.id}
-              </span>
-            ) : null}
             {member.role === 'advisor' && cleanDisplay.toLowerCase() !== 'advisor' ? (
               <span className="rounded bg-indigo-500/15 px-1 py-px text-[10px] font-medium text-indigo-700 dark:text-indigo-300">
                 {t('orch.roles.advisor', isZh ? '顾问' : 'Advisor')}

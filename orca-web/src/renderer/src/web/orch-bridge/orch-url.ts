@@ -5,11 +5,61 @@
 export type OrchQueryValue = string | number | boolean | null | undefined
 
 const ACTIVE_PROJECT_STORAGE_KEY = 'orch.v2.activeProjectId'
+const RESERVED_URL_SEGMENTS = new Set([
+  'api',
+  'assets',
+  'sounds',
+  'katex',
+  'index.html',
+  'favicon.ico',
+  'log'
+])
 
 let activeProjectId: string | null = null
 const activeProjectListeners = new Set<(projectId: string | null) => void>()
 
-function readInitialProjectId(): string | null {
+export function projectSlugFromName(nameOrId: string): string {
+  return (nameOrId || '')
+    .trim()
+    .replace(/[/\\?#]+/g, '')
+    .replace(/\s+/g, '-')
+    .replace(/^-+|-+$/g, '')
+}
+
+export function readOrchProjectSlugFromPath(pathnameOverride?: string): string | null {
+  const rawPath =
+    pathnameOverride ??
+    (typeof window !== 'undefined' && typeof window.location?.pathname === 'string'
+      ? window.location.pathname
+      : '/')
+  if (!rawPath || rawPath === '/' || rawPath.endsWith('/')) return null
+  const tail = rawPath.split('/').pop() ?? ''
+  if (!tail) return null
+  let decoded = tail
+  try {
+    decoded = decodeURIComponent(tail)
+  } catch {
+    decoded = tail
+  }
+  const trimmed = decoded.trim()
+  if (!trimmed || RESERVED_URL_SEGMENTS.has(trimmed.toLowerCase())) return null
+  if (/\.(?:html|js|css|svg|png|jpg|jpeg|gif|ico|map|woff2?|mp3|wasm)$/i.test(trimmed)) {
+    return null
+  }
+  return trimmed
+}
+
+export function readExplicitOrchProjectFromUrl(hrefOverride?: string): string | null {
+  if (hrefOverride) {
+    try {
+      const parsed = new URL(hrefOverride)
+      const fromQuery = parsed.searchParams.get('project')
+      if (fromQuery?.trim()) return fromQuery.trim()
+      return readOrchProjectSlugFromPath(parsed.pathname)
+    } catch {
+      return null
+    }
+  }
   if (typeof window === 'undefined') return null
   try {
     const fromQuery = new URLSearchParams(window.location.search).get('project')
@@ -17,6 +67,87 @@ function readInitialProjectId(): string | null {
   } catch {
     // ignore URL parse error
   }
+  return readOrchProjectSlugFromPath(window.location.pathname)
+}
+
+export function resolveOrchProjectByHint<
+  T extends { id: string; name?: string; workspace?: string }
+>(projects: readonly T[], hint: string | null | undefined): T | null {
+  const raw = (hint ?? '').trim()
+  if (!raw || projects.length === 0) return null
+  const key = raw.toLowerCase()
+  const slugKey = projectSlugFromName(raw).toLowerCase()
+
+  for (const p of projects) {
+    if (p.id.toLowerCase() === key) return p
+  }
+  for (const p of projects) {
+    if ((p.name ?? '').trim().toLowerCase() === key) return p
+  }
+  if (slugKey) {
+    for (const p of projects) {
+      if (projectSlugFromName(p.name ?? '').toLowerCase() === slugKey) return p
+    }
+  }
+  for (const p of projects) {
+    const ws = (p.workspace ?? '').replace(/\/+$/, '')
+    const base = ws ? ws.split('/').pop() ?? '' : ''
+    if (base && base.toLowerCase() === key) return p
+  }
+  return null
+}
+
+export function canonicalOrchProjectSlug<T extends { id: string; name?: string }>(
+  project: T,
+  allProjects: readonly T[]
+): string {
+  const preferred = projectSlugFromName(project.name ?? '')
+  if (preferred && !RESERVED_URL_SEGMENTS.has(preferred.toLowerCase())) {
+    const lower = preferred.toLowerCase()
+    const collision = allProjects.some(
+      (other) =>
+        other.id !== project.id &&
+        projectSlugFromName(other.name ?? '').toLowerCase() === lower
+    )
+    if (!collision) return preferred
+  }
+  const fallback = projectSlugFromName(project.id) || project.id
+  return fallback
+}
+
+export function syncOrchProjectUrl<T extends { id: string; name?: string }>(
+  project: T | null,
+  allProjects: readonly T[],
+  mode: 'push' | 'replace' = 'replace'
+): void {
+  if (typeof window === 'undefined' || !project || !window.history) return
+  const proto = window.location?.protocol
+  if (proto !== 'http:' && proto !== 'https:') return
+  const slug = canonicalOrchProjectSlug(project, allProjects)
+  if (!slug) return
+  try {
+    const base = getOrchBasePath(window.location.pathname)
+    const params = new URLSearchParams(window.location.search)
+    params.delete('project')
+    const qs = params.toString()
+    const hash = window.location.hash || ''
+    const nextUrl = `${base}${encodeURIComponent(slug)}${qs ? `?${qs}` : ''}${hash}`
+    const currentUrl = `${window.location.pathname}${window.location.search}${hash}`
+    if (nextUrl === currentUrl) return
+    if (mode === 'push') {
+      window.history.pushState({ orchProjectId: project.id }, '', nextUrl)
+    } else {
+      window.history.replaceState({ orchProjectId: project.id }, '', nextUrl)
+    }
+  } catch {
+    // ignore history API errors in restricted contexts
+  }
+}
+
+function readInitialProjectId(): string | null {
+  const fromUrl = readExplicitOrchProjectFromUrl()
+  if (fromUrl) return fromUrl
+  if (typeof window === 'undefined') return null
   try {
     return window.localStorage.getItem(ACTIVE_PROJECT_STORAGE_KEY)?.trim() || null
   } catch {

@@ -190,6 +190,9 @@ class _Timers:
             a = s.agents.get(m.recipient)
             if a is None or not m.open or not m.sent_at or m.holds or not _free(s, a, True) or a.id in failed:
                 continue
+            cur_sid = a.session.session_id if a.session else ""
+            if m.taken_at or (m.session_id and cur_sid and m.session_id != cur_sid):
+                continue
             if self.now - self.base(m.sent_at, m.checked_at, a.idle_since) < s.settings.unanswered_after:
                 continue
             if m.checked_at:  # asked and sent again already

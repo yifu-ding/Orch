@@ -837,6 +837,78 @@ class TestMultiProjectHubAndApis(unittest.TestCase):
         self.assertEqual(a_srv.hub_registry, "/tmp/hub.json")
         self.assertEqual(a_srv.project, ["/tmp/a", "/tmp/b"])
 
+    def test_project_path_links_and_slug_resolution(self):
+        import urllib.request
+        from urllib.parse import quote
+
+        # Register with id "next-paper", then rename display name to "rl-quant" (id != name)
+        c_add, r_add, _ = _http_call(
+            self.port,
+            "POST",
+            "/api/hub/workspaces",
+            {"action": "add", "path": str(self.ws_b), "name": "next-paper"},
+        )
+        self.assertEqual(c_add, 200)
+        pid_rl = r_add["project"]["id"]
+        c_ren, _, _ = _http_call(
+            self.port,
+            "POST",
+            "/api/hub/workspaces",
+            {"action": "rename", "project_id": pid_rl, "name": "rl-quant"},
+        )
+        self.assertEqual(c_ren, 200)
+
+        c_add2, r_add2, _ = _http_call(
+            self.port,
+            "POST",
+            "/api/hub/workspaces",
+            {"action": "add", "path": str(self.ws_c), "name": "量子纠错"},
+        )
+        self.assertEqual(c_add2, 200)
+
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+        def raw_get(path: str):
+            req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}")
+            try:
+                with opener.open(req, timeout=5) as resp:
+                    return resp.status, resp.headers, resp.read()
+            except urllib.error.HTTPError as exc:
+                return exc.code, exc.headers, exc.read()
+
+        # 1. /rl-quant (display name) and /next-paper (id) both serve HTML index.html directly
+        for path in ("/rl-quant", f"/{pid_rl}"):
+            code, hdrs, body = raw_get(path)
+            self.assertEqual(code, 200)
+            self.assertIn("text/html", hdrs.get("Content-Type", ""))
+            self.assertIn(b"<html", body.lower())
+
+        # 2. Trailing slash /rl-quant/ redirects cleanly to /rl-quant so relative ./assets resolve
+        code_tr, hdrs_tr, _ = raw_get("/rl-quant/")
+        self.assertEqual(code_tr, 302)
+        self.assertEqual(hdrs_tr.get("Location"), "/rl-quant")
+
+        # 3. Unicode project link works too
+        code_zh, hdrs_zh, _ = raw_get(f"/{quote('量子纠错', safe='')}")
+        self.assertEqual(code_zh, 200)
+        self.assertIn("text/html", hdrs_zh.get("Content-Type", ""))
+
+        # 4. API routing accepts slug/name ("rl-quant") as well as project id ("next-paper")
+        c_st, st_body, _ = _http_call(self.port, "GET", "/api/state?project=rl-quant")
+        self.assertEqual(c_st, 200)
+        self.assertEqual(st_body["run"]["project"], "next-paper")
+        c_st2, st_body2, _ = _http_call(self.port, "GET", f"/api/state?project={pid_rl}")
+        self.assertEqual(c_st2, 200)
+        self.assertEqual(st_body2["run"]["project"], "next-paper")
+
+        # 5. Unknown path still returns 404
+        code_404, _, _ = raw_get("/nonexistent-project-slug")
+        self.assertEqual(code_404, 404)
+
 
 if __name__ == "__main__":
     unittest.main()

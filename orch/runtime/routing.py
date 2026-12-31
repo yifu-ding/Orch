@@ -352,6 +352,33 @@ def checked_skills(snap, agent, refs):
 
 def dispatch(snap, sender, message_id, to, body, skills=(), review=False, critic_instructions=""):
     """Validate the native tool at the controller boundary. No assignment-to-rubric lookup."""
+    sender_agent = snap.agents.get(sender)
+    if sender_agent and sender_agent.is_open and sender_agent.role in (Role.FIXER, Role.ADVISOR):
+        manager = snap.manager
+        if not manager or not manager.is_open:
+            raise ValueError("Manager is not open")
+        want = _norm(to) if isinstance(to, str) else ""
+        allowed_names = {"manager", _norm(manager.id)}
+        if manager.alias:
+            allowed_names.add(_norm(manager.alias))
+        if manager.display:
+            allowed_names.add(_norm(manager.display))
+        if want not in allowed_names:
+            raise ValueError("Fixer and advisor may only send messages to manager")
+        if not isinstance(body, str) or not body.strip():
+            raise ValueError("Provide a nonempty body")
+        if skills or review or critic_instructions:
+            raise ValueError("Fixer and advisor send_message accepts only to and body")
+        turn = snap.turns.get(sender)
+        return Message(
+            message_id,
+            sender,
+            manager.id,
+            body,
+            trigger=Trigger(sender_agent.role.value),
+            turn=turn.id if turn else "",
+            when_idle=True,
+        )
     if not snap.manager or sender != snap.manager.id:
         raise ValueError("This tool is unavailable")
     target, _ = resolve(snap, sender, to) if isinstance(to, str) else (None, None)

@@ -189,6 +189,14 @@ class TestUnanswered(unittest.TestCase):
         snap.messages["m1"].needs_answer = False  # MSG-4
         self.assertEqual([a for a in run_tick(snap) if isinstance(a, (Resend, FailAgent))], [])
 
+    def test_MSG_5_ignores_taken_and_stale_session_messages(self):
+        snap = self.snap()
+        snap.messages["m1"].taken_at = T0 - 390
+        self.assertEqual([a for a in run_tick(snap) if isinstance(a, (Resend, FailAgent))], [])
+        snap = self.snap()
+        snap.messages["m1"].session_id = "old-session-id"
+        self.assertEqual([a for a in run_tick(snap) if isinstance(a, (Resend, FailAgent))], [])
+
 
 class TestSilence(unittest.TestCase):
     def test_SIL_2_scenario_4_three_checks_then_a_pause_gate(self):

@@ -5336,6 +5336,49 @@ def _build_app(
                     body=f.read_bytes(),
                     headers={"Content-Type": ctype, **_security_headers()},
                 )
+
+        # Direct project path links, e.g. `http://127.0.0.1:8771/rl-quant` (or `/rl-quant/`).
+        clean_rel = unquote(request.path).lstrip("/")
+        has_trailing_slash = clean_rel.endswith("/")
+        candidate_seg = clean_rel.rstrip("/")
+
+        def _matches_project_route(seg: str) -> bool:
+            if not seg or "/" in seg or seg.lower() in rt_hub._RESERVED_URL_SLUGS:
+                return False
+            if hub is not None:
+                return hub.resolve_slot_by_slug(seg) is not None
+            try:
+                st = board.dashboard_state()
+                run_info = st.get("run") if isinstance(st.get("run"), Mapping) else {}
+                candidates = {
+                    str(run_info.get("project") or "").strip().lower(),
+                    str(run_info.get("id") or "").strip().lower(),
+                    rt_hub.project_url_slug(str(run_info.get("project") or "")).lower(),
+                }
+                ws = str(run_info.get("workspace") or "").strip()
+                if ws:
+                    candidates.add(Path(ws).name.lower())
+                candidates.discard("")
+                return seg.lower() in candidates or rt_hub.project_url_slug(seg).lower() in candidates
+            except Exception:
+                return False
+
+        if candidate_seg and _matches_project_route(candidate_seg):
+            if has_trailing_slash:
+                qs = f"?{request.query_string}" if request.query_string else ""
+                raise web.HTTPFound(
+                    f"/{quote(candidate_seg, safe='')}{qs}",
+                    headers=_security_headers(),
+                )
+            for root in roots:
+                idx = (root / "index.html").resolve()
+                if root in idx.parents and idx.is_file():
+                    return web.Response(
+                        status=200,
+                        body=idx.read_bytes(),
+                        headers={"Content-Type": "text/html; charset=utf-8", **_security_headers()},
+                    )
+
         return web.Response(status=404, body=b"not found", content_type="text/plain", headers=_security_headers())
 
     async def on_startup(app: web.Application) -> None:

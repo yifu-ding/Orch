@@ -927,6 +927,11 @@ class _Decide:
         if self.s.paused:
             if sw is not None and sw.reason == SwitchReason.USER:
                 return self.switch_tick(a, sw)
+            if sw is None and a.queued_model and not self.blocked(a) and not _running(self.s.turns.get(a.id)) and not self.s.running_jobs(a.id):
+                target = a.queued_model
+                self.add(QueueModel(a.id))
+                if not (a.choice.same(target) and same_model(target, a.actual_model)):
+                    self.add(StartSwitch(self.fresh(a, target, SwitchReason.USER)))
             return
         if sw is not None:
             return self.switch_tick(a, sw)
@@ -1049,7 +1054,55 @@ class _Decide:
             return refuse(Refusal.UNKNOWN)
         sw = a.switch
         if sw is None:
+            if a.queued_model is not None:
+                target = a.queued_model
+                base = replace(self.fresh(a, target, SwitchReason.USER), forced=True)
+                if not cmd.confirmed:
+                    jobs = [j.label or j.id for j in self.s.running_jobs(a.id)]
+                    return self.add(CommandReply(cmd.id, False, TextRef(TextKey.ASK_FORCE_SWITCH, {
+                        "agent": a.id, "jobs": jobs, "new_session": base.new_session}),
+                        ({"label": "force", "set": {"confirmed": True}},)))
+                self.add(QueueModel(a.id))
+                if not (a.choice.same(target) and same_model(target, a.actual_model)):
+                    if self.blocked(a):
+                        self.add(StartSwitch(base))
+                    else:
+                        self.hold(a, HoldReason.SWITCH)
+                        self.add(StartSwitch(replace(base, step=T)))
+                return self.add(CommandReply(cmd.id))
             return refuse(Refusal.NOT_OPEN)
+        if sw.step in (O, C):
+            if a.queued_model is not None and not a.queued_model.same(sw.target):
+                target = a.queued_model
+                kept = self.s.messages.get(sw.handover_message)
+                text = sw.handover or (kept.body if kept and not kept.open else "")
+                base = replace(
+                    self.fresh(a, target, SwitchReason.USER),
+                    forced=True,
+                    step=P if self.blocked(a) else T,
+                    turn=sw.turn,
+                    old=sw.old,
+                    unfinished=list(sw.unfinished),
+                    handover=text,
+                    handover_by=sw.handover_by,
+                    handover_request=sw.handover_request,
+                    handover_message=sw.handover_message if kept and kept.open else "",
+                )
+                if not cmd.confirmed:
+                    jobs = [j.label or j.id for j in self.s.running_jobs(a.id)]
+                    return self.add(CommandReply(cmd.id, False, TextRef(TextKey.ASK_FORCE_SWITCH, {
+                        "agent": a.id, "jobs": jobs, "new_session": base.new_session}),
+                        ({"label": "force", "set": {"confirmed": True}},)))
+                self.drop_first(sw)
+                self.add(QueueModel(a.id))
+                if a.retry is not None:
+                    self.retry(a, None)
+                self.hold(a, HoldReason.SWITCH)
+                self.add(AdvanceSwitch(base))
+                return self.add(CommandReply(cmd.id))
+            if a.retry is not None and a.retry.until > 0:
+                self.switch_again(a, sw, a.retry)
+                return self.add(CommandReply(cmd.id))
         own = sw.step == H and sw.handover_by == a.id
         if sw.forced or not (sw.step in (P, T) or own):
             return refuse(Refusal.SWITCHING)

@@ -638,7 +638,8 @@ def render(snap: Snapshot, message: Message) -> Rendered:
     if agent is None or snap.run.side_chat:
         return Rendered(text)
     if snap.file_backed:
-        if (agent.role == Role.MANAGER and message.trigger in (Trigger.WORKER, Trigger.CRITIC)
+        if (agent.role == Role.MANAGER
+                and message.trigger in (Trigger.WORKER, Trigger.CRITIC, Trigger.FIXER, Trigger.ADVISOR)
                 and not message.combined and not message.text):
             text = f"From {snap.public_name(message.sender)}\n\n{text}"
         lines, shown = reminders.native_lines(snap, message, random.Random(message.mirror_id or message.id))
@@ -686,9 +687,21 @@ def system_prompt(snap: Snapshot, agent: str, backend: Optional[str] = None) -> 
         return snap.run.goal
     a = snap.agents[agent]
     if a.role == Role.FIXER:
-        return _prompt("fixer.md", {}) + f"\nThe active run is at {snap.run.run_dir}.\n"
+        base = _prompt("fixer.md", {}) + f"\nThe active run is at {snap.run.run_dir}.\n"
+        if snap.file_backed:
+            base += (
+                '\nUse the Orch MCP tool `send_message(to="manager", body=...)` when you need to notify or '
+                "coordinate with the manager. Only the manager can be messaged; do not use `orch tell`.\n"
+            )
+        return base
     if a.role == Role.ADVISOR:
-        return _prompt("advisor.md", {}) + f"\nThe active run is at {snap.run.run_dir}.\n"
+        base = _prompt("advisor.md", {}) + f"\nThe active run is at {snap.run.run_dir}.\n"
+        if snap.file_backed:
+            base += (
+                '\nUse the Orch MCP tool `send_message(to="manager", body=...)` when you need to coordinate '
+                "with the manager. Only the manager can be messaged.\n"
+            )
+        return base
     if snap.file_backed and a.role in (Role.MANAGER, Role.WORKER, Role.CRITIC, Role.MONITOR):
         harness = backend or a.choice.backend
         parts = [_prompt(f"v2/{a.role}.md", {})]

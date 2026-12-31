@@ -144,14 +144,12 @@ def is_numbered_agent_id(agent_id: str) -> bool:
 
 
 def validate_agent_alias(raw: str) -> str:
-    """Normalize an optional human-friendly alias/note; reject numbered slot names to prevent ID collision."""
+    """Normalize an optional human-friendly alias/note (whitespace-collapsed, <= 64 chars)."""
     alias = re.sub(r"\s+", " ", (raw or "").strip())
     if not alias:
         return ""
     if len(alias) > 64:
         raise ValueError("Alias must be 64 characters or fewer")
-    if RESERVED_NUMBERED_ID_RE.fullmatch(alias):
-        raise ValueError("Alias cannot be a reserved role or numbered slot name (e.g. worker-1, critic-2)")
     return alias
 
 
@@ -202,6 +200,8 @@ class Trigger(_Str):
     MANAGER = "manager"
     WORKER = "worker"
     MONITOR = "monitor"
+    FIXER = "fixer"
+    ADVISOR = "advisor"
     USER_CHAT = "user_chat"
     JOB = "job"  # a job's end (JOB-4, 5)
     ORCH = "orch"

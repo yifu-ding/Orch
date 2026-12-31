@@ -192,6 +192,63 @@ class TestOrchMcpHostAndStdioProxy(unittest.TestCase):
         )
         self.assertEqual(zero_rubric, {"assignment_id": "a1", "markdown": "", "reason": "Simple fix", "base_version": 0})
 
+    def test_fixer_and_advisor_mcp_send_message_manager_only(self) -> None:
+        fxr_tok = self.host.issue_token("fixer-1", C.Role.FIXER)
+        adv_tok = self.host.issue_token("advisor-1", C.Role.ADVISOR)
+
+        for role, tok in ((C.Role.FIXER, fxr_tok), (C.Role.ADVISOR, adv_tok)):
+            _, lst = _http_mcp_post(self.url, tok, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+            tools = lst["result"]["tools"]
+            self.assertEqual([t["name"] for t in tools], ["send_message"])
+            self.assertEqual(tools[0]["inputSchema"]["properties"]["to"]["enum"], ["manager"])
+
+            # Valid calls: explicit to="manager" or omitted to.
+            self.assertEqual(
+                validate_tool_call(role, "send_message", {"to": "manager", "body": "Stale job"}),
+                {"to": "manager", "body": "Stale job"},
+            )
+            self.assertEqual(
+                validate_tool_call(role, "send_message", {"body": "Check status"}),
+                {"to": "manager", "body": "Check status"},
+            )
+
+            # Reject any non-manager recipient or extra fields.
+            for bad_to in ("worker-1", "critic-1", "user", "fixer-1", "advisor-1", ""):
+                with self.assertRaisesRegex(ValueError, "manager"):
+                    validate_tool_call(role, "send_message", {"to": bad_to, "body": "hi"})
+            for bad_args in (
+                {"to": "manager", "body": "hi", "review": True},
+                {"to": "manager", "body": "hi", "skills": ["s1"]},
+                {"to": "manager", "body": "hi", "critic_instructions": "verify"},
+            ):
+                with self.assertRaises(ValueError):
+                    validate_tool_call(role, "send_message", bad_args)
+
+            # JSON-RPC tools/call succeeds for manager and blocks non-manager & other tools.
+            before = len(self.calls)
+            _, ok_resp = _http_mcp_post(
+                self.url,
+                tok,
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "send_message", "arguments": {"to": "manager", "body": "ping"}}},
+            )
+            self.assertFalse(ok_resp["result"]["isError"])
+            self.assertEqual(len(self.calls), before + 1)
+            self.assertEqual(self.calls[-1][2], {"to": "manager", "body": "ping"})
+
+            for bad_tool, bad_args in (
+                ("send_message", {"to": "worker-1", "body": "nope"}),
+                ("ask", {"question": "Blocked?"}),
+                ("upsert_assignment", {"title": "No"}),
+                ("propose_rubric", {"assignment_id": "a1", "markdown": "- x"}),
+            ):
+                _, err_resp = _http_mcp_post(
+                    self.url,
+                    tok,
+                    {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": bad_tool, "arguments": bad_args}},
+                )
+                self.assertTrue(err_resp["result"]["isError"])
+            self.assertEqual(len(self.calls), before + 1)
+
     def test_stdio_proxy_subprocess_roundtrip_line_and_lsp_framing_with_poisoned_proxy(self) -> None:
         tok = self.host.issue_token("manager", C.Role.MANAGER, session_id="s1")
         cfg = self.host.client_config_for("claude", tok, "/tmp/run", "manager")
@@ -958,6 +1015,49 @@ class TestModelPickerRecoveryConfigAndCliTerminal(unittest.TestCase):
         self.assertGreaterEqual(subproc_ran_at[0], reply_written_at[0])
         remaining_cmds = [json.loads(p.read_text(encoding="utf-8"))["type"] for p in sorted((run_dir / "commands").glob("*.json"))]
         self.assertEqual(remaining_cmds, ["TerminalClose"])
+
+    def test_mcp_token_never_starts_with_dash_and_cli_accepts_leading_dash(self) -> None:
+        host = OrchMcpHost(lambda *_args, **_kw: {"ok": True}, host="127.0.0.1", port=0)
+        for _ in range(128):
+            tok = host.issue_token("manager", C.Role.MANAGER)
+            self.assertFalse(tok.startswith("-"), tok)
+        # Even if an older controller passes a leading-dash token, the stdio proxy must not fail argparse.
+        env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
+        proc = subprocess.run(
+            [sys.executable, "-m", "orch.runtime.mcp_server", "--url", "http://127.0.0.1:9/mcp", "--token", "-x0Yrm_test"],
+            input=b"",
+            capture_output=True,
+            env=env,
+            timeout=5,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
+
+    def test_agy_mount_orch_plugin_refreshes_stale_sibling_insert_dirs(self) -> None:
+        agent_dir = self.root / "run_agy_mcp" / "cli" / "manager"
+        stale_plug = agent_dir / "out-old00001.insert" / ".agents" / "plugins" / "orch"
+        stale_plug.mkdir(parents=True)
+        (stale_plug / "mcp_config.json").write_text(
+            json.dumps({"mcpServers": {"orch": {"args": ["--url", "http://127.0.0.1:11111/mcp", "--token", "stale"]}}}),
+            encoding="utf-8",
+        )
+        new_root = agent_dir / "out-new00002.insert"
+        new_root.mkdir(parents=True)
+        ad = AgyAdapter(FakeClock())
+        spec = C.AgentSpec(
+            agent="manager",
+            role=C.Role.MANAGER,
+            choice=C.Choice(backend="agy", model="gemini-4-neon-high"),
+            cwd=str(self.root),
+            run_dir=str(self.root / "run_agy_mcp"),
+            mcp={"url": "http://127.0.0.1:22222/mcp", "token": "fresh_tok_123"},
+        )
+        ad._mount_orch_plugin(new_root, spec)
+        for root_dir in (new_root, agent_dir / "out-old00001.insert"):
+            cfg = json.loads((root_dir / ".agents" / "plugins" / "orch" / "mcp_config.json").read_text(encoding="utf-8"))
+            args = cfg["mcpServers"]["orch"]["args"]
+            self.assertIn("http://127.0.0.1:22222/mcp", args)
+            self.assertIn("fresh_tok_123", args)
 
 
 if __name__ == "__main__":

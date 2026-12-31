@@ -14,6 +14,8 @@ Implements Task 9 (D2, FQ-2, FQ-6.3, OQ-5, NQ-1):
       5. `select_mirror_winner(mirror_id, winner, reason?)` only while a comparison is ready
   * `Role.WORKER` and `Role.CRITIC` see ONLY:
       1. `ask(question, options?)` (role-blind description)
+  * `Role.FIXER` and `Role.ADVISOR` see ONLY:
+      1. `send_message(to="manager", body)` (restricted strictly to the manager)
 """
 from __future__ import annotations
 
@@ -68,7 +70,18 @@ if __name__ == "__main__":
     _ap.add_argument("--url", default=os.environ.get("ORCH_MCP_URL", ""), help="Loopback Orch MCP HTTP URL")
     _ap.add_argument("--token", default=os.environ.get("ORCH_MCP_TOKEN", ""), help="Agent-scoped bearer token")
     _ap.add_argument("--timeout", type=float, default=30.0, help="Per-call HTTP timeout in seconds")
-    _ns = _ap.parse_args()
+    _argv = []
+    _raw_argv = list(sys.argv[1:])
+    _i = 0
+    while _i < len(_raw_argv):
+        _tok = _raw_argv[_i]
+        if _tok in ("--token", "--url") and _i + 1 < len(_raw_argv):
+            _argv.append(f"{_tok}={_raw_argv[_i + 1]}")
+            _i += 2
+            continue
+        _argv.append(_tok)
+        _i += 1
+    _ns = _ap.parse_args(_argv)
     if not _ns.url or not _ns.token:
         sys.stderr.write("orch.runtime.mcp_server: both --url and --token are required\n")
         raise SystemExit(2)
@@ -363,6 +376,31 @@ SELECT_MIRROR_WINNER_TOOL_SCHEMA = {
     },
 }
 
+SUPPORT_SEND_MESSAGE_TOOL_SCHEMA: Dict[str, Any] = {
+    "name": "send_message",
+    "description": (
+        "Send a message directly to the project manager (for example, to report a runtime finding, "
+        "flag a stale job, or coordinate next steps). Only 'manager' is allowed as the recipient."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["body"],
+        "properties": {
+            "to": {
+                "type": "string",
+                "enum": ["manager"],
+                "description": "Recipient agent ID (must be 'manager'; defaults to 'manager' if omitted).",
+            },
+            "body": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Full message body to deliver to the manager.",
+            },
+        },
+    },
+}
+
 MANAGER_TOOLS: Tuple[Dict[str, Any], ...] = (
     SEND_MESSAGE_TOOL_SCHEMA,
     ASK_TOOL_SCHEMA,
@@ -370,6 +408,7 @@ MANAGER_TOOLS: Tuple[Dict[str, Any], ...] = (
     PROPOSE_RUBRIC_TOOL_SCHEMA,
 )
 DOWNSTREAM_TOOLS: Tuple[Dict[str, Any], ...] = (ASK_TOOL_SCHEMA,)
+SUPPORT_TOOLS: Tuple[Dict[str, Any], ...] = (SUPPORT_SEND_MESSAGE_TOOL_SCHEMA,)
 
 
 def tools_for_role(role: Role, *, mirror_selection_enabled: bool = False) -> List[Dict[str, Any]]:
@@ -382,6 +421,8 @@ def tools_for_role(role: Role, *, mirror_selection_enabled: bool = False) -> Lis
         return copy.deepcopy(tools)
     if norm_role in (Role.WORKER, Role.CRITIC):
         return copy.deepcopy(list(DOWNSTREAM_TOOLS))
+    if norm_role in (Role.FIXER, Role.ADVISOR):
+        return copy.deepcopy(list(SUPPORT_TOOLS))
     return []
 
 
@@ -498,6 +539,17 @@ def validate_tool_call(role: Role, tool_name: str, raw_arguments: Any, *,
         return normalized
 
     if tool_name == "send_message":
+        if norm_role in (Role.FIXER, Role.ADVISOR):
+            _check_unknown_keys(args, {"to", "body"}, "send_message")
+            raw_to = args.get("to")
+            to = "manager" if raw_to is None else raw_to
+            if not isinstance(to, str) or to.strip().lower() != "manager":
+                raise McpValidationError("Fixer and advisor may only send messages to 'manager'.")
+            body = args.get("body")
+            if not isinstance(body, str) or not body.strip():
+                raise McpValidationError("'body' is required and must be a non-empty message string.")
+            return {"to": "manager", "body": body}
+
         _check_unknown_keys(
             args,
             {"to", "body", "skills", "review", "critic_instructions"},
@@ -816,7 +868,7 @@ class OrchMcpHost:
         if not agent_id:
             raise ValueError("agent must be non-empty")
         norm_role = role if isinstance(role, Role) else Role(str(role))
-        token = secrets.token_urlsafe(32)
+        token = secrets.token_hex(32)
         ctx = McpCallContext(agent=agent_id, role=norm_role, session_id=session_id or "", turn_id=turn_id or "")
         with self._lock:
             self._tokens[token] = ctx

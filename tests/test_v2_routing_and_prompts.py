@@ -689,3 +689,72 @@ class Controller(unittest.TestCase):
         self.assertEqual(self.engine.dashboard_state()["agents"]["manager"]["unresolved_skills"],
                          ["missing-active-skill"])
         self.assertNotIn("## Stage summaries", cli.sent[-1][1])
+
+    def test_fixer_and_advisor_send_message_only_to_manager(self):
+        for name, role in (("fixer-1", C.Role.FIXER), ("advisor-1", C.Role.ADVISOR)):
+            choice = C.Choice(name, model="local", model_id=name)
+            self.clis[name] = MockCLI(self.clock, name)
+            self.factories[name] = lambda cli=self.clis[name]: MockAdapter(self.clock, cli)
+            self.engine.store.add_agent(
+                C.Agent(name, role, display=name, choice=choice, choices=[choice], session_key=choice.session_key)
+            )
+
+        self.cmd("Chat", "fixer-1", text="Check health")
+        self.cmd("Chat", "advisor-1", text="Advise team")
+        self.step(2)
+
+        host = self.engine._host
+        fixer_spec = self.clis["fixer-1"].starts[0][0]
+        advisor_spec = self.clis["advisor-1"].starts[0][0]
+
+        for name, spec in (("fixer-1", fixer_spec), ("advisor-1", advisor_spec)):
+            self.assertEqual(spec.mcp["url"], "memory://test/mcp")
+            self.assertEqual(spec.choice.options["orch_mcp"], spec.mcp)
+            self.assertIn('send_message(to="manager"', spec.system_prompt)
+            # Reject other agents at MCP layer
+            for forbidden in ("worker-1", "critic-1", "user", "fixer-1", "advisor-1"):
+                res = host.call(spec, "send_message", to=forbidden, body="Unauthorized")
+                self.assertTrue(res["isError"], f"{name} must not message {forbidden}")
+            # Reject other agents at engine.handle_tool layer too
+            with self.assertRaisesRegex(ValueError, "manager"):
+                self.engine.handle_tool(name, "send_message", {"to": "worker-1", "body": "Direct bypass"})
+            with self.assertRaisesRegex(ValueError, "unavailable"):
+                self.engine.handle_tool(name, "ask", {"question": "No"})
+
+        # Both succeed when messaging manager (explicit to and omitted to)
+        r_fx = host.call(fixer_spec, "send_message", to="manager", body="Stale K2.7 job detected")
+        r_ad = host.call(advisor_spec, "send_message", body="Prioritize milestone 2")
+        self.assertFalse(r_fx["isError"])
+        self.assertFalse(r_ad["isError"])
+        self.step()
+        self.step(2)
+
+        # Zero messages went to worker-1 or critic-1
+        self.assertFalse(self.clis["worker-1"].sent)
+        self.assertFalse(self.clis["critic-1"].sent)
+        # Manager received both with sender attribution
+        mgr_received = [body for _, body in self.clis["manager"].sent]
+        self.assertTrue(any("Stale K2.7 job detected" in m and "From " in m for m in mgr_received), mgr_received)
+        self.assertTrue(any("Prioritize milestone 2" in m and "From " in m for m in mgr_received), mgr_received)
+
+    def test_agent_alias_allows_reserved_and_numbered_names_without_hijacking_id(self):
+        from orch.runtime import routing
+
+        self.assertEqual(C.validate_agent_alias("critic-1"), "critic-1")
+        self.assertEqual(C.validate_agent_alias("  Critic-1  "), "Critic-1")
+        self.assertEqual(C.validate_agent_alias("worker-1"), "worker-1")
+        self.assertEqual(C.validate_agent_alias("manager"), "manager")
+        with self.assertRaises(ValueError):
+            C.validate_agent_alias("x" * 65)
+
+        # Setting critic-worker-1's alias to critic-1 works and resolves cleanly;
+        # setting another agent's alias to worker-1 never hijacks exact ID match.
+        self.engine.store.set_agent("critic-1", alias="worker-1")
+        snap = self.engine.store.snapshot()
+        self.assertEqual(snap.agents["critic-1"].alias, "worker-1")
+        self.assertEqual(routing.resolve(snap, "manager", "worker-1"), ("worker-1", None))
+
+        # Rename critic-1's alias to critic-2 (a numbered slot name) and resolve via alias
+        self.engine.store.set_agent("critic-1", alias="critic-2")
+        snap = self.engine.store.snapshot()
+        self.assertEqual(routing.resolve(snap, "manager", "critic-2"), ("critic-1", None))

@@ -1425,8 +1425,21 @@ class Store:
         a = s.agents.get(m.recipient)
         if a is None or not a.is_open or not m.sendable or set(a.holds) - set(m.bypass):
             return False
+        sw = a.switch
+        user_switch_msg = bool(
+            sw is not None
+            and sw.reason == SwitchReason.USER
+            and HoldReason.SWITCH in m.bypass
+            and m.id in (sw.first_message, sw.handover_request, sw.handover_message)
+        ) or any(
+            other.switch is not None
+            and other.switch.reason == SwitchReason.USER
+            and other.switch.handover_by == a.id
+            and m.id == other.switch.handover_request
+            for other in s.agents.values()
+        )
         if s.file_backed:
-            if s.paused or a.compact_pending or m.batch_until > self.clock.now() or m.classify_until > self.clock.now():
+            if (s.paused and not user_switch_msg) or a.compact_pending or m.batch_until > self.clock.now() or m.classify_until > self.clock.now():
                 return False
             if m.review and any(r.worker == a.id and r.dispatch_id != m.id and not r.critic_message
                                 and s.messages[r.dispatch_id].seq < m.seq for r in s.reviews.values()):
@@ -1875,15 +1888,22 @@ class Store:
         """Check the originating turn before recording any dispatch, intent or draft."""
         with self._mutex:
             snap = self.state.snap
-            if not snap.manager or message.sender != snap.manager.id:
-                raise ValueError("Only the manager can dispatch")
-            block = discussion.dispatch_block(snap, message.sender, message.recipient)
-            if block:
-                return block
-            if message.recipient not in snap.agents or not snap.agents[message.recipient].is_open:
-                raise ValueError("Choose an open recipient")
-            if message.review and (not snap.settings.delegated_review or not message.critic_instructions.strip()):
-                raise ValueError("Enable delegated review and provide critic_instructions")
+            sender = snap.agents.get(message.sender)
+            if sender and sender.is_open and sender.role in (Role.FIXER, Role.ADVISOR):
+                if not snap.manager or message.recipient != snap.manager.id or not snap.manager.is_open:
+                    raise ValueError("Fixer and advisor may only message an open manager")
+                if message.review or message.skills or message.critic_instructions:
+                    raise ValueError("Fixer and advisor send_message accepts only to and body")
+            else:
+                if not snap.manager or message.sender != snap.manager.id:
+                    raise ValueError("Only the manager can dispatch")
+                block = discussion.dispatch_block(snap, message.sender, message.recipient)
+                if block:
+                    return block
+                if message.recipient not in snap.agents or not snap.agents[message.recipient].is_open:
+                    raise ValueError("Choose an open recipient")
+                if message.review and (not snap.settings.delegated_review or not message.critic_instructions.strip()):
+                    raise ValueError("Enable delegated review and provide critic_instructions")
             with self._change() as c:
                 c.actions([Send(_take(message))])
             return "sent"

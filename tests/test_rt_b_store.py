@@ -189,6 +189,18 @@ class TestMessages(Base):
         self.fact(TurnEnded, "critic")
         self.assertEqual([m.id for m in self.store.to_send()], ["m3"])
 
+    def test_when_idle_ignores_stale_session_delivered_message(self):
+        self.make()
+        self.send("stale", "critic", ORCH)
+        self.deliver("stale")
+        with self.store._change() as c:
+            c.message("stale").session_id = "old-session"
+            a = c.agent("critic")
+            a.session_key = "agy"
+            a.sessions["agy"] = C.SessionRef("new-session", "agy", CLAUDE, "/work", started=T0, last_used=T0, confirmed=True)
+        self.send("fresh", "critic", ORCH, when_idle=True)
+        self.assertIn("fresh", [m.id for m in self.store.to_send()])
+
     def test_taken_into_the_running_turn_is_answered_with_the_next_output(self):
         self.make()
         self.fact(TurnStarted)

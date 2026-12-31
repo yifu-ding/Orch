@@ -863,8 +863,6 @@ function AgentJobs({ member, projectId }: AgentProps) {
   )
 }
 
-const RESERVED_ALIAS_RE = /^(?:worker|critic|fixer|advisor|auditor|monitor|manager|critic-worker)(?:-\d+)?$/i
-
 function AgentAliasField({ projectId, member }: AgentProps) {
   const tr = useTranslate()
   const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
@@ -887,17 +885,6 @@ function AgentAliasField({ projectId, member }: AgentProps) {
     if (trimmed.length > 64) {
       setLocalError(
         tr('orch.agentControls.aliasTooLong', isZh ? '备注不能超过 64 个字符' : 'Alias must be 64 characters or fewer')
-      )
-      return
-    }
-    if (trimmed && RESERVED_ALIAS_RE.test(trimmed)) {
-      setLocalError(
-        tr(
-          'orch.agentControls.aliasReserved',
-          isZh
-            ? '不能使用角色名或编号（如 worker-1、critic-2）作为备注'
-            : 'Alias cannot be a reserved role or numbered slot name (e.g. worker-1, critic-2)'
-        )
       )
       return
     }
@@ -1105,7 +1092,15 @@ function AgentWakeupTimerSection({ projectId, member }: AgentProps) {
           </Button>
         )}
         <Button type="button" size={ORCH_BTN_INLINE_SIZE} variant="outline" disabled={saving} onClick={() => void saveTimer()}>
-          {tr('orch.agentControls.save', 'Save')}
+          {saving
+            ? tr(
+                'orch.agentControls.saving',
+                getUiLanguageTag().toLowerCase().startsWith('zh') ? '保存中…' : 'Saving…'
+              )
+            : tr(
+                'orch.agentControls.save',
+                getUiLanguageTag().toLowerCase().startsWith('zh') ? '保存' : 'Save'
+              )}
         </Button>
       </div>
     </section>

@@ -20,7 +20,7 @@ from rt_helpers import FakeClock
 from orch.runtime.adapters.agy import COMPACT, AgyAdapter, _epoch, models_from
 from orch.runtime.adapters.base import AdapterError
 from orch.runtime.adapters.oneshot import CommandAdapter
-from orch.runtime.contracts import (AgentSpec, Choice, ErrorClass, JobEnded, JobNoticed, JobStarted, ModelReported,
+from orch.runtime.contracts import (AgentSpec, Choice, ErrorClass, Job, JobEnded, JobNoticed, JobStarted, ModelReported,
                                     ProcRef, ProcessExited, SessionChange, SessionChanged, SessionRef, Text, ToolEnd, TurnEnded,
                                     TurnStarted, TurnStatus)
 
@@ -426,6 +426,20 @@ class AgyJobsTest(unittest.TestCase):
                 self.assertFalse(a.stop_job(jid))  # two alike: which one is not known
             kill.assert_not_called()
             self.assertFalse(a.stop_job("w1/other/task-9"))
+
+    def test_stop_job_matches_escaped_newlines_and_ellipsis_truncation(self) -> None:
+        a = agy_adapter(self.clock, self.path)
+        a.pid = 500
+        jid = f"w1/{CONV}/task-9"
+        long_cmd = "RUN=/tmp/example\ngrep -rn foo /tmp/example/bar\npython3 -c 'print(123)'"
+        a.job_map[jid] = Job(id=jid, agent="w1", label="long", started=1.0, command=long_cmd[:45] + "…")
+        ps_cmd = "zsh -c " + (long_cmd + "\necho done").replace("\n", "\\012")
+        rows = [(500, 1, 500, "agy --input-format stream-json"), (509, 500, 509, ps_cmd)]
+        with mock.patch("orch.runtime.adapters.agy._ps", return_value=rows), \
+                mock.patch.object(AgyAdapter, "_alive_now", return_value=True), \
+                mock.patch("orch.runtime.adapters.agy.os.killpg") as kill:
+            self.assertTrue(a.stop_job(jid))
+            kill.assert_called_once_with(509, 15)
 
 
 class AgyRestTest(unittest.TestCase):

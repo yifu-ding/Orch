@@ -227,6 +227,22 @@ class AgyAdapter(BaseAdapter):
                 }
         self._write_private_json(plugin_dir / "plugin.json", plugin_json)
         self._write_private_json(plugin_dir / "mcp_config.json", mcp_cfg)
+        # When `agy` resumes a conversation (--conversation <id>), it also scans the original
+        # workspace_uris saved in its conversation DB (previous out-*.insert dirs). Refresh any
+        # sibling out-*.insert/.agents/plugins/orch configs so resumed sessions never hit a
+        # stale port or revoked token from an earlier controller run.
+        agent_dir = hook_root.parent
+        if agent_dir.is_dir():
+            for sib in agent_dir.glob("out-*.insert"):
+                if sib == hook_root or not sib.is_dir():
+                    continue
+                sib_plugin = sib / ".agents" / "plugins" / "orch"
+                if sib_plugin.is_dir():
+                    try:
+                        self._write_private_json(sib_plugin / "plugin.json", plugin_json)
+                        self._write_private_json(sib_plugin / "mcp_config.json", mcp_cfg)
+                    except OSError:
+                        pass
 
     # ------------------------------------------------------------------ process
 
