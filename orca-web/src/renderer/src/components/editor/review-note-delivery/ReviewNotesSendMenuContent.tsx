@@ -49,7 +49,7 @@ import {
 } from '@/web/orch-bridge/orch-roster'
 import { sendOrchCommand } from '@/web/orch-bridge/orch-url'
 import { openOrchAgentChatTab } from '@/web/orch-ui/orch-tab-actions'
-import React, { useCallback } from 'react'
+import React, { useCallback, useState } from 'react'
 import { useNotesSendTargets } from './use-notes-send-targets'
 
 export function ReviewNotesSendMenuContent({
@@ -81,6 +81,7 @@ export function ReviewNotesSendMenuContent({
   onUnconfirmed?: (toastId?: string | number) => void
 }): React.JSX.Element {
   const t = useTranslate()
+  const [extraNote, setExtraNote] = useState('')
   const hasPrompt = prompt.trim().length > 0
 
   const viewActive = useAppStateViewActive()
@@ -194,19 +195,23 @@ export function ReviewNotesSendMenuContent({
 
   const deliverToOrchRosterMember = (member: OrchRosterMember): void => {
     if (!orchProject || !prompt.trim()) return
+    const trimmedNote = extraNote.trim()
+    const finalPrompt = trimmedNote ? `${trimmedNote}\n\n${prompt.trim()}` : prompt.trim()
     const scopeKey = structuredAgentSessionDraftScopeKey(
       orchSessionId(orchProject.id, member.id)
     )
     if (mode === 'add-to-chat') {
-      appendQuoteToChatDraft(scopeKey, prompt)
+      appendQuoteToChatDraft(scopeKey, finalPrompt)
       openOrchAgentChatTab(orchProject, member)
       requestNativeChatComposerFocus(orchSessionId(orchProject.id, member.id))
+      setExtraNote('')
       onPromptDelivered?.()
       return
     }
     if (canSendPrompt && !canSendPrompt()) {
       return
     }
+    setExtraNote('')
     openOrchAgentChatTab(orchProject, member)
     runNotesSend(
       async () => {
@@ -214,7 +219,7 @@ export function ReviewNotesSendMenuContent({
           'Chat',
           {
             agent: member.id,
-            text: prompt.trim(),
+            text: finalPrompt,
             delivery: 'steer'
           },
           orchProject.id
@@ -259,6 +264,25 @@ export function ReviewNotesSendMenuContent({
                 zh ? '发送批注至' : 'Send notes to'
               )}
         </DropdownMenuLabel>
+        <div
+          className="px-2 pb-1.5 pt-0.5"
+          onClick={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            if (e.key !== 'Escape') e.stopPropagation()
+          }}
+        >
+          <input
+            type="text"
+            value={extraNote}
+            onChange={(e) => setExtraNote(e.target.value)}
+            placeholder={
+              zh ? '附带一句话说明（可选）…' : 'Add a short note (optional)…'
+            }
+            data-testid="orch-send-note-extra-input"
+            className="w-full min-w-[200px] rounded-md border border-border/70 bg-background/80 px-2 py-1 text-xs text-foreground placeholder:text-muted-foreground/70 focus:border-ring focus:outline-none"
+          />
+        </div>
         {roster.length === 0 ? (
           <DropdownMenuItem disabled>
             {t('orch.reviewNotes.noRosterAgents', zh ? '暂无可用智能体' : 'No team agents available')}
