@@ -948,6 +948,49 @@ class TestModelPickerRecoveryConfigAndCliTerminal(unittest.TestCase):
         remaining_cmds = [json.loads(p.read_text(encoding="utf-8"))["type"] for p in sorted((run_dir / "commands").glob("*.json"))]
         self.assertEqual(remaining_cmds, ["TerminalClose"])
 
+    def test_mcp_token_never_starts_with_dash_and_cli_accepts_leading_dash(self) -> None:
+        host = OrchMcpHost(lambda *_args, **_kw: {"ok": True}, host="127.0.0.1", port=0)
+        for _ in range(128):
+            tok = host.issue_token("manager", C.Role.MANAGER)
+            self.assertFalse(tok.startswith("-"), tok)
+        # Legacy persisted urlsafe tokens starting with '-' must still parse cleanly in the stdio proxy CLI.
+        env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
+        proc = subprocess.run(
+            [sys.executable, "-m", "orch.runtime.mcp_server", "--url", "http://127.0.0.1:9/mcp", "--token", "-x0Yrm_test"],
+            input=b"",
+            capture_output=True,
+            env=env,
+            timeout=5,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
+
+    def test_agy_mount_orch_plugin_refreshes_stale_sibling_insert_dirs(self) -> None:
+        agent_dir = self.root / "run_agy_mcp" / "cli" / "manager"
+        stale_plug = agent_dir / "out-old00001.insert" / ".agents" / "plugins" / "orch"
+        stale_plug.mkdir(parents=True)
+        (stale_plug / "mcp_config.json").write_text(
+            json.dumps({"mcpServers": {"orch": {"args": ["--url", "http://127.0.0.1:11111/mcp", "--token", "stale"]}}}),
+            encoding="utf-8",
+        )
+        new_root = agent_dir / "out-new00002.insert"
+        new_root.mkdir(parents=True)
+        ad = AgyAdapter(FakeClock())
+        spec = C.AgentSpec(
+            agent="manager",
+            role=C.Role.MANAGER,
+            choice=C.Choice(backend="agy", model="gemini-4-neon-high"),
+            cwd=str(self.root),
+            run_dir=str(self.root / "run_agy_mcp"),
+            mcp={"url": "http://127.0.0.1:22222/mcp", "token": "fresh_tok_123"},
+        )
+        ad._mount_orch_plugin(new_root, spec)
+        for root_dir in (new_root, agent_dir / "out-old00001.insert"):
+            cfg = json.loads((root_dir / ".agents" / "plugins" / "orch" / "mcp_config.json").read_text(encoding="utf-8"))
+            joined = " ".join(cfg["mcpServers"]["orch"]["args"])
+            self.assertIn("http://127.0.0.1:22222/mcp", joined)
+            self.assertIn("fresh_tok_123", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

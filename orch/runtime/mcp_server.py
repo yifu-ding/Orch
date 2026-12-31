@@ -70,7 +70,18 @@ if __name__ == "__main__":
     _ap.add_argument("--token", default=os.environ.get("ORCH_MCP_TOKEN", ""), help="Agent-scoped bearer token")
     _ap.add_argument("--endpoint-file", default=os.environ.get("ORCH_MCP_ENDPOINT_FILE", ""), help="Optional JSON file with live {url, token} for hot-reconnect across Orch restarts")
     _ap.add_argument("--timeout", type=float, default=30.0, help="Per-call HTTP timeout in seconds")
-    _ns = _ap.parse_args()
+    _argv = []
+    _raw_argv = list(sys.argv[1:])
+    _i = 0
+    while _i < len(_raw_argv):
+        _tok = _raw_argv[_i]
+        if _tok in ("--token", "--url", "--endpoint-file") and _i + 1 < len(_raw_argv):
+            _argv.append(f"{_tok}={_raw_argv[_i + 1]}")
+            _i += 2
+            continue
+        _argv.append(_tok)
+        _i += 1
+    _ns = _ap.parse_args(_argv)
     if not _ns.url or not _ns.token:
         sys.stderr.write("orch.runtime.mcp_server: both --url and --token are required\n")
         raise SystemExit(2)
