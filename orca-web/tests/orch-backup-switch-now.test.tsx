@@ -113,4 +113,34 @@ describe('OrchSwitchModelDialog backup one-click switch', () => {
     expect(commands.some((c) => c.type === 'ForceSwitch')).toBe(false)
     expect(onClose).toHaveBeenCalled()
   })
+
+  it('auto-saves backup list edits immediately without clicking Save or closing the dialog', async () => {
+    const onClose = vi.fn()
+    render(
+      <TooltipProvider>
+        <OrchSwitchModelDialog
+          projectId="rl-quant"
+          member={makeMember({ status: 'writing' })}
+          isWorking
+          onClose={onClose}
+        />
+      </TooltipProvider>
+    )
+
+    const removeBtn = await screen.findByRole('button', { name: /Remove gemini-helium-agy/i })
+    fireEvent.click(removeBtn)
+
+    await waitFor(() => {
+      expect(commands).toHaveLength(1)
+    })
+    expect(commands[0]).toMatchObject({
+      type: 'SwitchModel',
+      agent: 'worker-1',
+      model: 'gpt-6.2-sol-openai',
+      effort: 'high',
+      backups: ['deepseek-v4.1-flash-ark-cp@medium']
+    })
+    await screen.findByTestId('orch-backup-auto-saved')
+    expect(onClose).not.toHaveBeenCalled()
+  })
 })

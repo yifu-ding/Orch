@@ -899,10 +899,14 @@ class Engine:
         catalog = models.catalog_choices(self.settings, include_discovered=True)
         primary = a.choices[0] if a.choices else a.choice
         mid = cmd.model or primary.model_id
-        unchanged = (not a.on_backup and not a.queued_model and not a.switch and mid == a.choice.model_id
-                     and (not cmd.effort or cmd.effort == a.choice.effort))
+        same_current = (mid == a.choice.model_id and (not cmd.effort or cmd.effort == a.choice.effort))
+        unchanged = (not a.on_backup and not a.queued_model and not a.switch and same_current)
+        backups_only_while_pending = (
+            not a.on_backup and (a.queued_model is not None or a.switch is not None)
+            and same_current and cmd.backups is not None
+        )
         restore_primary = a.on_backup and mid == primary.model_id and not cmd.effort
-        target = a.choice if unchanged else (primary if restore_primary else catalog.get(mid))
+        target = a.choice if (unchanged or backups_only_while_pending) else (primary if restore_primary else catalog.get(mid))
         if not target:
             raise ValueError("Choose a listed model")
         if unchanged and cmd.backups is None:
@@ -929,8 +933,10 @@ class Engine:
         changes = {}
         if cmd.skills is not None:
             changes["skills"] = routing.checked_skills(snap, replace(a, choice=target), cmd.skills)
-        if unchanged:
+        if unchanged or backups_only_while_pending:
             changes["choices"] = [a.choice] + backups
+            if backups_only_while_pending:
+                changes["pending_backups"] = backups
             actions = [C.CommandReply(cmd.id)]
             self._persist_backups(a.id, a.choice, backups)
         else:

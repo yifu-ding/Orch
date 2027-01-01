@@ -701,6 +701,9 @@ export function OrchSwitchModelDialog({ member, projectId, isWorking, backupsOnl
   const [model, setModel] = useState(member.model)
   const [effort, setEffort] = useState(() => sanitizeOrchEffortForModel(member.model, member.effort))
   const [edited, setEdited] = useState<string[]>()
+  const [backupSaveState, setBackupSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
+  const [backupSaveError, setBackupSaveError] = useState('')
+  const backupSaveSeqRef = useRef(0)
   const [contextWindowInput, setContextWindowInput] = useState(
     currentContextWindow ? String(currentContextWindow) : ''
   )
@@ -720,9 +723,38 @@ export function OrchSwitchModelDialog({ member, projectId, isWorking, backupsOnl
   const primaryChanged = !backupsOnly && (model !== member.model || (effort || '') !== (member.effort || ''))
   const submitLabel = backupsOnly
     ? tr('orch.agentControls.saveBackups', isZh ? '保存备用模型' : 'Save backups')
-    : !primaryChanged && (hasUnsavedBackups || windowChanged)
+    : !primaryChanged && windowChanged
       ? tr('orch.agentControls.save', isZh ? '保存' : 'Save')
       : tr('orch.agentControls.confirmSwitch', isZh ? '确认切换' : 'Confirm switch')
+
+  function handleBackupsChange(nextBackups: string[]) {
+    setEdited(nextBackups)
+    if (primaryChanged) {
+      setBackupSaveState('idle')
+      setBackupSaveError('')
+      return
+    }
+    const seq = ++backupSaveSeqRef.current
+    setBackupSaveState('saving')
+    setBackupSaveError('')
+    void command(projectId, 'SwitchModel', {
+      agent: member.id,
+      model: member.model,
+      effort: member.effort || '',
+      backups: nextBackups
+    }).then(
+      () => {
+        if (backupSaveSeqRef.current !== seq) return
+        setBackupSaveState('saved')
+        void refreshOrchProjectState(projectId)
+      },
+      (err) => {
+        if (backupSaveSeqRef.current !== seq) return
+        setBackupSaveState('error')
+        setBackupSaveError(failure(err))
+      }
+    )
+  }
   return (
     <Panel wide pending={save.pending} title={backupsOnly ? tr('orch.agentControls.backupModels', 'Backup Models') : tr('orch.agentControls.switchModelBackups', "Switch Model & Backups")} description={member.display || member.id} onClose={onClose}>
       {(backupsOnly || model !== member.model || effort !== member.effort) && <MemberModel member={member} models={data?.models} />}
@@ -818,7 +850,7 @@ export function OrchSwitchModelDialog({ member, projectId, isWorking, backupsOnl
         model={model}
         models={data?.models ?? []}
         backups={backups}
-        onChange={setEdited}
+        onChange={handleBackupsChange}
         demandModelCatalog={() => setCatalogRequest((n) => n + 1)}
         switchPending={save.pending}
         onSwitchTo={data ? (rawSpec, rowIndex) => {
@@ -852,22 +884,43 @@ export function OrchSwitchModelDialog({ member, projectId, isWorking, backupsOnl
           })
         } : undefined}
       />
-      {hasUnsavedBackups && (
+      {!primaryChanged && backupSaveState === 'saving' && (
+        <p className="text-xs text-muted-foreground" data-testid="orch-backup-auto-saving">
+          {tr('orch.agentControls.savingBackups', isZh ? '正在保存备用模型…' : 'Saving backup list…')}
+        </p>
+      )}
+      {!primaryChanged && backupSaveState === 'saved' && (
+        <p className="text-xs text-emerald-600 dark:text-emerald-400" data-testid="orch-backup-auto-saved">
+          {tr('orch.agentControls.backupsAutoSaved', isZh ? '备用模型列表已自动保存。' : 'Backup list saved automatically.')}
+        </p>
+      )}
+      {backupSaveState === 'error' && backupSaveError && (
+        <div role="alert"><OrchRequestFeedback detail={backupSaveError} /></div>
+      )}
+      {primaryChanged && hasUnsavedBackups && (
         <p className="text-xs text-amber-600 dark:text-amber-400">
           {isZh
-            ? `备用模型列表已修改，请点击右下角「${submitLabel}」后生效。`
-            : `Backup list modified — click "${submitLabel}" below to persist.`}
+            ? `备用模型列表已修改，将在点击「${submitLabel}」时一并生效。`
+            : `Backup list modified — will apply when you click "${submitLabel}".`}
         </p>
       )}
       {save.error}
       <OrchCompactFooter>
-        <OrchCompactButton variant="outline" disabled={save.pending} onClick={onClose}>{tr('orch.agentControls.cancel', "Cancel")}</OrchCompactButton>
-        <OrchCompactButton disabled={!model || !data || save.pending} onClick={() => save.run(async () => {
-          await command(projectId, 'SwitchModel', { agent: member.id, model, effort, backups })
-          if (windowChanged) {
-            await command(projectId, 'ConfigureRun', { agent: member.id, context_window: Math.round(parsedWindow) })
-          }
-        })}>{submitLabel}</OrchCompactButton>
+        {backupsOnly ? (
+          <OrchCompactButton variant="outline" disabled={save.pending} onClick={onClose}>
+            {tr('orch.agentControls.close', isZh ? '关闭' : 'Close')}
+          </OrchCompactButton>
+        ) : (
+          <>
+            <OrchCompactButton variant="outline" disabled={save.pending} onClick={onClose}>{tr('orch.agentControls.cancel', "Cancel")}</OrchCompactButton>
+            <OrchCompactButton disabled={!model || !data || save.pending} onClick={() => save.run(async () => {
+              await command(projectId, 'SwitchModel', { agent: member.id, model, effort, backups })
+              if (windowChanged) {
+                await command(projectId, 'ConfigureRun', { agent: member.id, context_window: Math.round(parsedWindow) })
+              }
+            })}>{submitLabel}</OrchCompactButton>
+          </>
+        )}
       </OrchCompactFooter>
     </Panel>
   )
