@@ -265,16 +265,19 @@ function Messages({ project, selectedAgents, q, agents, rev, open, rawFor, toggl
 
   const locale = useIntlLocale()
   const { stateSnapshotsByProject } = useOrchHubStore()
-  const participants = stateSnapshotsByProject[project]?.agents as Record<string, { display?: string; role?: string }> | undefined
+  const participants = stateSnapshotsByProject[project]?.agents as Record<string, { alias?: string; display?: string; role?: string }> | undefined
 
   function participantDisplay(id: string) {
     const person = participants?.[id]
+    const alias = typeof person?.alias === 'string' ? person.alias.trim() : ''
     const name =
-      person?.display && person.display.toLowerCase() !== id.toLowerCase()
-        ? person.display
-        : KNOWN_AGENT_TERMS.has((id ?? '').toLowerCase())
-          ? tr('orch.terms.' + (id ?? '').toLowerCase(), id)
-          : id
+      alias
+        ? alias
+        : person?.display && person.display.toLowerCase() !== id.toLowerCase()
+          ? person.display
+          : KNOWN_AGENT_TERMS.has((id ?? '').toLowerCase())
+            ? tr('orch.terms.' + (id ?? '').toLowerCase(), id)
+            : id
     return (
       <>
         {name}

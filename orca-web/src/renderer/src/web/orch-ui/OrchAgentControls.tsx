@@ -756,7 +756,7 @@ export function OrchSwitchModelDialog({ member, projectId, isWorking, backupsOnl
     )
   }
   return (
-    <Panel wide pending={save.pending} title={backupsOnly ? tr('orch.agentControls.backupModels', 'Backup Models') : tr('orch.agentControls.switchModelBackups', "Switch Model & Backups")} description={member.display || member.id} onClose={onClose}>
+    <Panel wide pending={save.pending} title={backupsOnly ? tr('orch.agentControls.backupModels', 'Backup Models') : tr('orch.agentControls.switchModelBackups', "Switch Model & Backups")} description={member.alias || member.display || member.id} onClose={onClose}>
       {(backupsOnly || model !== member.model || effort !== member.effort) && <MemberModel member={member} models={data?.models} />}
       <div className="flex items-center justify-between gap-3 rounded-md bg-muted px-3 py-2">
         <div className="min-w-0 flex-1">
@@ -1271,7 +1271,7 @@ export function OrchAgentControls({ projectId, member, children, trigger, isWork
       )}
       {!dialog && save.error}
       {dialog === 'settings' && (
-        <Panel wide pending={save.pending} title={tr('orch.agentControls.agentSettings', "Agent Settings")} description={member.display || agent} onClose={close}>
+        <Panel wide pending={save.pending} title={tr('orch.agentControls.agentSettings', "Agent Settings")} description={member.alias || member.display || agent} onClose={close}>
           <dl className="divide-y rounded-lg border px-3">
             {([
               [tr('orch.agentControls.role', "Role"), <Badge variant="compactMuted">{tr('orch.terms.' + (member.role ?? '').toLowerCase(), (member.role) ?? '')}</Badge>],

@@ -526,14 +526,16 @@ function ProjectBoard({
   const agentDisplayById = new Map<string, string>()
   if (snapshotAgents) {
     for (const [aid, info] of Object.entries(snapshotAgents)) {
+      const alias = typeof info?.alias === 'string' && info.alias.trim() ? info.alias.trim() : ''
       const disp = typeof info?.display === 'string' && info.display.trim() ? info.display.trim() : ''
-      if (disp) agentDisplayById.set(aid, disp)
+      if (alias || disp) agentDisplayById.set(aid, alias || disp)
     }
   }
   if (projectRoster) {
-    for (const m of projectRoster as Array<{ id?: string; role?: string; display?: string }>) {
-      if (m.id && m.display && !agentDisplayById.has(m.id)) {
-        agentDisplayById.set(m.id, m.display)
+    for (const m of projectRoster as Array<{ id?: string; role?: string; alias?: string; display?: string }>) {
+      const label = (m.alias || '').trim() || (m.display || '').trim()
+      if (m.id && label && !agentDisplayById.has(m.id)) {
+        agentDisplayById.set(m.id, label)
       }
     }
   }

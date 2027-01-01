@@ -1226,9 +1226,11 @@ export function OrchInspectorPanel({
                           const member =
                             rosterById.get(assignee) ??
                             Array.from(rosterById.values()).find(
-                              (m) => (m.display || '').toLowerCase() === assignee.toLowerCase()
+                              (m) =>
+                                (m.alias || '').toLowerCase() === assignee.toLowerCase() ||
+                                (m.display || '').toLowerCase() === assignee.toLowerCase()
                             )
-                          const displayLabel = member?.display || assignee
+                          const displayLabel = member?.alias || member?.display || assignee
                           const targetAgentId = member?.id || assignee
                           const lifecycle = member ? resolveOrchAgentLifecycleBadge(member) : null
                           return (
@@ -1645,7 +1647,7 @@ function InspectorJobs({
                         {agentLifecycle?.kind === 'switching' ? (
                           <LoadingSpinner className="size-2.5" />
                         ) : null}
-                        {agentMember?.display || jobAgent}
+                        {agentMember?.alias || agentMember?.display || jobAgent}
                       </Badge>
                     ) : null}
                   </div>

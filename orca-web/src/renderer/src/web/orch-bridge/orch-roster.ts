@@ -757,9 +757,10 @@ export function parseOrchSessionId(
   }
 }
 
-export function formatOrchAgentTabTitle(member: Pick<OrchRosterMember, 'id' | 'display' | 'role' | 'tier'>): string {
-  const cleanName = normalizeOrchDisplayName(member.display, member.id, member.role)
-  if (member.role === 'manager') return 'Manager'
+export function formatOrchAgentTabTitle(member: Pick<OrchRosterMember, 'id' | 'display' | 'alias' | 'role' | 'tier'>): string {
+  const alias = (member.alias ?? '').trim()
+  const cleanName = alias || normalizeOrchDisplayName(member.display, member.id, member.role)
+  if (member.role === 'manager') return alias || 'Manager'
   if (member.role === 'advisor') {
     return cleanName.toLowerCase() === 'advisor' ? 'Advisor' : cleanName
   }
