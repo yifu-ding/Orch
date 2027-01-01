@@ -626,13 +626,20 @@ class AgyAdapter(BaseAdapter):
         self._compact_queued = True
         return "scheduled"
 
+    @staticmethod
+    def _is_in_process_scheduled_job(job: Job) -> bool:
+        return (job.command or "").strip().startswith(("Cron:", "Timer:", "Schedule:"))
+
     def interrupt_turn(self, turn_id: str) -> bool:
         """Stop the active AGY turn by signalling the process group; the conversation stays resumable via `--conversation`."""
         if not (self.joined and self.pid and self._alive_now() and self.turn_open and not self.compacting):
             return False
         if not turn_id or self.turn_token != turn_id:
             return False
-        if any(j.state == JobState.RUNNING for j in self.job_map.values()):
+        if any(
+            j.state == JobState.RUNNING and not self._is_in_process_scheduled_job(j)
+            for j in self.job_map.values()
+        ):
             raise AdapterError("Cannot interrupt AGY turn while a local background job is running; stop the job first.")
         self.stopping = True
         try:

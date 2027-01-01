@@ -202,9 +202,18 @@ class TestAgyInterruptTurn(unittest.TestCase):
             self.assertFalse(ad.interrupt_turn("wrong-token"))
 
             # 3. Active local background job raises AdapterError rather than killing the job.
-            ad.job_map["worker-1/task-1"] = C.Job("worker-1/task-1", "worker-1", "sleep 60", state=C.JobState.RUNNING)
+            ad.job_map["worker-1/task-1"] = C.Job("worker-1/task-1", "worker-1", "sleep 60", command="sleep 60", state=C.JobState.RUNNING)
             with self.assertRaises(AdapterError):
                 ad.interrupt_turn(token)
+            ad.job_map.clear()
+
+            # 3b. In-process AGY schedule timer (cannot be killed by stop_job) MUST NOT block interrupt_turn.
+            ad.job_map["worker-1/timer-1"] = C.Job("worker-1/timer-1", "worker-1", "Timer: 25m", command="Timer: 25m, Prompt: check", state=C.JobState.RUNNING)
+            with patch("os.killpg") as mock_killpg:
+                self.assertTrue(ad.interrupt_turn(token))
+                mock_killpg.assert_called_once_with(43210, signal.SIGTERM)
+                self.assertTrue(ad.stopping)
+            ad.stopping = False
             ad.job_map.clear()
 
             # 4. No local background job -> sends SIGTERM, marks stopping=True, and result emits STOPPED+interrupted.
