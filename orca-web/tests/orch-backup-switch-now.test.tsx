@@ -84,7 +84,7 @@ describe('OrchSwitchModelDialog backup one-click switch', () => {
     expect(onClose).toHaveBeenCalled()
   })
 
-  it('also fires ForceSwitch when clicking the green check while the agent is busy', async () => {
+  it('queues SwitchModel without ForceSwitch when clicking the green check while the agent is busy', async () => {
     const onClose = vi.fn()
     render(
       <TooltipProvider>
@@ -101,20 +101,16 @@ describe('OrchSwitchModelDialog backup one-click switch', () => {
     fireEvent.click(switchBtn)
 
     await waitFor(() => {
-      expect(commands).toHaveLength(2)
+      expect(commands).toHaveLength(1)
     })
     expect(commands[0]).toMatchObject({
       type: 'SwitchModel',
       agent: 'worker-1',
       model: 'deepseek-v4.1-flash-ark-cp',
       effort: 'medium',
-      backups: ['gpt-6.2-sol-openai@high', 'gemini-helium-agy']
+      backups: ['gemini-helium-agy', 'gpt-6.2-sol-openai@high']
     })
-    expect(commands[1]).toMatchObject({
-      type: 'ForceSwitch',
-      agent: 'worker-1',
-      confirmed: true
-    })
+    expect(commands.some((c) => c.type === 'ForceSwitch')).toBe(false)
     expect(onClose).toHaveBeenCalled()
   })
 })

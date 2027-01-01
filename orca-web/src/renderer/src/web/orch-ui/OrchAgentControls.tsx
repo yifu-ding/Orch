@@ -637,8 +637,8 @@ export function BackupList({ models, model, backups, onChange, demandModelCatalo
                   variant="outline"
                   size={ORCH_BTN_ICON_XS_SIZE}
                   className="border-emerald-500/40 text-emerald-600 hover:border-emerald-500 hover:bg-emerald-50 hover:text-emerald-700 dark:border-emerald-500/40 dark:text-emerald-400 dark:hover:bg-emerald-950/60 dark:hover:text-emerald-300"
-                  aria-label={tr('orch.agentControls.switchToBackupNow', isZh ? '立即切换到 {{value0}}' : 'Switch to {{value0}} now', { value0: baseId })}
-                  title={tr('orch.agentControls.switchToBackupNow', isZh ? '立即切换到 {{value0}}' : 'Switch to {{value0}} now', { value0: baseId })}
+                  aria-label={tr('orch.agentControls.switchToBackup', isZh ? '切换到 {{value0}}' : 'Switch to {{value0}}', { value0: baseId })}
+                  title={tr('orch.agentControls.switchToBackup', isZh ? '切换到 {{value0}}' : 'Switch to {{value0}}', { value0: baseId })}
                   data-testid={`orch-backup-switch-now-${i}`}
                   disabled={switchPending}
                   onClick={() => onSwitchTo(rawId, i)}
@@ -821,16 +821,21 @@ export function OrchSwitchModelDialog({ member, projectId, isWorking, backupsOnl
         onChange={setEdited}
         demandModelCatalog={() => setCatalogRequest((n) => n + 1)}
         switchPending={save.pending}
-        onSwitchTo={data ? (rawSpec) => {
+        onSwitchTo={data ? (rawSpec, rowIndex) => {
           const { baseId: nextModel, effort: rawEffort } = splitBackupSpec(rawSpec)
           if (!nextModel) return
           const nextEffort = sanitizeOrchEffortForModel(nextModel, rawEffort)
-          const remaining = backups.filter((item) => splitBackupSpec(item).baseId !== nextModel)
           const prevPrimary = model && model !== nextModel ? encodeBackupSpec(model, effort) : ''
-          const nextBackups =
-            prevPrimary && !remaining.some((item) => splitBackupSpec(item).baseId === model)
-              ? [prevPrimary, ...remaining]
-              : remaining
+          const nextBackups: string[] = []
+          const seen = new Set<string>([nextModel])
+          for (let idx = 0; idx < backups.length; idx += 1) {
+            const candidate = idx === rowIndex ? prevPrimary : backups[idx]!
+            if (!candidate) continue
+            const candidateBase = splitBackupSpec(candidate).baseId
+            if (!candidateBase || seen.has(candidateBase)) continue
+            seen.add(candidateBase)
+            nextBackups.push(candidate)
+          }
           void save.run(async () => {
             await command(projectId, 'SwitchModel', {
               agent: member.id,
@@ -843,13 +848,6 @@ export function OrchSwitchModelDialog({ member, projectId, isWorking, backupsOnl
                 agent: member.id,
                 context_window: Math.round(parsedWindow)
               })
-            }
-            if (busy) {
-              try {
-                await command(projectId, 'ForceSwitch', { agent: member.id, confirmed: true })
-              } catch {
-                // Agent may have finished its turn and started switching immediately.
-              }
             }
           })
         } : undefined}
