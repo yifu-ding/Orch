@@ -330,11 +330,18 @@ def build_http_flash_client(
     model: str,
     protocol: str = "openai",  # "openai" | "anthropic"
     extra_headers: Optional[Mapping[str, str]] = None,
+    proxy_url: str = "",
 ) -> FlashCompletionFn:
     """Build a zero-dependency, tool-free stateless HTTP Flash completion callable."""
     clean_base = base_url.rstrip("/")
     proto = (protocol or "openai").strip().lower()
     headers_extra = dict(extra_headers or {})
+    clean_proxy = (proxy_url or "").strip()
+    opener = (
+        urllib.request.build_opener(urllib.request.ProxyHandler({"http": clean_proxy, "https": clean_proxy}))
+        if clean_proxy
+        else urllib.request.build_opener()
+    )
 
     def _call(system_prompt: str, user_prompt: str, timeout_s: float) -> str:
         eff_timeout = max(0.1, float(timeout_s))
@@ -383,7 +390,7 @@ def build_http_flash_client(
             headers=headers,
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
+        with opener.open(req, timeout=eff_timeout) as resp:
             body = json.loads(resp.read().decode("utf-8", errors="replace"))
 
         if proto == "anthropic":
@@ -568,12 +575,20 @@ def resolve_flash_client_from_settings(
     model = str(cfg_map.get("model") or os.environ.get("ORCH_FLASH_MODEL") or n_model or "deepseek-v4.1-flash").strip()
     protocol = str(cfg_map.get("protocol") or os.environ.get("ORCH_FLASH_PROTOCOL") or "openai").strip()
 
+    proxy_url = (
+        _lookup_env_secret("HTTPS_PROXY", None, settings)
+        or _lookup_env_secret("https_proxy", None, settings)
+        or _lookup_env_secret("HTTP_PROXY", None, settings)
+        or _lookup_env_secret("http_proxy", None, settings)
+    )
+
     if base_url and api_key and not api_key.startswith("$"):
         return build_http_flash_client(
             base_url=base_url,
             api_key=api_key,
             model=model,
             protocol=protocol,
+            proxy_url=proxy_url,
         )
 
     if n_backend and n_model:
@@ -600,6 +615,7 @@ def resolve_flash_client_from_settings(
                         api_key=r_key,
                         model=r_model,
                         protocol=r_proto,
+                        proxy_url=proxy_url,
                     ),
                     is_backup,
                 ))
