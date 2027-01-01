@@ -278,6 +278,80 @@ export async function previewOrchSkillFromPath(args: {
   throw new Error(`Could not preview Markdown file: ${trimmed}`)
 }
 
+export const MAX_ORCH_SKILL_ZIP_BYTES = 10 * 1024 * 1024
+
+export type OrchSkillZipPreview = {
+  name: string
+  description: string
+  content: string
+  files: string[]
+  file_count: number
+  total_bytes: number
+  filename: string
+}
+
+export async function previewOrchSkillFromZip(args: {
+  zipBase64: string
+  filename?: string
+  projectId?: string
+}): Promise<OrchSkillZipPreview> {
+  const pid = args.projectId ?? getOrchHubSnapshot().activeProjectId
+  const res = await orchFetchJson<{
+    ok?: boolean
+    preview?: Partial<OrchSkillZipPreview>
+    error?: string
+  }>('skills', {
+    method: 'POST',
+    project: pid,
+    body: {
+      action: 'preview_zip',
+      zip_base64: args.zipBase64,
+      filename: args.filename ?? ''
+    }
+  })
+  if (res?.ok === false || !res?.preview) {
+    throw new Error(res?.error || 'Could not inspect uploaded zip archive.')
+  }
+  const files = Array.isArray(res.preview.files)
+    ? res.preview.files.filter((f): f is string => typeof f === 'string')
+    : []
+  return {
+    name: (res.preview.name ?? '').trim() || 'custom-skill',
+    description: (res.preview.description ?? '').trim(),
+    content: res.preview.content ?? '',
+    files,
+    file_count: typeof res.preview.file_count === 'number' ? res.preview.file_count : files.length,
+    total_bytes: typeof res.preview.total_bytes === 'number' ? res.preview.total_bytes : 0,
+    filename: (res.preview.filename ?? args.filename ?? '').trim()
+  }
+}
+
+export async function saveOrchManagedSkillFromZip(args: {
+  zipBase64: string
+  filename?: string
+  scope: 'global' | 'project'
+  name?: string
+  description?: string
+  content?: string
+  projectId?: string
+}): Promise<void> {
+  const trimmedName = args.name?.trim()
+  const trimmedDescription = args.description?.trim()
+  await orchFetchJson('skills', {
+    method: 'POST',
+    project: args.projectId ?? getOrchHubSnapshot().activeProjectId,
+    body: {
+      action: 'import_zip',
+      zip_base64: args.zipBase64,
+      filename: args.filename ?? '',
+      scope: args.scope,
+      ...(trimmedName ? { name: trimmedName } : {}),
+      ...(trimmedDescription ? { description: trimmedDescription } : {}),
+      ...(args.content !== undefined ? { content: args.content } : {})
+    }
+  })
+}
+
 export async function saveOrchManagedSkill(args: {
   name?: string
   scope: 'global' | 'project'
