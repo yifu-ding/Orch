@@ -2,7 +2,7 @@ import { OrchRequestFeedback } from '@/components/settings/orch/OrchRequestFeedb
 import { getUiLanguageTag, translate } from '@/i18n/i18n'
 import { useTranslate } from '@/i18n/use-translate'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowDown, ArrowUp, Plus, Users, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, Check, Plus, Users, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import {
@@ -574,14 +574,17 @@ function encodeBackupSpec(baseId: string, effort: string): string {
   return `${cleanId}@${cleanEff}`
 }
 
-export function BackupList({ models, model, backups, onChange, demandModelCatalog }: {
+export function BackupList({ models, model, backups, onChange, demandModelCatalog, onSwitchTo, switchPending }: {
   models: OrchModelEntry[]
   model: string
   backups: string[]
   onChange: (ids: string[]) => void
   demandModelCatalog?: () => void
+  onSwitchTo?: (rawSpec: string, index: number) => void
+  switchPending?: boolean
 }) {
   const tr = useTranslate()
+  const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
   const backupBaseIds = new Set(backups.map((b) => splitBackupSpec(b).baseId))
   const available = filterOrchPickerModels(models).filter(
     (m) => m.id !== model && !backupBaseIds.has(m.id)
@@ -628,6 +631,21 @@ export function BackupList({ models, model, backups, onChange, demandModelCatalo
                   <span className="min-w-0 truncate" title={rawId}><OrchModelRow showProvider id={baseId} models={models} /></span>
                 )}
               </div>
+              {onSwitchTo && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size={ORCH_BTN_ICON_XS_SIZE}
+                  className="border-emerald-500/40 text-emerald-600 hover:border-emerald-500 hover:bg-emerald-50 hover:text-emerald-700 dark:border-emerald-500/40 dark:text-emerald-400 dark:hover:bg-emerald-950/60 dark:hover:text-emerald-300"
+                  aria-label={tr('orch.agentControls.switchToBackupNow', isZh ? '立即切换到 {{value0}}' : 'Switch to {{value0}} now', { value0: baseId })}
+                  title={tr('orch.agentControls.switchToBackupNow', isZh ? '立即切换到 {{value0}}' : 'Switch to {{value0}} now', { value0: baseId })}
+                  data-testid={`orch-backup-switch-now-${i}`}
+                  disabled={switchPending}
+                  onClick={() => onSwitchTo(rawId, i)}
+                >
+                  <Check />
+                </Button>
+              )}
               <Button variant="outline" size={ORCH_BTN_ICON_XS_SIZE} aria-label={tr('orch.agentControls.moveUp', "Move {{value0}} up", { value0: baseId })} disabled={!i} onClick={() => move(i, -1)}><ArrowUp /></Button>
               <Button variant="outline" size={ORCH_BTN_ICON_XS_SIZE} aria-label={tr('orch.agentControls.moveDown', "Move {{value0}} down", { value0: baseId })} disabled={i === backups.length - 1} onClick={() => move(i, 1)}><ArrowDown /></Button>
               <Button variant="outline" size={ORCH_BTN_ICON_XS_SIZE} aria-label={tr('orch.agentControls.remove', "Remove {{value0}}", { value0: baseId })} onClick={() => onChange(backups.filter((x) => x !== rawId))}><X /></Button>
@@ -802,6 +820,39 @@ export function OrchSwitchModelDialog({ member, projectId, isWorking, backupsOnl
         backups={backups}
         onChange={setEdited}
         demandModelCatalog={() => setCatalogRequest((n) => n + 1)}
+        switchPending={save.pending}
+        onSwitchTo={data ? (rawSpec) => {
+          const { baseId: nextModel, effort: rawEffort } = splitBackupSpec(rawSpec)
+          if (!nextModel) return
+          const nextEffort = sanitizeOrchEffortForModel(nextModel, rawEffort)
+          const remaining = backups.filter((item) => splitBackupSpec(item).baseId !== nextModel)
+          const prevPrimary = model && model !== nextModel ? encodeBackupSpec(model, effort) : ''
+          const nextBackups =
+            prevPrimary && !remaining.some((item) => splitBackupSpec(item).baseId === model)
+              ? [prevPrimary, ...remaining]
+              : remaining
+          void save.run(async () => {
+            await command(projectId, 'SwitchModel', {
+              agent: member.id,
+              model: nextModel,
+              effort: nextEffort,
+              backups: nextBackups
+            })
+            if (windowChanged) {
+              await command(projectId, 'ConfigureRun', {
+                agent: member.id,
+                context_window: Math.round(parsedWindow)
+              })
+            }
+            if (busy) {
+              try {
+                await command(projectId, 'ForceSwitch', { agent: member.id, confirmed: true })
+              } catch {
+                // Agent may have finished its turn and started switching immediately.
+              }
+            }
+          })
+        } : undefined}
       />
       {hasUnsavedBackups && (
         <p className="text-xs text-amber-600 dark:text-amber-400">
