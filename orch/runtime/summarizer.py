@@ -344,13 +344,14 @@ def build_http_flash_client(
             )
             payload = {
                 "model": model,
-                "max_tokens": 256,
+                "max_tokens": 512,
                 "temperature": 0,
                 "system": system_prompt,
                 "messages": [{"role": "user", "content": user_prompt}],
             }
             headers = {
                 "Content-Type": "application/json",
+                "User-Agent": "claude-cli/2.1",
                 "anthropic-version": "2023-06-01",
                 "x-api-key": api_key,
                 "Authorization": f"Bearer {api_key}",
@@ -362,7 +363,7 @@ def build_http_flash_client(
             )
             payload = {
                 "model": model,
-                "max_tokens": 256,
+                "max_tokens": 512,
                 "temperature": 0,
                 "messages": [
                     {"role": "system", "content": system_prompt},
@@ -371,6 +372,7 @@ def build_http_flash_client(
             }
             headers = {
                 "Content-Type": "application/json",
+                "User-Agent": "claude-cli/2.1",
                 "Authorization": f"Bearer {api_key}",
                 **headers_extra,
             }
@@ -792,6 +794,10 @@ class FlashSummarizerService:
         self._latest_summaries: Dict[str, SummaryResult] = {}
         self._inflight: int = 0
         self._last_active_at: float = 0.0
+        self._ok_count: int = 0
+        self._error_count: int = 0
+        self._last_ok_at: float = 0.0
+        self._last_error: str = ""
         self._closed = False
 
     @property
@@ -802,11 +808,19 @@ class FlashSummarizerService:
         with self._gen_lock:
             inflight = self._inflight
             last_at = self._last_active_at
+            ok_count = self._ok_count
+            error_count = self._error_count
+            last_ok_at = self._last_ok_at
+            last_error = self._last_error
         return {
             "active": inflight > 0,
             "inflight": inflight,
             "configured": self.is_configured,
             "last_active_at": last_at,
+            "ok_count": ok_count,
+            "error_count": error_count,
+            "last_ok_at": last_ok_at,
+            "last_error": last_error,
         }
 
     def _begin_call(self) -> None:
@@ -819,9 +833,25 @@ class FlashSummarizerService:
             self._inflight = max(0, self._inflight - 1)
             self._last_active_at = time.time()
 
+    def _record_ok(self) -> None:
+        with self._gen_lock:
+            self._ok_count += 1
+            self._last_ok_at = time.time()
+            self._last_error = ""
+
+    def _record_error(self, err: Any) -> None:
+        msg = str(err or "unknown error").strip()
+        if len(msg) > 160:
+            msg = msg[:157] + "..."
+        with self._gen_lock:
+            self._error_count += 1
+            self._last_error = msg
+
     def reconfigure(self, settings: Optional[Mapping[str, Any]]) -> None:
         """Hot-reload the Flash client when `settings['naming_model']` changes at runtime."""
         self._completion_fn = resolve_flash_client_from_settings(settings)
+        with self._gen_lock:
+            self._last_error = ""
 
     def next_generation(self, key: str) -> int:
         if not key:
@@ -985,8 +1015,15 @@ class FlashSummarizerService:
                     out = fn(ASSIGNMENT_SYSTEM_PROMPT, cleaned_prompt, eff_timeout)
                     if inspect.isawaitable(out):
                         out = asyncio.run(asyncio.wait_for(out, timeout=eff_timeout))  # type: ignore[arg-type]
-                    line = parse_assignment_response(str(out or ""), original_text=text)
-                except Exception:  # noqa: BLE001
+                    raw_str = str(out or "").strip()
+                    if not raw_str:
+                        self._record_error("empty response")
+                        line = immediate
+                    else:
+                        line = parse_assignment_response(raw_str, original_text=text)
+                        self._record_ok()
+                except Exception as exc:  # noqa: BLE001
+                    self._record_error(f"{type(exc).__name__}: {exc}")
                     line = immediate
                 finally:
                     self._end_call()
@@ -1026,12 +1063,19 @@ class FlashSummarizerService:
                     out = fn(JOB_SYSTEM_PROMPT, cleaned_cmd, eff_timeout)
                     if inspect.isawaitable(out):
                         out = asyncio.run(asyncio.wait_for(out, timeout=eff_timeout))  # type: ignore[arg-type]
-                    label = parse_job_label_response(
-                        str(out or ""),
-                        command=command,
-                        fallback_label=fallback_label,
-                    )
-                except Exception:  # noqa: BLE001
+                    raw_str = str(out or "").strip()
+                    if not raw_str:
+                        self._record_error("empty response")
+                        label = immediate
+                    else:
+                        label = parse_job_label_response(
+                            raw_str,
+                            command=command,
+                            fallback_label=fallback_label,
+                        )
+                        self._record_ok()
+                except Exception as exc:  # noqa: BLE001
+                    self._record_error(f"{type(exc).__name__}: {exc}")
                     label = immediate
                 finally:
                     self._end_call()

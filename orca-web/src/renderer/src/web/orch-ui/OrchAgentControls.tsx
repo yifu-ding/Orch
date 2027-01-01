@@ -1514,10 +1514,20 @@ function NamingCard({projectId, settings, initialModels}: {projectId: string; se
   const snap = stateSnapshotsByProject[projectId] as Record<string, unknown> | undefined
   const namingStatus = (
     snap && typeof snap.naming_model_status === 'object' && snap.naming_model_status !== null
-      ? (snap.naming_model_status as { active?: boolean; inflight?: number })
+      ? (snap.naming_model_status as {
+          active?: boolean
+          inflight?: number
+          configured?: boolean
+          ok_count?: number
+          error_count?: number
+          last_error?: string
+        })
       : undefined
   )
   const isNamingRunning = Boolean(namingStatus?.active || Number(namingStatus?.inflight ?? 0) > 0)
+  const namingLastError = typeof namingStatus?.last_error === 'string' ? namingStatus.last_error.trim() : ''
+  const namingOkCount = Number(namingStatus?.ok_count ?? 0)
+  const namingConfigured = namingStatus?.configured !== false
   const resolveSeedNaming = (): Naming | undefined => {
     const cached = getCachedOrchNamingModel(projectId)
     if (cached) {
@@ -1623,6 +1633,21 @@ function NamingCard({projectId, settings, initialModels}: {projectId: string; se
           >
             <LoadingSpinner className="size-3 text-emerald-500 drop-shadow-[0_0_4px_rgba(16,185,129,0.55)] dark:text-emerald-400" />
           </span>
+        ) : !disabledNaming && !namingConfigured ? (
+          <span
+            title={tr('orch.naming.unconfigured', 'API endpoint unresolved — click to pick a configured model')}
+            className="pointer-events-none absolute right-2 bottom-2 size-2 rounded-full bg-amber-500/85"
+          />
+        ) : !disabledNaming && namingLastError ? (
+          <span
+            title={`${tr('orch.naming.error', 'Last call failed')}: ${namingLastError}`}
+            className="pointer-events-none absolute right-2 bottom-2 size-2 rounded-full bg-destructive/85"
+          />
+        ) : !disabledNaming && namingOkCount > 0 ? (
+          <span
+            title={tr('orch.naming.okCount', `Active (${namingOkCount} summaries)`)}
+            className="pointer-events-none absolute right-2 bottom-2 size-2 rounded-full bg-emerald-500/80"
+          />
         ) : null}
       </button>}
       {error && <OrchCompactButton variant="outline" onClick={() => { setError(''); retry(x => x+1) }}>{tr('orch.agentControls.retry', "Retry")}</OrchCompactButton>}
