@@ -272,8 +272,9 @@ class _Timers:
             if w.asked and (m is None or m.drop is not None or m.status == MessageStatus.FAILED):
                 marks[w.worker] = _watch_failed(s, self.out, mon, w, "no_answer") if mon else replace(w, asked="")
         under_way = any(w.asked in s.messages and s.messages[w.asked].open for w in s.watch.values() if w.asked)
-        if mon is not None and mon.is_open and not under_way and not _writing(s, mon) and not any(
-                m.open and m.recipient == mon.id for m in s.messages.values()):
+        if (s.settings.check_every > 0 and mon is not None and mon.is_open and not under_way
+                and not _writing(s, mon) and not any(
+                m.open and m.recipient == mon.id for m in s.messages.values())):
             for w in s.workers:
                 if w.failed_why or w.stopped_by_user or w.id in marks and marks[w.id].asked:
                     continue

@@ -742,7 +742,7 @@ class Engine:
                 norm_cw = ev.context_window
             patch = {k: getattr(ev, k) for k in ("delegated_review", "idle_compact_after",
                      "auto_compact_threshold_pct", "context_compact_threshold_pct", "stop_idle_after",
-                     "auto_update", "resume_on_usage_reset", "batch_window_s") if getattr(ev, k) is not None}
+                     "auto_update", "resume_on_usage_reset", "batch_window_s", "check_every") if getattr(ev, k) is not None}
             for key, value in list(patch.items()):
                 if key in ("delegated_review", "auto_update", "resume_on_usage_reset"):
                     patch[key] = bool(value)

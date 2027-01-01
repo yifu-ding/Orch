@@ -2028,6 +2028,7 @@ class ConfigureRun(UserCommand):
     apply_to_existing: bool = False
     resume_on_usage_reset: Optional[bool] = None
     batch_window_s: Optional[float] = None
+    check_every: Optional[float] = None
     milestone_mode: Optional[MilestoneMode] = None
     permission_mode: Optional[str] = None
     context_window: Optional[int] = None

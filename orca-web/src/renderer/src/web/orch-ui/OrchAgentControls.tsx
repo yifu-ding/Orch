@@ -926,6 +926,109 @@ function AgentWakeupTimerSection({ projectId, member }: AgentProps) {
   )
 }
 
+function MonitorCheckIntervalSection({ projectId, member }: AgentProps) {
+  const tr = useTranslate()
+  const { stateSnapshotsByProject } = useOrchHubStore()
+  const rawSettings = (stateSnapshotsByProject?.[projectId]?.settings ?? {}) as Record<string, unknown>
+  const initialSeconds =
+    typeof rawSettings.check_every === 'number' && Number.isFinite(rawSettings.check_every)
+      ? rawSettings.check_every
+      : 1200
+  const initialMinutes = Math.max(0, Math.round(initialSeconds / 60))
+  const [minutesInput, setMinutesInput] = useState(String(initialMinutes))
+  const [saving, setSaving] = useState(false)
+  const [savedFeedback, setSavedFeedback] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    setMinutesInput(String(initialMinutes))
+  }, [initialMinutes])
+
+  async function saveInterval() {
+    if (saving) return
+    setSaving(true)
+    setError('')
+    setSavedFeedback(false)
+    try {
+      const parsed = Number.parseInt(minutesInput, 10)
+      const minutes = Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+      await command(projectId, 'ConfigureRun', { check_every: minutes * 60 })
+      setMinutesInput(String(minutes))
+      setSavedFeedback(true)
+    } catch (err) {
+      setError(failure(err))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const dirty = minutesInput !== String(initialMinutes)
+  const resetDraft = () => {
+    setMinutesInput(String(initialMinutes))
+    setError('')
+    setSavedFeedback(false)
+  }
+
+  return (
+    <section
+      className="min-w-0 space-y-2.5 rounded-lg border p-3"
+      data-testid="orch-monitor-check-interval"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-xs font-medium text-foreground">
+          {tr('orch.agentControls.monitorCheckInterval', 'Health Check Interval')}
+        </h3>
+        {savedFeedback && (
+          <span className="text-xs text-muted-foreground">
+            {tr('orch.agentControls.saved', 'Saved')}
+          </span>
+        )}
+      </div>
+      <div className="grid grid-cols-[30%_1fr] items-center gap-2">
+        <label
+          htmlFor={`orch-monitor-interval-${member.id}`}
+          className="text-xs text-muted-foreground"
+        >
+          {tr('orch.agentControls.checkIntervalMinutes', 'Check Interval (minutes)')}
+        </label>
+        <div className="flex items-center gap-2">
+          <Input
+            id={`orch-monitor-interval-${member.id}`}
+            type="number"
+            min={0}
+            density="compact"
+            className="w-24"
+            value={minutesInput}
+            disabled={saving}
+            onChange={(event) => {
+              setMinutesInput(event.target.value)
+              setSavedFeedback(false)
+            }}
+          />
+          <span className="text-xs text-muted-foreground">
+            {tr('orch.agentControls.zeroDisablesWakeup', '0 = off')}
+          </span>
+        </div>
+      </div>
+      {error && (
+        <div role="alert" className="text-xs text-destructive">
+          <OrchRequestFeedback detail={error} />
+        </div>
+      )}
+      <div className="flex justify-end gap-1.5">
+        {dirty && (
+          <Button type="button" size={ORCH_BTN_INLINE_SIZE} variant="outline" disabled={saving} onClick={resetDraft}>
+            {tr('orch.agentControls.cancel', 'Cancel')}
+          </Button>
+        )}
+        <Button type="button" size={ORCH_BTN_INLINE_SIZE} variant="outline" disabled={saving} onClick={() => void saveInterval()}>
+          {tr('orch.agentControls.save', 'Save')}
+        </Button>
+      </div>
+    </section>
+  )
+}
+
 // The composer supplies a trigger. Sidebar cards expose the same actions on right-click.
 export function OrchAgentControls({ projectId, member, children, trigger, isWorking }: AgentProps & {
   children?: ReactNode
@@ -1076,6 +1179,9 @@ export function OrchAgentControls({ projectId, member, children, trigger, isWork
           </dl>
           {(member.role === 'fixer' || member.role === 'advisor') && (
             <AgentWakeupTimerSection key={member.id} projectId={projectId} member={member} />
+          )}
+          {member.role === 'monitor' && (
+            <MonitorCheckIntervalSection key={member.id} projectId={projectId} member={member} />
           )}
           <AgentJobs projectId={projectId} member={member} />
           {save.error}
