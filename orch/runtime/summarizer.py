@@ -549,6 +549,10 @@ def resolve_flash_client_from_settings(
         n_model = str(naming.get("model") or "").strip()
         if n_backend in ("none", "disabled", "") or not n_model:
             return None
+    elif naming is None and settings is not None:
+        # When naming_model is omitted from settings, fall back to Orch's default auxiliary naming model.
+        n_backend = "qwen"
+        n_model = "deepseek-v4.1-flash"
 
     cfg = (settings or {}).get("summarizer")
     cfg_map = cfg if isinstance(cfg, Mapping) else {}
@@ -561,7 +565,7 @@ def resolve_flash_client_from_settings(
 
     base_url = str(cfg_map.get("base_url") or os.environ.get("ORCH_FLASH_BASE_URL") or "").strip()
     api_key = os.path.expandvars(str(cfg_map.get("api_key") or os.environ.get("ORCH_FLASH_API_KEY") or "")).strip()
-    model = str(cfg_map.get("model") or os.environ.get("ORCH_FLASH_MODEL") or n_model or "qwen3.8-flash").strip()
+    model = str(cfg_map.get("model") or os.environ.get("ORCH_FLASH_MODEL") or n_model or "deepseek-v4.1-flash").strip()
     protocol = str(cfg_map.get("protocol") or os.environ.get("ORCH_FLASH_PROTOCOL") or "openai").strip()
 
     if base_url and api_key and not api_key.startswith("$"):

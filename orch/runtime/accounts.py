@@ -1483,7 +1483,7 @@ def delete_channel(
     return 200, {"ok": True, "deleted": cid, "channels": list_channels(ws, cfg)}
 
 
-_DEFAULT_NAMING = {"backend": "qwen", "model": "qwen3.8-flash", "effort": "", "backups": []}
+_DEFAULT_NAMING = {"backend": "qwen", "model": "deepseek-v4.1-flash", "effort": "", "backups": []}
 
 
 def _naming_entry(value: Any) -> Optional[Dict[str, str]]:
