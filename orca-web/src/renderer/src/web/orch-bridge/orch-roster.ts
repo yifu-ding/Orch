@@ -164,12 +164,14 @@ export type OrchRosterMember = {
   check_prompt?: string
   waiting?: number
   batch_until?: number
+  compacting?: boolean
 }
 
 export type OrchAgentLifecycleBadgeKind =
   | 'switching'
   | 'fail'
   | 'needs_you'
+  | 'compacting'
   | 'waiting_job'
   | 'working'
   | 'batching'
@@ -208,6 +210,7 @@ export function resolveOrchAgentLifecycleBadge(
     | 'job_id'
     | 'batch_until'
     | 'waiting'
+    | 'compacting'
   >,
   nowSec = Date.now() / 1000
 ): OrchAgentLifecycleBadge {
@@ -303,6 +306,16 @@ export function resolveOrchAgentLifecycleBadge(
       labelEn: 'Paused',
       labelZh: '已暂停',
       tone: 'warning'
+    }
+  }
+
+  if (member.compacting === true) {
+    return {
+      kind: 'compacting',
+      labelEn: 'Compacting…',
+      labelZh: '压缩中…',
+      tone: 'working',
+      spinning: true
     }
   }
 
@@ -679,6 +692,7 @@ export function buildRosterFromStateSnapshot(snapshot: Record<string, unknown>):
       lifecycle,
       waiting: typeof raw.waiting === 'number' ? raw.waiting : 0,
       batch_until: typeof raw.batch_until === 'number' ? raw.batch_until : 0,
+      compacting: raw.compacting === true || raw.compact_pending === true,
       active_tool: typeof raw.active_tool === 'string' ? raw.active_tool : Array.isArray(raw.tools) ? raw.tools.at(-1) : undefined,
       job_id: typeof raw.job_id === 'string' ? raw.job_id : undefined,
       summary_phrase: cleanPhrase,

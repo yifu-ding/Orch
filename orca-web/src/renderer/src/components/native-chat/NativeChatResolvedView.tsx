@@ -58,6 +58,25 @@ import { useNativeChatLocalCommandAnswer } from './session/options/terminal/use-
 import { appStoreActions } from '@/store/actions'
 import { getOrchServerNowSec } from '@/web/orch-bridge/orch-hub-store'
 import { sendOrchCommand } from '@/web/orch-bridge/orch-url'
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
+
+function OrchCompactingStrip(): React.JSX.Element | null {
+  const isZh = useIntlLocale().toLowerCase().startsWith('zh')
+  const owner = useOrchChatOwner()
+  const member = owner?.member ?? null
+  if (!member?.compacting) return null
+  return (
+    <div
+      data-testid="orch-compacting-strip"
+      className="mx-3 mb-1.5 flex items-center gap-2 rounded-md border border-violet-500/30 bg-violet-500/10 px-2.5 py-1 text-xs text-violet-700 dark:text-violet-300"
+    >
+      <LoadingSpinner className="size-3 shrink-0" />
+      <span>
+        {isZh ? '正在压缩上下文，完成后自动继续…' : 'Compacting context…'}
+      </span>
+    </div>
+  )
+}
 
 function OrchBatchWindowStrip(): React.JSX.Element | null {
   const isZh = useIntlLocale().toLowerCase().startsWith('zh')
@@ -420,6 +439,7 @@ export function NativeChatResolvedView({
             <NativeChatPromptStrip card={collapsedCard} onExpand={promptCardPresentation.expand} />
           ) : null}
           <NativeChatComposerTrayStack />
+          <OrchCompactingStrip />
           <OrchBatchWindowStrip />
           {/* Honor mobile PTY ownership; retain the hidden composer’s state but detach its ref from typing, paste and focus routes. */}
           <div

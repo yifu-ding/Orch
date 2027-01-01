@@ -110,6 +110,16 @@ function StatusPip({ member }: { member: OrchRosterMember }): React.JSX.Element 
       </span>
     )
   }
+  if (lifecycle.kind === 'compacting') {
+    return (
+      <span
+        className="inline-flex shrink-0 items-center text-violet-500 dark:text-violet-400"
+        aria-label={t('orch.status.compacting', isZh ? '压缩中' : 'Compacting')}
+      >
+        <LoadingSpinner className="size-3.5 [&_svg]:stroke-[2.75]" />
+      </span>
+    )
+  }
   if (lifecycle.kind === 'waiting_job') {
     return <span aria-hidden className="size-2 shrink-0 animate-pulse rounded-full bg-orange-500" />
   }
@@ -216,7 +226,11 @@ function RosterAgentButton({
   const statusKind = lifecycle.kind
   const isWaitingForJob = statusKind === 'waiting_job'
   const statusLabel =
-    statusKind === 'batching'
+    statusKind === 'compacting'
+      ? isZh
+        ? lifecycle.labelZh
+        : lifecycle.labelEn
+      : statusKind === 'batching'
       ? isZh
         ? lifecycle.labelZh
         : lifecycle.labelEn
@@ -244,7 +258,9 @@ function RosterAgentButton({
   const statusBadgeClass =
     statusKind === 'switching'
       ? 'inline-flex items-center gap-1 bg-amber-500/15 text-amber-700 dark:text-amber-300'
-      : statusKind === 'fail'
+      : statusKind === 'compacting'
+        ? 'inline-flex items-center gap-1 bg-violet-500/15 font-medium text-violet-700 dark:text-violet-300'
+        : statusKind === 'fail'
         ? 'bg-destructive/15 text-destructive'
         : statusKind === 'waiting_job'
           ? 'bg-orange-500/15 text-orange-700 tabular-nums dark:text-orange-300'
@@ -258,7 +274,11 @@ function RosterAgentButton({
                 ? 'bg-worktree-sidebar-foreground/10 text-worktree-sidebar-foreground/65'
                 : 'bg-worktree-sidebar-foreground/8 text-worktree-sidebar-foreground/55'
   const statusTooltip =
-    statusKind === 'batching'
+    statusKind === 'compacting'
+      ? isZh
+        ? '正在压缩对话上下文，完成后自动继续。'
+        : 'Compacting conversation context…'
+      : statusKind === 'batching'
       ? isZh
         ? '点击立即跳过汇总窗口并开始下一轮'
         : 'Click to skip batching and start the next turn now'
@@ -339,7 +359,9 @@ function RosterAgentButton({
       )}
       title={statusTooltip ?? statusLabel}
     >
-      {statusKind === 'switching' ? <LoadingSpinner className="size-2.5" /> : null}
+      {statusKind === 'switching' || statusKind === 'compacting' ? (
+        <LoadingSpinner className="size-2.5" />
+      ) : null}
       {statusLabel}
     </span>
   )

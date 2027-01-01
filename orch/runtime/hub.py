@@ -612,6 +612,7 @@ def build_team_roster(state_dict: Mapping[str, Any], *, jobs: Optional[List[Dict
             "check_prompt": str(a.get("check_prompt") or ""),
             "waiting": int(a.get("waiting") or 0),
             "batch_until": float(a.get("batch_until") or 0.0),
+            "compacting": bool(a.get("compacting") or a.get("compact_pending")),
         }
 
     roster: List[Dict[str, Any]] = []

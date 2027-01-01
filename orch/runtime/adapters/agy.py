@@ -334,6 +334,9 @@ class AgyAdapter(BaseAdapter):
             su = rec.get("step_update")
             if not isinstance(su, dict):
                 continue
+            if su.get("step_type") == "checkpoint":
+                # A checkpoint means the conversation was compacted here; do not resurrect pre-compact usage.
+                return
             u = su.get("usage")
             if not isinstance(u, dict):
                 continue

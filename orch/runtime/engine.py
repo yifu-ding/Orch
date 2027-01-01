@@ -393,6 +393,14 @@ class Engine:
     def state(self, *, dashboard: bool = False) -> Dict[str, Any]:
         with self._lock:
             out = C.public_state(self.store.snapshot(), dashboard=dashboard)
+            agents_map = out.get("agents")
+            if isinstance(agents_map, dict):
+                for aid, adata in agents_map.items():
+                    if isinstance(adata, dict):
+                        adata["compacting"] = bool(
+                            adata.get("compact_pending")
+                            or self._effect_path("compact", aid).exists()
+                        )
             if self._flash and hasattr(self._flash, "status"):
                 out["naming_model_status"] = self._flash.status()
             return out
