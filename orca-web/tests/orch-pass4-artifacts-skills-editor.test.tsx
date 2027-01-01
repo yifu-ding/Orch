@@ -476,6 +476,67 @@ describe('Pass-4 Slice D — Artifacts single-header, Editor top-bar removal & N
     expect(container).toBeTruthy()
   })
 
+  it('supports Upload Zip mode with preview, file list display, and import submit in OrchCreateSkillButton', async () => {
+    const postedBodies: Array<Record<string, unknown>> = []
+    globalThis.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>
+        postedBodies.push(body)
+        if (body.action === 'preview_zip') {
+          return Response.json({
+            ok: true,
+            preview: {
+              name: 'zip-analyzer',
+              description: 'Bundled analysis skill',
+              content: '# Zip Analyzer\n\nRun scripts/run.py\n',
+              files: ['SKILL.md', 'scripts/run.py', 'references/spec.md'],
+              file_count: 3,
+              total_bytes: 512,
+              filename: 'zip-analyzer.zip'
+            }
+          })
+        }
+        return Response.json({ ok: true, skill: { name: body.name ?? 'zip-analyzer', scope: body.scope ?? 'project' } })
+      }
+      return Response.json({ files: [] })
+    }) as typeof fetch
+
+    render(
+      <TooltipProvider>
+        <TranslationScopeProvider>
+          <OrchCreateSkillButton />
+        </TranslationScopeProvider>
+      </TooltipProvider>
+    )
+
+    fireEvent.click(screen.getByTestId('orch-new-skill-button'))
+    await screen.findByTestId('orch-new-skill-dialog')
+    fireEvent.click(screen.getByTestId('orch-skill-mode-zip'))
+
+    const fileInput = screen.getByTestId('orch-skill-zip-file-input') as HTMLInputElement
+    const fakeZip = new File([new Uint8Array([80, 75, 5, 6])], 'zip-analyzer.zip', { type: 'application/zip' })
+    fireEvent.change(fileInput, { target: { files: [fakeZip] } })
+
+    await screen.findByTestId('orch-skill-zip-file-list')
+    expect((screen.getByTestId('orch-skill-name-input') as HTMLInputElement).value).toBe('zip-analyzer')
+    expect((screen.getByTestId('orch-skill-description-input') as HTMLInputElement).value).toBe('Bundled analysis skill')
+    expect(screen.getByTestId('orch-skill-zip-file-list').textContent).toContain('scripts/run.py')
+
+    fireEvent.click(screen.getByTestId('orch-skill-save-btn'))
+    await waitFor(() => {
+      expect(screen.queryByTestId('orch-new-skill-dialog')).toBeNull()
+    })
+
+    expect(postedBodies[0]).toMatchObject({ action: 'preview_zip', filename: 'zip-analyzer.zip' })
+    expect(postedBodies[1]).toMatchObject({
+      action: 'import_zip',
+      filename: 'zip-analyzer.zip',
+      scope: 'project',
+      name: 'zip-analyzer',
+      description: 'Bundled analysis skill'
+    })
+  })
+
   it('keeps all buttons compact across SkillsPageHeader, SkillDetailDialog, ArtifactMark, and OrchOnboardingGuide', async () => {
     ;(window as unknown as { api: unknown }).api = {
       fs: {

@@ -18,6 +18,7 @@ Safety:
 from __future__ import annotations
 
 import asyncio
+import base64
 from contextlib import nullcontext
 import hashlib
 import ipaddress
@@ -84,6 +85,7 @@ PAGE_DIR = Path(__file__).with_name("page")
 PAGE_DIST_DIR = PAGE_DIR / "dist"
 MAX_BODY = 1 << 20  # 1 MiB for /api/command
 MAX_FILE = 4 << 20  # 4 MiB for text/edit file reads and saves
+MAX_SKILL_ZIP_BODY = 16 << 20  # 16 MiB JSON payload for base64-encoded skill .zip uploads (<=10 MiB raw)
 MAX_RAW_FILE = 64 << 20  # 64 MiB for binary/image/HTML/blob raw reads
 MAX_SSE = 16  # open legacy SSE event streams
 SSE_MAX_AGE = 120.0  # seconds before SSE sends `bye`
@@ -1311,6 +1313,60 @@ class Board:
                 "resolved_path": raw_preview["resolved_path"],
             }
             return 200, {"ok": True, "preview": preview}
+
+        if action == "preview_zip":
+            zip_b64 = body.get("zip_base64")
+            filename = str(body.get("filename") or "").strip()
+            if not isinstance(zip_b64, str) or not zip_b64.strip():
+                return 400, {"ok": False, "error": "zip_base64 is required"}
+            try:
+                zip_bytes = base64.b64decode(zip_b64, validate=True)
+            except Exception:
+                return 400, {"ok": False, "error": "Invalid base64 zip payload"}
+            try:
+                preview = rt_skills.preview_zip_skill_source(zip_bytes, filename=filename)
+            except rt_skills.SkillValidationError as exc:
+                return 400, {"ok": False, "error": str(exc)}
+            return 200, {"ok": True, "preview": preview}
+
+        if action == "import_zip" or body.get("zip_base64") is not None:
+            zip_b64 = body.get("zip_base64")
+            filename = str(body.get("filename") or "").strip()
+            if not isinstance(zip_b64, str) or not zip_b64.strip():
+                return 400, {"ok": False, "error": "zip_base64 is required"}
+            try:
+                zip_bytes = base64.b64decode(zip_b64, validate=True)
+            except Exception:
+                return 400, {"ok": False, "error": "Invalid base64 zip payload"}
+            scope = str(body.get("scope") or "").strip()
+            name = str(body.get("name") or "").strip()
+            description = str(body.get("description") or "")
+            content = body.get("content")
+            overwrite = body.get("overwrite", True)
+            if content is not None and not isinstance(content, str):
+                return 400, {"ok": False, "error": "Skill content must be text"}
+            try:
+                entry = rt_skills.save_managed_skill_from_zip(
+                    zip_bytes,
+                    scope=scope,
+                    name=name,
+                    description=description,
+                    content=content,
+                    filename=filename,
+                    overwrite=bool(overwrite),
+                    workspace=ws,
+                    home_dir=self.home_dir,
+                )
+            except rt_skills.SkillPermissionError as exc:
+                return 403, {"ok": False, "error": str(exc)}
+            except rt_skills.SkillConflictError as exc:
+                return 409, {"ok": False, "error": str(exc)}
+            except rt_skills.SkillValidationError as exc:
+                return 400, {"ok": False, "error": str(exc)}
+            except rt_skills.SkillNotFoundError as exc:
+                return 404, {"ok": False, "error": str(exc)}
+            self.invalidate_state()
+            return 200, {"ok": True, "skill": self._format_skill(entry)}
 
         scope = str(body.get("scope") or "").strip()
         name = str(body.get("name") or "").strip()
@@ -5242,7 +5298,7 @@ def _build_app(
             status, payload = target_board.command(body)
             return _json_response(payload, status)
         if path == "/api/skills":
-            body, err = await _read_json_body(request, max_bytes=MAX_BODY)
+            body, err = await _read_json_body(request, max_bytes=MAX_SKILL_ZIP_BODY)
             if err is not None:
                 return err
             status, payload = target_board.save_skill(body)
@@ -5400,7 +5456,7 @@ def _build_app(
             except Exception:
                 pass
 
-    app = web.Application(client_max_size=max(MAX_BODY, MAX_FILE) + 131072)
+    app = web.Application(client_max_size=max(MAX_BODY, MAX_FILE, MAX_SKILL_ZIP_BODY) + 131072)
     app.on_startup.append(on_startup)
     app.on_shutdown.append(on_shutdown)
     app.router.add_get("/api/ws", handle_ws)

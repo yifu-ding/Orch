@@ -15,12 +15,14 @@ Implements Task 7 (D3, OQ-5, OQ-12 SC-8, FQ-6.2 — B, W6):
 from __future__ import annotations
 
 import errno
+import io
 import os
 import re
 import shutil
 import stat
 import tempfile
 import time
+import zipfile
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
@@ -44,6 +46,9 @@ SOURCE_CATEGORY_HARNESS_BUILTIN = "harness_builtin"
 SKILL_FILENAME = "SKILL.md"
 SKILL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 MAX_SKILL_SOURCE_BYTES = 1_048_576
+MAX_SKILL_ZIP_BYTES = 10 * 1024 * 1024
+MAX_SKILL_ZIP_UNCOMPRESSED_BYTES = 32 * 1024 * 1024
+MAX_SKILL_ZIP_FILES = 500
 _SKILL_SLUG_SANITIZE_RE = re.compile(r"[^A-Za-z0-9_.-]+")
 _FRONTMATTER_RE = re.compile(r"\A\ufeff?---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
 _HEADING_RE = re.compile(r"^#\s+(.+?)\s*$")
@@ -890,6 +895,228 @@ def read_markdown_skill_source(
         "frontmatter_name": fm_name,
         "frontmatter_description": fm_desc,
     }
+
+
+def _parse_skill_zip(zip_bytes: bytes, *, filename: str = "") -> Dict[str, Any]:
+    """Validate and extract a skill archive in memory without touching disk.
+
+    Supports:
+    - Standard skill folder zip (`my-skill/SKILL.md`, `my-skill/scripts/...`, `my-skill/references/...`)
+    - Flat zip (`SKILL.md` at archive root + companion files)
+    - Single nested wrapper dir (e.g. `repo-main/my-skill/SKILL.md`)
+    - Single top-level `.md` / `.markdown` file when no `SKILL.md` exists
+    """
+    if not isinstance(zip_bytes, (bytes, bytearray)) or len(zip_bytes) == 0:
+        raise SkillValidationError("Uploaded zip file is empty.")
+    if len(zip_bytes) > MAX_SKILL_ZIP_BYTES:
+        raise SkillValidationError(
+            f"Uploaded zip exceeds {MAX_SKILL_ZIP_BYTES // (1024 * 1024)} MiB limit ({len(zip_bytes)} bytes)."
+        )
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
+    except zipfile.BadZipFile as exc:
+        raise SkillValidationError(f"Invalid zip archive: {exc}") from exc
+
+    entries: List[Tuple[Tuple[str, ...], bytes]] = []
+    total_bytes = 0
+    with zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            raw_name = info.filename.replace("\\", "/")
+            if not raw_name or "\x00" in raw_name or raw_name.startswith("/") or re.match(r"^[A-Za-z]:", raw_name):
+                raise SkillValidationError(f"Unsafe path in zip archive: {info.filename!r}")
+            parts = tuple(p for p in raw_name.split("/") if p != "")
+            if not parts or any(p in (".", "..") for p in parts):
+                raise SkillValidationError(f"Path traversal is not allowed in zip archive: {info.filename!r}")
+            if any(p in ("__MACOSX", ".git", ".DS_Store", "Thumbs.db") for p in parts):
+                continue
+            mode = (info.external_attr >> 16) & 0o170000
+            if mode == 0o120000:
+                raise SkillValidationError(f"Symlinks are not allowed in skill zip archives: {info.filename!r}")
+            if len(entries) >= MAX_SKILL_ZIP_FILES:
+                raise SkillValidationError(f"Zip archive contains too many files (max {MAX_SKILL_ZIP_FILES}).")
+            remaining = MAX_SKILL_ZIP_UNCOMPRESSED_BYTES - total_bytes
+            with zf.open(info, "r") as fh:
+                data = fh.read(remaining + 1)
+            if len(data) > remaining:
+                raise SkillValidationError(
+                    f"Extracted zip content exceeds {MAX_SKILL_ZIP_UNCOMPRESSED_BYTES // (1024 * 1024)} MiB limit."
+                )
+            total_bytes += len(data)
+            entries.append((parts, data))
+
+    if not entries:
+        raise SkillValidationError("Zip archive contains no readable files.")
+
+    # Locate SKILL.md (case-insensitive) at the shallowest depth.
+    skill_md_candidates = [(parts, data) for parts, data in entries if parts[-1].upper() == "SKILL.MD"]
+    promoted_md_stem = ""
+    if skill_md_candidates:
+        min_depth = min(len(parts) for parts, _ in skill_md_candidates)
+        shallowest = [(parts, data) for parts, data in skill_md_candidates if len(parts) == min_depth]
+        if len(shallowest) > 1:
+            names = ", ".join("/".join(p) for p, _ in shallowest[:4])
+            raise SkillValidationError(
+                f"Zip archive contains multiple SKILL.md files ({names}); upload one skill per zip."
+            )
+        skill_md_parts, skill_md_bytes = shallowest[0]
+        root_prefix = skill_md_parts[:-1]
+    else:
+        # Strip a single common top-level wrapper folder if present.
+        first_segs = {parts[0] for parts, _ in entries}
+        if len(first_segs) == 1 and all(len(parts) >= 2 for parts, _ in entries):
+            root_prefix = (next(iter(first_segs)),)
+        else:
+            root_prefix = ()
+        root_mds = [
+            (parts, data)
+            for parts, data in entries
+            if parts[: len(root_prefix)] == root_prefix
+            and len(parts) == len(root_prefix) + 1
+            and parts[-1].lower().endswith((".md", ".markdown"))
+        ]
+        if len(root_mds) != 1:
+            raise SkillValidationError(
+                "Zip archive must contain a SKILL.md file (or a single top-level .md file)."
+            )
+        skill_md_parts, skill_md_bytes = root_mds[0]
+        promoted_md_stem = Path(skill_md_parts[-1]).stem
+
+    if len(skill_md_bytes) > MAX_SKILL_SOURCE_BYTES:
+        raise SkillValidationError(
+            f"SKILL.md inside zip exceeds 1 MiB limit ({len(skill_md_bytes)} bytes)."
+        )
+    if b"\x00" in skill_md_bytes:
+        raise SkillValidationError("Binary/NUL bytes are not allowed in SKILL.md.")
+    try:
+        raw_text = skill_md_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise SkillValidationError(f"SKILL.md inside zip must be valid UTF-8 text: {exc}") from exc
+
+    extra_files: Dict[str, bytes] = {}
+    rel_file_list: List[str] = [SKILL_FILENAME]
+    for parts, data in entries:
+        if parts == skill_md_parts:
+            continue
+        if root_prefix and parts[: len(root_prefix)] != root_prefix:
+            continue
+        rel_parts = parts[len(root_prefix):]
+        if not rel_parts:
+            continue
+        rel_str = "/".join(rel_parts)
+        _validate_relative_asset_path(rel_str)
+        if rel_str.upper() == "SKILL.MD":
+            continue
+        extra_files[rel_str] = data
+        rel_file_list.append(rel_str)
+
+    rel_file_list = [SKILL_FILENAME] + sorted(f for f in rel_file_list if f != SKILL_FILENAME)
+    parsed = parse_skill_markdown(raw_text, fallback_name="")
+    fm = parsed.get("frontmatter") if isinstance(parsed.get("frontmatter"), Mapping) else {}
+    fm_name = str(fm.get("name") or "").strip() if isinstance(fm.get("name"), (str, int, float)) else ""
+    fm_desc = (
+        " ".join(str(fm.get("description") or "").split())
+        if isinstance(fm.get("description"), (str, int, float))
+        else ""
+    )
+    zip_stem = Path(filename).stem if filename else ""
+    folder_stem = root_prefix[-1] if root_prefix else ""
+    derived_name = _sanitize_skill_slug(fm_name or folder_stem or promoted_md_stem or zip_stem or "custom-skill")
+    derived_desc = fm_desc or parsed.get("description") or ""
+    return {
+        "name": derived_name,
+        "description": derived_desc,
+        "content": raw_text,
+        "frontmatter_name": fm_name,
+        "frontmatter_description": fm_desc,
+        "files": rel_file_list,
+        "file_count": len(rel_file_list),
+        "total_bytes": sum(len(v) for v in extra_files.values()) + len(skill_md_bytes),
+        "extra_files": extra_files,
+    }
+
+
+def preview_zip_skill_source(zip_bytes: bytes, *, filename: str = "") -> Dict[str, Any]:
+    """Validate and summarize an uploaded skill `.zip` archive for UI preview."""
+    parsed = _parse_skill_zip(zip_bytes, filename=filename)
+    return {
+        "name": parsed["name"],
+        "description": parsed["description"],
+        "content": parsed["content"],
+        "files": parsed["files"],
+        "file_count": parsed["file_count"],
+        "total_bytes": parsed["total_bytes"],
+        "filename": filename or "",
+    }
+
+
+def save_managed_skill_from_zip(
+    zip_bytes: bytes,
+    *,
+    scope: str = SCOPE_PROJECT,
+    name: str = "",
+    description: str = "",
+    content: Optional[str] = None,
+    filename: str = "",
+    overwrite: bool = True,
+    workspace: Optional[Union[str, Path]] = None,
+    home_dir: Optional[Union[str, Path]] = None,
+) -> SkillEntry:
+    """Install an Orch-managed skill (SKILL.md + companion files) from an uploaded `.zip` archive."""
+    parsed_zip = _parse_skill_zip(zip_bytes, filename=filename)
+    explicit_name = (name or "").strip()
+    explicit_desc = (description or "").strip()
+    eff_content = content if (isinstance(content, str) and content.strip()) else parsed_zip["content"]
+    extra_files = parsed_zip["extra_files"]
+
+    parsed_md = parse_skill_markdown(eff_content, fallback_name="")
+    fm = parsed_md.get("frontmatter") if isinstance(parsed_md.get("frontmatter"), Mapping) else {}
+    fm_name = str(fm.get("name") or "").strip() if isinstance(fm.get("name"), (str, int, float)) else ""
+    fm_desc = (
+        " ".join(str(fm.get("description") or "").split())
+        if isinstance(fm.get("description"), (str, int, float))
+        else ""
+    )
+    final_name = explicit_name or (_sanitize_skill_slug(fm_name) if fm_name else parsed_zip["name"])
+    final_desc = explicit_desc or fm_desc or parsed_zip.get("frontmatter_description") or ""
+    has_frontmatter = bool(_FRONTMATTER_RE.match(eff_content.lstrip("\ufeff")))
+    if not has_frontmatter:
+        return create_skill(
+            final_name,
+            scope=scope,
+            description=final_desc,
+            body=eff_content,
+            content=None,
+            extra_files=extra_files,
+            overwrite=bool(overwrite),
+            workspace=workspace,
+            home_dir=home_dir,
+        )
+    if (explicit_name and explicit_name != fm_name) or (explicit_desc and explicit_desc != fm_desc):
+        return create_skill(
+            final_name,
+            scope=scope,
+            description=final_desc,
+            body=parsed_md["body"],
+            content=None,
+            manual_only=bool(parsed_md.get("manual_only")),
+            extra_files=extra_files,
+            overwrite=bool(overwrite),
+            workspace=workspace,
+            home_dir=home_dir,
+        )
+    return create_skill(
+        final_name,
+        scope=scope,
+        description=final_desc,
+        body="",
+        content=eff_content,
+        extra_files=extra_files,
+        overwrite=bool(overwrite),
+        workspace=workspace,
+        home_dir=home_dir,
+    )
 
 
 def save_managed_skill(
