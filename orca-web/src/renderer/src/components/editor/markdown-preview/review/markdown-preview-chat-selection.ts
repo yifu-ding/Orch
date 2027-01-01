@@ -1,6 +1,51 @@
 import { fencedCode } from '../../contextual-copy/selection-copy'
 import type { QuotableSelection } from '../../../native-chat/selection-quotes/SelectionAddToChatPopover'
 import { selectedTextEdges } from '../../../../../../shared/native-chat/input/quotes/native-chat-quote-selection'
+import { getMarkdownAnnotationSelectedText } from './markdown-preview-annotation-shortcut'
+
+export type MarkdownPreviewCommentSelection = {
+  blockKey: string
+  selectedText: string
+  range: Range
+}
+
+function closestAnnotationBlock(node: Node | null, root: HTMLElement): Element | null {
+  const element = node instanceof Element ? node : (node?.parentElement ?? null)
+  const block = element?.closest('[data-annotation-block-key]') ?? null
+  return block && root.contains(block) ? block : null
+}
+
+/** Reads a settled document selection inside an annotated block so the floating action can open Add Comment. */
+export function readMarkdownPreviewCommentSelection(
+  root: HTMLElement
+): MarkdownPreviewCommentSelection | null {
+  const selection = window.getSelection()
+  if (!selection || selection.isCollapsed || selection.rangeCount !== 1) {
+    return null
+  }
+  const range = selection.getRangeAt(0)
+  if (!root.contains(range.commonAncestorContainer)) {
+    return null
+  }
+  for (const controls of root.querySelectorAll('.markdown-annotation-controls')) {
+    if (range.intersectsNode(controls)) {
+      return null
+    }
+  }
+  const block =
+    closestAnnotationBlock(selection.anchorNode, root) ??
+    closestAnnotationBlock(selection.focusNode, root)
+  const blockKey = block?.getAttribute('data-annotation-block-key')
+  if (!block || !blockKey) {
+    return null
+  }
+  const selectedText =
+    getMarkdownAnnotationSelectedText(block, selection) ?? selection.toString().trim()
+  if (!selectedText) {
+    return null
+  }
+  return { blockKey, selectedText, range }
+}
 
 function sourceLines(node: Node, root: HTMLElement): [number, number] | null {
   const block = node.parentElement?.closest<HTMLElement>('[data-source-line][data-source-end-line]')

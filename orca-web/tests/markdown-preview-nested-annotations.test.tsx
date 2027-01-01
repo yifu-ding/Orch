@@ -2,6 +2,7 @@ import React from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { render } from '@testing-library/react'
 import { MarkdownPreviewAnnotationContext } from '@/components/editor/markdown-preview/review/markdown-preview-annotation-context'
+import { readMarkdownPreviewCommentSelection } from '@/components/editor/markdown-preview/review/markdown-preview-chat-selection'
 import { useMarkdownPreviewAnnotationRenderers } from '@/components/editor/markdown-preview/review/use-markdown-preview-annotation-renderers'
 import { useMarkdownPreviewComponents } from '@/components/editor/markdown-preview/render-tree/use-markdown-preview-components'
 import type { DiffComment } from '../../../../shared/file-review/diff-comment-types'
@@ -183,5 +184,45 @@ describe('MarkdownPreview nested block annotations', () => {
     const { container } = render(<Harness comments={comments} />)
 
     expect(container.querySelectorAll('[data-markdown-review-note-id="note-top"]')).toHaveLength(1)
+  })
+
+  it('reads comment selection from document text inside an annotated block and ignores note controls', () => {
+    const comments: DiffComment[] = [
+      {
+        id: 'note-1',
+        worktreeId: 'wt-1',
+        filePath: 'report.md',
+        source: 'markdown',
+        lineNumber: 3,
+        selectedText: '模拟器',
+        body: '删掉',
+        side: 'modified',
+        createdAt: 1
+      }
+    ]
+    const { container } = render(<Harness comments={comments} />)
+    const textNode = container.querySelector('li')?.firstChild
+    expect(textNode).toBeTruthy()
+    const range = document.createRange()
+    range.setStart(textNode!, 0)
+    range.setEnd(textNode!, 3)
+    const selection = window.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(range)
+
+    const picked = readMarkdownPreviewCommentSelection(container)
+    expect(picked?.blockKey).toBe('blockquote:1-4')
+    expect(picked?.selectedText).toBe('模拟器')
+
+    // Selecting text inside a rendered Note card must not offer Add Comment.
+    const noteText = container.querySelector('[data-testid="note-card"]')?.firstChild
+    expect(noteText).toBeTruthy()
+    const noteRange = document.createRange()
+    noteRange.setStart(noteText!, 0)
+    noteRange.setEnd(noteText!, 2)
+    selection.removeAllRanges()
+    selection.addRange(noteRange)
+    expect(readMarkdownPreviewCommentSelection(container)).toBeNull()
+    selection.removeAllRanges()
   })
 })
