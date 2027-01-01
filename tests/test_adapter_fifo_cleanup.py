@@ -142,3 +142,28 @@ def test_agy_adapter_unlinks_fifo_when_popen_fails(tmp_path: Path) -> None:
     cli_dir = run_dir / "cli" / "worker"
     fifos = [p for p in cli_dir.rglob("*") if stat.S_ISFIFO(os.lstat(p).st_mode)]
     assert fifos == []
+
+
+def test_agy_adapter_write_times_out_instead_of_deadlocking_on_full_fifo(tmp_path: Path) -> None:
+    fifo = _make_fifo(tmp_path / "in.fifo")
+    fd = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+    try:
+        # Fill the kernel pipe buffer completely so the next write would block forever without O_NONBLOCK.
+        chunk = b"x" * 4096
+        while True:
+            try:
+                os.write(fd, chunk)
+            except BlockingIOError:
+                break
+
+        adapter = AgyAdapter(_Clock())
+        adapter.joined = True
+        adapter.fifo_in = fd
+        adapter.write_timeout = 0.2
+        with patch.object(adapter, "_alive_now", return_value=True):
+            with pytest.raises(AdapterError, match="does not read its input"):
+                adapter._write("hello")
+    finally:
+        os.close(fd)
+        os.unlink(fifo)
+

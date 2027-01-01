@@ -21,6 +21,7 @@ import json
 import logging
 import os
 import re
+import select
 import shlex
 import signal
 import stat
@@ -313,7 +314,7 @@ class AgyAdapter(BaseAdapter):
                                ErrorClass.MISSING_CLI if isinstance(e, FileNotFoundError) else ErrorClass.TRANSIENT)
         finally:
             os.close(fin)
-        self.fifo_in = os.open(fifo, os.O_RDWR)
+        self.fifo_in = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
         self.popen, self.pid, self.lstart = popen, popen.pid, running_process_start(popen.pid)
         with open(os.path.join(d, "pid"), "w") as f:
             f.write(f"{self.pid}\n{self.lstart}\n")
@@ -348,7 +349,7 @@ class AgyAdapter(BaseAdapter):
         self.conv = self._init_conv()  # the jobs of this process are read again from the transcript
         alive = pid == proc.pid and _alive(pid, lstart)
         self.fifo_path = proc.endpoint
-        self.fifo_in = os.open(proc.endpoint, os.O_RDWR) if alive else None
+        self.fifo_in = os.open(proc.endpoint, os.O_RDWR | os.O_NONBLOCK) if alive else None
         if not alive:
             self._unlink_fifo(proc.endpoint)
         return alive
@@ -587,16 +588,33 @@ class AgyAdapter(BaseAdapter):
             return
         self._dispatch_input(message_id, text)
 
+    write_timeout: float = 20.0
+
     def _write(self, text: str) -> None:
         if not self.joined or self.fifo_in is None:
             raise AdapterError("not connected")
         if not self._alive_now():
             raise ProcessNotRunning("the CLI is not running")
         line = json.dumps({"event": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}})
+        data = memoryview((line + "\n").encode("utf-8"))
         try:
-            os.write(self.fifo_in, (line + "\n").encode("utf-8"))
-        except OSError as e:
-            raise AdapterError(str(e))
+            os.set_blocking(self.fifo_in, False)
+        except OSError:
+            pass
+        deadline = time.monotonic() + self.write_timeout
+        while data:
+            try:
+                written = os.write(self.fifo_in, data)
+                if written <= 0:
+                    raise AdapterError("input pipe closed", ErrorClass.TRANSIENT)
+                data = data[written:]
+            except BlockingIOError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not self._alive_now():
+                    raise AdapterError("the CLI does not read its input", ErrorClass.TRANSIENT)
+                select.select([], [self.fifo_in], [], min(0.5, remaining))
+            except OSError as e:
+                raise AdapterError(str(e), ErrorClass.TRANSIENT)
 
     def arrived(self, message_id: str) -> Optional[bool]:
         """Taken in, or waiting in the CLI's own queue while it runs: True. In the queue of a process that died: False.
