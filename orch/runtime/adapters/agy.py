@@ -258,8 +258,9 @@ class AgyAdapter(BaseAdapter):
         if _alive(pid, lstart):  # left by an earlier start: end it, so one conversation has one process
             _kill_group(pid, None)
         fifo = os.path.join(d, "in.fifo")
-        if not os.path.exists(fifo):
-            os.mkfifo(fifo)
+        if os.path.exists(fifo):
+            os.unlink(fifo)
+        os.mkfifo(fifo)
         self.fifo_path = fifo
         name = "out-" + uuid.uuid4().hex[:8]
         out_path, err_path = os.path.join(d, name + ".jsonl"), os.path.join(d, name + ".err")
