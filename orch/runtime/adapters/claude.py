@@ -19,6 +19,7 @@ import re
 import select
 import shlex
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -447,6 +448,7 @@ class ClaudeAdapter(BaseAdapter):
         self._reload_on_next_send = False
         if os.path.exists(fifo):
             os.unlink(fifo)
+        self._cleanup_stale_fifos(keep=fifo)
         os.mkfifo(fifo)
         fd = os.open(fifo, os.O_RDWR)
         try:
@@ -455,10 +457,12 @@ class ClaudeAdapter(BaseAdapter):
                     proc = subprocess.Popen(self._args(spec, sid, bool(resume), False), cwd=spec.cwd or None,
                                             env=self._env(spec), stdin=fd, stdout=o, stderr=e, start_new_session=True)
                 except FileNotFoundError as ex:
+                    self._unlink_fifo(fifo)
                     if spec.cwd and ex.filename == spec.cwd:
                         raise AdapterError(f"working folder not found: {spec.cwd}", ErrorClass.OTHER)
                     raise AdapterError(f"executable not found: {ex.filename}", ErrorClass.MISSING_CLI)
                 except OSError as ex:
+                    self._unlink_fifo(fifo)
                     raise AdapterError(f"could not start: {ex}", ErrorClass.TRANSIENT)
         finally:
             os.close(fd)
@@ -591,10 +595,38 @@ class ClaudeAdapter(BaseAdapter):
                 return False
             time.sleep(0.1)
 
+    def _unlink_fifo(self, path: str = "") -> None:
+        target = path or self._fifo
+        if not target:
+            return
+        try:
+            if stat.S_ISFIFO(os.lstat(target).st_mode):
+                os.unlink(target)
+        except OSError:
+            pass
+
+    def _cleanup_stale_fifos(self, keep: str = "") -> None:
+        if not self._dir:
+            return
+        keep_abs = os.path.abspath(keep) if keep else ""
+        try:
+            names = os.listdir(self._dir)
+        except OSError:
+            return
+        for name in names:
+            if not name.endswith(".fifo"):
+                continue
+            cand = os.path.join(self._dir, name)
+            if keep_abs and os.path.abspath(cand) == keep_abs:
+                continue
+            self._unlink_fifo(cand)
+
     def stop(self) -> None:
         self._asked = True
         if self._pid and self._alive():
             self._kill_tree(self._pid)
+        if not self._alive():
+            self._unlink_fifo()
 
     def detach(self) -> None:
         self._joined = False
@@ -944,6 +976,7 @@ class ClaudeAdapter(BaseAdapter):
     def _died(self) -> None:
         """The process is gone: end the open turn, report a lost session if the CLI said so, report the exit."""
         self._dead_reported = True
+        self._unlink_fifo()
         detail = self._tail()
         asked = self._asked
         reported = False

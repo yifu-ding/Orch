@@ -29,7 +29,11 @@ import {
 } from '../links/markdown-preview-link-actions'
 import { isMarkdownPreviewOpenModifier } from '../../markdown/link-routing/markdown-preview-links'
 import type { MarkdownPreviewPositionNode } from './markdown-preview-types'
-import { useMarkdownPreviewAnnotations } from '../review/markdown-preview-annotation-context'
+import {
+  MarkdownPreviewInsideAnnotatedBlockContext,
+  useInsideMarkdownAnnotatedBlock,
+  useMarkdownPreviewAnnotations
+} from '../review/markdown-preview-annotation-context'
 import type { MarkdownPreviewFoundation } from '../surface/use-markdown-preview-foundation'
 import type { MarkdownPreviewViewport } from '../viewport/use-markdown-preview-viewport'
 import { DocumentMarkdownImageCarousel } from '../../document-images/MarkdownImageCarousel'
@@ -67,12 +71,14 @@ function annotatedHeading(
 ): NonNullable<Components['h1']> {
   return function MarkdownPreviewHeading({ node, children, ...props }) {
     const { wrapAnnotatedBlock } = useMarkdownPreviewAnnotations()
+    const insideAnnotatedBlock = useInsideMarkdownAnnotatedBlock()
     return wrapAnnotatedBlock(
       Heading,
       node as MarkdownPreviewPositionNode,
       <Heading {...props} tabIndex={-1}>
         {children}
-      </Heading>
+      </Heading>,
+      { nested: insideAnnotatedBlock }
     )
   }
 }
@@ -137,6 +143,7 @@ function renderCalloutTitle(fallback: string, rawParts: unknown): React.ReactNod
 const annotatedBlockComponents = {
   pre: function MarkdownPreviewPre({ node, children, ...props }) {
     const { wrapAnnotatedBlock } = useMarkdownPreviewAnnotations()
+    const insideAnnotatedBlock = useInsideMarkdownAnnotatedBlock()
     const { imageContext, onModifierClick } = useContext(MarkdownPreviewImageContext)
     const code = node?.children.find((c) => c.type === 'element' && c.tagName === 'code')
     const classes =
@@ -160,20 +167,24 @@ const annotatedBlockComponents = {
         <CodeBlockCopyButton {...props} wrapInPre={!hasMermaidCodeClass(classes.join(' '))}>
           {children}
         </CodeBlockCopyButton>
-      )
+      ),
+      { nested: insideAnnotatedBlock }
     )
   },
   img: MarkdownPreviewImage,
   p: function MarkdownPreviewParagraph({ node, children, ...props }) {
     const { wrapAnnotatedBlock } = useMarkdownPreviewAnnotations()
+    const insideAnnotatedBlock = useInsideMarkdownAnnotatedBlock()
     return wrapAnnotatedBlock(
       'p',
       node as MarkdownPreviewPositionNode,
-      <p {...props}>{children}</p>
+      <p {...props}>{children}</p>,
+      { nested: insideAnnotatedBlock }
     )
   },
   blockquote: function MarkdownPreviewBlockquote({ node, children, ...props }) {
     const { wrapAnnotatedBlock } = useMarkdownPreviewAnnotations()
+    const insideAnnotatedBlock = useInsideMarkdownAnnotatedBlock()
     const rawKind = node?.properties.dataCallout
     const calloutKind =
       rawKind === 'summary' || rawKind === 'example' ? rawKind : readGitHubCalloutKind(rawKind)
@@ -233,14 +244,18 @@ const annotatedBlockComponents = {
     } else {
       body = <blockquote {...props}>{children}</blockquote>
     }
-    return wrapAnnotatedBlock('blockquote', node as MarkdownPreviewPositionNode, body)
+    return wrapAnnotatedBlock('blockquote', node as MarkdownPreviewPositionNode, body, {
+      nested: insideAnnotatedBlock
+    })
   },
   table: function MarkdownPreviewTable({ node, children, ...props }) {
     const { wrapAnnotatedBlock } = useMarkdownPreviewAnnotations()
+    const insideAnnotatedBlock = useInsideMarkdownAnnotatedBlock()
     return wrapAnnotatedBlock(
       'table',
       node as MarkdownPreviewPositionNode,
-      <table {...props}>{children}</table>
+      <table {...props}>{children}</table>,
+      { nested: insideAnnotatedBlock }
     )
   },
   li: function MarkdownPreviewListItem({ node, children, ...props }) {
@@ -250,12 +265,20 @@ const annotatedBlockComponents = {
       handleAnnotatedMarkdownBlockClick,
       renderAnnotationControls
     } = useMarkdownPreviewAnnotations()
+    const insideAnnotatedBlock = useInsideMarkdownAnnotatedBlock()
     const positionNode = node as MarkdownPreviewPositionNode
     const range = hasMarkdownPreviewNestedBlock(positionNode)
       ? null
       : getMarkdownPreviewBlockRange(positionNode)
     if (!range) {
       return <li {...props}>{children}</li>
+    }
+    if (insideAnnotatedBlock) {
+      return (
+        <li {...props} data-source-line={range.startLine} data-source-end-line={range.endLine}>
+          {children}
+        </li>
+      )
     }
     const blockKey = `li:${range.startLine}-${range.endLine}`
     const controls = renderAnnotationControls(
@@ -284,7 +307,9 @@ const annotatedBlockComponents = {
           data-annotation-block-key={blockKey}
           onClick={(event) => handleAnnotatedMarkdownBlockClick(range, event)}
         >
-          <span className="markdown-annotation-list-content">{children}</span>
+          <MarkdownPreviewInsideAnnotatedBlockContext.Provider value={true}>
+            <span className="markdown-annotation-list-content">{children}</span>
+          </MarkdownPreviewInsideAnnotatedBlockContext.Provider>
           {controls}
         </div>
       </li>

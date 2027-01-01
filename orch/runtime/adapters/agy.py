@@ -23,6 +23,7 @@ import os
 import re
 import shlex
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -170,6 +171,7 @@ class AgyAdapter(BaseAdapter):
         self.lstart = ""
         self.popen: Optional[subprocess.Popen] = None
         self.fifo_in: Optional[int] = None
+        self.fifo_path = ""
         self.out_path = ""
         self.err_path = ""
         self.stream = ""
@@ -257,6 +259,7 @@ class AgyAdapter(BaseAdapter):
         fifo = os.path.join(d, "in.fifo")
         if not os.path.exists(fifo):
             os.mkfifo(fifo)
+        self.fifo_path = fifo
         name = "out-" + uuid.uuid4().hex[:8]
         out_path, err_path = os.path.join(d, name + ".jsonl"), os.path.join(d, name + ".err")
         choice = spec.choice
@@ -305,6 +308,7 @@ class AgyAdapter(BaseAdapter):
                 popen = subprocess.Popen(cmd, stdin=fin, stdout=out, stderr=err, cwd=spec.cwd or None, env=env,
                                          start_new_session=True)
         except OSError as e:
+            self._unlink_fifo(fifo)
             raise AdapterError(f"executable not found: {cmd[0]}" if isinstance(e, FileNotFoundError) else str(e),
                                ErrorClass.MISSING_CLI if isinstance(e, FileNotFoundError) else ErrorClass.TRANSIENT)
         finally:
@@ -343,7 +347,10 @@ class AgyAdapter(BaseAdapter):
         self._forget()
         self.conv = self._init_conv()  # the jobs of this process are read again from the transcript
         alive = pid == proc.pid and _alive(pid, lstart)
+        self.fifo_path = proc.endpoint
         self.fifo_in = os.open(proc.endpoint, os.O_RDWR) if alive else None
+        if not alive:
+            self._unlink_fifo(proc.endpoint)
         return alive
 
     def _forget(self) -> None:
@@ -637,11 +644,26 @@ class AgyAdapter(BaseAdapter):
                 return False
         return True
 
+    def _unlink_fifo(self, path: str = "") -> None:
+        target = path or self.fifo_path
+        if not target:
+            return
+        d = os.path.dirname(target)
+        cur_pid, cur_lstart = self._read_pid(d)
+        if cur_pid and _alive(cur_pid, cur_lstart):
+            return
+        try:
+            if stat.S_ISFIFO(os.lstat(target).st_mode):
+                os.unlink(target)
+        except OSError:
+            pass
+
     def stop(self) -> None:
         self.stopping = True
         if self.pid:
             _kill_group(self.pid, self.popen)
         self._close_input()
+        self._unlink_fifo()
 
     def detach(self) -> None:
         self.joined = False
@@ -700,6 +722,8 @@ class AgyAdapter(BaseAdapter):
             "tool", "system_message", "user_input")
 
     def _exit_events(self) -> Iterator[AgentEvent]:
+        self._close_input()
+        self._unlink_fifo()
         rc = self.popen.returncode if self.popen is not None else None
         detail = redact(_tail(self.err_path))
         now, uid = self.clock.now(), f"exit:{self.pid}"
