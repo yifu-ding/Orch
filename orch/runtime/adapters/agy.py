@@ -144,7 +144,7 @@ def _ps() -> List[Tuple[int, int, int, str]]:
 class AgyAdapter(BaseAdapter):
     backend = "agy"
     caps = Caps(sends_while_writing=False, reconnects=True, job_record=True, wakes_itself=True, receipts=False,
-                shares_terminal=False, compacts=True, stops_jobs=True)
+                shares_terminal=False, compacts=True, stops_jobs=True, interrupts_turn=True)
     brain = "~/.gemini/antigravity-cli/brain"  # agy keeps each conversation's files under brain/<conversation id>/
 
     def __init__(self, clock: Clock):
@@ -155,6 +155,7 @@ class AgyAdapter(BaseAdapter):
         self.stopping = False
         self.exited = False
         self.turn_open = False
+        self.turn_token = ""
         self.compacting = False  # a /compact was taken in: its result is SessionChanged(COMPACTED), not a turn
         self.conv = ""  # the conversation id init reported
         self.want = ""  # the conversation id asked for at start ("" for a new one)
@@ -313,7 +314,7 @@ class AgyAdapter(BaseAdapter):
         with open(os.path.join(d, "pid"), "w") as f:
             f.write(f"{self.pid}\n{self.lstart}\n")
         self.agent, self.system, self.joined = spec.agent, spec.system_prompt, True
-        self.stopping, self.exited, self.turn_open, self.compacting, self.conv = False, False, False, False, ""
+        self.stopping, self.exited, self.turn_open, self.turn_token, self.compacting, self.conv = False, False, False, "", False, ""
         self.want = session.session_id if session else ""
         self.need_system = bool(spec.system_prompt)
         self._forget()
@@ -336,7 +337,7 @@ class AgyAdapter(BaseAdapter):
         self._claimed_emitted = set()
         self.caps = replace(type(self).caps, inserts_while_writing=hooks.is_file())
         self.off = int(proc.read_pos or 0)
-        self.stopping, self.exited, self.turn_open, self.compacting, self.want = False, False, False, False, ""
+        self.stopping, self.exited, self.turn_open, self.turn_token, self.compacting, self.want = False, False, False, "", False, ""
         self.system, self.queue = system_prompt, deque()
         self.need_system = bool(system_prompt) and not self._system_was_sent()
         self._forget()
@@ -618,6 +619,24 @@ class AgyAdapter(BaseAdapter):
         self._compact_queued = True
         return "scheduled"
 
+    def interrupt_turn(self, turn_id: str) -> bool:
+        """Stop the active AGY turn by signalling the process group; the conversation stays resumable via `--conversation`."""
+        if not (self.joined and self.pid and self._alive_now() and self.turn_open and not self.compacting):
+            return False
+        if not turn_id or self.turn_token != turn_id:
+            return False
+        if any(j.state == JobState.RUNNING for j in self.job_map.values()):
+            raise AdapterError("Cannot interrupt AGY turn while a local background job is running; stop the job first.")
+        self.stopping = True
+        try:
+            os.killpg(self.pid, signal.SIGTERM)
+        except OSError:
+            try:
+                os.kill(self.pid, signal.SIGTERM)
+            except OSError:
+                return False
+        return True
+
     def stop(self) -> None:
         self.stopping = True
         if self.pid:
@@ -688,8 +707,10 @@ class AgyAdapter(BaseAdapter):
         interrupted = False
         if self.turn_open:
             self.turn_open = False
+            self.turn_token = ""
             if self.stopping:
-                yield TurnEnded(self.agent, now, self.stream, "", uid + ":turn", status=TurnStatus.STOPPED)
+                yield TurnEnded(self.agent, now, self.stream, "", uid + ":turn", status=TurnStatus.STOPPED,
+                                meta={"interrupted": True})
             else:
                 error = classify_error(detail)
                 interrupted = error in (ErrorClass.TRANSIENT, ErrorClass.OTHER)
@@ -730,6 +751,7 @@ class AgyAdapter(BaseAdapter):
                     self._last_step_usage = None
                 return [(SessionChanged, {"session_id": conv, "change": change})]
             self.turn_open = False
+            self.turn_token = ""
             meta = {k: r[k] for k in ("usage", "num_turns", "duration_seconds") if k in r}
             pct = self._extract_context_usage_pct(r)
             if pct is not None:
@@ -756,6 +778,8 @@ class AgyAdapter(BaseAdapter):
                 return [(TurnEnded, {"text": text, "status": TurnStatus.OK, "session_id": conv, "meta": meta})]
             err = str(r.get("error") or "")
             if self.stopping or r.get("finished_reason") == "interrupted" or "context canceled" in err:
+                if self.stopping or r.get("finished_reason") == "interrupted":
+                    meta["interrupted"] = True
                 return [(TurnEnded, {"text": text, "status": TurnStatus.STOPPED, "session_id": conv, "meta": meta})]
             if self.want and not self.conv and err == f'conversation "{self.want}" not found':
                 return [(SessionChanged, {"session_id": self.want, "change": SessionChange.LOST,
@@ -804,10 +828,11 @@ class AgyAdapter(BaseAdapter):
                 self.compacting = True
                 return []
             self.turn_open = True
+            self.turn_token = f"{self.stream}:{idx or self.off}"
             self._step_denied_tools.clear()
             if mid:
                 self.taken.add(mid)
-            return [(TurnStarted, {"message_ids": (mid,) if mid else ()})]
+            return [(TurnStarted, {"message_ids": (mid,) if mid else (), "cli_turn_id": self.turn_token})]
         if self.compacting:
             return []
         if kind == "agent_response":

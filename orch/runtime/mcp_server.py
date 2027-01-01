@@ -63,26 +63,46 @@ def _fast_stdio_read_message(stream: BinaryIO) -> Tuple[Optional[bytes], str]:
         return stripped, "line"
 
 
+def _fast_load_live_endpoint(path: str) -> Tuple[str, str]:
+    if not path:
+        return "", ""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, Mapping):
+            u = str(data.get("url") or "").strip()
+            t = str(data.get("token") or "").strip()
+            if u and t:
+                return u, t
+    except Exception:  # noqa: BLE001
+        pass
+    return "", ""
+
+
 if __name__ == "__main__":
     # Fast-path stdlib-only stdio proxy before importing heavy runtime contracts over NFS,
     # keeping CLI MCP handshake startup under 25ms even on cold filesystem caches.
     _ap = argparse.ArgumentParser(prog="python3 -m orch.runtime.mcp_server")
     _ap.add_argument("--url", default=os.environ.get("ORCH_MCP_URL", ""), help="Loopback Orch MCP HTTP URL")
     _ap.add_argument("--token", default=os.environ.get("ORCH_MCP_TOKEN", ""), help="Agent-scoped bearer token")
+    _ap.add_argument("--live-file", default=os.environ.get("ORCH_MCP_LIVE_FILE", ""), help="Optional live endpoint JSON file for seamless controller restart reconnect")
     _ap.add_argument("--timeout", type=float, default=30.0, help="Per-call HTTP timeout in seconds")
     _argv = []
     _raw_argv = list(sys.argv[1:])
     _i = 0
     while _i < len(_raw_argv):
         _tok = _raw_argv[_i]
-        if _tok in ("--token", "--url") and _i + 1 < len(_raw_argv):
+        if _tok in ("--token", "--url", "--live-file") and _i + 1 < len(_raw_argv):
             _argv.append(f"{_tok}={_raw_argv[_i + 1]}")
             _i += 2
             continue
         _argv.append(_tok)
         _i += 1
     _ns = _ap.parse_args(_argv)
-    if not _ns.url or not _ns.token:
+    _cur_url, _cur_token = _ns.url, _ns.token
+    if (not _cur_url or not _cur_token) and _ns.live_file:
+        _cur_url, _cur_token = _fast_load_live_endpoint(_ns.live_file)
+    if not _cur_url or not _cur_token:
         sys.stderr.write("orch.runtime.mcp_server: both --url and --token are required\n")
         raise SystemExit(2)
     _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -91,45 +111,59 @@ if __name__ == "__main__":
         _raw, _framing = _fast_stdio_read_message(_in_s)
         if _raw is None:
             raise SystemExit(0)
-        _req = urllib.request.Request(
-            _ns.url,
-            data=_raw,
-            headers={
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-                "Authorization": f"Bearer {_ns.token}",
-            },
-            method="POST",
-        )
         _reply: Optional[bytes] = None
-        try:
-            with _opener.open(_req, timeout=_ns.timeout) as _resp:
-                _st = getattr(_resp, "status", 200)
-                _data = _resp.read()
-                if _st != 202 and _data.strip():
-                    _reply = _data
-        except urllib.error.HTTPError as _exc:
-            _eb = _exc.read()
-            if _eb.strip():
-                _reply = _eb
-            else:
+        for _attempt in range(2):
+            _req = urllib.request.Request(
+                _cur_url,
+                data=_raw,
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                    "Authorization": f"Bearer {_cur_token}",
+                },
+                method="POST",
+            )
+            try:
+                with _opener.open(_req, timeout=_ns.timeout) as _resp:
+                    _st = getattr(_resp, "status", 200)
+                    _data = _resp.read()
+                    if _st != 202 and _data.strip():
+                        _reply = _data
+                break
+            except urllib.error.HTTPError as _exc:
+                if _attempt == 0 and _exc.code == 401 and _ns.live_file:
+                    _nu, _nt = _fast_load_live_endpoint(_ns.live_file)
+                    if _nu and _nt and (_nu != _cur_url or _nt != _cur_token):
+                        _cur_url, _cur_token = _nu, _nt
+                        continue
+                _eb = _exc.read()
+                if _eb.strip():
+                    _reply = _eb
+                else:
+                    try:
+                        _p = json.loads(_raw.decode("utf-8"))
+                        if isinstance(_p, Mapping) and "id" in _p:
+                            _reply = json.dumps(
+                                {"jsonrpc": "2.0", "id": _p.get("id"), "error": {"code": -32000, "message": f"Orch MCP HTTP {_exc.code}: {_exc.reason}"}}
+                            ).encode("utf-8")
+                    except Exception:  # noqa: BLE001
+                        pass
+                break
+            except Exception as _exc:  # noqa: BLE001
+                if _attempt == 0 and _ns.live_file:
+                    _nu, _nt = _fast_load_live_endpoint(_ns.live_file)
+                    if _nu and _nt and (_nu != _cur_url or _nt != _cur_token):
+                        _cur_url, _cur_token = _nu, _nt
+                        continue
                 try:
                     _p = json.loads(_raw.decode("utf-8"))
                     if isinstance(_p, Mapping) and "id" in _p:
                         _reply = json.dumps(
-                            {"jsonrpc": "2.0", "id": _p.get("id"), "error": {"code": -32000, "message": f"Orch MCP HTTP {_exc.code}: {_exc.reason}"}}
+                            {"jsonrpc": "2.0", "id": _p.get("id"), "error": {"code": -32000, "message": f"Orch MCP transport error: {_exc}"}}
                         ).encode("utf-8")
                 except Exception:  # noqa: BLE001
                     pass
-        except Exception as _exc:  # noqa: BLE001
-            try:
-                _p = json.loads(_raw.decode("utf-8"))
-                if isinstance(_p, Mapping) and "id" in _p:
-                    _reply = json.dumps(
-                        {"jsonrpc": "2.0", "id": _p.get("id"), "error": {"code": -32000, "message": f"Orch MCP transport error: {_exc}"}}
-                    ).encode("utf-8")
-            except Exception:  # noqa: BLE001
-                pass
+                break
         if _reply is not None:
             _c = _reply.strip()
             if _c:
@@ -1063,10 +1097,44 @@ def orch_python_root() -> str:
     return str(Path(__file__).resolve().parents[2])
 
 
-def stdio_proxy_invocation(url: str, token: str, *, python_executable: str = "") -> Tuple[str, List[str], Dict[str, str]]:
+def live_endpoint_path(run_dir: str, agent: str) -> str:
+    """Path to the private per-agent live MCP endpoint file refreshed on every controller boot."""
+    if not run_dir or not agent:
+        return ""
+    return os.path.join(run_dir, "cli", agent, "mcp-live.json")
+
+
+def write_live_endpoint(path: str, url: str, token: str) -> None:
+    """Atomically write `{url, token}` with `0o600` permissions so surviving stdio proxies auto-reconnect."""
+    if not path or not url or not token:
+        return
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.tmp.{os.getpid()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"url": url, "token": token}, f, ensure_ascii=False)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    os.replace(tmp, path)
+
+
+def stdio_proxy_invocation(
+    url: str,
+    token: str,
+    *,
+    python_executable: str = "",
+    live_file: str = "",
+) -> Tuple[str, List[str], Dict[str, str]]:
     """Return `(abs_python_exe, args, env)` for launching `python3 -m orch.runtime.mcp_server`."""
     exe = os.path.abspath(python_executable or sys.executable)
     args = ["-m", "orch.runtime.mcp_server", "--url", url, "--token", token]
+    if live_file:
+        args += ["--live-file", live_file]
     root = orch_python_root()
     existing_pp = os.environ.get("PYTHONPATH", "")
     parts = [root] + [p for p in existing_pp.split(os.pathsep) if p and p != root]
@@ -1119,13 +1187,15 @@ def build_client_config(
 ) -> Dict[str, Any]:
     """Construct the per-process MCP mount specification for `backend` (never mutating `$HOME` or `<workspace>`)."""
     b = (backend or "").strip().lower()
-    exe, args, env = stdio_proxy_invocation(url, token)
+    live_file = live_endpoint_path(run_dir, agent)
+    exe, args, env = stdio_proxy_invocation(url, token, live_file=live_file)
     agent_dir = os.path.join(run_dir, "cli", agent) if (run_dir and agent) else ""
     base: Dict[str, Any] = {
         "backend": b,
         "server_name": "orch",
         "url": url,
         "token": token,
+        "live_file": live_file,
         "run_dir": run_dir,
         "agent": agent,
         "agent_dir": agent_dir,
@@ -1259,57 +1329,83 @@ def _write_stdio_message(stream: BinaryIO, payload_bytes: bytes, framing: str) -
     stream.flush()
 
 
-def _forward_to_http(url: str, token: str, raw_body: bytes, timeout: float = 30.0) -> Optional[bytes]:
-    req = urllib.request.Request(
-        url,
-        data=raw_body,
-        headers={
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "Authorization": f"Bearer {token}",
-        },
-        method="POST",
-    )
-    try:
-        with _DIRECT_OPENER.open(req, timeout=timeout) as resp:
-            status = getattr(resp, "status", 200)
-            data = resp.read()
-            if status == 202 or not data.strip():
-                return None
-            return data
-    except urllib.error.HTTPError as exc:
-        err_body = exc.read()
-        if err_body.strip():
-            return err_body
-        req_id = None
+def _forward_to_http(
+    url: str,
+    token: str,
+    raw_body: bytes,
+    timeout: float = 30.0,
+    *,
+    live_file: str = "",
+    endpoint_state: Optional[List[str]] = None,
+) -> Optional[bytes]:
+    cur_url = endpoint_state[0] if endpoint_state else url
+    cur_token = endpoint_state[1] if endpoint_state else token
+    for attempt in range(2):
+        req = urllib.request.Request(
+            cur_url,
+            data=raw_body,
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "Authorization": f"Bearer {cur_token}",
+            },
+            method="POST",
+        )
         try:
-            parsed = json.loads(raw_body.decode("utf-8"))
-            if isinstance(parsed, Mapping):
-                req_id = parsed.get("id")
-                if "id" not in parsed:
+            with _DIRECT_OPENER.open(req, timeout=timeout) as resp:
+                status = getattr(resp, "status", 200)
+                data = resp.read()
+                if status == 202 or not data.strip():
                     return None
-        except Exception:  # noqa: BLE001
-            pass
-        fallback = {
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "error": {"code": -32000, "message": f"Orch MCP HTTP {exc.code}: {exc.reason}"},
-        }
-        return json.dumps(fallback).encode("utf-8")
-    except Exception as exc:  # noqa: BLE001
-        try:
-            parsed = json.loads(raw_body.decode("utf-8"))
-            if isinstance(parsed, Mapping) and "id" not in parsed:
-                return None
-            req_id = parsed.get("id") if isinstance(parsed, Mapping) else None
-        except Exception:  # noqa: BLE001
+                return data
+        except urllib.error.HTTPError as exc:
+            if attempt == 0 and exc.code == 401 and live_file:
+                new_url, new_token = _fast_load_live_endpoint(live_file)
+                if new_url and new_token and (new_url != cur_url or new_token != cur_token):
+                    cur_url, cur_token = new_url, new_token
+                    if endpoint_state is not None:
+                        endpoint_state[0], endpoint_state[1] = cur_url, cur_token
+                    continue
+            err_body = exc.read()
+            if err_body.strip():
+                return err_body
             req_id = None
-        fallback = {
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "error": {"code": -32000, "message": f"Orch MCP transport error: {exc}"},
-        }
-        return json.dumps(fallback).encode("utf-8")
+            try:
+                parsed = json.loads(raw_body.decode("utf-8"))
+                if isinstance(parsed, Mapping):
+                    req_id = parsed.get("id")
+                    if "id" not in parsed:
+                        return None
+            except Exception:  # noqa: BLE001
+                pass
+            fallback = {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32000, "message": f"Orch MCP HTTP {exc.code}: {exc.reason}"},
+            }
+            return json.dumps(fallback).encode("utf-8")
+        except Exception as exc:  # noqa: BLE001
+            if attempt == 0 and live_file:
+                new_url, new_token = _fast_load_live_endpoint(live_file)
+                if new_url and new_token and (new_url != cur_url or new_token != cur_token):
+                    cur_url, cur_token = new_url, new_token
+                    if endpoint_state is not None:
+                        endpoint_state[0], endpoint_state[1] = cur_url, cur_token
+                    continue
+            try:
+                parsed = json.loads(raw_body.decode("utf-8"))
+                if isinstance(parsed, Mapping) and "id" not in parsed:
+                    return None
+                req_id = parsed.get("id") if isinstance(parsed, Mapping) else None
+            except Exception:  # noqa: BLE001
+                req_id = None
+            fallback = {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32000, "message": f"Orch MCP transport error: {exc}"},
+            }
+            return json.dumps(fallback).encode("utf-8")
+    return None
 
 
 def run_stdio_proxy(
@@ -1319,15 +1415,17 @@ def run_stdio_proxy(
     stdin: Optional[BinaryIO] = None,
     stdout: Optional[BinaryIO] = None,
     timeout: float = 30.0,
+    live_file: str = "",
 ) -> int:
     """Run the JSON-RPC 2.0 MCP stdio proxy loop until EOF on `stdin`."""
     in_stream = stdin if stdin is not None else sys.stdin.buffer
     out_stream = stdout if stdout is not None else sys.stdout.buffer
+    state = [url, token]
     while True:
         raw_msg, framing = _read_stdio_message(in_stream)
         if raw_msg is None:
             return 0
-        reply = _forward_to_http(url, token, raw_msg, timeout=timeout)
+        reply = _forward_to_http(state[0], state[1], raw_msg, timeout=timeout, live_file=live_file, endpoint_state=state)
         if reply is not None:
             _write_stdio_message(out_stream, reply, framing)
 
@@ -1336,12 +1434,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="python3 -m orch.runtime.mcp_server")
     parser.add_argument("--url", default=os.environ.get("ORCH_MCP_URL", ""), help="Loopback Orch MCP HTTP URL")
     parser.add_argument("--token", default=os.environ.get("ORCH_MCP_TOKEN", ""), help="Agent-scoped bearer token")
+    parser.add_argument("--live-file", default=os.environ.get("ORCH_MCP_LIVE_FILE", ""), help="Optional live endpoint JSON file for seamless controller restart reconnect")
     parser.add_argument("--timeout", type=float, default=30.0, help="Per-call HTTP timeout in seconds")
     parsed = parser.parse_args(list(argv) if argv is not None else None)
-    if not parsed.url or not parsed.token:
+    url, token = parsed.url, parsed.token
+    if (not url or not token) and parsed.live_file:
+        url, token = _fast_load_live_endpoint(parsed.live_file)
+    if not url or not token:
         sys.stderr.write("orch.runtime.mcp_server: both --url and --token are required\n")
         return 2
-    return run_stdio_proxy(parsed.url, parsed.token, timeout=parsed.timeout)
+    return run_stdio_proxy(url, token, timeout=parsed.timeout, live_file=parsed.live_file)
 
 
 if __name__ == "__main__":

@@ -33,7 +33,7 @@ from .adapters.agy import AgyAdapter
 from .adapters.claude import surviving_shell_jobs
 from .adapters.codex import CodexAdapter, codex_env
 from .adapters.opencode import OpenCodeAdapter
-from .mcp_server import McpCallContext, OrchMcpHost, validate_tool_call
+from .mcp_server import McpCallContext, OrchMcpHost, live_endpoint_path, validate_tool_call, write_live_endpoint
 from .store import Store, StoreError, append_reply, command_reply_path, read_reply
 
 LOG = logging.getLogger(__name__)
@@ -209,14 +209,20 @@ class Engine:
                         connected = adapter.reconnect(agent.proc, system_prompt=prompt)
                         turn = self.store.snapshot().turns.get(agent.id)
                         adapter.turn_open = bool(turn and turn.status == C.TurnStatus.RUNNING)
+                        adapter.turn_token = turn.cli_turn_id if (turn and turn.status == C.TurnStatus.RUNNING) else ""
                     else:
                         connected = adapter.reconnect(agent.proc)
                     if connected:
                         self.store.set_agent(agent.id, caps=adapter.caps)
-                        # A surviving process still points at the previous controller's MCP host.
-                        # Let its jobs and current turn finish before resuming with a fresh token.
+                        # Eagerly start the new OrchMcpHost and publish live {url, token} to
+                        # `<run_dir>/cli/<agent>/mcp-live.json` so surviving CLI stdio proxies
+                        # seamlessly reconnect mid-turn without `Connection refused`.
                         if (self.store.state.snap.file_backed and agent.role in
                                 (C.Role.MANAGER, C.Role.WORKER, C.Role.CRITIC, C.Role.FIXER, C.Role.ADVISOR)):
+                            try:
+                                self._publish_live_mcp(agent, agent.session)
+                            except Exception as exc:
+                                LOG.warning("Could not publish live MCP endpoint for %s: %s", agent.id, exc)
                             self._refresh_mcp.add(agent.id)
                     attached[agent.id] = (adapter, agent.proc, connected)
                     self.store.system_prompts[agent.id] = prompt
@@ -437,14 +443,30 @@ class Engine:
             if snap.manager and snap.manager.proc and snap.manager.session:
                 self._refresh_mcp.add(snap.manager.id)
 
-    def _connection(self, agent, backend, session):
+    def _ensure_mcp_host(self):
         if self._host is None:
             host = (self._host_factory or OrchMcpHost)(self._mcp_call)
             host.start()
             self._host = host
             self._sync_mirror_selection()
-        self._host.revoke_agent(agent.id)
-        token = self._host.issue_token(agent.id, agent.role, session.session_id if session else "")
+        return self._host
+
+    def _publish_live_mcp(self, agent, session=None) -> str:
+        host = self._ensure_mcp_host()
+        host.revoke_agent(agent.id)
+        turn = self.store.snapshot().turns.get(agent.id)
+        tid = turn.id if turn and turn.status == C.TurnStatus.RUNNING else ""
+        token = host.issue_token(agent.id, agent.role, session.session_id if session else "", turn_id=tid)
+        live_path = live_endpoint_path(str(self.run_dir), agent.id)
+        if live_path and host.url:
+            try:
+                write_live_endpoint(live_path, host.url, token)
+            except OSError as exc:
+                LOG.warning("Could not write live MCP endpoint file %s: %s", live_path, exc)
+        return token
+
+    def _connection(self, agent, backend, session):
+        token = self._publish_live_mcp(agent, session)
         return self._host.client_config_for(backend, token, str(self.run_dir), agent.id)
 
     def _mcp_call(self, ctx: McpCallContext, name: str, arguments: dict) -> dict:
@@ -2417,8 +2439,12 @@ class Engine:
 
     def _release_compact(self, name: str, cause: str) -> None:
         path = self._effect_path("compact", name)
-        if path.exists():
-            self._perform(self.store.act(f"{cause}/compact-release", [C.ReleaseAgent(name, C.HoldReason.TURN)]))
+        snap = self.store.snapshot()
+        agent = snap.agents.get(name)
+        has_hold = bool(agent and C.HoldReason.TURN in agent.holds)
+        if path.exists() or has_hold:
+            if has_hold:
+                self._perform(self.store.act(f"{cause}/compact-release", [C.ReleaseAgent(name, C.HoldReason.TURN)]))
             path.unlink(missing_ok=True)
 
     def _expire_compacts(self, now: float) -> None:
@@ -2426,7 +2452,15 @@ class Engine:
         for agent in snap.agents.values():
             if C.HoldReason.TURN in agent.holds:
                 path = self._effect_path("compact", agent.id)
-                if path.exists() and now - float(path.read_text(encoding="utf-8")) >= snap.settings.compact_wait:
+                expired = not path.exists() or agent.proc is None
+                if not expired:
+                    try:
+                        started = float(path.read_text(encoding="utf-8").strip())
+                    except (OSError, ValueError):
+                        expired = True
+                    else:
+                        expired = now - started >= snap.settings.compact_wait
+                if expired:
                     self._idle_compactions.pop(agent.id, None)
                     self._release_compact(agent.id, f"compact-timeout/{now}")
 
