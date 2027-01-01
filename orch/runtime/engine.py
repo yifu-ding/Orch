@@ -1766,7 +1766,15 @@ class Engine:
         in_switch_handshake = bool(
             sw and sw.step in (C.SwitchStep.OPENING, C.SwitchStep.CONFIRMING) and C.HoldReason.SWITCH in msg.bypass
         )
-        if (agent.skills_dirty or agent.id in self._refresh_mcp) and agent.proc:
+        if snap.can_insert(msg):
+            r = texts.render(snap, msg)
+            tid = snap.turns[agent.id].id
+            self.store.act(f"auto-insert/{tid}/{msg.id}", [C.PrepareInsertion(msg.id, tid, r.text, r.given)])
+            return None
+        mid_turn_steer = bool(
+            agent.status == C.AgentStatus.WRITING and not msg.when_idle and agent.caps.sends_while_writing
+        )
+        if (agent.skills_dirty or agent.id in self._refresh_mcp) and agent.proc and not mid_turn_steer:
             # Leave a busy CLI and its jobs intact. Its next activation can
             # reload the prompt once the session is resumable.
             # A detached job survives CLI replacement. A completed job may itself
@@ -1788,11 +1796,6 @@ class Engine:
                 agent = snap.agents[msg.recipient]
                 if agent.proc:
                     return None
-        if snap.can_insert(msg):
-            r = texts.render(snap, msg)
-            tid = snap.turns[agent.id].id
-            self.store.act(f"auto-insert/{tid}/{msg.id}", [C.PrepareInsertion(msg.id, tid, r.text, r.given)])
-            return None
         if (agent.stopped_by_user or agent.id in self._opening or
                 not agent.caps.sends_while_writing and (agent.status == C.AgentStatus.WRITING
                                                        or agent.id in self._awaiting_turn)):

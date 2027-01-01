@@ -258,5 +258,55 @@ class TestForceSwitchStalledOpeningConfirming(unittest.TestCase):
         self.assertTrue(rep3.ok)
 
 
+class TestSteerNotBlockedByRefreshMcp(unittest.TestCase):
+    def test_can_insert_steer_runs_even_when_agent_pending_refresh_mcp(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            run_dir = Path(td) / "run"
+            run_dir.mkdir()
+            clock = _FakeClock(3000.0)
+            ch = C.Choice("agy", "", "gemini-4-neon-high", "high", "gemini-4-neon-agy")
+            msg = C.Message(
+                id="xmsteer000001",
+                sender=C.USER,
+                recipient="manager",
+                body="Delegate to workers instead of doing everything yourself",
+                trigger=C.Trigger.USER_CHAT,
+                delivery_target="steer",
+                when_idle=False,
+            )
+            snap = C.Snapshot(
+                file_backed=True,
+                run=C.RunInfo(id="r1", run_dir=str(run_dir), workspace=td),
+                agents={
+                    "manager": C.Agent(
+                        id="manager",
+                        role=C.Role.MANAGER,
+                        status=C.AgentStatus.WRITING,
+                        choice=ch,
+                        choices=[ch],
+                        caps=C.Caps(sends_while_writing=False, inserts_while_writing=True),
+                        proc=C.ProcRef(pid=123, stream="out-abc"),
+                        session_key=ch.session_key,
+                        sessions={ch.session_key: C.SessionRef("conv-1", ch.session_key, ch, confirmed=True)},
+                    ),
+                },
+                turns={"manager": C.Turn(id="r001-t01-manager", agent="manager", status=C.TurnStatus.RUNNING)},
+                messages={msg.id: msg},
+                now=3000.0,
+            )
+            store = Store.create(run_dir, clock, snap)
+            try:
+                eng = Engine(run_dir, clock, {}, {})
+                eng.store = store
+                eng._refresh_mcp.add("manager")
+                self.assertTrue(store.snapshot().can_insert(store.message(msg.id)))
+                eng._transmit(msg.id)
+                updated = store.message(msg.id)
+                self.assertEqual(updated.insert_turn, "r001-t01-manager")
+                self.assertIn("manager", eng._refresh_mcp)  # still deferred until idle
+            finally:
+                store.close()
+
+
 if __name__ == "__main__":
     unittest.main()
