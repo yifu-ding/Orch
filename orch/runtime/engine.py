@@ -1488,7 +1488,8 @@ class Engine:
             a = snap.agents.get(ev.agent)
             stuck_retry = bool(
                 a and m and m.status == C.MessageStatus.WAITING and m.drop is None
-                and (C.HoldReason.SEND_FAILED in a.holds or a.retry is not None or bool(m.error))
+                and (C.HoldReason.SEND_FAILED in a.holds or a.retry is not None or bool(m.error)
+                     or (m.sent_at and not m.taken_at and a.proc is None))
             )
             if not a or not m or m.recipient != ev.agent or (not m.removable and not stuck_retry):
                 return [C.CommandReply(ev.id, ok=False, data={"why": "This message can no longer be removed."})]
@@ -2155,14 +2156,18 @@ class Engine:
                 self._clear_mgr_turn_tools(name)
                 agent = self.store.snapshot().agents[name]
                 if agent.proc is None and self.adapters.get(name) is adapter:
+                    # Release any unconsumed messages queued on the dying adapter (`arrived() is False`)
+                    # BEFORE detaching it, so `sent_at` resets to 0 instead of blocking `when_idle` messages.
+                    self._check_doubt(name, adapter, replaced=False)
                     self._detach(name)
                     self._release_compact(name, ev.key)
                     if self.store.snapshot().running_jobs(name):
                         self._check_jobs(name, None, ev.key)
             if self.adapters.get(name) is not adapter:
                 break
-            # Never send into a process while reading its missed turns during startup.
-            if flush and not isinstance(ev, C.ProcessExited):
+            # Never send into a process while reading its missed turns during startup,
+            # or into an adapter that is already shutting down (e.g. after CancelTurn).
+            if flush and not isinstance(ev, C.ProcessExited) and not getattr(adapter, "stopping", False):
                 happened = self._flush_sends() or happened
         return happened
 

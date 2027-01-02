@@ -594,6 +594,8 @@ class AgyAdapter(BaseAdapter):
     def _write(self, text: str) -> None:
         if not self.joined or self.fifo_in is None:
             raise AdapterError("not connected")
+        if self.stopping:
+            raise ProcessNotRunning("the CLI is stopping")
         if not self._alive_now():
             raise ProcessNotRunning("the CLI is not running")
         line = json.dumps({"event": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}})
