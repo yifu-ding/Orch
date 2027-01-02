@@ -817,6 +817,11 @@ class Engine:
             self.store.set_agent(a.id, tier=ev.tier)
             self._sync_team_status()
             return [ok]
+        if isinstance(ev, C.SetAgentAlias):
+            clean = C.validate_agent_alias(ev.alias)
+            self.store.set_agent(a.id, alias=clean)
+            self._sync_team_status()
+            return [C.CommandReply(ev.id, data={"agent": a.id, "alias": clean})]
         if isinstance(ev, C.SwitchModel):
             return self._switch_model(snap, a, ev)
         raise ValueError("Unknown command")
@@ -1370,7 +1375,7 @@ class Engine:
     def _engine_command(self, ev: C.UserCommand, snap: C.Snapshot):
         if isinstance(ev, C.AssignmentAction):
             return self._assignment_command(ev)
-        if isinstance(ev, (C.StopJobCommand, C.ResetSession, C.SwitchModel, C.SetWorkerTier,
+        if isinstance(ev, (C.StopJobCommand, C.ResetSession, C.SwitchModel, C.SetWorkerTier, C.SetAgentAlias,
                            C.ConfigureRun, C.PauseRun, C.ResumeRun, C.SkipBatch, C.MirrorActivate, C.MirrorCancel,
                            C.MirrorDeleteCandidate)):
             try:

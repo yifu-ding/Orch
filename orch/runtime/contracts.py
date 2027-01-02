@@ -132,6 +132,16 @@ _CANONICAL_ROLE_DISPLAYS: Dict[str, str] = {
 }
 
 
+def validate_agent_alias(raw: str) -> str:
+    """Normalize an optional human-friendly alias/note (whitespace-collapsed, <= 64 chars)."""
+    alias = re.sub(r"\s+", " ", (raw or "").strip())
+    if not alias:
+        return ""
+    if len(alias) > 64:
+        raise ValueError("Alias must be 64 characters or fewer")
+    return alias
+
+
 def clean_display_name(raw: str, role: Optional[Role] = None, agent_id: str = "") -> str:
     """Normalize agent display names: strip leading 'the ' case-insensitively and canonicalize role names."""
     s = (raw or "").strip()
@@ -1161,6 +1171,7 @@ class Agent:
     stream_epoch: int = 0
     compact_request: str = ""
     pending_backups: Optional[List[Choice]] = None
+    alias: str = ""  # Optional human-friendly display alias; never replaces backend id.
 
     @property
     def session(self) -> Optional[SessionRef]:
@@ -2013,6 +2024,12 @@ class SwitchModel(UserCommand):
 @dataclass(frozen=True)
 class SetWorkerTier(UserCommand):
     tier: WorkerTier = WorkerTier.DEEP
+
+
+@dataclass(frozen=True)
+class SetAgentAlias(UserCommand):
+    """Set or clear an optional human-friendly display alias for an agent without changing its id."""
+    alias: str = ""
 
 
 @dataclass(frozen=True)

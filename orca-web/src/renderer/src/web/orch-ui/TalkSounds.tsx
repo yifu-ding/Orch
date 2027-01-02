@@ -138,7 +138,7 @@ export function SoundSettings({ members, night }: { members: OrchRosterMember[];
           onChange={e => setMute(e.target.checked)} />{zh ? '全部静音' : 'Mute all'}</label>
         <div className="max-h-[50vh] space-y-2 overflow-auto">
           {members.map(m => <label key={m.id} className="flex items-center justify-between gap-3 text-sm">
-            <span className="truncate">{m.display || m.id}</span>
+            <span className="truncate">{m.alias || m.display || m.id}</span>
             <select className="rounded-md border bg-background p-1" value={soundFor(m.id, m.role, choices)}
               onChange={e => {
                 const value = e.target.value

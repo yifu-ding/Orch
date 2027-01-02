@@ -61,6 +61,7 @@ function agentTitle(member: OrchRosterMember, lng?: string) {
   const name = formatOrchAgentTabTitle(member)
   if (member.role === 'worker') return name.replace(/\((Fast|Deep)\)$/, (_, tier: string) =>
     '(' + translate('orch.terms.' + tier.toLowerCase(), tier, {lng}) + ')')
+  if (member.alias && member.alias.trim()) return member.alias.trim()
   if (member.display && member.display !== member.id && member.display.toLowerCase() !== member.role) return member.display
   if (name.toLowerCase() === member.role) return translate('orch.terms.' + member.role, name, {lng})
   return name
@@ -618,7 +619,7 @@ export async function openOrchAgentTerminalCopyTab(
 
   let cwd = target.cwd
   let initialCommand: string | undefined
-  let display = rosterMember?.display || agentId
+  let display = rosterMember?.alias || rosterMember?.display || agentId
   let backend = rosterMember?.backend || (typeof rawAgent?.backend === 'string' ? rawAgent.backend : '')
 
   try {

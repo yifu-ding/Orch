@@ -389,8 +389,11 @@ function RosterAgentButton({
               <CornerDownRight className="size-3 shrink-0 text-worktree-sidebar-foreground/45" />
             ) : null}
             <StatusPip member={member} />
-            <span className="min-w-0 truncate text-[13px] font-medium tracking-tight">
-              {displayName}
+            <span
+              className="min-w-0 truncate text-[13px] font-medium tracking-tight"
+              title={member.alias || displayName}
+            >
+              {member.alias || displayName}
             </span>
             {member.role === 'advisor' && cleanDisplay.toLowerCase() !== 'advisor' ? (
               <span className="rounded bg-indigo-500/15 px-1 py-px text-[10px] font-medium text-indigo-700 dark:text-indigo-300">

@@ -149,7 +149,7 @@ export function resolveOrchInputAttribution(
     }
   }
 
-  const display = matchedMember?.display || rawSender || senderRole
+  const display = matchedMember?.alias || matchedMember?.display || rawSender || senderRole
   return {
     senderId: matchedMember?.id || rawSender || senderRole,
     senderDisplay: display,

@@ -129,6 +129,7 @@ export function showsOrchUnread(role: string): boolean {
 export type OrchRosterMember = {
   id: string
   display: string
+  alias?: string
   role: string
   group: OrchRosterGroup
   order_key: [number, number, string]
@@ -654,11 +655,13 @@ export function buildRosterFromStateSnapshot(snapshot: Record<string, unknown>):
             : 'support'
     const rawDisplay = typeof raw.display === 'string' && raw.display ? raw.display : id
     const normalizedDisplay = normalizeOrchDisplayName(rawDisplay, id, role)
+    const rawAlias = typeof raw.alias === 'string' ? raw.alias.trim() : ''
     const modelName = String(choice.model || raw.model_name || raw.actual_model || model)
     const effectiveEffort = resolveOrchEffectiveEffort(modelName, effort, model)
     rawMembers.push({
       id,
       display: normalizedDisplay,
+      ...(rawAlias ? { alias: rawAlias } : {}),
       role,
       group,
       order_key: [0, 0, id],
@@ -751,9 +754,10 @@ export function parseOrchSessionId(
   }
 }
 
-export function formatOrchAgentTabTitle(member: Pick<OrchRosterMember, 'id' | 'display' | 'role' | 'tier'>): string {
-  const cleanName = normalizeOrchDisplayName(member.display, member.id, member.role)
-  if (member.role === 'manager') return 'Manager'
+export function formatOrchAgentTabTitle(member: Pick<OrchRosterMember, 'id' | 'display' | 'alias' | 'role' | 'tier'>): string {
+  const alias = (member.alias ?? '').trim()
+  const cleanName = alias || normalizeOrchDisplayName(member.display, member.id, member.role)
+  if (member.role === 'manager') return alias || 'Manager'
   if (member.role === 'advisor') {
     return cleanName.toLowerCase() === 'advisor' ? 'Advisor' : cleanName
   }

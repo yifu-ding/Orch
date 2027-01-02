@@ -1953,7 +1953,7 @@ class Store:
             for k, v in kw.items():
                 if k == "tier":
                     v = C.WorkerTier(v)
-                if k not in ("caps", "choices", "display", "cwd", "fresh_session", "route_digest",
+                if k not in ("caps", "choices", "display", "alias", "cwd", "fresh_session", "route_digest",
                              "tier", "compact_pending", "context_usage_pct", "context_tokens_used",
                              "context_window", "permission_mode", "compact_request",
                              "skills", "unresolved_skills", "skills_dirty", "pending_backups",
@@ -1961,6 +1961,8 @@ class Store:
                     raise StoreError(f"not the engine's: {k}")
                 if k == "display":
                     v = C.clean_display_name(str(v or ""), a.role, a.id)
+                if k == "alias":
+                    v = C.validate_agent_alias(str(v or ""))
                 if k == "skills" and list(v) != a.skills:
                     a.skills_dirty = True
                 if k in ("choices", "pending_backups") and v is not None:

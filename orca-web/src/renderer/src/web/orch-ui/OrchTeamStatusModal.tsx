@@ -547,7 +547,7 @@ function AgentStatusRow({
   const zh = isZhLocale()
   const status = resolveStatusPresentation(member, t)
   const jobs = openJobIds(member)
-  const displayName = normalizeOrchDisplayName(member.display, member.id, member.role)
+  const displayName = member.alias || normalizeOrchDisplayName(member.display, member.id, member.role)
   const isSupportRole =
     member.group === 'support' ||
     ['advisor', 'monitor', 'fixer', 'auditor'].includes((member.role || '').toLowerCase())
@@ -770,6 +770,12 @@ export function OrchTeamStatusModal({
     return () => window.clearInterval(timer)
   }, [open, activeJobs.length])
 
+  const memberById = useMemo(() => {
+    const map = new Map<string, OrchRosterMember>()
+    for (const m of grouped.ordered) map.set(m.id, m)
+    return map
+  }, [grouped.ordered])
+
   const activeJobsByAgent = useMemo(() => {
     const map = new Map<string, ActiveStatusJob[]>()
     for (const job of activeJobs) {
@@ -919,7 +925,7 @@ export function OrchTeamStatusModal({
                     <span className="font-medium text-foreground">{job.label}</span>
                     {job.agent ? (
                       <Badge variant="compactOutline" className="text-[10px]">
-                        {job.agent}
+                        {memberById.get(job.agent)?.alias || memberById.get(job.agent)?.display || job.agent}
                       </Badge>
                     ) : null}
                     {job.command ? (
