@@ -193,7 +193,9 @@ export function EditorEditFileSurface({
         />
       )
     }
-    if (fileContent.isImage) {
+    const isPdfDocument =
+      fileContent.mimeType === 'application/pdf' || /\.pdf$/i.test(activeFile.filePath)
+    if (fileContent.isImage || (isPdfDocument && (fileContent.mediaUrl || fileContent.content))) {
       return (
         <div className="flex h-full min-h-0 flex-col">
           {activeFile.externalMutation === 'changed' ? (
@@ -210,7 +212,7 @@ export function EditorEditFileSurface({
               src={fileContent.mediaUrl}
               byteSize={fileContent.size}
               filePath={activeFile.filePath}
-              mimeType={fileContent.mimeType}
+              mimeType={isPdfDocument ? 'application/pdf' : fileContent.mimeType}
               preferenceKey={pdfPreferenceKey}
               scrollCacheKey={pdfViewStateKey}
               panZoomCacheKey={pdfViewStateKey}
