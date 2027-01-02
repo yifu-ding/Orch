@@ -251,9 +251,12 @@ class _Timers:
                                                              if j.receipt and j.receipt.status == "completed" else {})}
                                                           for j in group]}, Trigger.JOB)
                 self.out.actions.append(WakeWorker(message=m, job_ids=tuple(j.id for j in group)))
-                if w.caps.wakes_itself:  # the fallback is not the normal way here (JOB-5): the user sees it
+                # Only notify the user for local CLI fallback wakeups; remote receipt jobs rely on
+                # Orch polling as their normal completion path, not an abnormal CLI wakeup failure.
+                local_fallback = [j for j in group if not j.receipt]
+                if w.caps.wakes_itself and local_fallback:
                     self.out.add(ToUser, USER, TextKey.NOTE_WAKEUP_SENT,
-                                 {"worker": w.id, "jobs": [j.label or j.id for j in group]})
+                                 {"worker": w.id, "jobs": [j.label or j.id for j in local_fallback]})
 
     # JOB-6
     def no_progress(self) -> None:
@@ -289,6 +292,12 @@ class _Timers:
                 working = _writing(s, w) or s.open_jobs(w.id)
                 if not working or self.now - self.base(watch.checked_at, w.writing_since) < s.settings.check_every:
                     continue
+                # Grace period after recent worker output so Monitor never fires 0–4s after a worker
+                # just spoke (e.g. "waiting for a job, for under a minute").
+                if w.last_output:
+                    grace = 180.0 if (w.status == AgentStatus.WAITING_JOB and not _writing(s, w)) else 60.0
+                    if self.now - w.last_output < grace:
+                        continue
                 if mon.failed_why or not _free(s, mon):  # nobody can check: that is a failed check
                     if mon.failed_why:
                         marks[w.id] = _watch_failed(s, self.out, mon, watch, "failed")

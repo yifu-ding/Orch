@@ -726,6 +726,19 @@ class _Change:
                 j.woke, j.fallback_sent = False, False
             self._ended(j, JobState.ENDED, result.finished, result.exit_code)
             j.ended = result.finished
+            # If the worker already completed a clean turn after this successful job finished
+            # (e.g. checked the remote job and reported back before Orch polled receipt.json),
+            # mark the job woke so we do not send a redundant late wakeup.
+            if result.exit_code == 0 and result.finished > 0:
+                t = self.s.turns.get(j.agent)
+                if t is not None and t.status == TurnStatus.OK and t.ended >= result.finished:
+                    mgr_id = self.s.manager.id if self.s.manager else ""
+                    replied = any(
+                        m.turn == t.id and m.sender == j.agent and m.recipient in (USER, mgr_id)
+                        for m in self.s.messages.values()
+                    )
+                    if replied or bool((t.text or "").strip()):
+                        j.woke = True
 
     # commands
 

@@ -309,6 +309,7 @@ class Engine:
             happened = self._reconcile_lifecycle() or happened
             now = self.clock.now()
             self._expire_compacts(now)
+            self._drop_stale_session_messages()
             if self._flash:
                 happened = self._drain_flash() or happened
                 self._schedule_flash_summaries()
@@ -1799,10 +1800,11 @@ class Engine:
                     or any(m.recipient == agent.id and m.open and m.sent_at
                            and not (m.session_id and cur_sid and m.session_id != cur_sid)
                            for m in snap.messages.values())
-                    or any(not (j.receipt and j.receipt.detached) for j in snap.running_jobs(agent.id))
-                    or not active_session or not active_session.confirmed):
+                    or any(not (j.receipt and j.receipt.detached) for j in snap.running_jobs(agent.id))):
                 return None
             else:
+                # Idle CLI (including unconfirmed sessions that never ran a turn) has no active
+                # turn/jobs to lose; restart cleanly so fresh MCP/skills mount and delivery proceeds.
                 self._stop(agent.id)
                 snap = self.store.snapshot()
                 agent = snap.agents[msg.recipient]
@@ -1815,6 +1817,8 @@ class Engine:
         if agent.proc is None:
             open_choice = sw.target if in_switch_handshake else self._session_choice(agent)
             open_session = sw.new if in_switch_handshake else agent.session
+            if open_session is not None and not open_session.confirmed and not in_switch_handshake:
+                open_session = None  # Never `--resume` an unconfirmed session that never completed a turn.
             if not self._open(agent.id, open_choice, open_session, f"send/{msg.id}/{msg.attempts}"):
                 self._attempted.add(msg.id)
                 return f"could not open {agent.id}'s session"
@@ -2567,6 +2571,30 @@ class Engine:
             if has_hold:
                 self._perform(self.store.act(f"{cause}/compact-release", [C.ReleaseAgent(name, C.HoldReason.TURN)]))
             path.unlink(missing_ok=True)
+
+    def _drop_stale_session_messages(self) -> None:
+        """Reclaim WAITING messages bound to an obsolete session_key/session_id after a model switch."""
+        snap = self.store.snapshot()
+        stale_ids: List[str] = []
+        for m in snap.messages.values():
+            if m.status != C.MessageStatus.WAITING or m.drop is not None or m.sent_at or m.attempts:
+                continue
+            if not m.target_session_key and not m.target_session_id:
+                continue
+            a = snap.agents.get(m.recipient)
+            if a is None or not a.is_open or a.switch is not None:
+                continue
+            key_mismatch = bool(m.target_session_key and a.session_key and m.target_session_key != a.session_key)
+            sid_mismatch = bool(
+                m.target_session_id and a.session and a.session.confirmed
+                and m.target_session_id != a.session.session_id
+            )
+            if key_mismatch or sid_mismatch:
+                stale_ids.append(m.id)
+        for mid in stale_ids:
+            cause = f"stale-session/{mid}"
+            if not self.store.handled(cause):
+                self._perform(self.store.act(cause, [C.Drop(mid, C.DropReason.NOT_NEEDED)]))
 
     def _expire_compacts(self, now: float) -> None:
         snap = self.store.snapshot()
