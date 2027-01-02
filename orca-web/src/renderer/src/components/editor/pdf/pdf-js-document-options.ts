@@ -2,7 +2,10 @@ import type { PDFDataRangeTransport } from 'pdfjs-dist'
 import { MAX_FILE_RANGE_READ_BYTES } from '../../../../../shared/file-content/file-range-read'
 
 export function buildPdfJsDocumentOptions(
-  source: { data: Uint8Array } | { range: PDFDataRangeTransport },
+  source:
+    | { data: Uint8Array }
+    | { range: PDFDataRangeTransport }
+    | { url: string; disableRange?: boolean; disableStream?: boolean },
   baseUrl: string
 ) {
   return {

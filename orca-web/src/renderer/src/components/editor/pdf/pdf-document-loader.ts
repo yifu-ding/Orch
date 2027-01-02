@@ -73,14 +73,16 @@ export function createPdfDocumentLoader({
       let failRange: (error: unknown) => void = fail
       const documentSource =
         'url' in source
-          ? source.length
-            ? {
-                range: createOrcaMediaRangeTransport(source.url, source.length, (error) =>
-                  failRange(error)
-                )
-              }
-            : // orca-media refuses fetch, so a URL is only readable through its sized range transport.
-              pdfLoadFailedMessage()
+          ? source.url.startsWith('orca-media:')
+            ? source.length
+              ? {
+                  range: createOrcaMediaRangeTransport(source.url, source.length, (error) =>
+                    failRange(error)
+                  )
+                }
+              : // orca-media refuses fetch, so a URL is only readable through its sized range transport.
+                pdfLoadFailedMessage()
+            : { url: source.url, disableRange: true, disableStream: true }
           : 'bytes' in source
             ? // pdf.js transfers the buffer to its worker; the caller keeps its own copy.
               { data: source.bytes.slice() }
