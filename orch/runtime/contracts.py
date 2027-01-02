@@ -1629,7 +1629,11 @@ class Snapshot:
             return "Cancellation already requested."
         if not a.caps.interrupts_turn or not t.cli_turn_id:
             return "This CLI session cannot safely cancel a single turn."
-        if (not a.is_open or not a.proc or not a.session or a.stopped_by_user or a.switch or a.holds
+        blocking_switch = a.switch is not None and a.switch.step != SwitchStep.PENDING
+        blocking_holds = set(a.holds) - {HoldReason.TURN, HoldReason.SEND_FAILED}
+        if a.switch is not None and a.switch.step == SwitchStep.PENDING:
+            blocking_holds.discard(HoldReason.SWITCH)
+        if (not a.is_open or not a.proc or not a.session or a.stopped_by_user or blocking_switch or blocking_holds
                 or agent in self.terminals or a.retry and a.retry.repair_stage):
             return "This session is not available for interruption."
         if not self.file_backed and (self.open_jobs(agent) or self.buffered_input(agent) or any(

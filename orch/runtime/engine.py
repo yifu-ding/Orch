@@ -205,6 +205,7 @@ class Engine:
                         connected = adapter.reconnect(agent.proc, system_prompt=prompt)
                         turn = self.store.snapshot().turns.get(agent.id)
                         adapter.turn_open = bool(turn and turn.status == C.TurnStatus.RUNNING)
+                        adapter.turn_token = turn.cli_turn_id if (turn and turn.status == C.TurnStatus.RUNNING) else ""
                     else:
                         session = agent.switch.new if agent.switch and choice.same(agent.switch.target) else agent.session
                         adapter.spec = self._spec(agent.id, choice, session, self.run_dir, issue_mcp=False)
@@ -1675,7 +1676,15 @@ class Engine:
             return None
         snap = self.store.snapshot()
         agent = snap.agents[msg.recipient]
-        if (agent.skills_dirty or agent.id in self._refresh_mcp) and agent.proc:
+        if snap.can_insert(msg):
+            r = texts.render(snap, msg)
+            tid = snap.turns[agent.id].id
+            self.store.act(f"auto-insert/{tid}/{msg.id}", [C.PrepareInsertion(msg.id, tid, r.text, r.given)])
+            return None
+        mid_turn_steer = bool(
+            agent.status == C.AgentStatus.WRITING and not msg.when_idle and agent.caps.sends_while_writing
+        )
+        if (agent.skills_dirty or agent.id in self._refresh_mcp) and agent.proc and not mid_turn_steer:
             # Leave a busy CLI and its running jobs intact. Once idle (even if
             # only unacknowledged ended/lost jobs remain) and either fresh or
             # resumable, restart before transmitting so MCP/skills reload.
@@ -1692,11 +1701,6 @@ class Engine:
                 agent = snap.agents[msg.recipient]
                 if agent.proc:
                     return None
-        if snap.can_insert(msg):
-            r = texts.render(snap, msg)
-            tid = snap.turns[agent.id].id
-            self.store.act(f"auto-insert/{tid}/{msg.id}", [C.PrepareInsertion(msg.id, tid, r.text, r.given)])
-            return None
         if (agent.stopped_by_user or agent.id in self._opening or
                 not agent.caps.sends_while_writing and (agent.status == C.AgentStatus.WRITING
                                                        or agent.id in self._awaiting_turn)):
@@ -2304,8 +2308,12 @@ class Engine:
 
     def _release_compact(self, name: str, cause: str) -> None:
         path = self._effect_path("compact", name)
-        if path.exists():
-            self._perform(self.store.act(f"{cause}/compact-release", [C.ReleaseAgent(name, C.HoldReason.TURN)]))
+        snap = self.store.snapshot()
+        agent = snap.agents.get(name)
+        has_hold = bool(agent and C.HoldReason.TURN in agent.holds)
+        if path.exists() or has_hold:
+            if has_hold:
+                self._perform(self.store.act(f"{cause}/compact-release", [C.ReleaseAgent(name, C.HoldReason.TURN)]))
             path.unlink(missing_ok=True)
 
     def _expire_compacts(self, now: float) -> None:
@@ -2313,7 +2321,15 @@ class Engine:
         for agent in snap.agents.values():
             if C.HoldReason.TURN in agent.holds:
                 path = self._effect_path("compact", agent.id)
-                if path.exists() and now - float(path.read_text(encoding="utf-8")) >= snap.settings.compact_wait:
+                expired = not path.exists() or agent.proc is None
+                if not expired:
+                    try:
+                        started = float(path.read_text(encoding="utf-8").strip())
+                    except (OSError, ValueError):
+                        expired = True
+                    else:
+                        expired = now - started >= snap.settings.compact_wait
+                if expired:
                     self._idle_compactions.pop(agent.id, None)
                     self._release_compact(agent.id, f"compact-timeout/{now}")
 

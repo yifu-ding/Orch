@@ -1034,7 +1034,21 @@ class _Decide:
         sw = a.switch
         if sw is None:
             return refuse(Refusal.NOT_OPEN)
+        if sw.step in (O, C):
+            if a.retry is not None and a.retry.until > 0:
+                self.switch_again(a, sw, a.retry)
+                return self.add(CommandReply(cmd.id))
+            # Stalled OPENING/CONFIRMING with no retry timer: allow confirmed ForceSwitch to re-trigger immediately.
+            if not cmd.confirmed:
+                jobs = [j.label or j.id for j in self.s.running_jobs(a.id)]
+                return self.add(CommandReply(cmd.id, False, TextRef(TextKey.ASK_FORCE_SWITCH, {
+                    "agent": a.id, "jobs": jobs, "new_session": sw.new_session}),
+                    ({"label": "force", "set": {"confirmed": True}},)))
+            self.switch_again(a, sw, a.retry or RetryState())
+            return self.add(CommandReply(cmd.id))
         own = sw.step == H and sw.handover_by == a.id
+        if sw.step == T and sw.forced:
+            return self.add(CommandReply(cmd.id))
         if sw.forced or not (sw.step in (P, T) or own):
             return refuse(Refusal.SWITCHING)
         if not cmd.confirmed:
