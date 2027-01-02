@@ -57,6 +57,7 @@ class Engine:
         self._refresh_mcp = set()
         self._live_seq = {}
         self._tool_started = {}
+        self._mgr_turn_tools: Dict[str, Tuple[int, int, bool]] = {}
         self._turn_emitted_text: set[tuple[str, str]] = set()
         self._input_generation = 0
         self.strict = settings.get("strict_actions", modules is not None)
@@ -121,6 +122,7 @@ class Engine:
                 self._refresh_mcp.clear()
                 self._live_seq.clear()
                 self._tool_started.clear()
+                self._mgr_turn_tools.clear()
                 # A crash can lose an in-flight classification. Recover by forwarding.
                 for m in saved.messages.values():
                     if m.classify_until and m.sendable:
@@ -2132,8 +2134,12 @@ class Engine:
                         generation += 1
                         ev = replace(ev, uid=f"{uid}/{generation}")
             happened = self._event(ev, record_live=not catching_up) or happened
-            if isinstance(ev, C.TurnEnded) and not catching_up and ev.status == C.TurnStatus.OK:
-                self._maybe_context_threshold_compact(name, ev.key)
+            if isinstance(ev, C.ToolStart) and not catching_up:
+                self._maybe_steer_manager_delegation(name, ev)
+            if isinstance(ev, C.TurnEnded):
+                self._clear_mgr_turn_tools(name)
+                if not catching_up and ev.status == C.TurnStatus.OK:
+                    self._maybe_context_threshold_compact(name, ev.key)
             if isinstance(ev, C.SessionChanged) and ev.change in (C.SessionChange.COMPACTED, C.SessionChange.COMPACT_FAILED):
                 self._release_compact(name, ev.key)
                 idle = self._idle_compactions.pop(name, None)
@@ -2142,6 +2148,7 @@ class Engine:
                     if cur_snap.settings.stop_idle_after > 0:
                         self._release_idle(name, idle)
             if isinstance(ev, C.ProcessExited):
+                self._clear_mgr_turn_tools(name)
                 agent = self.store.snapshot().agents[name]
                 if agent.proc is None and self.adapters.get(name) is adapter:
                     self._detach(name)
@@ -2324,6 +2331,107 @@ class Engine:
                 and a.id not in self._awaiting_turn and snap.settled(a.id) and not snap.open_jobs(a.id)
                 and not snap.waiting_for(a.id) and self._commands.empty()
                 and not any(m.recipient == a.id and m.open for m in snap.messages.values()))
+
+    _MGR_COORD_TOOLS = frozenset({
+        "call_mcp_tool", "update_steps", "send_message", "upsert_assignment",
+        "propose_rubric", "ask", "select_mirror_winner",
+    })
+    _MGR_HANDS_ON_TOOLS = frozenset({
+        "edit_file", "write_file", "run_command", "bash", "edit", "write",
+        "notebookedit", "multi_edit", "multiedit", "replace_file_content",
+        "multi_replace_file_content", "write_to_file", "exec_command",
+        "shell", "run_shell_command",
+    })
+    _MGR_BOARD_MARKERS = (
+        "/.orch/", "\\.orch\\", "milestones.md", "task-board.md", "golden.md", "goal.md",
+    )
+
+    def _clear_mgr_turn_tools(self, name: str) -> None:
+        if not self._mgr_turn_tools:
+            return
+        suffix = f"-{name}"
+        for tid in [k for k in self._mgr_turn_tools if k.endswith(suffix)]:
+            self._mgr_turn_tools.pop(tid, None)
+
+    @classmethod
+    def _classify_manager_tool(cls, ev: C.ToolStart) -> Tuple[bool, bool]:
+        """Return (count_as_non_coord, count_as_hands_on) for a manager ToolStart."""
+        raw_call = (ev.call or "").strip()
+        first_line = raw_call.splitlines()[0].strip() if raw_call else ""
+        tool_name = first_line.lower()
+        label_low = (ev.label or "").strip().lower()
+        if not tool_name:
+            tool_name = label_low.split()[0] if label_low else ""
+        if tool_name in cls._MGR_COORD_TOOLS or tool_name.startswith("mcp__orch__"):
+            return False, False
+        if tool_name in cls._MGR_HANDS_ON_TOOLS:
+            # Allow board/plan file edits without counting them as hands-on coding.
+            if tool_name not in ("run_command", "bash", "exec_command", "shell", "run_shell_command"):
+                call_low = raw_call.lower()
+                if any(m in call_low for m in cls._MGR_BOARD_MARKERS):
+                    return False, False
+            return True, True
+        return True, False
+
+    def _maybe_steer_manager_delegation(self, name: str, ev: C.ToolStart) -> None:
+        """Steer the manager once per turn when it runs heavy hands-on tools while workers are idle."""
+        snap = self.store.snapshot()
+        a = snap.agents.get(name)
+        if (a is None or a.role != C.Role.MANAGER or not a.is_open or not a.proc
+                or not (a.caps.inserts_while_writing or a.caps.sends_while_writing)):
+            return
+        t = snap.turns.get(name)
+        if t is None or t.status != C.TurnStatus.RUNNING:
+            return
+        if any(m.discussion_chat for m in snap.messages.values() if m.reply_turn == t.id):
+            return
+        count_tool, is_hands_on = self._classify_manager_tool(ev)
+        if not count_tool:
+            return
+        total, hands_on, steered = self._mgr_turn_tools.get(t.id, (0, 0, False))
+        total += 1
+        if is_hands_on:
+            hands_on += 1
+        self._mgr_turn_tools[t.id] = (total, hands_on, steered)
+        if steered:
+            return
+        max_tools = int(self.settings.get("manager_max_tools_before_steer", 8) or 8)
+        max_hands_on = int(self.settings.get("manager_max_hands_on_before_steer", 2) or 2)
+        if total <= max_tools and hands_on <= max_hands_on:
+            return
+        idle_workers = [
+            w for w in snap.by_role(C.Role.WORKER)
+            if (w.is_open and not w.stopped_by_user and not w.failed_why
+                and w.status == C.AgentStatus.IDLE
+                and not ((wt := snap.turns.get(w.id)) and wt.status == C.TurnStatus.RUNNING)
+                and not snap.running_jobs(w.id)
+                and not snap.waiting_for(w.id))
+        ]
+        if not idle_workers:
+            return
+        self._mgr_turn_tools[t.id] = (total, hands_on, True)
+        worker_list = ", ".join(w.id for w in idle_workers)
+        body = (
+            f"Delegation reminder: you have run {total} tool calls ({hands_on} hands-on edit/shell) "
+            f"in this turn while idle workers are available ({worker_list}). "
+            "Stop doing hands-on coding, editing, searching, or shell work yourself and delegate tasks "
+            "via send_message (with critic review where appropriate)."
+        )
+        cause = f"mgr-delegate/{t.id}"
+        if self.store.handled(cause):
+            return
+        eng_ev = C.EngineEvent(a.id, self.clock.now(), cause)
+        msg = C.Message(
+            C.new_id("engine", eng_ev),
+            sender=C.ORCH,
+            recipient=a.id,
+            body=body,
+            needs_answer=False,
+            trigger=C.Trigger.ORCH,
+            when_idle=False,
+            delivery_target="steer",
+        )
+        self._perform(self.store.act(cause, [C.Send(msg)]))
 
     def _maybe_context_threshold_compact(self, name: str, turn_key: str) -> None:
         """Context-Threshold Auto-Compact: immediately compact at turn boundary when context_usage_pct >= threshold."""

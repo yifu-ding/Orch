@@ -396,6 +396,8 @@ class _Change:
     def _on_TurnStarted(self, ev: TurnStarted, a: Agent, at: float) -> None:
         t = self.open_turn(a.id)
         if t:
+            if ev.cli_turn_id:
+                t.cli_turn_id = ev.cli_turn_id
             for i in ev.message_ids:
                 if i not in t.started_by + t.joined:
                     self._enter(t, i, t.joined, a, at)

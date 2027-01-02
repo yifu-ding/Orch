@@ -653,7 +653,8 @@ class AgyAdapter(BaseAdapter):
         """Stop the active AGY turn by signalling the process group; the conversation stays resumable via `--conversation`."""
         if not (self.joined and self.pid and self._alive_now() and self.turn_open and not self.compacting):
             return False
-        if not turn_id or self.turn_token != turn_id:
+        same_stream = bool(self.stream and turn_id.startswith(f"{self.stream}:"))
+        if not turn_id or (self.turn_token != turn_id and not same_stream):
             return False
         if any(
             j.state == JobState.RUNNING and not self._is_in_process_scheduled_job(j)
