@@ -1168,13 +1168,17 @@ class ClaudeAdapter(BaseAdapter):
         else:
             out += self._report_model(m.get("model"))
             msg_usage = m.get("usage") if isinstance(m.get("usage"), dict) else {}
-            step_toks = sum(
+            prompt_toks = sum(
                 int(msg_usage.get(k) or 0)
-                for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
-                if isinstance(msg_usage.get(k), (int, float))
+                for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+                if isinstance(msg_usage.get(k), (int, float)) and not isinstance(msg_usage.get(k), bool)
             )
-            if step_toks > 0:
-                self._last_msg_tokens = step_toks
+            out_toks = int(msg_usage.get("output_tokens") or 0) if (
+                isinstance(msg_usage.get("output_tokens"), (int, float))
+                and not isinstance(msg_usage.get("output_tokens"), bool)
+            ) else 0
+            if prompt_toks > 0:
+                self._last_msg_tokens = prompt_toks + out_toks
         stamp = _epoch(e.get("timestamp"))
         for b in _blocks(m.get("content")):
             if not isinstance(b, dict):
@@ -1234,6 +1238,12 @@ class ClaudeAdapter(BaseAdapter):
                           "cache_creation_input_tokens", "output_tokens", "completion_tokens")
                 if isinstance(usage.get(k), (int, float)) and not isinstance(usage.get(k), bool)
             )
+            # Claude Code's `result.usage` is cumulative across all tool-call turns (`num_turns`).
+            # Third-party proxies (e.g. GLM) often report 0 usage on streaming `assistant` chunks,
+            # leaving `_last_msg_tokens == 0`; normalize by `num_turns` to estimate single-turn context.
+            num_turns = r.get("num_turns")
+            if used > 0 and isinstance(num_turns, (int, float)) and not isinstance(num_turns, bool) and int(num_turns) > 1:
+                used = max(1, int(round(used / int(num_turns))))
         if used <= 0 and isinstance(r.get("stats"), dict):
             models_stats = (r["stats"].get("models") or {}) if isinstance(r["stats"].get("models"), dict) else {}
             for m_stats in models_stats.values():
