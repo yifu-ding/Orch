@@ -1108,10 +1108,14 @@ class Engine:
                      reminders=reminders, delivery_target=msg.delivery_target, receipt=msg.receipt,
                      sender=sender_name, sender_role=sender_role)
         elif isinstance(ev, C.Text):
-            if ev.text and not ev.thinking:
+            if ev.thinking:
+                if ev.text:
+                    emit(kind.THINKING, text=C.redact(ev.text), block_id=ev.block_id)
+            elif ev.text:
                 self._turn_emitted_text.add((name, turn.id))
-            emit((kind.THINKING if ev.thinking else kind.TEXT) if ev.text else kind.RETRY,
-                 text=C.redact(ev.text), block_id=ev.block_id)
+                emit(kind.TEXT, text=C.redact(ev.text), block_id=ev.block_id)
+            else:
+                emit(kind.RETRY, text="", block_id=ev.block_id)
         elif isinstance(ev, C.ToolStart):
             self._tool_started[name, ev.tool_id] = ev.at
             emit(kind.TOOL_START, tool_id=ev.tool_id, label=C.redact(ev.label), call=C.redact(ev.call))

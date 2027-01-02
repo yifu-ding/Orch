@@ -38,7 +38,7 @@ from ..mcp_server import build_client_config, extract_spec_mcp
 from .base import AdapterError, BaseAdapter, ProcessNotRunning, classify_error, describe_delivery_target, job_id
 
 BASH_LIMIT_MS = "86400000"  # Claude ends a background job at 30 minutes (2 hours at most) unless both are raised
-NO_BACKGROUND = ("Bash(nohup *)", "Bash(setsid *)", "Bash(*&)", "Bash(* & *)")  # jobs must use the CLI's own option
+NO_BACKGROUND = ("Bash(nohup *)", "Bash(setsid *)", "Bash(disown *)")  # avoid Bash(*&) / Bash(* & *) glob false-positives on && and 2>&1
 COMPACT_ID = "xc0aac0aac0aa"  # the id of our own /compact line: never reported as a message
 
 _ID = re.compile(r"x[0-9a-f]{12}")
@@ -403,7 +403,11 @@ class ClaudeAdapter(BaseAdapter):
             cmd += ["--mcp-config", os.path.expanduser(str(o["mcp_config"]))]
         if mcp_path:
             cmd += [f"--mcp-config={mcp_path}"]
-        return cmd + self._list(o.get("extra_args"))
+        extra = self._list(o.get("extra_args"))
+        if (self.backend == "claude" and not terminal and not o.get("enable_user_hooks")
+                and not any(a == "--settings" or a.startswith("--settings=") for a in extra)):
+            cmd += ["--settings", '{"disableAllHooks":true}']
+        return cmd + extra
 
     @staticmethod
     def _list(v: Any) -> List[str]:
@@ -1000,9 +1004,14 @@ class ClaudeAdapter(BaseAdapter):
             with open(err, "rb") as f:
                 f.seek(0, os.SEEK_END)
                 f.seek(max(0, f.tell() - 400))
-                return f.read().decode("utf-8", "replace").strip()
+                raw = f.read().decode("utf-8", "replace")
         except OSError:
             return ""
+        lines = [
+            ln for ln in raw.splitlines()
+            if ln.strip() and not ln.lstrip().startswith("[claude-code:unrecognized_model]")
+        ]
+        return "\n".join(lines).strip()
 
     # ------------------------------------------------------------------------------------------- one line
 
@@ -1226,7 +1235,8 @@ class ClaudeAdapter(BaseAdapter):
                 self._parts.append(str(b.get("text", "")))
                 out.append(self._ev(Text, text=str(b.get("text", "")), block_id=str(len(self._parts))))
             elif b.get("type") in ("thinking", "redacted_thinking"):
-                out.append(self._ev(Text, text=""))
+                thought = str(b.get("thinking") or "")
+                out.append(self._ev(Text, text=thought, thinking=True))
             elif b.get("type") == "tool_use":
                 use = str(b.get("id", ""))
                 self._stamps[use] = stamp

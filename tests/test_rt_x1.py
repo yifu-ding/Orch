@@ -673,8 +673,10 @@ class TestProcess(unittest.TestCase):
             self.assertIn(flag, args)
         self.assertEqual(args[args.index("--model") + 1], "haiku")
         rules = args[args.index("--disallowedTools") + 1]
-        for rule in ("Bash(nohup *)", "Bash(setsid *)", "Bash(*&)"):
+        for rule in ("Bash(nohup *)", "Bash(setsid *)", "Bash(disown *)"):
             self.assertIn(rule, rules)
+        self.assertNotIn("Bash(*&)", rules)
+        self.assertNotIn("Bash(* & *)", rules)
         self.assertEqual(args[args.index("--append-system-prompt") + 1], "Be brief.")
         self.assertNotIn("--permission-mode", args)
         self.assertFalse([a for a in args if "bypass" in a.lower() or "dangerously" in a.lower()])
