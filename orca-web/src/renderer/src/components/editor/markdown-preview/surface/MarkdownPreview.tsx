@@ -1,4 +1,6 @@
 import { useCallback, useRef } from 'react'
+import { MessageSquarePlus } from 'lucide-react'
+import { useTranslate } from '@/i18n/use-translate'
 import { VIRTUALIZED_SCROLL_ANCHOR_RECORD_EVENT } from '@/lib/list-interaction/virtualized-scrolling/useVirtualizedScrollAnchor'
 import type { MarkdownDocument } from '../../../../../../shared/file-listing/file-document'
 import { MarkdownPreviewSurface } from './MarkdownPreviewSurface'
@@ -17,7 +19,11 @@ import { useMarkdownPreviewDocument } from '../document-worker/use-markdown-prev
 import { useMarkdownPreviewDocumentSearch } from '../search/use-markdown-preview-document-search'
 import type { VirtualMarkdownPreviewNavigation } from '../viewport/use-markdown-preview-navigation'
 import { useMarkdownPreviewViewport } from '../viewport/use-markdown-preview-viewport'
-import { readMarkdownPreviewChatSelection } from '../review/markdown-preview-chat-selection'
+import {
+  readMarkdownPreviewChatSelection,
+  readMarkdownPreviewCommentSelection,
+  type MarkdownPreviewCommentSelection
+} from '../review/markdown-preview-chat-selection'
 import { SelectionAddToChatPopover } from '../../../native-chat/selection-quotes/SelectionAddToChatPopover'
 import { openAddToChatMenuAt } from '../../../native-chat/selection-quotes/add-to-chat-point-menu'
 import { formatNativeChatQuote } from '../../../../../../shared/native-chat/input/quotes/native-chat-quote-selection'
@@ -40,8 +46,10 @@ export default function MarkdownPreview({
   onOpenDocument,
   markdownAnnotationsEnabled = false
 }: MarkdownPreviewProps): React.JSX.Element {
+  const t = useTranslate()
   const incomingLargePreview = exceedsMarkdownRichModeSizeLimit(content)
   const largeNavigationRef = useRef<VirtualMarkdownPreviewNavigation | null>(null)
+  const commentSelectionRef = useRef<MarkdownPreviewCommentSelection | null>(null)
   const foundation = useMarkdownPreviewFoundation({
     content,
     filePath,
@@ -98,6 +106,11 @@ export default function MarkdownPreview({
   // The open file's own workspace and path, so folder workspaces get the action too.
   const chatWorktreeId = sourceWorktreeId
   const chatRelativePath = sourceRelativePath
+  const commentSelectionEnabled =
+    annotationsEnabled &&
+    foundation.commentOwner !== null &&
+    foundation.sourceWorktree !== null &&
+    foundation.sourceRelativePath !== null
 
   return (
     <MarkdownPreviewAnnotationContext value={annotationRenderers}>
@@ -121,22 +134,51 @@ export default function MarkdownPreview({
       </MarkdownPreviewImageContext>
       <SelectionAddToChatPopover
         rootRef={foundation.rootRef}
-        enabled={chatWorktreeId !== null && chatRelativePath !== null}
-        readQuotable={(root) =>
-          chatRelativePath === null
+        enabled={
+          commentSelectionEnabled || (chatWorktreeId !== null && chatRelativePath !== null)
+        }
+        label={
+          commentSelectionEnabled
+            ? t('auto.components.editor.MarkdownPreview.addComment', 'Add Comment')
+            : undefined
+        }
+        icon={commentSelectionEnabled ? <MessageSquarePlus /> : undefined}
+        readQuotable={(root) => {
+          if (commentSelectionEnabled) {
+            const target = readMarkdownPreviewCommentSelection(root)
+            commentSelectionRef.current = target
+            return target
+              ? { text: `${target.blockKey}\0${target.selectedText}`, range: target.range }
+              : null
+          }
+          commentSelectionRef.current = null
+          return chatRelativePath === null
             ? null
             : readMarkdownPreviewChatSelection(root, displayedContent, chatRelativePath)
-        }
-        onAdd={(text, button) =>
-          chatWorktreeId &&
-          openAddToChatMenuAt({
-            worktreeId: chatWorktreeId,
-            quote: formatNativeChatQuote(text),
-            launchSource: 'native_chat',
-            x: button.left,
-            y: button.bottom
-          })
-        }
+        }}
+        onAdd={(text, button) => {
+          if (commentSelectionEnabled) {
+            const target = commentSelectionRef.current
+            if (target) {
+              foundation.setAnnotationSelection({
+                blockKey: target.blockKey,
+                selectedText: target.selectedText
+              })
+              foundation.setReviewRailOpen(true)
+              foundation.setActiveAnnotationBlockKey(target.blockKey)
+            }
+            return
+          }
+          if (chatWorktreeId) {
+            openAddToChatMenuAt({
+              worktreeId: chatWorktreeId,
+              quote: formatNativeChatQuote(text),
+              launchSource: 'native_chat',
+              x: button.left,
+              y: button.bottom
+            })
+          }
+        }}
       />
     </MarkdownPreviewAnnotationContext>
   )

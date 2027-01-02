@@ -19,6 +19,7 @@ import {
   getMarkdownPreviewAnnotationQuote,
   getMarkdownPreviewBlockRange
 } from './markdown-preview-block-model'
+import { MarkdownPreviewInsideAnnotatedBlockContext } from './markdown-preview-annotation-context'
 import { getMarkdownAnnotationSelectedText } from './markdown-preview-annotation-shortcut'
 import type {
   MarkdownPreviewBlockRange,
@@ -280,11 +281,20 @@ export function useMarkdownPreviewAnnotationRenderers({
     (
       tagName: string,
       node: MarkdownPreviewPositionNode | undefined,
-      rendered: React.ReactNode
+      rendered: React.ReactNode,
+      options?: { nested?: boolean }
     ): React.ReactNode => {
       const range = getMarkdownPreviewBlockRange(node)
       if (!range) {
         return rendered
+      }
+      if (options?.nested) {
+        return isValidElement<Record<string, unknown>>(rendered)
+          ? cloneElement(rendered, {
+              'data-source-line': range.startLine,
+              'data-source-end-line': range.endLine
+            })
+          : rendered
       }
       const blockKey = `${tagName}:${range.startLine}-${range.endLine}`
       const controls = renderAnnotationControls(
@@ -314,7 +324,9 @@ export function useMarkdownPreviewAnnotationRenderers({
           data-annotation-block-key={blockKey}
           onClick={(event) => handleAnnotatedMarkdownBlockClick(range, event)}
         >
-          {rendered}
+          <MarkdownPreviewInsideAnnotatedBlockContext.Provider value={true}>
+            {rendered}
+          </MarkdownPreviewInsideAnnotatedBlockContext.Provider>
           {controls}
         </div>
       )

@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useMemo, useRef, useState, type RefObject } from 'react'
+import { useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { Quote } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
@@ -23,7 +23,9 @@ export function SelectionAddToChatPopover({
   enabled,
   readQuotable,
   onSelectionSettled,
-  onAdd
+  onAdd,
+  label,
+  icon
 }: {
   rootRef: RefObject<HTMLElement | null>
   enabled: boolean
@@ -32,6 +34,8 @@ export function SelectionAddToChatPopover({
   onSelectionSettled?: (root: HTMLElement) => void
   /** `button` is where the offer was clicked, for a surface that opens a menu from it. */
   onAdd: (text: string, button: DOMRect) => void
+  label?: string
+  icon?: ReactNode
 }): React.JSX.Element {
   const t = useTranslate()
   const [request, setRequest] = useState<QuoteRequest | null>(null)
@@ -172,8 +176,8 @@ export function SelectionAddToChatPopover({
                 onAdd(request.text, event.currentTarget.getBoundingClientRect())
               }}
             >
-              <Quote />
-              {t('components.native-chat.addSelectionToChat', 'Add to Chat')}
+              {icon ?? <Quote />}
+              {label ?? t('components.native-chat.addSelectionToChat', 'Add to Chat')}
             </Button>
           </div>
         </PopoverContent>
