@@ -2,7 +2,7 @@ import { OrchRequestFeedback } from '@/components/settings/orch/OrchRequestFeedb
 import { getUiLanguageTag, translate } from '@/i18n/i18n'
 import { useTranslate } from '@/i18n/use-translate'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowDown, ArrowUp, Plus, Users, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, Check, Plus, Users, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import {
@@ -574,14 +574,17 @@ function encodeBackupSpec(baseId: string, effort: string): string {
   return `${cleanId}@${cleanEff}`
 }
 
-export function BackupList({ models, model, backups, onChange, demandModelCatalog }: {
+export function BackupList({ models, model, backups, onChange, demandModelCatalog, onSwitchTo, switchPending }: {
   models: OrchModelEntry[]
   model: string
   backups: string[]
   onChange: (ids: string[]) => void
   demandModelCatalog?: () => void
+  onSwitchTo?: (rawSpec: string, index: number) => void
+  switchPending?: boolean
 }) {
   const tr = useTranslate()
+  const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
   const backupBaseIds = new Set(backups.map((b) => splitBackupSpec(b).baseId))
   const available = filterOrchPickerModels(models).filter(
     (m) => m.id !== model && !backupBaseIds.has(m.id)
@@ -628,6 +631,21 @@ export function BackupList({ models, model, backups, onChange, demandModelCatalo
                   <span className="min-w-0 truncate" title={rawId}><OrchModelRow showProvider id={baseId} models={models} /></span>
                 )}
               </div>
+              {onSwitchTo && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size={ORCH_BTN_ICON_XS_SIZE}
+                  className="border-emerald-500/40 text-emerald-600 hover:border-emerald-500 hover:bg-emerald-50 hover:text-emerald-700 dark:border-emerald-500/40 dark:text-emerald-400 dark:hover:bg-emerald-950/60 dark:hover:text-emerald-300"
+                  aria-label={tr('orch.agentControls.switchToBackup', isZh ? '切换到 {{value0}}' : 'Switch to {{value0}}', { value0: baseId })}
+                  title={tr('orch.agentControls.switchToBackup', isZh ? '切换到 {{value0}}' : 'Switch to {{value0}}', { value0: baseId })}
+                  data-testid={`orch-backup-switch-now-${i}`}
+                  disabled={switchPending}
+                  onClick={() => onSwitchTo(rawId, i)}
+                >
+                  <Check />
+                </Button>
+              )}
               <Button variant="outline" size={ORCH_BTN_ICON_XS_SIZE} aria-label={tr('orch.agentControls.moveUp', "Move {{value0}} up", { value0: baseId })} disabled={!i} onClick={() => move(i, -1)}><ArrowUp /></Button>
               <Button variant="outline" size={ORCH_BTN_ICON_XS_SIZE} aria-label={tr('orch.agentControls.moveDown', "Move {{value0}} down", { value0: baseId })} disabled={i === backups.length - 1} onClick={() => move(i, 1)}><ArrowDown /></Button>
               <Button variant="outline" size={ORCH_BTN_ICON_XS_SIZE} aria-label={tr('orch.agentControls.remove', "Remove {{value0}}", { value0: baseId })} onClick={() => onChange(backups.filter((x) => x !== rawId))}><X /></Button>
@@ -665,16 +683,54 @@ export function OrchSwitchModelDialog({ member, projectId, isWorking, backupsOnl
   isWorking?: boolean; backupsOnly?: boolean; onClose: () => void
 }) {
   const tr = useTranslate()
+  const isZh = getUiLanguageTag().toLowerCase().startsWith('zh')
   const [catalogRequest, setCatalogRequest] = useState(1)
   const { data, error, loading } = useOrchCatalog(projectId, { agent: member.id, request: catalogRequest })
   const [model, setModel] = useState(member.model)
   const [effort, setEffort] = useState(() => sanitizeOrchEffortForModel(member.model, member.effort))
   const [edited, setEdited] = useState<string[]>()
+  const [backupSaveState, setBackupSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
+  const [backupSaveError, setBackupSaveError] = useState('')
+  const backupSaveSeqRef = useRef(0)
   const save = useSubmission(onClose)
   const preview = data?.backup_preview?.[model]
   const defaults = model === member.model ? member.backups ?? preview : preview ?? member.backups
   const backups = edited ?? [...new Set(defaults ?? [])].filter((id) => id !== model)
   const busy = isWorking || agentIsBusy(member)
+  const hasUnsavedBackups = edited !== undefined
+  const primaryChanged = !backupsOnly && (model !== member.model || (effort || '') !== (member.effort || ''))
+  const submitLabel = backupsOnly
+    ? tr('orch.agentControls.saveBackups', isZh ? '保存备用模型' : 'Save backups')
+    : tr('orch.agentControls.confirmSwitch', isZh ? '确认切换' : 'Confirm switch')
+
+  function handleBackupsChange(nextBackups: string[]) {
+    setEdited(nextBackups)
+    if (primaryChanged) {
+      setBackupSaveState('idle')
+      setBackupSaveError('')
+      return
+    }
+    const seq = ++backupSaveSeqRef.current
+    setBackupSaveState('saving')
+    setBackupSaveError('')
+    void command(projectId, 'SwitchModel', {
+      agent: member.id,
+      model: member.model,
+      effort: member.effort || '',
+      backups: nextBackups
+    }).then(
+      () => {
+        if (backupSaveSeqRef.current !== seq) return
+        setBackupSaveState('saved')
+        void refreshOrchProjectState(projectId)
+      },
+      (err) => {
+        if (backupSaveSeqRef.current !== seq) return
+        setBackupSaveState('error')
+        setBackupSaveError(failure(err))
+      }
+    )
+  }
   return (
     <Panel wide pending={save.pending} title={backupsOnly ? tr('orch.agentControls.backupModels', 'Backup Models') : tr('orch.agentControls.switchModelBackups', "Switch Model & Backups")} description={member.display || member.id} onClose={onClose}>
       {(backupsOnly || model !== member.model || effort !== member.effort) && <MemberModel member={member} models={data?.models} />}
@@ -693,7 +749,7 @@ export function OrchSwitchModelDialog({ member, projectId, isWorking, backupsOnl
               save.run(() => command(projectId, 'ForceSwitch', { agent: member.id, confirmed: true }), false)
             }
           >
-            {tr('orch.agentControls.switchNow', getUiLanguageTag().toLowerCase().startsWith('zh') ? '立即切换' : 'Switch now')}
+            {tr('orch.agentControls.switchNow', isZh ? '立即切换' : 'Switch now')}
           </OrchCompactButton>
         )}
       </div>
@@ -718,15 +774,68 @@ export function OrchSwitchModelDialog({ member, projectId, isWorking, backupsOnl
         model={model}
         models={data?.models ?? []}
         backups={backups}
-        onChange={setEdited}
+        onChange={handleBackupsChange}
         demandModelCatalog={() => setCatalogRequest((n) => n + 1)}
+        switchPending={save.pending}
+        onSwitchTo={data ? (rawSpec, rowIndex) => {
+          const { baseId: nextModel, effort: rawEffort } = splitBackupSpec(rawSpec)
+          if (!nextModel) return
+          const nextEffort = sanitizeOrchEffortForModel(nextModel, rawEffort)
+          const prevPrimary = model && model !== nextModel ? encodeBackupSpec(model, effort) : ''
+          const nextBackups: string[] = []
+          const seen = new Set<string>([nextModel])
+          for (let idx = 0; idx < backups.length; idx += 1) {
+            const candidate = idx === rowIndex ? prevPrimary : backups[idx]!
+            if (!candidate) continue
+            const candidateBase = splitBackupSpec(candidate).baseId
+            if (!candidateBase || seen.has(candidateBase)) continue
+            seen.add(candidateBase)
+            nextBackups.push(candidate)
+          }
+          void save.run(async () => {
+            await command(projectId, 'SwitchModel', {
+              agent: member.id,
+              model: nextModel,
+              effort: nextEffort,
+              backups: nextBackups
+            })
+          })
+        } : undefined}
       />
+      {!primaryChanged && backupSaveState === 'saving' && (
+        <p className="text-xs text-muted-foreground" data-testid="orch-backup-auto-saving">
+          {tr('orch.agentControls.savingBackups', isZh ? '正在保存备用模型…' : 'Saving backup list…')}
+        </p>
+      )}
+      {!primaryChanged && backupSaveState === 'saved' && (
+        <p className="text-xs text-emerald-600 dark:text-emerald-400" data-testid="orch-backup-auto-saved">
+          {tr('orch.agentControls.backupsAutoSaved', isZh ? '备用模型列表已自动保存。' : 'Backup list saved automatically.')}
+        </p>
+      )}
+      {backupSaveState === 'error' && backupSaveError && (
+        <div role="alert"><OrchRequestFeedback detail={backupSaveError} /></div>
+      )}
+      {primaryChanged && hasUnsavedBackups && (
+        <p className="text-xs text-amber-600 dark:text-amber-400">
+          {isZh
+            ? `备用模型列表已修改，将在点击「${submitLabel}」时一并生效。`
+            : `Backup list modified — will apply when you click "${submitLabel}".`}
+        </p>
+      )}
       {save.error}
       <OrchCompactFooter>
-        <OrchCompactButton variant="outline" disabled={save.pending} onClick={onClose}>{tr('orch.agentControls.cancel', "Cancel")}</OrchCompactButton>
-        <OrchCompactButton disabled={!model || !data || save.pending} onClick={() => save.run(() =>
-          command(projectId, 'SwitchModel', { agent: member.id, model, effort, backups })
-        )}>{backupsOnly ? tr('orch.agentControls.saveBackups', 'Save backups') : tr('orch.agentControls.confirmSwitch', "Confirm switch")}</OrchCompactButton>
+        {backupsOnly ? (
+          <OrchCompactButton variant="outline" disabled={save.pending} onClick={onClose}>
+            {tr('orch.agentControls.close', isZh ? '关闭' : 'Close')}
+          </OrchCompactButton>
+        ) : (
+          <>
+            <OrchCompactButton variant="outline" disabled={save.pending} onClick={onClose}>{tr('orch.agentControls.cancel', "Cancel")}</OrchCompactButton>
+            <OrchCompactButton disabled={!model || !data || save.pending} onClick={() => save.run(() =>
+              command(projectId, 'SwitchModel', { agent: member.id, model, effort, backups })
+            )}>{submitLabel}</OrchCompactButton>
+          </>
+        )}
       </OrchCompactFooter>
     </Panel>
   )
