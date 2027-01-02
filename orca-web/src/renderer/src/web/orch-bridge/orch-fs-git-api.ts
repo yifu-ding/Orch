@@ -148,6 +148,27 @@ function inferMimeType(path: string): { mimeType: string; isImage: boolean; isBi
       return { mimeType: 'image/svg+xml', isImage: true, isBinary: false }
     case 'pdf':
       return { mimeType: 'application/pdf', isImage: false, isBinary: true }
+    case 'mp4':
+    case 'm4v':
+      return { mimeType: 'video/mp4', isImage: false, isBinary: true }
+    case 'webm':
+      return { mimeType: 'video/webm', isImage: false, isBinary: true }
+    case 'mov':
+      return { mimeType: 'video/quicktime', isImage: false, isBinary: true }
+    case 'ogv':
+      return { mimeType: 'video/ogg', isImage: false, isBinary: true }
+    case 'mp3':
+      return { mimeType: 'audio/mpeg', isImage: false, isBinary: true }
+    case 'wav':
+      return { mimeType: 'audio/wav', isImage: false, isBinary: true }
+    case 'ogg':
+    case 'opus':
+      return { mimeType: 'audio/ogg', isImage: false, isBinary: true }
+    case 'm4a':
+    case 'aac':
+      return { mimeType: 'audio/mp4', isImage: false, isBinary: true }
+    case 'flac':
+      return { mimeType: 'audio/flac', isImage: false, isBinary: true }
     case 'html':
     case 'htm':
       return { mimeType: 'text/html', isImage: false, isBinary: false }
